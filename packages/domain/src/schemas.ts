@@ -9,6 +9,10 @@ export type PermissionMode = z.infer<typeof PermissionModeSchema>;
 export const ThreadStatusSchema = z.enum(["idle", "running", "error"]);
 export type ThreadStatus = z.infer<typeof ThreadStatusSchema>;
 
+/** Per-thread notification level; enum names match the `mobile` branch exactly. */
+export const NotificationLevelSchema = z.enum(["inherit", "all", "input-only", "muted"]);
+export type NotificationLevel = z.infer<typeof NotificationLevelSchema>;
+
 export const ProfileStatusSchema = z.enum(["ready", "needs_auth", "rate_limited", "error"]);
 export type ProfileStatus = z.infer<typeof ProfileStatusSchema>;
 
@@ -63,6 +67,14 @@ export const ThreadSchema = z.object({
   permissionMode: PermissionModeSchema,
   status: ThreadStatusSchema,
   lastError: z.string().nullable().optional(),
+  /** Unix ms when pinned; `null`/absent means unpinned. Pinned threads sort first. */
+  pinnedAt: z.number().nullable().optional(),
+  /** Unix ms when archived; `null`/absent means active. */
+  archivedAt: z.number().nullable().optional(),
+  /** Unix ms of last read; `0` means unread. Defaults to `0` for legacy rows. */
+  lastReadAt: z.number().nullable().optional(),
+  /** Defaults to `"inherit"`; `null` normalizes back to `"inherit"`. */
+  notificationLevel: NotificationLevelSchema.nullable().optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
 });
@@ -78,6 +90,25 @@ export const ThreadEventRecordSchema = z.object({
   createdAt: z.number(),
 });
 export type ThreadEventRecord = z.infer<typeof ThreadEventRecordSchema>;
+
+// ---- Project git info (read-only, resolved server-side via `git`) ----
+export const ProjectGitInfoSchema = z.object({
+  isGitRepo: z.boolean(),
+  branch: z.string().nullable(),
+  detached: z.boolean(),
+});
+export type ProjectGitInfo = z.infer<typeof ProjectGitInfoSchema>;
+
+// ---- Thread usage stats (honest: null whenever the harness does not report) ----
+export const ThreadStatsSchema = z.object({
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  costUsd: z.number().nullable(),
+  contextUsedPct: z.number().nullable(),
+  contextUsedTokens: z.number().nullable(),
+  contextLimitTokens: z.number().nullable(),
+});
+export type ThreadStats = z.infer<typeof ThreadStatsSchema>;
 
 // ---- API request payloads (Zod-validated at the HTTP boundary) ----
 export const CreateProjectSchema = z.object({
@@ -133,6 +164,10 @@ export const PatchThreadSchema = z.object({
   status: ThreadStatusSchema.optional(),
   harnessSessionId: z.string().nullable().optional(),
   lastError: z.string().nullable().optional(),
+  pinnedAt: z.number().nullable().optional(),
+  archivedAt: z.number().nullable().optional(),
+  lastReadAt: z.number().nullable().optional(),
+  notificationLevel: NotificationLevelSchema.nullable().optional(),
 });
 export type PatchThreadInput = z.infer<typeof PatchThreadSchema>;
 

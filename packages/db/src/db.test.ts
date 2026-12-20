@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { openDb, createRepositories } from "./index.js";
+import { DatabaseSync } from "node:sqlite";
+import { openDb, createRepositories, ensureThreadColumns } from "./index.js";
 
 describe("db repositories", () => {
   let dir: string; let dbPath: string;
@@ -70,6 +71,83 @@ describe("db repositories", () => {
     const db = openDb(nested);
     expect(existsSync(nested)).toBe(true);
     db.close();
+  });
+
+  it("thread pinnedAt/archivedAt/lastReadAt/notificationLevel round-trip", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const p = repos.projects.create({ name: "PT", rootPath: "/tmp/pin-test" });
+    const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: dir });
+    const t = repos.threads.create({ projectId: p.id, profileId: prof.id });
+    // create() defaults: unpinned, active, read, inherit.
+    expect(t.pinnedAt).toBeNull();
+    expect(t.archivedAt).toBeNull();
+    expect(t.lastReadAt).toBeGreaterThan(0);
+    expect(t.notificationLevel).toBe("inherit");
+
+    const pinned = repos.threads.patch(t.id, { pinnedAt: 1111 });
+    expect(pinned?.pinnedAt).toBe(1111);
+    const archived = repos.threads.patch(t.id, { archivedAt: 2222 });
+    expect(archived?.archivedAt).toBe(2222);
+    const unread = repos.threads.patch(t.id, { lastReadAt: 0 });
+    expect(unread?.lastReadAt).toBe(0);
+    const muted = repos.threads.patch(t.id, { notificationLevel: "muted" });
+    expect(muted?.notificationLevel).toBe("muted");
+    const all = repos.threads.get(t.id);
+    expect(all).toMatchObject({ pinnedAt: 1111, archivedAt: 2222, lastReadAt: 0, notificationLevel: "muted" });
+
+    // Toggle back off.
+    const unpinned = repos.threads.patch(t.id, { pinnedAt: null, archivedAt: null, lastReadAt: Date.now(), notificationLevel: "all" });
+    expect(unpinned).toMatchObject({ pinnedAt: null, archivedAt: null, notificationLevel: "all" });
+    expect((unpinned?.lastReadAt ?? 0) > 0).toBe(true);
+    db.close();
+  });
+
+  it("list sorts pinned threads first, then by updated_at desc", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const p = repos.projects.create({ name: "PS", rootPath: "/tmp/pin-sort" });
+    const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: dir });
+    const older = repos.threads.create({ projectId: p.id, profileId: prof.id, title: "Older" });
+    // Guarantee a distinct updated_at timestamp (Date.now() granularity).
+    const spinUntil = Date.now() + 3;
+    while (Date.now() < spinUntil) { /* spin */ }
+    const newer = repos.threads.create({ projectId: p.id, profileId: prof.id, title: "Newer" });
+    // Without pins: newest first.
+    expect(repos.threads.list(p.id).map((t) => t.id)).toEqual([newer.id, older.id]);
+    // Pin the older thread: it jumps to the front despite updated_at.
+    repos.threads.patch(older.id, { pinnedAt: Date.now() });
+    expect(repos.threads.list(p.id).map((t) => t.id)).toEqual([older.id, newer.id]);
+    db.close();
+  });
+
+  it("legacy threads table gains new columns idempotently (PRAGMA + ALTER)", () => {
+    // Simulate a database created before the post-release columns existed.
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(`CREATE TABLE threads (
+      id TEXT PRIMARY KEY,
+      actor_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      profile_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      harness_session_id TEXT,
+      model TEXT,
+      effort TEXT,
+      permission_mode TEXT NOT NULL,
+      status TEXT NOT NULL,
+      last_error TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`);
+    ensureThreadColumns(legacy);
+    ensureThreadColumns(legacy); // second call must be a no-op, not an error
+    const cols = (legacy.prepare("PRAGMA table_info(threads)").all() as Array<{ name: string }>).map((r) => r.name);
+    for (const c of ["pinned_at", "archived_at", "last_read_at", "notification_level"]) {
+      expect(cols).toContain(c);
+    }
+    // Reopening via openDb (full migrate path) on the upgraded file is also safe.
+    legacy.close();
+    const db2 = openDb(dbPath);
+    ensureThreadColumns(db2);
+    db2.close();
   });
 
   it("profile delete requires cascade when threads exist", () => {

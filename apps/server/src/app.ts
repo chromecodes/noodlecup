@@ -19,6 +19,7 @@ import {
   type HarnessId,
   type ProfileRecord,
   type ThreadEventRecord,
+  type ThreadStats,
 } from "@noodlecup/domain";
 import { createAllBridges } from "@noodlecup/bridges";
 import { type Repositories } from "@noodlecup/db";
@@ -26,6 +27,8 @@ import { createSecretStore, type SecretStore } from "./secrets/store.js";
 import { SessionManager } from "./runtime/session-manager.js";
 import { LoginRunner } from "./runtime/login-runner.js";
 import { createDirectory, FsBrowserError, listDirectories } from "./runtime/fs-browser.js";
+import { getProjectGitInfo } from "./runtime/git-info.js";
+import { deriveThreadTitle } from "./runtime/title-gen.js";
 
 export interface BuildAppOptions {
   repos: Repositories;
@@ -134,6 +137,14 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const { id } = req.params as { id: string };
     for (const t of repos.threads.list(id)) await sessionManager.close(t.id).catch(() => {});
     return repos.projects.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "project not found"));
+  });
+
+  // Read-only git info for a project (branch, detached HEAD).
+  app.get("/api/projects/:id/git", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    return getProjectGitInfo(project.rootPath);
   });
 
   // Device folder browser — directories only, never file contents.
@@ -279,6 +290,29 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const { id } = req.params as { id: string };
     await sessionManager.close(id);
     return repos.threads.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "thread not found"));
+  });
+  app.post("/api/threads/:id/regenerate-title", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    const title = deriveThreadTitle(repos.threadEvents.listByThread(id));
+    const updated = repos.threads.patch(id, { title });
+    return updated ? updated : reply.code(404).send(bad(404, "thread not found"));
+  });
+  app.get("/api/threads/:id/stats", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    // Honest stats: no harness bridge currently emits token-usage or cost
+    // events, so every field is null rather than fabricated. This endpoint is
+    // the stable seam to fill once bridges report real usage.
+    const stats: ThreadStats = {
+      inputTokens: null,
+      outputTokens: null,
+      costUsd: null,
+      contextUsedPct: null,
+      contextUsedTokens: null,
+      contextLimitTokens: null,
+    };
+    return stats;
   });
   app.get("/api/threads/:id/events", async (req, reply) => {
     const { id } = req.params as { id: string };

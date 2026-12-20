@@ -37,6 +37,14 @@ CREATE TABLE IF NOT EXISTS threads (
   permission_mode TEXT NOT NULL,
   status TEXT NOT NULL,
   last_error TEXT,
+  -- Post-release columns (topbar-removal blueprint section 4). Databases created
+  -- before these existed are upgraded by the idempotent PRAGMA+ALTER step in
+  -- client.ts (ensureThreadColumns), so this stays merge-safe with parallel
+  -- migrations such as the mobile branch's Migration 002.
+  pinned_at INTEGER,
+  archived_at INTEGER,
+  last_read_at INTEGER,
+  notification_level TEXT NOT NULL DEFAULT 'inherit',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
