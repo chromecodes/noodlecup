@@ -13,7 +13,15 @@ import {
 } from "lucide-react";
 import type { ProfileDiscovery, ProfileRecord } from "@noodlecup/domain";
 import { cn } from "../lib/cn.js";
-import { EFFORT_LEVELS, filterModels, flattenModels } from "../lib/models.js";
+import {
+  EFFORT_LEVELS,
+  availableEffortsForEntry,
+  detectModelEffort,
+  filterModels,
+  flattenModels,
+  resolveModelForEffort,
+  type ModelEntry,
+} from "../lib/models.js";
 import { Badge } from "./ui/badge.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 
@@ -83,7 +91,7 @@ export function ModelSelector({
   discoverLoading: ReadonlySet<string>;
   effort: string | null;
   onOpenModelSelector: () => void;
-  onSelectModel: (selection: { profileId: string; model: string }) => void;
+  onSelectModel: (selection: { profileId: string; model: string; effort: string | null }) => void;
   onEffortChange: (effort: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -95,15 +103,44 @@ export function ModelSelector({
 
   const defaultModel = profiles.find((profile) => profile.id === activeProfileId)?.defaultModel ?? null;
   const effectiveModel = activeModel ?? defaultModel;
-  const activeEntry = entries.find((entry) => entry.profileId === activeProfileId && entry.modelId === effectiveModel);
+
+  /** Match a wire model ID to its canonical row (exact, base, or effort-variant ID). */
+  const findEntry = (profileId: string | null, wireModel: string | null): ModelEntry | null => {
+    if (!profileId || !wireModel) return null;
+    return (
+      entries.find(
+        (entry) =>
+          entry.profileId === profileId &&
+          (entry.modelId === wireModel ||
+            entry.baseModelId === wireModel ||
+            detectModelEffort(entry, wireModel) !== null),
+      ) ?? null
+    );
+  };
+
+  const activeEntry = findEntry(activeProfileId, effectiveModel);
+  const defaultEntry = findEntry(activeProfileId, defaultModel);
+
+  // When the thread carries a variant-encoded wire model (e.g. `gemini-helium-high`)
+  // but no explicit effort, infer the effort from the variant mapping so the
+  // strip highlights it cleanly.
+  const inferredEffort = activeEntry && effectiveModel ? detectModelEffort(activeEntry, effectiveModel) : null;
+  const effectiveEffort: string | null = effort ?? inferredEffort;
+
+  // Clean base label on the trigger + effort badge — never a redundant
+  // `Gemini Helium (High)` next to a `[HIGH]` badge.
   const triggerLabel = activeModel
     ? (activeEntry?.label ?? activeModel)
     : defaultModel
-      ? `Default (${defaultModel})`
+      ? `Default (${defaultEntry?.label ?? defaultModel})`
       : "Default model";
 
   const anyDiscovering = profiles.some((profile) => discoverLoading.has(profile.id));
   const searching = query.trim().length > 0;
+
+  // Effort pills: null means the active model is not effort-grouped, so every
+  // standard pill stays enabled (pi/opencode-style models).
+  const availableEfforts = activeEntry ? availableEffortsForEntry(activeEntry) : null;
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
@@ -112,6 +149,17 @@ export function ModelSelector({
       setQuery("");
       onOpenModelSelector();
     }
+  };
+
+  const handleEffortPill = (level: (typeof EFFORT_LEVELS)[number]) => {
+    if (activeEntry && availableEffortsForEntry(activeEntry) !== null) {
+      // Grouped model: update BOTH the wire model (exact variant ID) and the
+      // effort immediately, without closing the popover.
+      const resolved = resolveModelForEffort(activeEntry, level.value);
+      onSelectModel({ profileId: activeEntry.profileId, model: resolved.model, effort: resolved.effort });
+      return;
+    }
+    onEffortChange(level.value);
   };
 
   return (
@@ -125,9 +173,9 @@ export function ModelSelector({
         )}
       >
         <span className="truncate">{triggerLabel}</span>
-        {effort ? (
+        {effectiveEffort ? (
           <Badge variant="outline" className="shrink-0 px-1 text-[10px] uppercase">
-            {effort}
+            {effectiveEffort}
           </Badge>
         ) : null}
         <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
@@ -154,7 +202,7 @@ export function ModelSelector({
           ))}
         </div>
 
-        {/* Middle: fixed-height model list */}
+        {/* Middle: fixed-height model list — one row per canonical model per profile */}
         <div className="h-[220px] overflow-y-auto p-1.5">
           {visible.length === 0 ? (
             anyDiscovering ? (
@@ -174,13 +222,14 @@ export function ModelSelector({
             )
           ) : (
             visible.map((entry) => {
-              const isActive = entry.profileId === activeProfileId && entry.modelId === effectiveModel;
+              const isActive = activeEntry !== null && activeEntry.key === entry.key;
               return (
                 <button
                   key={entry.key}
                   type="button"
                   onClick={() => {
-                    onSelectModel({ profileId: entry.profileId, model: entry.modelId });
+                    const resolved = resolveModelForEffort(entry, effectiveEffort);
+                    onSelectModel({ profileId: entry.profileId, model: resolved.model, effort: resolved.effort });
                     setOpen(false);
                   }}
                   className={cn(
@@ -205,17 +254,22 @@ export function ModelSelector({
             Effort
           </span>
           {EFFORT_LEVELS.map((level) => {
-            const isActive = (effort ?? null) === level.value;
+            const offered =
+              availableEfforts === null || (level.value !== null && availableEfforts.includes(level.value));
+            const isActive = offered && effectiveEffort === level.value;
             return (
               <button
                 key={level.label}
                 type="button"
-                onClick={() => onEffortChange(level.value)}
+                disabled={!offered}
+                title={offered ? undefined : "Not offered for this model"}
+                onClick={() => handleEffortPill(level)}
                 className={cn(
                   "shrink-0 cursor-pointer rounded-full border px-2 py-0.5 text-[11px] font-medium transition",
                   isActive
                     ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
                     : "border-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+                  !offered && "cursor-not-allowed opacity-40 hover:bg-transparent hover:text-[var(--muted-foreground)]",
                 )}
               >
                 {level.label}

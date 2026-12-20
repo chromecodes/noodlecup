@@ -219,7 +219,7 @@ export function App() {
               discoverLoading={ws.discoverLoading}
               effort={ws.activeThread.effort ?? null}
               onOpenModelSelector={() => { void ws.ensureAllDiscovered(); }}
-              onSelectModel={({ profileId, model }) => { void ws.patchActive({ profileId, model }); }}
+              onSelectModel={({ profileId, model, effort }) => { void ws.patchActive({ profileId, model, effort }); }}
               onEffortChange={(effort) => { void ws.patchActive({ effort }); }}
               attachments={attachments}
               onAttachmentsChange={setAttachments}

@@ -127,6 +127,101 @@ describe("ACP client (fake ACP server)", () => {
   });
 });
 
+// ---- Effort propagation: fake ACP server that logs every request ----
+
+const FAKE_EFFORT_SERVER = `
+  import { createInterface } from "node:readline";
+  import { appendFileSync } from "node:fs";
+  const log = process.env.FAKE_ACP_LOG;
+  const rl = createInterface({ input: process.stdin });
+  const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+  rl.on("line", (line) => {
+    let m; try { m = JSON.parse(line); } catch { return; }
+    if (m.method && log) appendFileSync(log, JSON.stringify({ method: m.method, params: m.params }) + "\\n");
+    if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1 } });
+    else if (m.method === "session/new") send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "fake-effort-1" } });
+    else if (m.method === "session/set_config_option" && process.env.FAKE_ACP_REJECT_REASONING === "1" && m.params && m.params.configId === "reasoning_effort") {
+      send({ jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "unknown config option: reasoning_effort" } });
+    } else if (m.id !== undefined) {
+      send({ jsonrpc: "2.0", id: m.id, result: {} });
+    }
+  });
+  rl.on("close", () => process.exit(0));
+`;
+
+function readRequests(logPath: string): Array<{ method: string; params: any }> {
+  if (!existsSync(logPath)) return [];
+  return readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+}
+
+async function withFakeEffortServer(
+  env: Record<string, string>,
+  fn: (client: AcpClient, logPath: string, dir: string) => Promise<void>,
+): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), "nc-acp-effort-"));
+  const logPath = join(dir, "requests.jsonl");
+  const script = join(dir, "fake-effort-acp.mjs");
+  writeFileSync(script, FAKE_EFFORT_SERVER);
+  const client = AcpClient.spawn(process.execPath, [script], { env: { ...process.env, ...env, FAKE_ACP_LOG: logPath } });
+  try {
+    await fn(client, logPath, dir);
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
+describe("ACP effort propagation (fake ACP server)", () => {
+  it("sends session/set_config_option reasoning_effort for non-variant models", async () => {
+    await withFakeEffortServer({}, async (client, logPath, dir) => {
+      const prof = profile(dir);
+      const session = await openAcpSession(client, {
+        profile: prof, resolvedSecrets: {}, cwd: dir,
+        model: "claude-sonnet", effort: "high", permissionMode: "auto",
+      });
+      expect(session.sessionId).toBe("fake-effort-1");
+      // Round-trip barrier: the fake server has now processed every request sent.
+      await client.request("ping", {});
+      const reqs = readRequests(logPath);
+      const setModel = reqs.find((r) => r.method === "session/set_model");
+      expect(setModel?.params).toMatchObject({ sessionId: "fake-effort-1", modelId: "claude-sonnet" });
+      const cfg = reqs.filter((r) => r.method === "session/set_config_option");
+      expect(cfg).toHaveLength(1);
+      expect(cfg[0]!.params).toMatchObject({ sessionId: "fake-effort-1", configId: "reasoning_effort", value: "high" });
+      await session.close();
+    });
+  });
+
+  it("skips session/set_config_option when the model ID already encodes the effort", async () => {
+    await withFakeEffortServer({}, async (client, logPath, dir) => {
+      const prof = profile(dir);
+      const session = await openAcpSession(client, {
+        profile: prof, resolvedSecrets: {}, cwd: dir,
+        model: "gemini-helium-high", effort: "high", permissionMode: "auto",
+      });
+      await client.request("ping", {});
+      const reqs = readRequests(logPath);
+      expect(reqs.some((r) => r.method === "session/set_model" && r.params.modelId === "gemini-helium-high")).toBe(true);
+      expect(reqs.filter((r) => r.method === "session/set_config_option")).toHaveLength(0);
+      await session.close();
+    });
+  });
+
+  it("falls back to thought_level when reasoning_effort is rejected", async () => {
+    await withFakeEffortServer({ FAKE_ACP_REJECT_REASONING: "1" }, async (client, logPath, dir) => {
+      const prof = profile(dir);
+      const session = await openAcpSession(client, {
+        profile: prof, resolvedSecrets: {}, cwd: dir,
+        model: "gpt-5", effort: "medium", permissionMode: "auto",
+      });
+      await client.request("ping", {});
+      const cfg = readRequests(logPath).filter((r) => r.method === "session/set_config_option");
+      expect(cfg.map((r) => r.params.configId)).toEqual(["reasoning_effort", "thought_level"]);
+      expect(cfg[1]!.params).toMatchObject({ sessionId: "fake-effort-1", value: "medium" });
+      await session.close();
+    });
+  });
+});
+
 describe("childEnv secret isolation", () => {
   it("strips ambient provider API keys while preserving resolvedSecrets and extra", () => {
     const prevOpenAI = process.env.OPENAI_API_KEY;
