@@ -187,3 +187,74 @@ export function foldTimeline(records: ThreadEventRecord[], isRunning: boolean): 
   }
   return items;
 }
+
+// ---- Display grouping (blueprint §1) ----
+
+export type ProcessStep =
+  | Extract<TimelineItem, { kind: "thinking" }>
+  | Extract<TimelineItem, { kind: "tool" }>
+  | Extract<TimelineItem, { kind: "permission" }>; // ONLY when decision !== undefined
+
+export type DisplayTimelineItem =
+  | Exclude<TimelineItem, { kind: "thinking" | "tool" }>
+  | {
+      kind: "process_loop";
+      key: string;
+      steps: ProcessStep[];
+      streaming: boolean;
+      thoughtCount: number;
+      toolCount: number;
+      errorCount: number;
+    };
+
+/**
+ * Pure grouping pass over folded timeline items: consecutive `thinking`,
+ * `tool`, and already-decided `permission` items fold into a single
+ * `process_loop` block. Pending permissions and every other kind stay
+ * top-level and break any open loop.
+ */
+export function groupTimelineForDisplay(items: TimelineItem[]): DisplayTimelineItem[] {
+  const out: DisplayTimelineItem[] = [];
+  let loop: Extract<DisplayTimelineItem, { kind: "process_loop" }> | null = null;
+
+  const closeLoop = () => {
+    if (loop) {
+      out.push(loop);
+      loop = null;
+    }
+  };
+
+  for (const item of items) {
+    const isLoopStep =
+      item.kind === "thinking" ||
+      item.kind === "tool" ||
+      (item.kind === "permission" && item.decision !== undefined);
+    if (!isLoopStep) {
+      closeLoop();
+      out.push(item);
+      continue;
+    }
+    if (!loop) {
+      loop = {
+        kind: "process_loop",
+        key: item.key,
+        steps: [],
+        streaming: false,
+        thoughtCount: 0,
+        toolCount: 0,
+        errorCount: 0,
+      };
+    }
+    if (item.kind === "thinking") {
+      loop.thoughtCount += 1;
+      if (item.streaming) loop.streaming = true;
+    } else if (item.kind === "tool") {
+      loop.toolCount += 1;
+      if (!item.done) loop.streaming = true;
+      if (item.error !== undefined) loop.errorCount += 1;
+    }
+    loop.steps.push(item);
+  }
+  closeLoop();
+  return out;
+}

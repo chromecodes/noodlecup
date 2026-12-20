@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, SlidersHorizontal, X } from "lucide-react";
-import type { ProjectGitInfo, ThreadStats } from "@noodlecup/domain";
+import type { ProjectGitInfo } from "@noodlecup/domain";
 import { api } from "./api.js";
 import { BrandMark } from "./components/BrandMark.js";
 import { Composer } from "./components/Composer.js";
@@ -15,13 +15,7 @@ import { Timeline } from "./components/Timeline.js";
 import { Button } from "./components/ui/button.js";
 import { formatMessageWithAttachments, type DraftAttachment } from "./lib/attachments.js";
 import { deriveThreadTitle } from "./lib/format.js";
-import {
-  readExpandThoughtsPref,
-  readThemePref,
-  writeExpandThoughtsPref,
-  writeThemePref,
-  type ThemeMode,
-} from "./lib/prefs.js";
+import { readThemePref, writeThemePref, type ThemeMode } from "./lib/prefs.js";
 import { readSelectedProjectPref, writeSelectedProjectPref } from "./lib/projects.js";
 import { useWorkspace } from "./state/useWorkspace.js";
 
@@ -37,7 +31,6 @@ const initialDraft = (): NewThreadDraft => ({
 export function App() {
   const ws = useWorkspace();
   const [theme, setTheme] = useState<ThemeMode>(readThemePref);
-  const [expandThoughts, setExpandThoughts] = useState<boolean>(readExpandThoughtsPref);
   const [view, setView] = useState<"chat" | "providers">("chat");
   const [collapsed, setCollapsed] = useState(false);
   const [browseOpen, setBrowseOpen] = useState(false);
@@ -45,7 +38,6 @@ export function App() {
   const [composer, setComposer] = useState("");
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [gitInfo, setGitInfo] = useState<ProjectGitInfo | null>(null);
-  const [threadStats, setThreadStats] = useState<ThreadStats | null>(null);
 
   // Fresh new-thread start page: draft configuration only exists in memory —
   // no thread row is created until the user hits Send.
@@ -58,10 +50,6 @@ export function App() {
     root.classList.toggle("light", theme === "light");
     writeThemePref(theme);
   }, [theme]);
-
-  useEffect(() => {
-    writeExpandThoughtsPref(expandThoughts);
-  }, [expandThoughts]);
 
   // Fall back to "No project" when the drafted project no longer exists.
   useEffect(() => {
@@ -87,21 +75,6 @@ export function App() {
       .catch(() => { if (!cancelled) setGitInfo(null); });
     return () => { cancelled = true; };
   }, [activeProjectId]);
-
-  // Honest token/cost stats for the active thread (status bar).
-  const statsThreadId = ws.activeThreadId;
-  useEffect(() => {
-    if (!statsThreadId) {
-      setThreadStats(null);
-      return;
-    }
-    let cancelled = false;
-    api
-      .threadStats(statsThreadId)
-      .then((s) => { if (!cancelled) setThreadStats(s); })
-      .catch(() => { if (!cancelled) setThreadStats(null); });
-    return () => { cancelled = true; };
-  }, [statsThreadId]);
 
   /** Opens the fresh start page (optionally pre-selected to a project). */
   const startNewThread = (projectId?: string | null) => {
@@ -283,23 +256,10 @@ export function App() {
             <Timeline
               items={ws.timeline}
               recordsLength={ws.recordsLength}
-              expandThoughts={expandThoughts}
               onPermission={async (reqId, decision) => {
                 if (ws.activeThreadId) await api.permission(ws.activeThreadId, reqId, decision);
               }}
             />
-            <div className="border-t border-[var(--border-hairline)] bg-[var(--canvas)]">
-              <div className="mx-auto flex max-w-3xl justify-end px-4 pt-1.5">
-                <ContextMeter
-                  threadId={ws.activeThread.id}
-                  context={ws.threadContext}
-                  capabilities={ws.activeCapabilities}
-                  isRunning={ws.isRunning}
-                  onRefresh={() => void ws.refreshThreadContext(ws.activeThread!.id)}
-                  onError={(m) => ws.setError(m)}
-                />
-              </div>
-            </div>
             <Composer
               value={composer}
               onChange={setComposer}
@@ -324,10 +284,17 @@ export function App() {
               thread={ws.activeThread}
               project={ws.activeProject}
               gitInfo={gitInfo}
-              stats={threadStats}
               wsState={ws.wsState}
-              expandThoughts={expandThoughts}
-              onToggleExpandThoughts={() => setExpandThoughts((v) => !v)}
+              contextSlot={
+                <ContextMeter
+                  threadId={ws.activeThread.id}
+                  context={ws.threadContext}
+                  capabilities={ws.activeCapabilities}
+                  isRunning={ws.isRunning}
+                  onRefresh={() => void ws.refreshThreadContext(ws.activeThread!.id)}
+                  onError={(m) => ws.setError(m)}
+                />
+              }
               onPatch={(patch) => void ws.patchActive(patch)}
             />
           </>

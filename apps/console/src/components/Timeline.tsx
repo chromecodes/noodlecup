@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { AlertTriangle, ArrowLeftRight, Check, Copy, Loader2, ShieldAlert, X } from "lucide-react";
-import type { TimelineItem } from "../lib/timeline.js";
-import { ThoughtBlock } from "./ThoughtBlock.js";
-import { ToolRow } from "./ToolRow.js";
+import { groupTimelineForDisplay, type TimelineItem } from "../lib/timeline.js";
+import { ProcessLoopBlock } from "./ProcessLoopBlock.js";
 import { Alert } from "./ui/alert.js";
 import { Button } from "./ui/button.js";
 
@@ -135,15 +134,16 @@ function HandoffRow({ item }: { item: Extract<TimelineItem, { kind: "handoff" }>
 export function Timeline({
   items,
   recordsLength,
-  expandThoughts,
+  expandThoughts = false,
   onPermission,
 }: {
   items: TimelineItem[];
   recordsLength: number;
-  expandThoughts: boolean;
+  expandThoughts?: boolean;
   onPermission: (reqId: string, decision: "allow" | "deny") => Promise<void>;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const displayItems = useMemo(() => groupTimelineForDisplay(items), [items]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -158,8 +158,10 @@ export function Timeline({
             No messages yet. Send the first prompt below.
           </div>
         ) : null}
-        {items.map((item) => {
+        {displayItems.map((item) => {
           switch (item.kind) {
+            case "process_loop":
+              return <ProcessLoopBlock key={item.key} item={item} />;
             case "user":
               return (
                 <div key={item.key} className="flex justify-end">
@@ -185,11 +187,8 @@ export function Timeline({
                   ) : null}
                 </div>
               );
-            case "thinking":
-              return <ThoughtBlock key={item.key} text={item.text} streaming={item.streaming} forceOpen={expandThoughts} />;
-            case "tool":
-              return <ToolRow key={item.key} item={item} />;
             case "permission":
+              // Only pending/undecided cards land here; decided ones live in loops.
               return <PermissionCard key={item.key} item={item} onPermission={onPermission} />;
             case "error":
               return (
