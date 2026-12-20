@@ -8,9 +8,9 @@ import { buildApp, type BuiltApp } from "./app.js";
 import { createSecretStore } from "./secrets/store.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function waitFor(fn: () => boolean, ms = 10000): Promise<void> {
+async function waitFor(fn: () => boolean | Promise<boolean>, ms = 10000): Promise<void> {
   const start = Date.now();
-  while (!fn()) { if (Date.now() - start > ms) throw new Error("waitFor timeout"); await sleep(20); }
+  while (!(await fn())) { if (Date.now() - start > ms) throw new Error("waitFor timeout"); await sleep(20); }
 }
 
 describe("server API + WS (mock bridge)", () => {
@@ -274,6 +274,113 @@ describe("server API + WS (mock bridge)", () => {
     expect(removed.status).toBe(204);
     expect(await built.secretStore.get(prof.secretRef)).toBeNull();
     expect((await j("GET", `/api/threads/${thr.id}`)).status).toBe(404);
+  });
+
+  it("GET /api/threads/:id/context, compact, reset-context with the mock bridge", async () => {
+    const t = await j("POST", "/api/threads", { projectId, profileId, title: "Ctx" });
+    expect(t.status).toBe(201);
+    const tid = t.json.id;
+
+    // Context before any session: no session row yet.
+    const before = await j("GET", `/api/threads/${tid}/context`);
+    expect(before.status).toBe(200);
+    expect(before.json.profileId).toBe(profileId);
+    expect(before.json.capabilities.manualCompaction).toBe(true);
+    expect(before.json.harnessSessionId).toBeNull();
+
+    // One turn: mock emits context_usage, persisted onto thread_sessions only.
+    const send = await j("POST", `/api/threads/${tid}/messages`, { text: "fill context" });
+    expect(send.status).toBe(202);
+    await waitFor(async () => (await j("GET", `/api/threads/${tid}/context`)).json.usedTokens !== null);
+    const ctx = await j("GET", `/api/threads/${tid}/context`);
+    expect(ctx.json.harnessSessionId).toBe("mock-session");
+    expect(ctx.json.usedTokens).toBeGreaterThan(0);
+    expect(ctx.json.limitTokens).toBeGreaterThan(0);
+    expect(ctx.json.usedPct).toBeGreaterThanOrEqual(0);
+
+    // context_usage never spams thread_events.
+    const events = await j("GET", `/api/threads/${tid}/events?afterSeq=0`);
+    expect(events.json.filter((e: any) => e.type === "context_usage")).toHaveLength(0);
+
+    // Compact: lifecycle events + lastCompactedAt + usedPct drops.
+    const usedBefore = ctx.json.usedPct;
+    const compact = await j("POST", `/api/threads/${tid}/compact`, {});
+    expect(compact.status).toBe(200);
+    await waitFor(async () => (await j("GET", `/api/threads/${tid}/context`)).json.lastCompactedAt !== null);
+    const ctx2 = await j("GET", `/api/threads/${tid}/context`);
+    expect(ctx2.json.lastCompactedAt).toBeTypeOf("number");
+    expect(ctx2.json.usedPct).toBeLessThan(usedBefore);
+    const events2 = await j("GET", `/api/threads/${tid}/events?afterSeq=0`);
+    const compactions = events2.json.filter((e: any) => e.type === "compaction").map((e: any) => JSON.parse(e.payloadJson).status);
+    expect(compactions).toEqual(["started", "completed"]);
+
+    // Reset context: thread_sessions row cleared, thread_events preserved.
+    const reset = await j("POST", `/api/threads/${tid}/reset-context`, { withHandoff: false });
+    expect(reset.status).toBe(200);
+    const ctx3 = await j("GET", `/api/threads/${tid}/context`);
+    expect(ctx3.json.harnessSessionId).toBeNull();
+    expect(ctx3.json.usedTokens).toBeNull();
+    const events3 = await j("GET", `/api/threads/${tid}/events?afterSeq=0`);
+    expect(events3.json.some((e: any) => e.type === "user_message")).toBe(true);
+    expect(events3.json.some((e: any) => e.type === "compaction")).toBe(true);
+
+    // 404s
+    expect((await j("GET", `/api/threads/nope/context`)).status).toBe(404);
+    expect((await j("POST", `/api/threads/nope/compact`, {})).status).toBe(404);
+    expect((await j("POST", `/api/threads/nope/reset-context`, {})).status).toBe(404);
+  });
+
+  it("compact returns 409 while the thread is running", async () => {
+    const t = await j("POST", "/api/threads", { projectId, profileId, title: "Busy" });
+    const tid = t.json.id;
+    const sendP = j("POST", `/api/threads/${tid}/messages`, { text: "count:40" });
+    await waitFor(async () => (await j("GET", `/api/threads/${tid}`)).json.status === "running");
+    const compact = await j("POST", `/api/threads/${tid}/compact`, {});
+    expect(compact.status).toBe(409);
+    await sendP;
+    await waitFor(async () => (await j("GET", `/api/threads/${tid}`)).json.status !== "running");
+  });
+
+  it("never leaks a session ID across harness profiles on one thread", async () => {
+    // Profile A (mock) runs a turn; then the thread switches to profile B
+    // (a second mock profile standing in for a different harness).
+    const profB = await j("POST", "/api/profiles", { harnessId: "mock", name: "mock-2", authMethod: "api_key", envVarName: "MOCK_API_KEY" });
+    expect(profB.status).toBe(201);
+    const profBId = profB.json.id;
+    expect((await j("POST", `/api/profiles/${profBId}/secret`, { secret: "mock-key-2" })).status).toBe(200);
+    const discB = await j("POST", `/api/profiles/${profBId}/discover`, {});
+    expect(discB.status).toBe(200);
+    expect(discB.json.authenticated).toBe(true);
+    const t = await j("POST", "/api/threads", { projectId, profileId, title: "Switch" });
+    const tid = t.json.id;
+
+    const send = await j("POST", `/api/threads/${tid}/messages`, { text: "hello" });
+    expect(send.status).toBe(202);
+    await waitFor(async () => (await j("GET", `/api/threads/${tid}/context`)).json.harnessSessionId !== null);
+    const ctxA = await j("GET", `/api/threads/${tid}/context`);
+    expect(ctxA.json.profileId).toBe(profileId);
+
+    // Switch profile mid-thread.
+    const patched = await j("PATCH", `/api/threads/${tid}`, { profileId: profBId });
+    expect(patched.status).toBe(200);
+    // Close the live session so the new profile gets a fresh one.
+    await built.sessionManager.close(tid);
+
+    const ctxB = await j("GET", `/api/threads/${tid}/context`);
+    expect(ctxB.json.profileId).toBe(profBId);
+    // No session row for profile B yet: the context endpoint must not report
+    // profile A's session ID.
+    expect(ctxB.json.harnessSessionId).toBeNull();
+
+    // The next message on profile B carries a bounded handoff summary (the
+    // thread has history and profile B has no session row).
+    const send2 = await j("POST", `/api/threads/${tid}/messages`, { text: "continue elsewhere" });
+    expect(send2.status).toBe(202);
+    await waitFor(async () => (await j("GET", `/api/threads/${tid}/context`)).json.harnessSessionId !== null);
+    const events = await j("GET", `/api/threads/${tid}/events?afterSeq=0`);
+    const handoffs = events.json.filter((e: any) => e.type === "handoff");
+    expect(handoffs).toHaveLength(1);
+    expect(JSON.parse(handoffs[0]!.payloadJson).profileName).toBe("mock-2");
   });
 
   it("maps antigravity eligibility errors to status error and auth failures to needs_auth", async () => {

@@ -53,6 +53,14 @@ export const NormalizedEventSchema = z.discriminatedUnion("type", [
     limitTokens: z.number().positive(),
     usedPct: z.number().min(0).max(100),
   }),
+  /**
+   * Subtle timeline note: the next message on this profile carries a bounded
+   * handoff summary because the thread switched profiles mid-conversation.
+   */
+  z.object({
+    type: z.literal("handoff"),
+    profileName: z.string(),
+  }),
 ]);
 export type NormalizedEvent = z.infer<typeof NormalizedEventSchema>;
 export type NormalizedEventType = NormalizedEvent["type"];
