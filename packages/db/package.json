@@ -10,7 +10,8 @@
     }
   },
   "dependencies": {
-    "@noodlecup/domain": "workspace:*"
+    "@noodlecup/domain": "workspace:*",
+    "drizzle-orm": "^0.45.4"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

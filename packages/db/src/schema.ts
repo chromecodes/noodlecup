@@ -1,0 +1,70 @@
+import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+
+/**
+ * Drizzle table definitions mirroring docs/v1-blueprint.md §4.
+ * Executable schema/migrations live in migrations.ts; repositories use
+ * node:sqlite prepared statements (see docs/architecture-decisions.md).
+ */
+export const projects = sqliteTable("projects", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  name: text("name").notNull(),
+  rootPath: text("root_path").notNull().unique(),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const profiles = sqliteTable("profiles", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  harnessId: text("harness_id").notNull(),
+  name: text("name").notNull(),
+  authMethod: text("auth_method").notNull(),
+  envVarName: text("env_var_name"),
+  secretRef: text("secret_ref"),
+  credentialDir: text("credential_dir").notNull(),
+  defaultModel: text("default_model"),
+  defaultEffort: text("default_effort"),
+  accountLabel: text("account_label"),
+  planLabel: text("plan_label"),
+  quotaSnapshotJson: text("quota_snapshot_json"),
+  status: text("status").notNull(),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const threads = sqliteTable("threads", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  projectId: text("project_id")
+    .notNull()
+    .references(() => projects.id),
+  profileId: text("profile_id")
+    .notNull()
+    .references(() => profiles.id),
+  title: text("title").notNull(),
+  harnessSessionId: text("harness_session_id"),
+  model: text("model"),
+  effort: text("effort"),
+  permissionMode: text("permission_mode").notNull(),
+  status: text("status").notNull(),
+  lastError: text("last_error"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const threadEvents = sqliteTable(
+  "thread_events",
+  {
+    id: text("id").primaryKey(),
+    threadId: text("thread_id")
+      .notNull()
+      .references(() => threads.id),
+    seq: integer("seq").notNull(),
+    actorId: text("actor_id").notNull(),
+    type: text("type").notNull(),
+    payloadJson: text("payload_json").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [uniqueIndex("uq_thread_events_thread_seq").on(t.threadId, t.seq)],
+);

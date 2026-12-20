@@ -1,0 +1,55 @@
+export const MIGRATION_001_SQL = `
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  root_path TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS profiles (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  harness_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  auth_method TEXT NOT NULL,
+  env_var_name TEXT,
+  secret_ref TEXT,
+  credential_dir TEXT NOT NULL,
+  default_model TEXT,
+  default_effort TEXT,
+  account_label TEXT,
+  plan_label TEXT,
+  quota_snapshot_json TEXT,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS threads (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  profile_id TEXT NOT NULL REFERENCES profiles(id),
+  title TEXT NOT NULL,
+  harness_session_id TEXT,
+  model TEXT,
+  effort TEXT,
+  permission_mode TEXT NOT NULL,
+  status TEXT NOT NULL,
+  last_error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS thread_events (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL REFERENCES threads(id),
+  seq INTEGER NOT NULL,
+  actor_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(thread_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_thread_events_thread_seq ON thread_events(thread_id, seq);
+CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id);
+`;
