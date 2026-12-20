@@ -136,6 +136,41 @@ export const PatchThreadSchema = z.object({
 });
 export type PatchThreadInput = z.infer<typeof PatchThreadSchema>;
 
+export const PatchProjectSchema = z.object({
+  name: z.string().min(1).optional(),
+  rootPath: z.string().min(1).optional(),
+});
+export type PatchProjectInput = z.infer<typeof PatchProjectSchema>;
+
+// ---- Device folder browser (server-backed directory browsing) ----
+export const FsEntrySchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  isGitRepo: z.boolean(),
+  isHidden: z.boolean(),
+});
+export type FsEntry = z.infer<typeof FsEntrySchema>;
+
+export const FsQuickRootSchema = z.object({
+  label: z.string(),
+  path: z.string(),
+});
+export type FsQuickRoot = z.infer<typeof FsQuickRootSchema>;
+
+export const FsListResponseSchema = z.object({
+  path: z.string(),
+  parentPath: z.string().nullable(),
+  quickRoots: z.array(FsQuickRootSchema),
+  entries: z.array(FsEntrySchema),
+});
+export type FsListResponse = z.infer<typeof FsListResponseSchema>;
+
+export const FsMkdirSchema = z.object({
+  parentPath: z.string().min(1),
+  name: z.string().min(1),
+});
+export type FsMkdirInput = z.infer<typeof FsMkdirSchema>;
+
 export const SendMessageSchema = z.object({ text: z.string().min(1) });
 export const PermissionResponseSchema = z.object({ decision: z.enum(["allow", "deny"]) });
 export const SecretInputSchema = z.object({ secret: z.string().min(1) });

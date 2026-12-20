@@ -5,6 +5,7 @@ import type {
   CreateThreadInput,
   NormalizedEvent,
   PatchProfileInput,
+  PatchProjectInput,
   PatchThreadInput,
   ProfileRecord,
   ProjectRecord,
@@ -58,6 +59,14 @@ export class ProjectsRepository {
   get(id: string): ProjectRecord | null {
     const r = this.db.prepare(`SELECT * FROM projects WHERE id=?`).get(id) as any;
     return r ? toProject(r) : null;
+  }
+  patch(id: string, input: PatchProjectInput): ProjectRecord | null {
+    const cur = this.get(id); if (!cur) return null;
+    const clean = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
+    const next = { ...cur, ...clean, updatedAt: now() } as ProjectRecord;
+    this.db.prepare(`UPDATE projects SET name=?, root_path=?, updated_at=? WHERE id=?`)
+      .run(next.name, next.rootPath, next.updatedAt, id);
+    return this.get(id);
   }
   delete(id: string): boolean {
     // No cross-table join; ordered deletes inside one transaction.

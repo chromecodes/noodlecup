@@ -7,8 +7,10 @@ import {
   CreateProfileSchema,
   CreateProjectSchema,
   CreateThreadSchema,
+  FsMkdirSchema,
   LoginStartSchema,
   PatchProfileSchema,
+  PatchProjectSchema,
   PatchThreadSchema,
   PermissionResponseSchema,
   SecretInputSchema,
@@ -23,6 +25,7 @@ import { type Repositories } from "@noodlecup/db";
 import { createSecretStore, type SecretStore } from "./secrets/store.js";
 import { SessionManager } from "./runtime/session-manager.js";
 import { LoginRunner } from "./runtime/login-runner.js";
+import { createDirectory, FsBrowserError, listDirectories } from "./runtime/fs-browser.js";
 
 export interface BuildAppOptions {
   repos: Repositories;
@@ -117,10 +120,43 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       return reply.code(201).send(created);
     } catch { return reply.code(409).send(bad(409, "project rootPath already exists")); }
   });
+  app.patch("/api/projects/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(PatchProjectSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid project payload"));
+    if (!p.data!.name && !p.data!.rootPath) return reply.code(400).send(bad(400, "nothing to update"));
+    try {
+      const updated = repos.projects.patch(id, p.data!);
+      return updated ? updated : reply.code(404).send(bad(404, "project not found"));
+    } catch { return reply.code(409).send(bad(409, "project rootPath already exists")); }
+  });
   app.delete("/api/projects/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
     for (const t of repos.threads.list(id)) await sessionManager.close(t.id).catch(() => {});
     return repos.projects.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "project not found"));
+  });
+
+  // Device folder browser — directories only, never file contents.
+  app.get("/api/fs/list", async (req, reply) => {
+    const q = req.query as { path?: string; showHidden?: string };
+    const showHidden = q.showHidden === "1" || q.showHidden === "true";
+    try {
+      return await listDirectories(q.path && q.path.length > 0 ? q.path : undefined, showHidden);
+    } catch (e) {
+      if (e instanceof FsBrowserError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      return reply.code(500).send(bad(500, "failed to list directory"));
+    }
+  });
+  app.post("/api/fs/mkdir", async (req, reply) => {
+    const p = parse(FsMkdirSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid mkdir payload"));
+    try {
+      const created = await createDirectory(p.data!.parentPath, p.data!.name);
+      return reply.code(201).send(created);
+    } catch (e) {
+      if (e instanceof FsBrowserError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      return reply.code(500).send(bad(500, "failed to create directory"));
+    }
   });
 
   // Profiles

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import WebSocket from "ws";
@@ -122,6 +122,76 @@ describe("server API + WS (mock bridge)", () => {
     expect((await j("POST", "/api/projects", { name: "" })).status).toBe(400);
     expect((await j("POST", "/api/threads", { projectId: "missing", profileId })).status).toBe(400);
     expect((await j("GET", "/api/threads/nope")).status).toBe(404);
+  });
+
+  it("PATCH /api/projects/:id renames, moves rootPath, and guards 404/409/400", async () => {
+    const a = (await j("POST", "/api/projects", { name: "PatchA", rootPath: join(dir, "patchA") })).json;
+    const b = (await j("POST", "/api/projects", { name: "PatchB", rootPath: join(dir, "patchB") })).json;
+
+    const renamed = await j("PATCH", `/api/projects/${a.id}`, { name: "PatchA Renamed" });
+    expect(renamed.status).toBe(200);
+    expect(renamed.json.name).toBe("PatchA Renamed");
+    expect(renamed.json.rootPath).toBe(join(dir, "patchA"));
+
+    const moved = await j("PATCH", `/api/projects/${a.id}`, { rootPath: join(dir, "patchA-moved") });
+    expect(moved.status).toBe(200);
+    expect(moved.json.rootPath).toBe(join(dir, "patchA-moved"));
+
+    const dup = await j("PATCH", `/api/projects/${a.id}`, { rootPath: join(dir, "patchB") });
+    expect(dup.status).toBe(409);
+
+    expect((await j("PATCH", "/api/projects/missing-id", { name: "X" })).status).toBe(404);
+    expect((await j("PATCH", `/api/projects/${a.id}`, {})).status).toBe(400);
+    expect((await j("PATCH", `/api/projects/${a.id}`, { name: "" })).status).toBe(400);
+    expect(b.name).toBe("PatchB");
+  });
+
+  it("GET /api/fs/list returns directories only with hidden toggle and clean errors", async () => {
+    const browse = join(dir, "browse");
+    mkdirSync(join(browse, "sub-dir"), { recursive: true });
+    mkdirSync(join(browse, ".secret-dir"), { recursive: true });
+    mkdirSync(join(browse, "git-proj", ".git"), { recursive: true });
+    writeFileSync(join(browse, "file.txt"), "x");
+
+    const list = await j("GET", `/api/fs/list?path=${encodeURIComponent(browse)}`);
+    expect(list.status).toBe(200);
+    expect(list.json.path).toBe(browse);
+    expect(list.json.parentPath).toBe(dir);
+    expect(list.json.quickRoots.length).toBeGreaterThan(0);
+    const names = list.json.entries.map((e: any) => e.name);
+    expect(names).toContain("sub-dir");
+    expect(names).not.toContain("file.txt");
+    expect(names).not.toContain(".secret-dir");
+    expect(list.json.entries.find((e: any) => e.name === "git-proj").isGitRepo).toBe(true);
+    expect(list.json.entries.find((e: any) => e.name === "sub-dir").isGitRepo).toBe(false);
+
+    const withHidden = await j("GET", `/api/fs/list?path=${encodeURIComponent(browse)}&showHidden=1`);
+    expect(withHidden.json.entries.map((e: any) => e.name)).toContain(".secret-dir");
+
+    expect((await j("GET", `/api/fs/list?path=${encodeURIComponent(join(browse, "missing"))}`)).status).toBe(404);
+    expect((await j("GET", `/api/fs/list?path=${encodeURIComponent(join(browse, "file.txt"))}`)).status).toBe(400);
+    expect((await j("GET", `/api/fs/list?path=${encodeURIComponent(browse + "\0x")}`)).status).toBe(400);
+    const home = await j("GET", "/api/fs/list");
+    expect(home.status).toBe(200);
+    expect(home.json.entries.every((e: any) => typeof e.path === "string")).toBe(true);
+  });
+
+  it("POST /api/fs/mkdir creates folders and rejects unsafe input", async () => {
+    const parent = join(dir, "mkdir-parent");
+    mkdirSync(parent, { recursive: true });
+
+    const ok = await j("POST", "/api/fs/mkdir", { parentPath: parent, name: "fresh-folder" });
+    expect(ok.status).toBe(201);
+    expect(ok.json).toMatchObject({ name: "fresh-folder", path: join(parent, "fresh-folder"), isGitRepo: false, isHidden: false });
+    expect(existsSync(join(parent, "fresh-folder"))).toBe(true);
+
+    expect((await j("POST", "/api/fs/mkdir", { parentPath: parent, name: "fresh-folder" })).status).toBe(409);
+    expect((await j("POST", "/api/fs/mkdir", { parentPath: join(parent, "missing"), name: "x" })).status).toBe(404);
+    for (const name of ["", ".", "..", "a/b", "a\\b", "nul\0byte"]) {
+      expect((await j("POST", "/api/fs/mkdir", { parentPath: parent, name })).status).toBe(400);
+    }
+    expect((await j("POST", "/api/fs/mkdir", { parentPath: "" })).status).toBe(400);
+    expect((await j("POST", "/api/fs/mkdir", {})).status).toBe(400);
   });
 
   it("DELETE /api/projects/:id closes only that project's sessions", async () => {
