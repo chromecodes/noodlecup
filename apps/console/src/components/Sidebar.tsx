@@ -1,32 +1,57 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PatchThreadInput, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
+import { Popover } from "@base-ui/react/popover";
 import {
+  Archive,
+  ArchiveRestore,
+  Check,
   ChevronDown,
   ChevronRight,
+  Cpu,
   Folder,
   FolderPlus,
   Inbox,
+  ListFilter,
+  MessageSquare,
   Moon,
   PanelLeft,
   Pin,
   Plus,
   Settings2,
   SlidersHorizontal,
+  Sparkles,
   Sun,
+  Terminal,
   Trash2,
+  type LucideIcon,
 } from "lucide-react";
-import { harnessShortLabel } from "../lib/format.js";
+import {
+  DEFAULT_SIDEBAR_FILTERS,
+  groupActivity,
+  groupThreadsForSidebar,
+  isRunning,
+  isUnread,
+  toggleLifecycleFilter,
+  type GroupActivity,
+  type SidebarFilters,
+} from "../lib/sidebar.js";
 import type { ThemeMode } from "../lib/prefs.js";
 import { readCollapsedProjectsPref, writeCollapsedProjectsPref } from "../lib/prefs.js";
 import { cn } from "../lib/cn.js";
 import { BrandMark } from "./BrandMark.js";
-import { StatusDot } from "./StatusDot.js";
 import { ThreadMenu } from "./ThreadMenu.js";
-import { Badge } from "./ui/badge.js";
 import { Button } from "./ui/button.js";
 
 const countBadgeClass =
   "inline-flex shrink-0 items-center rounded bg-[var(--muted)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--muted-foreground)]";
+
+/** Tiny, low-opacity harness glyph shown in the row's fixed left slot when read/idle. */
+const HARNESS_ICON: Record<string, LucideIcon> = {
+  pi: Cpu,
+  antigravity: Sparkles,
+  opencode: Terminal,
+  mock: MessageSquare,
+};
 
 function ThreadRow({
   thread,
@@ -70,8 +95,10 @@ function ThreadRow({
     setRenaming(false);
   };
 
-  const isPinned = thread.pinnedAt != null;
-  const isUnread = (thread.lastReadAt ?? 0) === 0;
+  const isArchived = thread.archivedAt != null;
+  const unread = isUnread(thread);
+  const running = isRunning(thread);
+  const HarnessGlyph = profile ? HARNESS_ICON[profile.harnessId] : undefined;
 
   if (renaming) {
     return (
@@ -98,8 +125,8 @@ function ThreadRow({
       role="button"
       tabIndex={0}
       onClick={(e) => {
-        // The ⋯ trigger manages its own menu; don't also select the thread.
-        if ((e.target as HTMLElement).closest("[data-thread-menu-trigger]")) return;
+        // The ⋯ trigger and quick actions manage themselves; don't also select the thread.
+        if ((e.target as HTMLElement).closest("[data-thread-menu-trigger], [data-thread-quick-action]")) return;
         onSelectThread(thread.id);
       }}
       onKeyDown={(e) => {
@@ -107,25 +134,44 @@ function ThreadRow({
       }}
       onContextMenu={(e) => { e.preventDefault(); setMenuOpen(true); }}
       className={cn(
-        "group/thread flex w-full cursor-pointer items-center gap-2 rounded-lg border px-2 py-1.5 text-left text-[13px] transition",
+        "group/thread flex w-full cursor-pointer items-center gap-1.5 rounded-md border border-transparent py-1.5 pl-5 pr-1.5 text-left transition",
         selected
-          ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
-          : "border-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+          ? "bg-[var(--state-active)] text-[var(--foreground)]"
+          : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
       )}
     >
-      <StatusDot status={thread.status} />
-      {isPinned ? (
-        <span className="flex shrink-0" title="Pinned">
-          <Pin className="h-3 w-3 text-[var(--subtle-foreground)]" aria-label="Pinned" />
-        </span>
-      ) : null}
-      <span className={cn("flex-1 truncate", isUnread && "font-semibold text-[var(--foreground)]")}>
+      {/* Fixed left slot: running pulse → unread dot → subtle harness glyph. */}
+      <span className="flex w-4 shrink-0 items-center justify-center" aria-hidden={!running && !unread}>
+        {running ? (
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--attention)]" title="Running" aria-label="Running" />
+        ) : unread ? (
+          <span className="h-1.5 w-1.5 rounded-full bg-[var(--primary)]" title="Unread" aria-label="Unread" />
+        ) : HarnessGlyph ? (
+          <HarnessGlyph className="h-3 w-3 text-[var(--subtle-foreground)] opacity-60" aria-label={profile?.harnessId} />
+        ) : null}
+      </span>
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate text-[13px]",
+          unread || selected ? "font-medium text-[var(--foreground)]" : "text-[var(--muted-foreground)]",
+        )}
+      >
         {thread.title}
       </span>
-      {isUnread ? (
-        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--primary)]" title="Unread" aria-label="Unread" />
-      ) : null}
-      {profile ? <Badge variant="muted" className="text-[10px]">{harnessShortLabel(profile.harnessId)}</Badge> : null}
+      {/* Right hover quick-actions — zero visual noise at rest. */}
+      <button
+        type="button"
+        data-thread-quick-action
+        onClick={(e) => {
+          e.stopPropagation();
+          onPatchThread(thread.id, { archivedAt: isArchived ? null : Date.now() });
+        }}
+        className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:opacity-100 group-hover/thread:opacity-100"
+        title={isArchived ? "Unarchive" : "Archive"}
+        aria-label={isArchived ? `Unarchive ${thread.title}` : `Archive ${thread.title}`}
+      >
+        {isArchived ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
+      </button>
       <ThreadMenu
         thread={thread}
         open={menuOpen}
@@ -136,6 +182,84 @@ function ThreadRow({
         onDelete={() => onDeleteThread(thread.id)}
       />
     </div>
+  );
+}
+
+/** Collapsible group header (Pinned / project / Threads) with collapse-safe activity dot. */
+function GroupHeader({
+  label,
+  icon,
+  count,
+  collapsed,
+  onToggle,
+  activity,
+  actions,
+  title,
+}: {
+  label: string;
+  icon: ReactNode;
+  count: number;
+  collapsed: boolean;
+  onToggle: () => void;
+  activity?: GroupActivity;
+  actions?: ReactNode;
+  title?: string;
+}) {
+  const showActivityDot = collapsed && activity != null && (activity.hasRunning || activity.hasUnread);
+  return (
+    <div className="group flex items-center gap-1 rounded px-1.5 py-0.5 text-xs transition hover:bg-[var(--state-hover)]">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={!collapsed}
+        aria-label={`${collapsed ? "Expand" : "Collapse"} ${label}`}
+        title={title}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+      >
+        {collapsed ? (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+        ) : (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+        )}
+        {icon}
+        <span className="min-w-0 flex-1 truncate font-medium text-[var(--foreground)]">{label}</span>
+        {showActivityDot ? (
+          activity.hasRunning ? (
+            <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--attention)]" title="Running" aria-label="Running threads" />
+          ) : (
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--primary)]" title="Unread" aria-label="Unread threads" />
+          )
+        ) : null}
+        <span className={countBadgeClass}>{count}</span>
+      </button>
+      {actions}
+    </div>
+  );
+}
+
+/** One row inside the filter popover. */
+function FilterToggle({ label, checked, onToggle }: { label: string; checked: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={onToggle}
+      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-xs text-[var(--foreground)] transition hover:bg-[var(--state-hover)]"
+    >
+      <span>{label}</span>
+      <span
+        className={cn(
+          "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition",
+          checked
+            ? "border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]"
+            : "border-[var(--border)] bg-transparent",
+        )}
+        aria-hidden
+      >
+        {checked ? <Check className="h-2.5 w-2.5" /> : null}
+      </span>
+    </button>
   );
 }
 
@@ -180,13 +304,14 @@ export function Sidebar({
   theme: ThemeMode;
   onToggleTheme: () => void;
 }) {
-  // Collapsed project sections persist across sessions; "No project" and Archived are session-local.
+  // Collapsed project sections persist across sessions; Pinned/Threads groups and filters are session-local.
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set(readCollapsedProjectsPref()));
+  const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   const [projectlessCollapsed, setProjectlessCollapsed] = useState(false);
-  const [archivedOpen, setArchivedOpen] = useState(false);
+  const [filters, setFilters] = useState<SidebarFilters>(DEFAULT_SIDEBAR_FILTERS);
 
-  const projectlessThreads = threads.filter((t) => t.projectId === null && t.archivedAt == null);
-  const archivedThreads = threads.filter((t) => t.archivedAt != null);
+  const grouped = useMemo(() => groupThreadsForSidebar(threads, filters), [threads, filters]);
+  const profileById = useMemo(() => new Map(profiles.map((p) => [p.id, p])), [profiles]);
 
   const toggleProject = (id: string) => {
     setCollapsedProjects((cur) => {
@@ -202,7 +327,7 @@ export function Sidebar({
     <ThreadRow
       key={t.id}
       thread={t}
-      profile={profiles.find((x) => x.id === t.profileId)}
+      profile={profileById.get(t.profileId)}
       selected={t.id === activeThreadId}
       onSelectThread={onSelectThread}
       onPatchThread={onPatchThread}
@@ -210,23 +335,6 @@ export function Sidebar({
       onRegenerateTitle={onRegenerateTitle}
     />
   );
-
-  const archivedSection = archivedThreads.length > 0 ? (
-    <div className="mt-2 border-t border-[var(--border-seam)] pt-1.5">
-      <button
-        type="button"
-        onClick={() => setArchivedOpen((v) => !v)}
-        aria-expanded={archivedOpen}
-        className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-[11px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)] transition hover:text-[var(--foreground)]"
-      >
-        <ChevronRight className={cn("h-3 w-3 shrink-0 transition-transform", archivedOpen && "rotate-90")} />
-        <span>Archived ({archivedThreads.length})</span>
-      </button>
-      {archivedOpen ? (
-        <div className="mt-0.5 space-y-0.5">{archivedThreads.map(renderThreadRow)}</div>
-      ) : null}
-    </div>
-  ) : null;
 
   if (collapsed) {
     return (
@@ -250,100 +358,133 @@ export function Sidebar({
         </Button>
       </div>
 
-      <div className="px-2.5 pb-2">
-        <Button variant="secondary" size="md" className="w-full justify-start gap-2 rounded-lg" onClick={onNewThread}>
+      {/* Action row: New Thread + compact filter popover. */}
+      <div className="flex items-center gap-1.5 px-2.5 pb-2">
+        <Button variant="secondary" size="md" className="min-w-0 flex-1 justify-start gap-2 rounded-lg" onClick={onNewThread}>
           <Plus className="h-3.5 w-3.5" />
           <span>New Thread</span>
         </Button>
+        <Popover.Root>
+          <Popover.Trigger
+            className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--muted-foreground)] outline-none transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+            title="Filter threads"
+            aria-label="Filter threads"
+          >
+            <ListFilter className="h-4 w-4" />
+          </Popover.Trigger>
+          <Popover.Portal>
+            <Popover.Positioner side="bottom" align="end" sideOffset={6} className="z-50">
+              <Popover.Popup className="w-52 rounded-xl border border-[var(--border)] bg-[var(--popover)] p-1.5 text-[var(--foreground)] shadow-xl outline-none">
+                <FilterToggle
+                  label="Active"
+                  checked={filters.showActive}
+                  onToggle={() => setFilters((f) => toggleLifecycleFilter(f, "showActive"))}
+                />
+                <FilterToggle
+                  label="Archived"
+                  checked={filters.showArchived}
+                  onToggle={() => setFilters((f) => toggleLifecycleFilter(f, "showArchived"))}
+                />
+                <div className="my-1 border-t border-[var(--border-seam)]" />
+                <FilterToggle
+                  label="Show empty projects"
+                  checked={filters.showEmptyProjects}
+                  onToggle={() => setFilters((f) => ({ ...f, showEmptyProjects: !f.showEmptyProjects }))}
+                />
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
       </div>
 
       <div className="flex-1 overflow-y-auto px-2 pb-2">
-        {/* Projectless threads (threads with projectId === null) */}
-        {projectlessThreads.length > 0 ? (
+        {/* 1. Pinned — dedicated top group, only when non-empty. */}
+        {grouped.pinned.length > 0 ? (
           <div className="mb-2.5">
-            <button
-              type="button"
-              onClick={() => setProjectlessCollapsed((v) => !v)}
-              className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-xs font-medium text-[var(--foreground)] transition hover:bg-[var(--state-hover)]"
-              aria-expanded={!projectlessCollapsed}
-            >
-              {projectlessCollapsed ? (
-                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
-              )}
-              <Inbox className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
-              <span className="min-w-0 flex-1 truncate text-left">No project</span>
-              <span className={countBadgeClass}>{projectlessThreads.length}</span>
-            </button>
-            {projectlessCollapsed ? null : (
-              <div className="mt-0.5 space-y-0.5">{projectlessThreads.map(renderThreadRow)}</div>
+            <GroupHeader
+              label="Pinned"
+              icon={<Pin className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />}
+              count={grouped.pinned.length}
+              collapsed={pinnedCollapsed}
+              onToggle={() => setPinnedCollapsed((v) => !v)}
+              activity={groupActivity(grouped.pinned)}
+            />
+            {pinnedCollapsed ? null : (
+              <div className="mt-0.5 space-y-0.5">{grouped.pinned.map(renderThreadRow)}</div>
             )}
           </div>
         ) : null}
 
+        {/* 2. Projects divider with subtle Manage / Add icon buttons. */}
         <div className="flex items-center justify-between px-1.5 py-1.5">
           <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">Projects</span>
           <div className="flex items-center gap-0.5">
-            <Button variant="ghost" size="xs" className="h-5 gap-1 px-1.5 text-[11px]" onClick={onManageProjects} title="Manage projects">
-              <Settings2 className="h-3 w-3" />
-              <span>Manage</span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="h-6 w-6"
+              onClick={onManageProjects}
+              title="Manage projects"
+              aria-label="Manage projects"
+            >
+              <Settings2 className="h-3.5 w-3.5" />
             </Button>
-            <Button variant="ghost" size="xs" className="h-5 gap-1 px-1.5 text-[11px]" onClick={onAddProject} title="Add a project from the folder browser">
-              <FolderPlus className="h-3 w-3" />
-              <span>Add</span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="h-6 w-6"
+              onClick={onAddProject}
+              title="Add a project from the folder browser"
+              aria-label="Add project"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
             </Button>
           </div>
         </div>
 
-        {/* Every project renders as a collapsible group — all active threads always visible */}
+        {/* Every project renders as a collapsible group — all visible threads always listed. */}
         {projects.map((p) => {
-          const projectThreads = threads.filter((t) => t.projectId === p.id && t.archivedAt == null);
+          const projectThreads = grouped.byProject.get(p.id) ?? [];
+          if (!filters.showEmptyProjects && projectThreads.length === 0) return null;
           const isCollapsed = collapsedProjects.has(p.id);
           return (
             <div key={p.id} className="mb-2.5">
-              <div className="group flex items-center gap-1 rounded px-1.5 py-0.5 text-xs transition hover:bg-[var(--state-hover)]">
-                <button
-                  type="button"
-                  onClick={() => toggleProject(p.id)}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
-                  aria-expanded={!isCollapsed}
-                  aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${p.name}`}
-                  title={p.rootPath}
-                >
-                  {isCollapsed ? (
-                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
-                  )}
-                  <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
-                  <span className="min-w-0 flex-1 truncate font-medium text-[var(--foreground)]">{p.name}</span>
-                  <span className={countBadgeClass}>{projectThreads.length}</span>
-                </button>
-                <button
-                  type="button"
-                  className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] group-hover:opacity-100"
-                  title={`New thread in ${p.name}`}
-                  aria-label={`New thread in ${p.name}`}
-                  onClick={() => onNewThreadForProject(p.id)}
-                >
-                  <Plus className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--surface-destructive)] hover:text-[var(--destructive-text)] group-hover:opacity-100"
-                  title="Delete project"
-                  aria-label={`Delete project ${p.name}`}
-                  onClick={() => onDeleteProject(p.id)}
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </div>
+              <GroupHeader
+                label={p.name}
+                title={p.rootPath}
+                icon={<Folder className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />}
+                count={projectThreads.length}
+                collapsed={isCollapsed}
+                onToggle={() => toggleProject(p.id)}
+                activity={groupActivity(projectThreads)}
+                actions={
+                  <>
+                    <button
+                      type="button"
+                      className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:opacity-100 group-hover:opacity-100"
+                      title={`New thread in ${p.name}`}
+                      aria-label={`New thread in ${p.name}`}
+                      onClick={() => onNewThreadForProject(p.id)}
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--surface-destructive)] hover:text-[var(--destructive-text)] focus-visible:opacity-100 group-hover:opacity-100"
+                      title="Delete project"
+                      aria-label={`Delete project ${p.name}`}
+                      onClick={() => onDeleteProject(p.id)}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </>
+                }
+              />
               {isCollapsed ? null : (
                 <div className="mt-0.5 space-y-0.5">
                   {projectThreads.map(renderThreadRow)}
                   {projectThreads.length === 0 ? (
-                    <div className="px-2 py-1 text-xs text-[var(--subtle-foreground)]">No threads</div>
+                    <div className="px-2 py-1 text-xs italic text-[var(--subtle-foreground)]">No threads</div>
                   ) : null}
                 </div>
               )}
@@ -353,11 +494,26 @@ export function Sidebar({
 
         {projects.length === 0 ? (
           <div className="px-2 py-1 text-xs text-[var(--subtle-foreground)]">
-            No projects yet. Start a projectless thread above, or click “Add” to browse a project folder.
+            No projects yet. Start a projectless thread below, or click “Add” to browse a project folder.
           </div>
         ) : null}
 
-        {archivedSection}
+        {/* 3. Threads — projectless threads (BB's "Threads" label). */}
+        {grouped.general.length > 0 ? (
+          <div className="mb-2.5 mt-1">
+            <GroupHeader
+              label="Threads"
+              icon={<Inbox className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />}
+              count={grouped.general.length}
+              collapsed={projectlessCollapsed}
+              onToggle={() => setProjectlessCollapsed((v) => !v)}
+              activity={groupActivity(grouped.general)}
+            />
+            {projectlessCollapsed ? null : (
+              <div className="mt-0.5 space-y-0.5">{grouped.general.map(renderThreadRow)}</div>
+            )}
+          </div>
+        ) : null}
       </div>
 
       <div className="flex items-center gap-1 border-t border-[var(--sidebar-border)] px-2 py-2">
