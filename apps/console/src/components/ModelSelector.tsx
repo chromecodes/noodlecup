@@ -1,0 +1,241 @@
+import { useMemo, useState, type ReactNode } from "react";
+import {
+  Check,
+  ChevronDown,
+  Code2,
+  FlaskConical,
+  Globe,
+  Layers,
+  LoaderCircle,
+  Search,
+  Sparkles,
+  Terminal,
+} from "lucide-react";
+import type { ProfileDiscovery, ProfileRecord } from "@noodlecup/domain";
+import { cn } from "../lib/cn.js";
+import { EFFORT_LEVELS, filterModels, flattenModels } from "../lib/models.js";
+import { Badge } from "./ui/badge.js";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
+
+const ALL_TAB = "all";
+
+function HarnessIcon({ harnessId, className }: { harnessId: string; className?: string }) {
+  switch (harnessId) {
+    case "antigravity":
+      return <Sparkles className={className} />;
+    case "pi":
+      return <Terminal className={className} />;
+    case "opencode":
+      return <Code2 className={className} />;
+    case "mock":
+      return <FlaskConical className={className} />;
+    default:
+      return <Globe className={className} />;
+  }
+}
+
+function ProfileTab({
+  active,
+  label,
+  icon,
+  loading,
+  onClick,
+}: {
+  active: boolean;
+  label: string;
+  icon: ReactNode;
+  loading?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={label}
+      className={cn(
+        "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition",
+        active
+          ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
+          : "border-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+      )}
+    >
+      {loading ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : icon}
+      <span className="max-w-[120px] truncate">{label}</span>
+    </button>
+  );
+}
+
+export function ModelSelector({
+  profiles,
+  activeProfileId,
+  activeModel,
+  discoveries,
+  discoverLoading,
+  effort,
+  onOpenModelSelector,
+  onSelectModel,
+  onEffortChange,
+}: {
+  profiles: ProfileRecord[];
+  activeProfileId: string | null;
+  activeModel: string | null;
+  discoveries: Record<string, ProfileDiscovery>;
+  discoverLoading: ReadonlySet<string>;
+  effort: string | null;
+  onOpenModelSelector: () => void;
+  onSelectModel: (selection: { profileId: string; model: string }) => void;
+  onEffortChange: (effort: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [tab, setTab] = useState<string>(ALL_TAB);
+  const [query, setQuery] = useState("");
+
+  const entries = useMemo(() => flattenModels(profiles, discoveries), [profiles, discoveries]);
+  const visible = useMemo(() => filterModels(entries, { query, profileId: tab }), [entries, query, tab]);
+
+  const defaultModel = profiles.find((profile) => profile.id === activeProfileId)?.defaultModel ?? null;
+  const effectiveModel = activeModel ?? defaultModel;
+  const activeEntry = entries.find((entry) => entry.profileId === activeProfileId && entry.modelId === effectiveModel);
+  const triggerLabel = activeModel
+    ? (activeEntry?.label ?? activeModel)
+    : defaultModel
+      ? `Default (${defaultModel})`
+      : "Default model";
+
+  const anyDiscovering = profiles.some((profile) => discoverLoading.has(profile.id));
+  const searching = query.trim().length > 0;
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next);
+    if (next) {
+      setTab(activeProfileId ?? ALL_TAB);
+      setQuery("");
+      onOpenModelSelector();
+    }
+  };
+
+  return (
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger
+        aria-label="Select model"
+        title="Choose model, provider profile, and effort"
+        className={cn(
+          "inline-flex h-8 max-w-[240px] min-w-0 cursor-pointer items-center gap-1.5 rounded-xl border border-transparent bg-transparent px-2.5 text-xs font-medium text-[var(--muted-foreground)] outline-none transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+          open && "bg-[var(--state-hover)] text-[var(--foreground)]",
+        )}
+      >
+        <span className="truncate">{triggerLabel}</span>
+        {effort ? (
+          <Badge variant="outline" className="shrink-0 px-1 text-[10px] uppercase">
+            {effort}
+          </Badge>
+        ) : null}
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+      </PopoverTrigger>
+
+      <PopoverContent className="w-[380px] max-w-[calc(100vw-2rem)]">
+        {/* Top: horizontal provider/profile tabs */}
+        <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-hairline)] p-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <ProfileTab
+            active={tab === ALL_TAB}
+            label="All"
+            icon={<Layers className="h-3.5 w-3.5" />}
+            onClick={() => setTab(ALL_TAB)}
+          />
+          {profiles.map((profile) => (
+            <ProfileTab
+              key={profile.id}
+              active={tab === profile.id}
+              label={profile.name}
+              icon={<HarnessIcon harnessId={profile.harnessId} className="h-3.5 w-3.5" />}
+              loading={discoverLoading.has(profile.id)}
+              onClick={() => setTab(profile.id)}
+            />
+          ))}
+        </div>
+
+        {/* Middle: fixed-height model list */}
+        <div className="h-[220px] overflow-y-auto p-1.5">
+          {visible.length === 0 ? (
+            anyDiscovering ? (
+              <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--muted-foreground)]">
+                <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                <span>Discovering models…</span>
+              </div>
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center gap-1 px-4 text-center">
+                <span className="text-xs text-[var(--muted-foreground)]">
+                  {searching ? "No models match your search." : "No models discovered for this profile yet."}
+                </span>
+                {searching ? (
+                  <span className="text-[11px] text-[var(--subtle-foreground)]">Try a different provider or model name.</span>
+                ) : null}
+              </div>
+            )
+          ) : (
+            visible.map((entry) => {
+              const isActive = entry.profileId === activeProfileId && entry.modelId === effectiveModel;
+              return (
+                <button
+                  key={entry.key}
+                  type="button"
+                  onClick={() => {
+                    onSelectModel({ profileId: entry.profileId, model: entry.modelId });
+                    setOpen(false);
+                  }}
+                  className={cn(
+                    "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[var(--state-hover)]",
+                    isActive && "bg-[var(--surface-selected)] text-[var(--foreground)]",
+                  )}
+                >
+                  <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                  <span className="shrink-0 rounded border border-[var(--border-hairline)] px-1.5 py-0.5 text-[10px] text-[var(--subtle-foreground)]">
+                    {entry.profileName}
+                  </span>
+                  {isActive ? <Check className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" /> : null}
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        {/* Effort levels: immediate, popover stays open */}
+        <div className="flex items-center gap-1 overflow-x-auto border-t border-[var(--border-hairline)] px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-[var(--subtle-foreground)]">
+            Effort
+          </span>
+          {EFFORT_LEVELS.map((level) => {
+            const isActive = (effort ?? null) === level.value;
+            return (
+              <button
+                key={level.label}
+                type="button"
+                onClick={() => onEffortChange(level.value)}
+                className={cn(
+                  "shrink-0 cursor-pointer rounded-full border px-2 py-0.5 text-[11px] font-medium transition",
+                  isActive
+                    ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
+                    : "border-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+                )}
+              >
+                {level.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Bottom: cross-provider search */}
+        <div className="relative border-t border-[var(--border-hairline)] p-1.5">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--subtle-foreground)]" />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search models across providers…"
+            aria-label="Search models across providers"
+            className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-raised)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--foreground)] outline-none transition placeholder:text-[var(--subtle-foreground)] focus:border-[var(--ring)]"
+          />
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}

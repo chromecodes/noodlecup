@@ -23,11 +23,13 @@ export function useWorkspace() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [records, setRecords] = useState<ThreadEventRecord[]>([]);
   const [discoveries, setDiscoveries] = useState<Record<string, ProfileDiscovery>>({});
+  const [discoverLoading, setDiscoverLoading] = useState<Set<string>>(() => new Set());
   const [wsState, setWsState] = useState<WsState>("connecting");
   const [secretBackend, setSecretBackend] = useState("");
   const [error, setError] = useState<string | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const lastSeqRef = useRef(0);
+  const inflightDiscoverRef = useRef<Set<string>>(new Set());
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
   const activeProfile = profiles.find((p) => p.id === activeThread?.profileId) ?? null;
@@ -124,15 +126,41 @@ export function useWorkspace() {
     return () => clearInterval(t);
   }, []);
 
+  /** Fetch one profile's model list, deduped while in flight. Resolves true on success. */
+  const discoverProfile = useCallback(async (profileId: string): Promise<boolean> => {
+    if (inflightDiscoverRef.current.has(profileId)) return false;
+    inflightDiscoverRef.current.add(profileId);
+    setDiscoverLoading((cur) => new Set(cur).add(profileId));
+    try {
+      const discoveryResult = await api.discover(profileId);
+      setDiscoveries((cur) => (cur[profileId] ? cur : { ...cur, [profileId]: discoveryResult }));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      inflightDiscoverRef.current.delete(profileId);
+      setDiscoverLoading((cur) => {
+        const next = new Set(cur);
+        next.delete(profileId);
+        return next;
+      });
+    }
+  }, []);
+
+  /** Lazy discovery across every configured profile (model selector open). Never refetches loaded profiles. */
+  const ensureAllDiscovered = useCallback(async () => {
+    const missing = profiles.filter((profile) => !discoveries[profile.id]);
+    await Promise.allSettled(missing.map((profile) => discoverProfile(profile.id)));
+  }, [profiles, discoveries, discoverProfile]);
+
   // Fetch dynamic model list for active profile
   useEffect(() => {
     if (!activeThread?.profileId || discoveries[activeThread.profileId]) return;
     const pid = activeThread.profileId;
-    void api.discover(pid).then((d) => {
-      setDiscoveries((cur) => ({ ...cur, [pid]: d }));
-      void refreshAll();
-    }).catch(() => {});
-  }, [activeThread?.profileId, discoveries, refreshAll]);
+    void discoverProfile(pid).then((ok) => {
+      if (ok) void refreshAll();
+    });
+  }, [activeThread?.profileId, discoveries, refreshAll, discoverProfile]);
 
   const patchActive = useCallback(async (patch: Parameters<typeof api.patchThread>[1]) => {
     if (!activeThreadId) return;
@@ -165,6 +193,10 @@ export function useWorkspace() {
     timeline,
     recordsLength: records.length,
     modelsForActive,
+    discoveries,
+    discoverLoading,
+    discoverProfile,
+    ensureAllDiscovered,
     wsState,
     secretBackend,
     error,
