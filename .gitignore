@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Local runtime state & secrets (never push to git)
+.noodlecup/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+secrets.enc
+.env
+.env.*
+!.env.example
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
