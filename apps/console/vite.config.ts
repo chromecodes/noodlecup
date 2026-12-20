@@ -9,6 +9,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
+    allowedHosts: [".getbb.app"],
     proxy: {
       "/api": { target, changeOrigin: true },
       "/ws": { target: target.replace("http", "ws"), ws: true },
