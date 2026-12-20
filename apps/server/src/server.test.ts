@@ -123,4 +123,92 @@ describe("server API + WS (mock bridge)", () => {
     expect((await j("POST", "/api/threads", { projectId: "missing", profileId })).status).toBe(400);
     expect((await j("GET", "/api/threads/nope")).status).toBe(404);
   });
+
+  it("DELETE /api/projects/:id closes only that project's sessions", async () => {
+    const pA = (await j("POST", "/api/projects", { name: "A", rootPath: join(dir, "projA") })).json;
+    const pB = (await j("POST", "/api/projects", { name: "B", rootPath: join(dir, "projB") })).json;
+    const tA = (await j("POST", "/api/threads", { projectId: pA.id, profileId, title: "TA" })).json;
+    const tB = (await j("POST", "/api/threads", { projectId: pB.id, profileId, title: "TB" })).json;
+    await built.sessionManager.getOrCreate(tA.id);
+    const liveB = await built.sessionManager.getOrCreate(tB.id);
+    expect((await j("DELETE", `/api/projects/${pA.id}`)).status).toBe(204);
+    expect(await built.sessionManager.getOrCreate(tB.id)).toBe(liveB);
+    expect(await j("GET", `/api/threads/${tA.id}`)).toMatchObject({ status: 404 });
+    expect((await j("GET", `/api/threads/${tB.id}`)).status).toBe(200);
+  });
+
+  it("login_subscribe delivers each login event exactly once to multiple WS clients", async () => {
+    const login = await j("POST", `/api/profiles/${profileId}/login`, { noBrowser: true });
+    expect(login.status).toBe(201);
+    const loginId = login.json.loginId;
+
+    const connect = async () => {
+      const ws = new WebSocket(base.replace("http", "ws") + "/ws");
+      const events: any[] = [];
+      ws.on("message", (raw) => {
+        const m = JSON.parse(raw.toString());
+        if (m.type === "login_event") events.push(m.event);
+      });
+      await new Promise<void>((res) => ws.on("open", () => res()));
+      ws.send(JSON.stringify({ type: "login_subscribe", loginId }));
+      return { ws, events };
+    };
+    const c1 = await connect();
+    const c2 = await connect();
+    await waitFor(() => c1.events.some((e) => e.type === "exit") && c2.events.some((e) => e.type === "exit"));
+    expect(c1.events.filter((e) => e.type === "url")).toHaveLength(1);
+    expect(c2.events.filter((e) => e.type === "url")).toHaveLength(1);
+    expect(c1.events.filter((e) => e.type === "exit")).toHaveLength(1);
+    expect(c2.events.filter((e) => e.type === "exit")).toHaveLength(1);
+    c1.ws.close();
+    c2.ws.close();
+  });
+
+  it("permission endpoint warms secretCache before opening session", async () => {
+    // Build a fresh app instance with an un-warmed secretCache and spy on openSession.
+    const d2 = mkdtempSync(join(tmpdir(), "nc-perm-"));
+    const db2 = openDb(join(d2, "app.db"));
+    const ss2 = await createSecretStore({ backend: "encrypted-file", homeDir: d2 });
+    let capturedSecrets: Record<string, string> | null = null;
+    const spyBridge: any = {
+      harnessId: "mock",
+      displayName: "Mock Spy",
+      authMethods: () => [{ id: "api_key", label: "Key", kind: "api_key" }],
+      startLogin: () => { throw new Error("unused"); },
+      discover: async () => ({ authenticated: true, models: [], quota: null }),
+      openSession: async (opts: any) => {
+        capturedSecrets = opts.resolvedSecrets;
+        return {
+          sessionId: "s1",
+          sendMessage: async () => {},
+          respondPermission: async () => {},
+          cancel: async () => {},
+          close: async () => {},
+          onEvent: () => () => {},
+        };
+      },
+    };
+    const app2 = await buildApp({ repos: createRepositories(db2), secretStore: ss2, bridges: { mock: spyBridge }, noodlecupHome: d2, allowMock: true });
+    await app2.app.listen({ port: 0, host: "127.0.0.1" });
+    const addr = app2.app.server.address() as any;
+    const base2 = `http://127.0.0.1:${addr.port}`;
+    try {
+      const repos2 = createRepositories(db2);
+      const proj = repos2.projects.create({ name: "P", rootPath: join(d2, "p") });
+      const prof = repos2.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", envVarName: "MOCK_API_KEY", credentialDir: d2 });
+      await ss2.set(prof.secretRef!, "warm-me-secret");
+      const thr = repos2.threads.create({ projectId: proj.id, profileId: prof.id });
+      const res = await fetch(`${base2}/api/threads/${thr.id}/permissions/req-1`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ decision: "allow" }),
+      });
+      expect(res.status).toBe(200);
+      expect(capturedSecrets).toEqual({ MOCK_API_KEY: "warm-me-secret" });
+    } finally {
+      await app2.close();
+      db2.close();
+      rmSync(d2, { recursive: true, force: true });
+    }
+  });
 });

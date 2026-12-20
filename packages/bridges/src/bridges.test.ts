@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import type { NormalizedEvent, ProfileRecord } from "@noodlecup/domain";
 import { createBridge, MockBridge, binaryExists, runCommand } from "./index.js";
 import { opencodeEnv } from "./opencode/index.js";
+import { childEnv } from "./util.js";
 import { AcpClient, openAcpSession } from "./acp/client.js";
 
 function profile(dir: string, harnessId: ProfileRecord["harnessId"] = "mock"): ProfileRecord {
@@ -122,6 +123,30 @@ describe("ACP client (fake ACP server)", () => {
     await sendP;
     expect(events.filter((e) => e.type === "assistant_delta").map((e: any) => e.text).join("")).toContain("Hello");
     await session.close();
+  });
+});
+
+describe("childEnv secret isolation", () => {
+  it("strips ambient provider API keys while preserving resolvedSecrets and extra", () => {
+    const prevOpenAI = process.env.OPENAI_API_KEY;
+    const prevNvidia = process.env.NVIDIA_API_KEY;
+    const prevCustom = process.env.CUSTOM_TEST_KEY;
+    process.env.OPENAI_API_KEY = "ambient-openai-secret";
+    process.env.NVIDIA_API_KEY = "ambient-nvidia-secret";
+    process.env.CUSTOM_TEST_KEY = "ambient-custom-secret";
+    try {
+      const p = { ...profile("/tmp/p", "pi"), envVarName: "CUSTOM_TEST_KEY" };
+      const env = childEnv(p, { OPENAI_API_KEY: "profile-scoped-key" }, { EXTRA_FLAG: "1" });
+      expect(env.OPENAI_API_KEY).toBe("profile-scoped-key");
+      expect(env.NVIDIA_API_KEY).toBeUndefined();
+      expect(env.CUSTOM_TEST_KEY).toBeUndefined();
+      expect(env.EXTRA_FLAG).toBe("1");
+      expect(env.PATH).toBe(process.env.PATH);
+    } finally {
+      if (prevOpenAI === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = prevOpenAI;
+      if (prevNvidia === undefined) delete process.env.NVIDIA_API_KEY; else process.env.NVIDIA_API_KEY = prevNvidia;
+      if (prevCustom === undefined) delete process.env.CUSTOM_TEST_KEY; else process.env.CUSTOM_TEST_KEY = prevCustom;
+    }
   });
 });
 

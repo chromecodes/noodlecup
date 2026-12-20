@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createSecretStore, vaultFileMode } from "./store.js";
+import { createSecretStore, defaultExec, vaultFileMode } from "./store.js";
 import { openDb, createRepositories } from "@noodlecup/db";
 
 describe("SecretStore (encrypted-file fallback)", () => {
@@ -40,5 +40,17 @@ describe("SecretStore (encrypted-file fallback)", () => {
     await store.set(ref, "v1");
     expect(await store.get(ref)).toBe("v1");
     await store.delete(ref);
+  });
+
+  it("defaultExec pipes stdin input and propagates non-zero exit codes", async () => {
+    const res = await defaultExec(
+      process.execPath,
+      ["-e", "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>process.stdout.write(s));"],
+      "secret-from-stdin",
+    );
+    expect(res.stdout).toBe("secret-from-stdin");
+    await expect(
+      defaultExec(process.execPath, ["-e", "process.stderr.write('boom');process.exit(2);"]),
+    ).rejects.toMatchObject({ code: 2, message: "boom" });
   });
 });

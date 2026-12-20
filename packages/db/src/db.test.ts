@@ -47,4 +47,12 @@ describe("db repositories", () => {
     expect(existsSync(dbPath)).toBe(true);
     db.close();
   });
+
+  it("creates missing nested parent directories on openDb", () => {
+    const nested = join(dir, "deeply", "nested", "noodlecup.db");
+    expect(existsSync(nested)).toBe(false);
+    const db = openDb(nested);
+    expect(existsSync(nested)).toBe(true);
+    db.close();
+  });
 });

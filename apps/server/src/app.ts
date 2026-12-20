@@ -119,7 +119,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
   app.delete("/api/projects/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
-    await sessionManager.closeAll().catch(() => {});
+    for (const t of repos.threads.list(id)) await sessionManager.close(t.id).catch(() => {});
     return repos.projects.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "project not found"));
   });
 
@@ -248,9 +248,12 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
   app.post("/api/threads/:id/permissions/:reqId", async (req, reply) => {
     const { id, reqId } = req.params as { id: string; reqId: string };
-    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    const thread = repos.threads.get(id);
+    if (!thread) return reply.code(404).send(bad(404, "thread not found"));
     const p = parse(PermissionResponseSchema, req.body);
     if (!p.success) return reply.code(400).send(bad(400, "decision must be allow|deny"));
+    const profile = repos.profiles.get(thread.profileId);
+    if (profile) await resolveSecretsAsync(profile);
     try { await sessionManager.respondPermission(id, reqId, p.data!.decision); }
     catch (e: any) { return reply.code(409).send(bad(409, String(e?.message ?? e))); }
     return { ok: true as const };
@@ -266,7 +269,6 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     for (const ws of subs) { try { if (ws.readyState === ws.OPEN) ws.send(payload); } catch { /* dropped */ } }
   }
   wss.on("connection", (ws: WebSocket) => {
-    const loginListeners = new Map<string, (lid: string, e: never) => void>();
     ws.on("message", (raw: Buffer) => {
       let msg: any;
       try { msg = JSON.parse(raw.toString()); } catch { return; }
@@ -281,11 +283,11 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         }
       } else if (msg.type === "login_subscribe" && typeof msg.loginId === "string") {
         const loginId: string = msg.loginId;
+        // Single fan-out: `broadcastLogin` is already registered once by `loginRunner.start`.
+        // Replay buffered history synchronously before live events can interleave.
         if (!loginSubs.has(loginId)) loginSubs.set(loginId, new Set());
         loginSubs.get(loginId)!.add(ws);
-        const listener = (_lid: string, e: never) => broadcastLogin(loginId, e);
-        loginListeners.set(loginId, listener as any);
-        for (const event of loginRunner.subscribe(loginId, listener as any)) {
+        for (const event of loginRunner.log(loginId)) {
           try { ws.send(JSON.stringify({ type: "login_event", loginId, event })); } catch { /* dropped */ }
         }
       } else if (msg.type === "login_input" && typeof msg.loginId === "string") {
@@ -293,11 +295,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       }
     });
     ws.on("close", () => {
-      for (const subs of threadSubs.values()) subs.delete(ws);
+      for (const [tid, subs] of threadSubs) {
+        subs.delete(ws);
+        if (subs.size === 0) threadSubs.delete(tid);
+      }
       for (const [lid, subs] of loginSubs) {
         subs.delete(ws);
-        const listener = loginListeners.get(lid);
-        if (listener) loginRunner.unsubscribe(lid, listener as any);
+        if (subs.size === 0) loginSubs.delete(lid);
       }
     });
   });

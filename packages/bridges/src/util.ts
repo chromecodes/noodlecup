@@ -27,10 +27,35 @@ export function runCommand(
 
 export async function ensureDir(p: string): Promise<void> { await mkdir(p, { recursive: true }); }
 
-/** Secret env for a child process: inherited env overridden by resolved secrets (never logged). */
+/** Known ambient provider API-key env vars stripped before layering profile secrets. */
+export const AMBIENT_SECRET_ENV_VARS = [
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_GENERATIVE_AI_API_KEY",
+  "NVIDIA_API_KEY",
+  "OPENROUTER_API_KEY",
+  "MISTRAL_API_KEY",
+  "GROQ_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "XAI_API_KEY",
+  "AZURE_OPENAI_API_KEY",
+  "TOGETHER_API_KEY",
+  "FIREWORKS_API_KEY",
+  "COHERE_API_KEY",
+] as const;
+
+/**
+ * Secret env for a child process: inherited env with ambient provider API keys
+ * stripped so isolated profiles do not bleed credentials, then overridden by
+ * resolvedSecrets (never logged) and caller extras.
+ */
 export function childEnv(profile: ProfileRecord, resolvedSecrets: Record<string, string>, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  void profile;
-  return { ...process.env, ...resolvedSecrets, ...extra };
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of AMBIENT_SECRET_ENV_VARS) delete env[key];
+  if (profile.envVarName) delete env[profile.envVarName];
+  return { ...env, ...resolvedSecrets, ...extra };
 }
 
 export class SpawnLoginHandle implements LoginFlowHandle {

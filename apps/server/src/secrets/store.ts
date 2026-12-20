@@ -1,11 +1,8 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
 import { randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
 import { mkdir, readFile, writeFile, chmod, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-
-const execFileP = promisify(execFile);
 
 export type SecretBackendName = "keychain" | "encrypted-file";
 
@@ -28,10 +25,42 @@ export interface SecretStoreOptions {
 }
 
 type ExecFn = NonNullable<SecretStoreOptions["exec"]>;
-const defaultExec: ExecFn = async (cmd, args) => {
-  const { stdout, stderr } = await execFileP(cmd, args, { encoding: "utf8", timeout: 10_000 });
-  return { stdout: stdout as string, stderr: stderr as string };
-};
+export const defaultExec: ExecFn = (cmd, args, input) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { child.kill("SIGKILL"); } catch { /* noop */ }
+        const err = new Error(`${cmd} timed out after 10000ms`) as NodeJS.ErrnoException;
+        err.code = "ETIMEDOUT";
+        reject(err);
+      }
+    }, 10_000);
+    child.stdout?.on("data", (d: Buffer) => { stdout += d.toString("utf8"); });
+    child.stderr?.on("data", (d: Buffer) => { stderr += d.toString("utf8"); });
+    child.on("error", (err) => {
+      if (!settled) { settled = true; clearTimeout(timer); reject(err); }
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (code === 0) resolve({ stdout, stderr });
+      else {
+        const err = new Error(stderr.trim() || `${cmd} exited with code ${code ?? -1}`) as Error & { code?: number | null; stdout?: string; stderr?: string };
+        err.code = code;
+        err.stdout = stdout;
+        err.stderr = stderr;
+        reject(err);
+      }
+    });
+    if (input !== undefined) child.stdin?.end(input, "utf8");
+    else child.stdin?.end();
+  });
 
 async function keychainAvailable(exec: ExecFn, service: string): Promise<boolean> {
   try {
@@ -84,8 +113,7 @@ class KeychainStore implements SecretStore {
       return;
     }
     if (process.platform === "darwin") {
-      try { await this.exec("security", ["add-generic-password", "-U", "-s", this.service, "-a", ref, "-w", value]); }
-      catch { /* -U updates existing; surface unexpected failures via re-read in caller tests */ }
+      await this.exec("security", ["add-generic-password", "-U", "-s", this.service, "-a", ref, "-w", value]);
       return;
     }
     if (process.platform === "win32") { await this.dpapi("set", ref, value); return; }
