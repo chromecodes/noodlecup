@@ -10,9 +10,11 @@ import type {
   PatchThreadInput,
   ProfileDiscovery,
   ProfileRecord,
+  ProjectGitInfo,
   ProjectRecord,
   ThreadEventRecord,
   ThreadRecord,
+  ThreadStats,
 } from "@noodlecup/domain";
 
 export interface HarnessInfo {
@@ -56,6 +58,7 @@ export const api = {
   createProject: (b: CreateProjectInput) => req<ProjectRecord>("POST", "/api/projects", b),
   patchProject: (id: string, b: PatchProjectInput) => req<ProjectRecord>("PATCH", `/api/projects/${id}`, b),
   deleteProject: (id: string) => req<void>("DELETE", `/api/projects/${id}`),
+  projectGit: (id: string) => req<ProjectGitInfo>("GET", `/api/projects/${id}/git`),
   fsList: (path?: string, showHidden = false) =>
     req<FsListResponse>("GET", `/api/fs/list?path=${encodeURIComponent(path ?? "")}&showHidden=${showHidden ? 1 : 0}`),
   fsMkdir: (b: FsMkdirInput) => req<FsEntry>("POST", "/api/fs/mkdir", b),
@@ -71,6 +74,8 @@ export const api = {
   createThread: (b: CreateThreadInput) => req<ThreadRecord>("POST", "/api/threads", b),
   patchThread: (id: string, b: PatchThreadInput) => req<ThreadRecord>("PATCH", `/api/threads/${id}`, b),
   deleteThread: (id: string) => req<void>("DELETE", `/api/threads/${id}`),
+  regenerateThreadTitle: (id: string) => req<ThreadRecord>("POST", `/api/threads/${id}/regenerate-title`, {}),
+  threadStats: (id: string) => req<ThreadStats>("GET", `/api/threads/${id}/stats`),
   events: (threadId: string, afterSeq = 0) => req<ThreadEventRecord[]>("GET", `/api/threads/${threadId}/events?afterSeq=${afterSeq}`),
   sendMessage: (threadId: string, text: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/messages`, { text }),
   cancel: (threadId: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/cancel`, {}),

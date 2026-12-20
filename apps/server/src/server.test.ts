@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -11,6 +12,17 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn: () => boolean, ms = 10000): Promise<void> {
   const start = Date.now();
   while (!fn()) { if (Date.now() - start > ms) throw new Error("waitFor timeout"); await sleep(20); }
+}
+
+function makeGitRepo(cwd: string): void {
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
+  mkdirSync(cwd, { recursive: true });
+  git("init", "--quiet", "--initial-branch=main");
+  git("config", "user.email", "test@test.local");
+  git("config", "user.name", "Test");
+  writeFileSync(join(cwd, "file.txt"), "x");
+  git("add", ".");
+  git("commit", "--quiet", "-m", "init");
 }
 
 describe("server API + WS (mock bridge)", () => {
@@ -122,6 +134,87 @@ describe("server API + WS (mock bridge)", () => {
     expect((await j("POST", "/api/projects", { name: "" })).status).toBe(400);
     expect((await j("POST", "/api/threads", { projectId: "missing", profileId })).status).toBe(400);
     expect((await j("GET", "/api/threads/nope")).status).toBe(404);
+  });
+
+  it("GET /api/projects/:id/git reports repo info or clean non-repo result", async () => {
+    const repoRoot = join(dir, "git-proj-route");
+    makeGitRepo(repoRoot);
+    const gitProj = (await j("POST", "/api/projects", { name: "GitRoute", rootPath: repoRoot })).json;
+    const git = await j("GET", `/api/projects/${gitProj.id}/git`);
+    expect(git.status).toBe(200);
+    expect(git.json).toEqual({ isGitRepo: true, branch: "main", detached: false });
+
+    const plainRoot = join(dir, "plain-proj-route");
+    mkdirSync(plainRoot, { recursive: true });
+    const plainProj = (await j("POST", "/api/projects", { name: "PlainRoute", rootPath: plainRoot })).json;
+    const plain = await j("GET", `/api/projects/${plainProj.id}/git`);
+    expect(plain.json).toEqual({ isGitRepo: false, branch: null, detached: false });
+
+    expect((await j("GET", "/api/projects/missing-id/git")).status).toBe(404);
+  });
+
+  it("POST /api/threads/:id/regenerate-title derives from the first user message", async () => {
+    const t = (await j("POST", "/api/threads", { projectId, profileId, title: "New Thread" })).json;
+    const tid: string = t.id;
+
+    // Empty thread: fallback title.
+    const emptyRegen = await j("POST", `/api/threads/${tid}/regenerate-title`, {});
+    expect(emptyRegen.status).toBe(200);
+    expect(emptyRegen.json.title).toBe("New Thread");
+
+    const send = await j("POST", `/api/threads/${tid}/messages`, { text: "please refactor the billing module tonight" });
+    expect(send.status).toBe(202);
+    await sleep(200);
+
+    const regen = await j("POST", `/api/threads/${tid}/regenerate-title`, {});
+    expect(regen.status).toBe(200);
+    expect(regen.json.title).toBe("Please refactor the billing module tonight");
+    const after = await j("GET", `/api/threads/${tid}`);
+    expect(after.json.title).toBe("Please refactor the billing module tonight");
+
+    expect((await j("POST", "/api/threads/missing-id/regenerate-title", {})).status).toBe(404);
+  });
+
+  it("GET /api/threads/:id/stats returns honest nulls (never fabricated)", async () => {
+    const t = (await j("POST", "/api/threads", { projectId, profileId })).json;
+    const stats = await j("GET", `/api/threads/${t.id}/stats`);
+    expect(stats.status).toBe(200);
+    expect(stats.json).toEqual({
+      inputTokens: null,
+      outputTokens: null,
+      costUsd: null,
+      contextUsedPct: null,
+      contextUsedTokens: null,
+      contextLimitTokens: null,
+    });
+    expect((await j("GET", "/api/threads/missing-id/stats")).status).toBe(404);
+  });
+
+  it("PATCH /api/threads/:id round-trips pinnedAt/archivedAt/lastReadAt/notificationLevel", async () => {
+    const t = (await j("POST", "/api/threads", { projectId, profileId, title: "PatchFlags" })).json;
+    // Fresh threads default to read, unpinned, active, inherit.
+    expect(t.pinnedAt).toBeNull();
+    expect(t.archivedAt).toBeNull();
+    expect(t.lastReadAt).toBeGreaterThan(0);
+    expect(t.notificationLevel).toBe("inherit");
+
+    const pinned = await j("PATCH", `/api/threads/${t.id}`, { pinnedAt: 1111 });
+    expect(pinned.json.pinnedAt).toBe(1111);
+    const archived = await j("PATCH", `/api/threads/${t.id}`, { archivedAt: 2222 });
+    expect(archived.json.archivedAt).toBe(2222);
+    const unread = await j("PATCH", `/api/threads/${t.id}`, { lastReadAt: 0 });
+    expect(unread.json.lastReadAt).toBe(0);
+    const muted = await j("PATCH", `/api/threads/${t.id}`, { notificationLevel: "muted" });
+    expect(muted.json.notificationLevel).toBe("muted");
+    const all = await j("GET", `/api/threads/${t.id}`);
+    expect(all.json).toMatchObject({ pinnedAt: 1111, archivedAt: 2222, lastReadAt: 0, notificationLevel: "muted" });
+
+    // Unpin / unarchive via null.
+    const cleared = await j("PATCH", `/api/threads/${t.id}`, { pinnedAt: null, archivedAt: null, notificationLevel: "inherit" });
+    expect(cleared.json).toMatchObject({ pinnedAt: null, archivedAt: null, notificationLevel: "inherit" });
+
+    expect((await j("PATCH", `/api/threads/${t.id}`, { notificationLevel: "loud" })).status).toBe(400);
+    expect((await j("PATCH", "/api/threads/missing-id", { pinnedAt: 1 })).status).toBe(404);
   });
 
   it("PATCH /api/projects/:id renames, moves rootPath, and guards 404/409/400", async () => {

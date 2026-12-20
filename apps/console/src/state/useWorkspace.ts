@@ -162,15 +162,43 @@ export function useWorkspace() {
     });
   }, [activeThread?.profileId, discoveries, refreshAll, discoverProfile]);
 
+  /** Patch any thread (not just the active one) and merge the result into state. */
+  const patchThread = useCallback(async (id: string, patch: Parameters<typeof api.patchThread>[1]) => {
+    try {
+      const updated = await api.patchThread(id, patch);
+      setThreads((cur) => cur.map((x) => (x.id === updated.id ? updated : x)));
+      return updated;
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }, []);
+
   const patchActive = useCallback(async (patch: Parameters<typeof api.patchThread>[1]) => {
     if (!activeThreadId) return;
+    await patchThread(activeThreadId, patch);
+  }, [activeThreadId, patchThread]);
+
+  /** Delete a thread; clears the active selection when the deleted thread was active. */
+  const deleteThread = useCallback(async (id: string) => {
     try {
-      const updated = await api.patchThread(activeThreadId, patch);
+      await api.deleteThread(id);
+      setThreads((cur) => cur.filter((x) => x.id !== id));
+      setActiveThreadId((cur) => (cur === id ? null : cur));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  /** Re-derive a thread title server-side from its first user message. */
+  const regenerateThreadTitle = useCallback(async (id: string) => {
+    try {
+      const updated = await api.regenerateThreadTitle(id);
       setThreads((cur) => cur.map((x) => (x.id === updated.id ? updated : x)));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [activeThreadId]);
+  }, []);
 
   const createAndSelectThread = useCallback(async (projectId: string, profileId: string) => {
     const created = await api.createThread({ projectId, profileId, title: "New Thread" });
@@ -202,7 +230,10 @@ export function useWorkspace() {
     error,
     setError,
     refreshAll,
+    patchThread,
     patchActive,
+    deleteThread,
+    regenerateThreadTitle,
     createAndSelectThread,
   };
 }

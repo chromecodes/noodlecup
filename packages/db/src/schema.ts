@@ -49,6 +49,12 @@ export const threads = sqliteTable("threads", {
   permissionMode: text("permission_mode").notNull(),
   status: text("status").notNull(),
   lastError: text("last_error"),
+  // Post-release columns (topbar-removal blueprint §4). Executable migration
+  // lives in MIGRATION_001_SQL + the idempotent ensure step in client.ts.
+  pinnedAt: integer("pinned_at"),
+  archivedAt: integer("archived_at"),
+  lastReadAt: integer("last_read_at"),
+  notificationLevel: text("notification_level").notNull().default("inherit"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });

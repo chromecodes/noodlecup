@@ -25,3 +25,17 @@ export function previewText(text: string, maxLen = 90): string {
   const clean = text.replace(/\s+/g, " ").trim();
   return clean.length > maxLen ? `${clean.slice(0, maxLen)}…` : clean;
 }
+
+/** Compact token count (`12.4k`, `1.2M`) or an em dash when not reported. */
+export function formatTokens(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return "—";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(Math.round(n));
+}
+
+/** USD cost (`$0.04`) or an em dash when the harness does not report cost. */
+export function formatCostUsd(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return "—";
+  return `$${n.toFixed(2)}`;
+}

@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, FolderSearch, Plus, SlidersHorizontal, X } from "lucide-react";
+import type { ProjectGitInfo, ThreadStats } from "@noodlecup/domain";
 import { api } from "./api.js";
 import { BrandMark } from "./components/BrandMark.js";
 import { Composer } from "./components/Composer.js";
+import { ComposerStatusBar } from "./components/ComposerStatusBar.js";
 import { FolderBrowserDialog } from "./components/FolderBrowserDialog.js";
 import { ManageProjectsDialog } from "./components/ManageProjectsDialog.js";
 import { ProvidersView } from "./components/ProvidersView.js";
 import { Sidebar } from "./components/Sidebar.js";
-import { ThreadHeader } from "./components/ThreadHeader.js";
 import { Timeline } from "./components/Timeline.js";
 import { Button } from "./components/ui/button.js";
 import { formatMessageWithAttachments, type DraftAttachment } from "./lib/attachments.js";
@@ -32,6 +33,8 @@ export function App() {
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(readSelectedProjectPref);
   const [composer, setComposer] = useState("");
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  const [gitInfo, setGitInfo] = useState<ProjectGitInfo | null>(null);
+  const [threadStats, setThreadStats] = useState<ThreadStats | null>(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -53,6 +56,36 @@ export function App() {
   }, [ws.projects, selectedProjectId]);
 
   const toggleTheme = () => setTheme((m) => (m === "dark" ? "light" : "dark"));
+
+  // Live git branch for the active thread's project (status bar).
+  const activeProjectId = ws.activeThread?.projectId ?? null;
+  useEffect(() => {
+    if (!activeProjectId) {
+      setGitInfo(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .projectGit(activeProjectId)
+      .then((info) => { if (!cancelled) setGitInfo(info); })
+      .catch(() => { if (!cancelled) setGitInfo(null); });
+    return () => { cancelled = true; };
+  }, [activeProjectId]);
+
+  // Honest token/cost stats for the active thread (status bar).
+  const statsThreadId = ws.activeThreadId;
+  useEffect(() => {
+    if (!statsThreadId) {
+      setThreadStats(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .threadStats(statsThreadId)
+      .then((s) => { if (!cancelled) setThreadStats(s); })
+      .catch(() => { if (!cancelled) setThreadStats(null); });
+    return () => { cancelled = true; };
+  }, [statsThreadId]);
 
   const handleNewThread = async () => {
     const profile = ws.profiles.find((p) => p.status === "ready") ?? ws.profiles[0];
@@ -154,6 +187,9 @@ export function App() {
         onManageProjects={() => setManageOpen(true)}
         onDeleteProject={handleDeleteProject}
         onOpenProviders={() => setView("providers")}
+        onPatchThread={(id, patch) => void ws.patchThread(id, patch)}
+        onDeleteThread={(id) => void ws.deleteThread(id)}
+        onRegenerateTitle={(id) => void ws.regenerateThreadTitle(id)}
         theme={theme}
         onToggleTheme={toggleTheme}
       />
@@ -186,16 +222,6 @@ export function App() {
 
         {ws.activeThread ? (
           <>
-            <ThreadHeader
-              thread={ws.activeThread}
-              activeProject={ws.activeProject}
-              harnesses={ws.harnesses}
-              profiles={ws.profiles}
-              expandThoughts={expandThoughts}
-              onToggleExpandThoughts={() => setExpandThoughts((v) => !v)}
-              wsState={ws.wsState}
-              onPatch={(patch) => void ws.patchActive(patch)}
-            />
             <Timeline
               items={ws.timeline}
               recordsLength={ws.recordsLength}
@@ -223,6 +249,16 @@ export function App() {
               onEffortChange={(effort) => { void ws.patchActive({ effort }); }}
               attachments={attachments}
               onAttachmentsChange={setAttachments}
+            />
+            <ComposerStatusBar
+              thread={ws.activeThread}
+              project={ws.activeProject}
+              gitInfo={gitInfo}
+              stats={threadStats}
+              wsState={ws.wsState}
+              expandThoughts={expandThoughts}
+              onToggleExpandThoughts={() => setExpandThoughts((v) => !v)}
+              onPatch={(patch) => void ws.patchActive(patch)}
             />
           </>
         ) : (
