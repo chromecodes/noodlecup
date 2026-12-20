@@ -74,7 +74,6 @@ function fold(records: ThreadEventRecord[]): TimelineItem[] {
         items.push({ kind: "error", key: `s${r.seq}`, message: e.message });
         break;
       case "status":
-      case "thinking":
         break;
     }
   }
@@ -234,15 +233,41 @@ export function App() {
   const modelsForActive = activeThread ? (discoveries[activeThread.profileId]?.models ?? []) : [];
 
   const newThread = async () => {
-    const project = projects[0];
     const profile = profiles.find((p) => p.status === "ready") ?? profiles[0];
-    if (!project || !profile) { setView("providers"); setError("Add a project and a profile first (Providers & Accounts)."); return; }
+    if (!profile) {
+      setError("Add a provider profile first to start a thread.");
+      setView("providers");
+      return;
+    }
+    const project = (activeThread ? projects.find((p) => p.id === activeThread.projectId) : undefined) ?? projects[0];
+    if (!project) {
+      setCollapsed(false);
+      setAddingProject(true);
+      setError("Add a project folder first — your profile is ready. Once added, click + New Thread again (or it starts right below).");
+      return;
+    }
     try {
+      setError(null);
       const t = await api.createThread({ projectId: project.id, profileId: profile.id, title: "New Thread" });
       setThreads((cur) => [t, ...cur]);
       setActiveThreadId(t.id);
       setView("chat");
     } catch (e: any) { setError(String(e?.message ?? e)); }
+  };
+
+  const handleCreateProject = async (name: string, rootPath: string) => {
+    const created = await api.createProject({ name, rootPath });
+    setAddingProject(false);
+    setError(null);
+    await refreshAll();
+    // If the user already has a profile and no threads yet, start their first thread right away.
+    const readyProfile = profiles.find((p) => p.status === "ready") ?? profiles[0];
+    if (readyProfile && threads.length === 0) {
+      const t = await api.createThread({ projectId: created.id, profileId: readyProfile.id, title: "New Thread" });
+      setThreads((cur) => [t, ...cur]);
+      setActiveThreadId(t.id);
+      setView("chat");
+    }
   };
 
   const send = async () => {
@@ -263,6 +288,7 @@ export function App() {
     return (
       <ProvidersView
         harnesses={harnesses} profiles={profiles} secretBackend={secretBackend}
+        notice={error} onDismissNotice={() => setError(null)}
         onBack={() => setView("chat")} onChanged={refreshAll}
       />
     );
@@ -285,7 +311,7 @@ export function App() {
               <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Projects</span>
               <button className="text-xs text-zinc-400 hover:text-zinc-100" onClick={() => setAddingProject(!addingProject)}>Add Project</button>
             </div>
-            {addingProject ? <AddProjectForm onDone={async (name, rootPath) => { await api.createProject({ name, rootPath }); setAddingProject(false); await refreshAll(); }} /> : null}
+            {addingProject ? <AddProjectForm onDone={handleCreateProject} onCancel={() => setAddingProject(false)} /> : null}
             {projects.map((p) => (
               <div key={p.id} className="mb-2">
                 <div className="flex items-center justify-between px-1 text-xs text-zinc-400">
@@ -321,6 +347,7 @@ export function App() {
 
       {/* Main */}
       <main className="flex min-w-0 flex-1 flex-col bg-[#0b0e14]">
+        {error ? <div className="border-b border-red-900 bg-red-950/60 px-4 py-1.5 text-xs text-red-200">{error} <button className="ml-2 underline" onClick={() => setError(null)}>dismiss</button></div> : null}
         {activeThread ? (
           <>
             <header className="flex flex-wrap items-center gap-2 border-b border-zinc-800 px-4 py-2">
@@ -370,8 +397,6 @@ export function App() {
               </span>
             </header>
 
-            {error ? <div className="border-b border-red-900 bg-red-950/60 px-4 py-1 text-xs text-red-200">{error} <button className="ml-2 underline" onClick={() => setError(null)}>dismiss</button></div> : null}
-
             <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
               {timeline.length === 0 ? <div className="text-sm text-zinc-500">No messages yet. Send the first prompt below.</div> : null}
               {timeline.map((item) => <TimelineRow key={item.key} item={item} threadId={activeThread.id} onPermission={async (reqId, decision) => { await api.permission(activeThread.id, reqId, decision); }} />)}
@@ -396,11 +421,28 @@ export function App() {
             </div>
           </>
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 text-zinc-400">
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-zinc-400">
             <div className="text-lg">🍜 Noodlecup</div>
-            <p className="text-sm">{projects.length === 0 || profiles.length === 0 ? "Add a project and a provider profile to get started." : "Select or create a thread."}</p>
-            <button className="rounded-lg bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700" onClick={() => void newThread()}>+ New Thread</button>
-            <button className="text-sm underline" onClick={() => setView("providers")}>Providers &amp; Accounts</button>
+            {profiles.length === 0 ? (
+              <>
+                <p className="text-sm">Add a provider account or API key first to get started.</p>
+                <button className="rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-white" onClick={() => setView("providers")}>Providers &amp; Accounts</button>
+              </>
+            ) : projects.length === 0 ? (
+              <>
+                <p className="text-sm text-zinc-300">Your profile is ready ({profiles.find((p) => p.status === "ready")?.name ?? profiles[0]?.name}). Add a project folder to start chatting:</p>
+                <div className="w-full max-w-sm">
+                  <AddProjectForm onDone={handleCreateProject} />
+                </div>
+                <button className="text-xs underline" onClick={() => setView("providers")}>Manage Providers &amp; Accounts</button>
+              </>
+            ) : (
+              <>
+                <p className="text-sm">Select a thread or start a new one.</p>
+                <button className="rounded-lg bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700" onClick={() => void newThread()}>+ New Thread</button>
+                <button className="text-sm underline" onClick={() => setView("providers")}>Providers &amp; Accounts</button>
+              </>
+            )}
           </div>
         )}
       </main>
@@ -443,21 +485,35 @@ function TimelineRow({ item, threadId, onPermission }: { item: TimelineItem; thr
   }
 }
 
-function AddProjectForm({ onDone }: { onDone: (name: string, rootPath: string) => Promise<void> }) {
+function AddProjectForm({ onDone, onCancel }: { onDone: (name: string, rootPath: string) => Promise<void>; onCancel?: () => void }) {
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const submit = async () => {
+    if (!name.trim() || !path.trim() || busy) return;
+    setBusy(true); setFormError(null);
+    try { await onDone(name.trim(), path.trim()); setName(""); setPath(""); }
+    catch (e: any) { setFormError(String(e?.message ?? e)); }
+    finally { setBusy(false); }
+  };
   return (
-    <div className="mb-2 space-y-1 rounded bg-zinc-900 p-2">
-      <input className="w-full rounded bg-zinc-800 px-2 py-1 text-xs" placeholder="Project name" value={name} onChange={(e) => setName(e.target.value)} />
-      <input className="w-full rounded bg-zinc-800 px-2 py-1 text-xs" placeholder="/absolute/path/to/project" value={path} onChange={(e) => setPath(e.target.value)} />
-      <button className="rounded bg-zinc-700 px-2 py-1 text-xs disabled:opacity-40" disabled={!name.trim() || !path.trim()} onClick={() => void onDone(name.trim(), path.trim())}>Create project</button>
-    </div>
+    <form className="mb-2 space-y-2 rounded-lg border border-zinc-800 bg-zinc-900 p-2.5" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+      <input className="w-full rounded bg-zinc-800 px-2 py-1.5 text-xs text-zinc-100 outline-none focus:ring-1 focus:ring-zinc-500" placeholder="Project name (e.g. noodlecup)" value={name} onChange={(e) => setName(e.target.value)} />
+      <input className="w-full rounded bg-zinc-800 px-2 py-1.5 text-xs text-zinc-100 outline-none focus:ring-1 focus:ring-zinc-500" placeholder="/absolute/path/to/project" value={path} onChange={(e) => setPath(e.target.value)} />
+      {formError ? <div className="text-xs text-red-300">{formError}</div> : null}
+      <div className="flex gap-2">
+        <button type="submit" className="rounded bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-900 hover:bg-white disabled:opacity-40" disabled={busy || !name.trim() || !path.trim()}>{busy ? "Creating…" : "Create project"}</button>
+        {onCancel ? <button type="button" className="rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-700" onClick={onCancel}>Cancel</button> : null}
+      </div>
+    </form>
   );
 }
 
 // ---------- Providers & Accounts ----------
-function ProvidersView({ harnesses, profiles, secretBackend, onBack, onChanged }: {
+function ProvidersView({ harnesses, profiles, secretBackend, notice, onDismissNotice, onBack, onChanged }: {
   harnesses: HarnessInfo[]; profiles: ProfileRecord[]; secretBackend: string;
+  notice?: string | null; onDismissNotice?: () => void;
   onBack: () => void; onChanged: () => Promise<void>;
 }) {
   const [wizard, setWizard] = useState(false);
@@ -477,6 +533,7 @@ function ProvidersView({ harnesses, profiles, secretBackend, onBack, onChanged }
         <button className="rounded bg-zinc-800 px-3 py-1.5 text-sm hover:bg-zinc-700" onClick={onBack}>← Back to chat</button>
       </div>
       <p className="mb-4 text-xs text-zinc-500">API keys are stored only in the server SecretStore ({secretBackend || "…"}) — never in SQLite or logs. Each profile is an isolated instance.</p>
+      {notice ? <div className="mb-3 rounded border border-amber-700 bg-amber-950/50 px-3 py-2 text-sm text-amber-200">{notice}{onDismissNotice ? <button className="ml-2 underline text-xs" onClick={onDismissNotice}>dismiss</button> : null}</div> : null}
       {msg ? <div className="mb-3 rounded border border-red-800 bg-red-950/50 px-3 py-2 text-sm text-red-200">{msg}</div> : null}
 
       <div className="mb-6 grid gap-3 md:grid-cols-3">
