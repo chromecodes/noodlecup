@@ -9,6 +9,7 @@ import { Sidebar } from "./components/Sidebar.js";
 import { ThreadHeader } from "./components/ThreadHeader.js";
 import { Timeline } from "./components/Timeline.js";
 import { Button } from "./components/ui/button.js";
+import { formatMessageWithAttachments, type DraftAttachment } from "./lib/attachments.js";
 import {
   readExpandThoughtsPref,
   readThemePref,
@@ -26,6 +27,7 @@ export function App() {
   const [collapsed, setCollapsed] = useState(false);
   const [addingProject, setAddingProject] = useState(false);
   const [composer, setComposer] = useState("");
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -76,15 +78,22 @@ export function App() {
   };
 
   const handleSend = async () => {
-    const text = composer.trim();
-    if (!text || !ws.activeThreadId) return;
+    const payload = formatMessageWithAttachments(composer, attachments);
+    if (!payload || !ws.activeThreadId) return;
+    const prevComposer = composer;
+    const prevAttachments = attachments;
     setComposer("");
+    setAttachments([]);
     try {
-      await api.sendMessage(ws.activeThreadId, text);
+      await api.sendMessage(ws.activeThreadId, payload);
+      for (const att of prevAttachments) {
+        if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+      }
       void ws.refreshAll();
     } catch (e: unknown) {
       ws.setError(e instanceof Error ? e.message : String(e));
-      setComposer(text);
+      setComposer(prevComposer);
+      setAttachments(prevAttachments);
     }
   };
 
@@ -139,11 +148,9 @@ export function App() {
           <>
             <ThreadHeader
               thread={ws.activeThread}
-              activeProfile={ws.activeProfile}
               activeProject={ws.activeProject}
               harnesses={ws.harnesses}
               profiles={ws.profiles}
-              models={ws.modelsForActive}
               expandThoughts={expandThoughts}
               onToggleExpandThoughts={() => setExpandThoughts((v) => !v)}
               wsState={ws.wsState}
@@ -165,6 +172,12 @@ export function App() {
                 if (ws.activeThreadId) void api.cancel(ws.activeThreadId).then(ws.refreshAll);
               }}
               isRunning={ws.isRunning}
+              model={ws.activeThread.model ?? ""}
+              defaultModel={ws.activeProfile?.defaultModel ?? null}
+              models={ws.modelsForActive}
+              onModelChange={(model) => void ws.patchActive({ model })}
+              attachments={attachments}
+              onAttachmentsChange={setAttachments}
             />
           </>
         ) : (

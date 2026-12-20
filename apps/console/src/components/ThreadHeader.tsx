@@ -10,22 +10,18 @@ import { Select } from "./ui/input.js";
 
 export function ThreadHeader({
   thread,
-  activeProfile,
   activeProject,
   harnesses,
   profiles,
-  models,
   expandThoughts,
   onToggleExpandThoughts,
   wsState,
   onPatch,
 }: {
   thread: ThreadRecord;
-  activeProfile: ProfileRecord | null;
   activeProject: ProjectRecord | null;
   harnesses: HarnessInfo[];
   profiles: ProfileRecord[];
-  models: Array<{ id: string; label: string }>;
   expandThoughts: boolean;
   onToggleExpandThoughts: () => void;
   wsState: WsState;
@@ -54,7 +50,7 @@ export function ThreadHeader({
           const prof = profiles.find((p) => p.id === pid);
           onPatch({ profileId: pid, ...(prof?.defaultModel ? { model: prof.defaultModel } : {}) });
         }}
-        className="max-w-[240px]"
+        className="max-w-[260px]"
       >
         {harnesses.map((h) => (
           <optgroup key={h.harnessId} label={h.displayName}>
@@ -68,19 +64,6 @@ export function ThreadHeader({
             })}
           </optgroup>
         ))}
-      </Select>
-
-      <Select
-        aria-label="Model"
-        value={thread.model ?? ""}
-        onChange={(e) => onPatch({ model: e.target.value || null })}
-        className="max-w-[210px]"
-      >
-        <option value="">{activeProfile?.defaultModel ? `Default (${activeProfile.defaultModel})` : "Profile default"}</option>
-        {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-        {thread.model && !models.some((m) => m.id === thread.model) ? (
-          <option value={thread.model}>{thread.model}</option>
-        ) : null}
       </Select>
 
       <div className="flex overflow-hidden rounded-md border border-[var(--border)] text-xs" role="group" aria-label="Permission mode">
