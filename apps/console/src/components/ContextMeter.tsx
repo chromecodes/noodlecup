@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { Popover } from "@base-ui/react/popover";
-import { Gauge, Loader2, RotateCcw, Trash2 } from "lucide-react";
+import { Loader2, RotateCcw, Trash2 } from "lucide-react";
 import { api, type HarnessCapabilities, type ThreadContext } from "../api.js";
 import { cn } from "../lib/cn.js";
+import { ContextDonut } from "./ContextDonut.js";
 import { Button } from "./ui/button.js";
 
 function toneFor(usedPct: number | null): string {
@@ -94,8 +95,8 @@ export function ContextMeter({
         title={hasUsage ? `${context!.usedTokens?.toLocaleString()} of ${context!.limitTokens?.toLocaleString()} tokens used` : "Context usage"}
         aria-label={pctLabel}
       >
-        <Gauge className="h-3.5 w-3.5" />
-        <span>{pctLabel}</span>
+        <ContextDonut pct={hasUsage ? usedPct : null} label={pctLabel} />
+        <span className="tabular-nums">{hasUsage ? `${Math.round(usedPct!)}%` : "—"}</span>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="top" align="end" sideOffset={8} className="z-50">
