@@ -1,4 +1,4 @@
-import type { AuthMethodSpec, HarnessBridge, HarnessSession, LoginFlowHandle, NormalizedEvent, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
+import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginFlowHandle, NormalizedEvent, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
 import { SpawnLoginHandle } from "../util.js";
 import { spawn } from "node:child_process";
 
@@ -9,9 +9,18 @@ class MockSession implements HarnessSession {
   private listeners = new Set<(e: NormalizedEvent) => void>();
   private cancelled = false;
   private permResolvers = new Map<string, (d: "allow" | "deny") => void>();
+  /** Deterministic simulated context fill; grows with each turn. */
+  private usedTokens = 512;
+  private readonly limitTokens = 32_768;
   constructor(private permissionMode: "prompt" | "auto") {}
   private emit(e: NormalizedEvent) { for (const l of this.listeners) { try { l(e); } catch { /* isolation */ } } }
   onEvent(l: (e: NormalizedEvent) => void): () => void { this.listeners.add(l); return () => { this.listeners.delete(l); }; }
+
+  private emitContextUsage(): void {
+    const usedPct = Math.min(100, Math.round((this.usedTokens / this.limitTokens) * 1000) / 10);
+    this.emit({ type: "context_usage", usedTokens: this.usedTokens, limitTokens: this.limitTokens, usedPct });
+  }
+
   async sendMessage(text: string): Promise<void> {
     this.cancelled = false;
     this.emit({ type: "status", status: "running" });
@@ -45,8 +54,22 @@ class MockSession implements HarnessSession {
     }
     if (this.cancelled) return;
     this.emit({ type: "assistant_message", text: accumulated });
+    // Simulated context fill grows deterministically per turn.
+    this.usedTokens = Math.min(this.limitTokens, this.usedTokens + Math.max(64, Math.round(text.length / 4) + 64));
+    this.emitContextUsage();
     this.emit({ type: "status", status: "idle" });
   }
+
+  /** Deterministic compaction lifecycle: started -> completed with the fill reset. */
+  async compact(): Promise<void> {
+    const compactionId = "mock-compact-1";
+    this.emit({ type: "compaction", compactionId, status: "started" });
+    await sleep(20);
+    this.emit({ type: "compaction", compactionId, status: "completed" });
+    this.usedTokens = 512;
+    this.emitContextUsage();
+  }
+
   async respondPermission(requestId: string, decision: "allow" | "deny"): Promise<void> {
     const r = this.permResolvers.get(requestId);
     if (!r) throw new Error(`unknown permission request: ${requestId}`);
@@ -64,6 +87,10 @@ class MockSession implements HarnessSession {
 export class MockBridge implements HarnessBridge {
   readonly harnessId = "mock" as const;
   readonly displayName = "Mock";
+  capabilities(): HarnessCapabilities {
+    // Test double: simulates every context-management surface deterministically.
+    return { manualCompaction: true, contextUsage: true, fork: true, editMessage: true };
+  }
   authMethods(): AuthMethodSpec[] {
     return [
       { id: "api_key", label: "Mock API Key", kind: "api_key", envVarOptions: ["MOCK_API_KEY"] },

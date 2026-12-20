@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { AuthMethodSpec, HarnessBridge, HarnessSession, LoginFlowHandle, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
+import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginFlowHandle, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
 import { AcpClient, openAcpSession } from "../acp/client.js";
 import { childEnv, ensureDir, runCommand, spawnLogin } from "../util.js";
 
@@ -23,6 +23,20 @@ export async function ensureOpencodeDirs(profile: ProfileRecord): Promise<void> 
 export class OpencodeBridge implements HarnessBridge {
   readonly harnessId = "opencode" as const;
   readonly displayName = "OpenCode";
+  capabilities(): HarnessCapabilities {
+    return {
+      // opencode v2.6.4 ACP (verified via bundle inspection): gates
+      // compaction_update + `opencode/compaction` _meta notifications behind
+      // clientCapabilities.session.compaction and registers a "compact"
+      // command, so "/compact" prompts are serviced natively.
+      manualCompaction: true,
+      // No context-window fill metadata observed in its session/update payloads.
+      contextUsage: false,
+      // unstable_forkSession exists in its ACP surface but is unprobed here.
+      fork: false,
+      editMessage: false,
+    };
+  }
   authMethods(): AuthMethodSpec[] {
     return [
       { id: "oauth_cli", label: "OAuth / Provider Login", kind: "oauth_cli" },
