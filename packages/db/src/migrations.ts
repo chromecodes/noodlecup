@@ -53,3 +53,23 @@ CREATE TABLE IF NOT EXISTS thread_events (
 CREATE INDEX IF NOT EXISTS idx_thread_events_thread_seq ON thread_events(thread_id, seq);
 CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id);
 `;
+
+/**
+ * Context management (blueprint §4): per-(thread, profile) native session
+ * mapping. Idempotent CREATE TABLE IF NOT EXISTS so it merges cleanly with
+ * other migration entries (e.g. schema_migrations from the mobile branch);
+ * MIGRATION_001_SQL is never rewritten.
+ */
+export const MIGRATION_002_SQL = `
+CREATE TABLE IF NOT EXISTS thread_sessions (
+  thread_id TEXT NOT NULL REFERENCES threads(id),
+  profile_id TEXT NOT NULL REFERENCES profiles(id),
+  harness_session_id TEXT NOT NULL,
+  context_used_tokens INTEGER,
+  context_limit_tokens INTEGER,
+  context_used_pct REAL,
+  last_compacted_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (thread_id, profile_id)
+);
+`;

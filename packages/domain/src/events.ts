@@ -37,6 +37,22 @@ export const NormalizedEventSchema = z.discriminatedUnion("type", [
     type: z.literal("status"),
     status: z.enum(["idle", "running", "error"]),
   }),
+  /**
+   * Calm compaction lifecycle row (blueprint §3B). Bridges must NEVER surface
+   * raw compaction summary prose; the timeline renders one row per lifecycle.
+   */
+  z.object({
+    type: z.literal("compaction"),
+    compactionId: z.string().optional(),
+    status: z.enum(["started", "in_progress", "completed", "failed", "cancelled"]),
+    error: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("context_usage"),
+    usedTokens: z.number().nonnegative(),
+    limitTokens: z.number().positive(),
+    usedPct: z.number().min(0).max(100),
+  }),
 ]);
 export type NormalizedEvent = z.infer<typeof NormalizedEventSchema>;
 export type NormalizedEventType = NormalizedEvent["type"];

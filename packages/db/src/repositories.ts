@@ -10,6 +10,7 @@ import type {
   ProjectRecord,
   ThreadEventRecord,
   ThreadRecord,
+  ThreadSessionRecord,
 } from "@noodlecup/domain";
 import type { SqliteDb } from "./client.js";
 
@@ -42,6 +43,14 @@ function toThread(r: any): ThreadRecord {
 function toEvent(r: any): ThreadEventRecord {
   return { id: r.id, threadId: r.thread_id, seq: r.seq, actorId: r.actor_id, type: r.type, payloadJson: r.payload_json, createdAt: r.created_at };
 }
+function toThreadSession(r: any): ThreadSessionRecord {
+  return {
+    threadId: r.thread_id, profileId: r.profile_id, harnessSessionId: r.harness_session_id,
+    contextUsedTokens: r.context_used_tokens ?? null, contextLimitTokens: r.context_limit_tokens ?? null,
+    contextUsedPct: r.context_used_pct ?? null, lastCompactedAt: r.last_compacted_at ?? null,
+    updatedAt: r.updated_at,
+  };
+}
 
 export class ProjectsRepository {
   constructor(private db: SqliteDb) {}
@@ -61,11 +70,12 @@ export class ProjectsRepository {
   }
   delete(id: string): boolean {
     // No cross-table join; ordered deletes inside one transaction.
+    const tSess = this.db.prepare(`DELETE FROM thread_sessions WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`);
     const tx = this.db.prepare(`DELETE FROM thread_events WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`);
     const tx2 = this.db.prepare(`DELETE FROM threads WHERE project_id=?`);
     const tx3 = this.db.prepare(`DELETE FROM projects WHERE id=?`);
     this.db.exec("BEGIN IMMEDIATE");
-    try { tx.run(id); tx2.run(id); const res = tx3.run(id); this.db.exec("COMMIT"); return Number(res.changes) > 0; }
+    try { tSess.run(id); tx.run(id); tx2.run(id); const res = tx3.run(id); this.db.exec("COMMIT"); return Number(res.changes) > 0; }
     catch (e) { this.db.exec("ROLLBACK"); throw e; }
   }
 }
@@ -104,11 +114,13 @@ export class ProfilesRepository {
       return Number(r.changes) > 0;
     }
     // No cross-table join; ordered deletes inside one transaction.
+    const tSess = this.db.prepare(`DELETE FROM thread_sessions WHERE thread_id IN (SELECT id FROM threads WHERE profile_id=?)`);
     const tx1 = this.db.prepare(`DELETE FROM thread_events WHERE thread_id IN (SELECT id FROM threads WHERE profile_id=?)`);
     const tx2 = this.db.prepare(`DELETE FROM threads WHERE profile_id=?`);
     const tx3 = this.db.prepare(`DELETE FROM profiles WHERE id=?`);
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      tSess.run(id);
       tx1.run(id);
       tx2.run(id);
       const res = tx3.run(id);
@@ -155,6 +167,7 @@ export class ThreadsRepository {
   delete(id: string): boolean {
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      this.db.prepare(`DELETE FROM thread_sessions WHERE thread_id=?`).run(id);
       this.db.prepare(`DELETE FROM thread_events WHERE thread_id=?`).run(id);
       const r = this.db.prepare(`DELETE FROM threads WHERE id=?`).run(id);
       this.db.exec("COMMIT"); return Number(r.changes) > 0;
@@ -189,11 +202,62 @@ export class ThreadEventsRepository {
   }
 }
 
+/**
+ * Per-(thread, profile) native session mapping (blueprint §4). Keyed by the
+ * (thread_id, profile_id) primary key so a thread switching profiles never
+ * resumes another harness's session ID.
+ */
+export class ThreadSessionsRepository {
+  constructor(private db: SqliteDb) {}
+  get(threadId: string, profileId: string): ThreadSessionRecord | null {
+    const r = this.db.prepare(`SELECT * FROM thread_sessions WHERE thread_id=? AND profile_id=?`).get(threadId, profileId) as any;
+    return r ? toThreadSession(r) : null;
+  }
+  upsert(input: { threadId: string; profileId: string; harnessSessionId: string }): ThreadSessionRecord {
+    const ts = now();
+    this.db.prepare(
+      `INSERT INTO thread_sessions (thread_id,profile_id,harness_session_id,updated_at) VALUES (?,?,?,?)
+       ON CONFLICT(thread_id,profile_id) DO UPDATE SET harness_session_id=excluded.harness_session_id, updated_at=excluded.updated_at`,
+    ).run(input.threadId, input.profileId, input.harnessSessionId, ts);
+    return this.get(input.threadId, input.profileId)!;
+  }
+  updateUsage(
+    threadId: string,
+    profileId: string,
+    usage: { usedTokens: number | null; limitTokens: number | null; usedPct: number | null },
+  ): ThreadSessionRecord | null {
+    if (!this.get(threadId, profileId)) return null;
+    this.db.prepare(
+      `UPDATE thread_sessions SET context_used_tokens=?, context_limit_tokens=?, context_used_pct=?, updated_at=? WHERE thread_id=? AND profile_id=?`,
+    ).run(usage.usedTokens, usage.limitTokens, usage.usedPct, now(), threadId, profileId);
+    return this.get(threadId, profileId);
+  }
+  markCompacted(threadId: string, profileId: string): ThreadSessionRecord | null {
+    if (!this.get(threadId, profileId)) return null;
+    const ts = now();
+    this.db.prepare(`UPDATE thread_sessions SET last_compacted_at=?, updated_at=? WHERE thread_id=? AND profile_id=?`).run(ts, ts, threadId, profileId);
+    return this.get(threadId, profileId);
+  }
+  deleteByThreadProfile(threadId: string, profileId: string): boolean {
+    const r = this.db.prepare(`DELETE FROM thread_sessions WHERE thread_id=? AND profile_id=?`).run(threadId, profileId);
+    return Number(r.changes) > 0;
+  }
+  deleteByThread(threadId: string): number {
+    const r = this.db.prepare(`DELETE FROM thread_sessions WHERE thread_id=?`).run(threadId);
+    return Number(r.changes);
+  }
+  deleteByProfile(profileId: string): number {
+    const r = this.db.prepare(`DELETE FROM thread_sessions WHERE profile_id=?`).run(profileId);
+    return Number(r.changes);
+  }
+}
+
 export interface Repositories {
   projects: ProjectsRepository;
   profiles: ProfilesRepository;
   threads: ThreadsRepository;
   threadEvents: ThreadEventsRepository;
+  threadSessions: ThreadSessionsRepository;
 }
 export function createRepositories(db: SqliteDb): Repositories {
   return {
@@ -201,5 +265,6 @@ export function createRepositories(db: SqliteDb): Repositories {
     profiles: new ProfilesRepository(db),
     threads: new ThreadsRepository(db),
     threadEvents: new ThreadEventsRepository(db),
+    threadSessions: new ThreadSessionsRepository(db),
   };
 }

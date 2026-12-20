@@ -30,6 +30,22 @@ export const ProfileDiscoverySchema = z.object({
 });
 export type ProfileDiscovery = z.infer<typeof ProfileDiscoverySchema>;
 
+/**
+ * Explicit per-harness capability flags so the UI never renders controls a
+ * harness cannot service (blueprint §3A). Values must be real declarations
+ * per bridge — never fabricated.
+ */
+export interface HarnessCapabilities {
+  /** Harness supports user-triggered native compaction (/compact, RPC compact). */
+  manualCompaction: boolean;
+  /** Harness emits context window fill (used/limit tokens) during turns. */
+  contextUsage: boolean;
+  /** Harness supports forking a session. */
+  fork: boolean;
+  /** Harness supports editing/rewinding a prior message. */
+  editMessage: boolean;
+}
+
 export interface SessionLaunchOptions {
   profile: ProfileRecord;
   resolvedSecrets: Record<string, string>; // injected into child env only, never persisted/logged
@@ -50,6 +66,18 @@ export interface HarnessSession {
   cancel(): Promise<void>;
   close(): Promise<void>;
   onEvent(listener: (event: NormalizedEvent) => void): () => void;
+  /**
+   * Triggers the harness's native compaction. Present only when the bridge's
+   * capabilities.manualCompaction is true. Emits compaction lifecycle events
+   * (started -> completed/failed/cancelled) on the session event stream.
+   */
+  compact?(): Promise<void>;
+  /**
+   * Registers a callback fired when the harness assigns a new native session
+   * ID (e.g. Pi creates its session file lazily). Returns an unsubscribe.
+   * The SessionManager persists the ID immediately so restarts keep context.
+   */
+  onSessionIdChange?(cb: (id: string) => void): () => void;
 }
 
 export type LoginEvent =
@@ -70,6 +98,8 @@ export interface LoginFlowHandle {
 export interface HarnessBridge {
   readonly harnessId: HarnessId;
   readonly displayName: string;
+  /** Real, statically-declared capability flags for this harness. */
+  capabilities(): HarnessCapabilities;
   authMethods(): AuthMethodSpec[];
   startLogin(profile: ProfileRecord, opts?: { noBrowser?: boolean }): LoginFlowHandle;
   discover(profile: ProfileRecord, resolvedSecrets: Record<string, string>): Promise<ProfileDiscovery>;

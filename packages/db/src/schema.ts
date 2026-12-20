@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 /**
  * Drizzle table definitions mirroring docs/v1-blueprint.md §4.
@@ -52,6 +52,30 @@ export const threads = sqliteTable("threads", {
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
+
+/**
+ * Per-(thread, profile) native session mapping (context blueprint §4).
+ * `threads.harness_session_id` stays as a read fallback for legacy rows;
+ * all new writes go here keyed by (thread_id, profile_id).
+ */
+export const threadSessions = sqliteTable(
+  "thread_sessions",
+  {
+    threadId: text("thread_id")
+      .notNull()
+      .references(() => threads.id),
+    profileId: text("profile_id")
+      .notNull()
+      .references(() => profiles.id),
+    harnessSessionId: text("harness_session_id").notNull(),
+    contextUsedTokens: integer("context_used_tokens"),
+    contextLimitTokens: integer("context_limit_tokens"),
+    contextUsedPct: real("context_used_pct"),
+    lastCompactedAt: integer("last_compacted_at"),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.threadId, t.profileId] })],
+);
 
 export const threadEvents = sqliteTable(
   "thread_events",
