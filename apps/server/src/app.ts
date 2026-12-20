@@ -1,0 +1,314 @@
+import { join } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import Fastify, { type FastifyInstance } from "fastify";
+import { WebSocketServer, type WebSocket } from "ws";
+import {
+  CreateProfileSchema,
+  CreateProjectSchema,
+  CreateThreadSchema,
+  LoginStartSchema,
+  PatchProfileSchema,
+  PatchThreadSchema,
+  PermissionResponseSchema,
+  SecretInputSchema,
+  SendMessageSchema,
+  type HarnessBridge,
+  type HarnessId,
+  type ProfileRecord,
+  type ThreadEventRecord,
+} from "@noodlecup/domain";
+import { createAllBridges } from "@noodlecup/bridges";
+import { type Repositories } from "@noodlecup/db";
+import { createSecretStore, type SecretStore } from "./secrets/store.js";
+import { SessionManager } from "./runtime/session-manager.js";
+import { LoginRunner } from "./runtime/login-runner.js";
+
+export interface BuildAppOptions {
+  repos: Repositories;
+  secretStore?: SecretStore;
+  bridges?: Partial<Record<HarnessId, HarnessBridge>>;
+  allowMock?: boolean;
+  noodlecupHome?: string;
+  sessionIdleMs?: number;
+  logger?: boolean;
+}
+
+export interface BuiltApp {
+  app: FastifyInstance;
+  sessionManager: SessionManager;
+  loginRunner: LoginRunner;
+  secretStore: SecretStore;
+  bridges: Record<string, HarnessBridge>;
+  close: () => Promise<void>;
+}
+
+function bridgeList(bridges: Record<string, HarnessBridge>) {
+  return Object.values(bridges).map((b) => ({
+    harnessId: b.harnessId,
+    displayName: b.displayName,
+    authMethods: b.authMethods(),
+  }));
+}
+
+export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
+  const home = opts.noodlecupHome ?? process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
+  const secretStore = opts.secretStore ?? (await createSecretStore({ homeDir: home }));
+  const allowMock = opts.allowMock ?? (process.env.NOODLECUP_ALLOW_MOCK === "1" || process.env.NODE_ENV === "test");
+  const all = createAllBridges();
+  const bridges: Record<string, HarnessBridge> = {
+    pi: opts.bridges?.pi ?? all.pi,
+    antigravity: opts.bridges?.antigravity ?? all.antigravity,
+    opencode: opts.bridges?.opencode ?? all.opencode,
+    ...(allowMock ? { mock: opts.bridges?.mock ?? all.mock } : {}),
+  };
+
+  const app = Fastify({ logger: opts.logger ?? false });
+  const loginRunner = new LoginRunner();
+
+  // WS subscribers per thread.
+  const threadSubs = new Map<string, Set<WebSocket>>();
+  const broadcastThread = (record: ThreadEventRecord) => {
+    const subs = threadSubs.get(record.threadId);
+    if (!subs) return;
+    const payload = JSON.stringify({ type: "event", record });
+    for (const ws of subs) { try { if (ws.readyState === ws.OPEN) ws.send(payload); } catch { /* dropped */ } }
+  };
+
+  const resolveSecrets = (profile: ProfileRecord | string): Record<string, string> => {
+    // Synchronous lookup is not possible for the async SecretStore; secrets are
+    // resolved and cached by the async route/discover paths below. Session
+    // launch uses the cache populated on demand (see resolveSecretsAsync).
+    void profile;
+    return secretCache.get(typeof profile === "string" ? profile : profile.id) ?? {};
+  };
+  const secretCache = new Map<string, Record<string, string>>();
+  const resolveSecretsAsync = async (profile: ProfileRecord): Promise<Record<string, string>> => {
+    if (!profile.secretRef) return {};
+    const value = await secretStore.get(profile.secretRef);
+    const out: Record<string, string> = value ? { [profile.envVarName ?? "API_KEY"]: value } : {};
+    secretCache.set(profile.id, out);
+    return out;
+  };
+
+  const sessionManager = new SessionManager(opts.repos, (harnessId) => {
+    const b = bridges[harnessId];
+    if (!b) throw new Error(`no bridge registered for harness: ${harnessId}`);
+    return b;
+  }, (profileId) => resolveSecrets(profileId), broadcastThread, {
+    ...(opts.sessionIdleMs !== undefined ? { idleMs: opts.sessionIdleMs } : {}),
+  });
+  // Prime the secret cache whenever a profile is about to be used via routes.
+
+  const repos = opts.repos;
+  const bad = (code: number, message: string) => ({ statusCode: code, error: message });
+  const parse = <T>(schema: { safeParse: (v: unknown) => { success: boolean; data?: T; error?: unknown } }, body: unknown) => schema.safeParse(body);
+
+  app.get("/api/harnesses", async () => bridgeList(bridges));
+  app.get("/api/health", async () => ({ ok: true, secretBackend: secretStore.backend() }));
+
+  // Projects
+  app.get("/api/projects", async () => repos.projects.list());
+  app.post("/api/projects", async (req, reply) => {
+    const p = parse(CreateProjectSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid project payload"));
+    try {
+      const created = repos.projects.create(p.data!);
+      return reply.code(201).send(created);
+    } catch { return reply.code(409).send(bad(409, "project rootPath already exists")); }
+  });
+  app.delete("/api/projects/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    await sessionManager.closeAll().catch(() => {});
+    return repos.projects.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "project not found"));
+  });
+
+  // Profiles
+  app.get("/api/profiles", async () => repos.profiles.list());
+  app.post("/api/profiles", async (req, reply) => {
+    const p = parse(CreateProfileSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid profile payload"));
+    if (!bridges[p.data!.harnessId]) return reply.code(400).send(bad(400, `unknown harness: ${p.data!.harnessId}`));
+    const created = repos.profiles.create(p.data!);
+    const credentialDir = p.data!.credentialDir ?? join(home, "profiles", created.id);
+    const patched = repos.profiles.patch(created.id, { credentialDir }) ?? created;
+    await mkdir(credentialDir, { recursive: true }).catch(() => {});
+    return reply.code(201).send(patched);
+  });
+  app.patch("/api/profiles/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(PatchProfileSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid profile payload"));
+    const updated = repos.profiles.patch(id, p.data!);
+    return updated ? updated : reply.code(404).send(bad(404, "profile not found"));
+  });
+  app.delete("/api/profiles/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const profile = repos.profiles.get(id);
+    if (!profile) return reply.code(404).send(bad(404, "profile not found"));
+    for (const t of repos.threads.list()) if (t.profileId === id) await sessionManager.close(t.id);
+    if (profile.secretRef) await secretStore.delete(profile.secretRef).catch(() => {});
+    secretCache.delete(id);
+    return repos.profiles.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "profile not found"));
+  });
+  app.post("/api/profiles/:id/secret", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const profile = repos.profiles.get(id);
+    if (!profile) return reply.code(404).send(bad(404, "profile not found"));
+    const p = parse(SecretInputSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid secret payload"));
+    const ref = profile.secretRef ?? `profile:${id}:secret`;
+    if (!profile.secretRef) repos.profiles.patch(id, { secretRef: ref });
+    await secretStore.set(ref, p.data!.secret);
+    secretCache.set(id, { [profile.envVarName ?? "API_KEY"]: p.data!.secret });
+    if (profile.status !== "ready") repos.profiles.patch(id, { status: "needs_auth" });
+    return { ok: true as const };
+  });
+  app.post("/api/profiles/:id/login", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const profile = repos.profiles.get(id);
+    if (!profile) return reply.code(404).send(bad(404, "profile not found"));
+    const bridge = bridges[profile.harnessId];
+    if (!bridge) return reply.code(400).send(bad(400, "no bridge for harness"));
+    const p = parse(LoginStartSchema, req.body ?? {});
+    const handle = bridge.startLogin(profile, { noBrowser: p.success ? p.data?.noBrowser : undefined });
+    const loginId = loginRunner.start(handle, (lid, event) => broadcastLogin(lid, event));
+    return reply.code(201).send({ loginId });
+  });
+  app.post("/api/profiles/:id/discover", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const profile = repos.profiles.get(id);
+    if (!profile) return reply.code(404).send(bad(404, "profile not found"));
+    const bridge = bridges[profile.harnessId];
+    if (!bridge) return reply.code(400).send(bad(400, "no bridge for harness"));
+    const resolved = await resolveSecretsAsync(profile);
+    const discovery = await bridge.discover(profile, resolved);
+    repos.profiles.patch(id, {
+      status: discovery.authenticated ? "ready" : "needs_auth",
+      ...(discovery.accountLabel !== undefined ? { accountLabel: discovery.accountLabel } : {}),
+      ...(discovery.planLabel !== undefined ? { planLabel: discovery.planLabel } : {}),
+      quotaSnapshotJson: discovery.quota ? JSON.stringify(discovery.quota) : null,
+      ...(discovery.models[0] && !profile.defaultModel ? { defaultModel: discovery.models[0].id } : {}),
+    });
+    return discovery;
+  });
+
+  // Threads
+  app.get("/api/threads", async (req) => {
+    const q = req.query as { projectId?: string };
+    return repos.threads.list(q.projectId);
+  });
+  app.post("/api/threads", async (req, reply) => {
+    const p = parse(CreateThreadSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid thread payload"));
+    try {
+      const created = repos.threads.create(p.data!);
+      return reply.code(201).send(created);
+    } catch { return reply.code(400).send(bad(400, "project or profile not found")); }
+  });
+  app.get("/api/threads/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const t = repos.threads.get(id);
+    return t ? t : reply.code(404).send(bad(404, "thread not found"));
+  });
+  app.patch("/api/threads/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(PatchThreadSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid thread payload"));
+    const updated = repos.threads.patch(id, p.data!);
+    return updated ? updated : reply.code(404).send(bad(404, "thread not found"));
+  });
+  app.delete("/api/threads/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    await sessionManager.close(id);
+    return repos.threads.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "thread not found"));
+  });
+  app.get("/api/threads/:id/events", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const q = req.query as { afterSeq?: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    return repos.threadEvents.listAfterSeq(id, Number(q.afterSeq ?? 0) || 0);
+  });
+  app.post("/api/threads/:id/messages", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const thread = repos.threads.get(id);
+    if (!thread) return reply.code(404).send(bad(404, "thread not found"));
+    const p = parse(SendMessageSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid message"));
+    const profile = repos.profiles.get(thread.profileId);
+    if (profile) await resolveSecretsAsync(profile);
+    await sessionManager.sendMessage(id, p.data!.text);
+    return reply.code(202).send({ ok: true as const });
+  });
+  app.post("/api/threads/:id/cancel", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    await sessionManager.cancel(id);
+    return { ok: true as const };
+  });
+  app.post("/api/threads/:id/permissions/:reqId", async (req, reply) => {
+    const { id, reqId } = req.params as { id: string; reqId: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    const p = parse(PermissionResponseSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "decision must be allow|deny"));
+    try { await sessionManager.respondPermission(id, reqId, p.data!.decision); }
+    catch (e: any) { return reply.code(409).send(bad(409, String(e?.message ?? e))); }
+    return { ok: true as const };
+  });
+
+  // WebSocket
+  const wss = new WebSocketServer({ server: app.server, path: "/ws" });
+  const loginSubs = new Map<string, Set<WebSocket>>();
+  function broadcastLogin(loginId: string, event: unknown) {
+    const subs = loginSubs.get(loginId);
+    if (!subs) return;
+    const payload = JSON.stringify({ type: "login_event", loginId, event });
+    for (const ws of subs) { try { if (ws.readyState === ws.OPEN) ws.send(payload); } catch { /* dropped */ } }
+  }
+  wss.on("connection", (ws: WebSocket) => {
+    const loginListeners = new Map<string, (lid: string, e: never) => void>();
+    ws.on("message", (raw: Buffer) => {
+      let msg: any;
+      try { msg = JSON.parse(raw.toString()); } catch { return; }
+      if (msg.type === "subscribe" && typeof msg.threadId === "string") {
+        const threadId: string = msg.threadId;
+        const afterSeq = Number(msg.afterSeq ?? 0) || 0;
+        if (!threadSubs.has(threadId)) threadSubs.set(threadId, new Set());
+        threadSubs.get(threadId)!.add(ws);
+        // Synchronous replay (single-threaded) before any live broadcast can interleave.
+        for (const record of repos.threadEvents.listAfterSeq(threadId, afterSeq)) {
+          try { ws.send(JSON.stringify({ type: "event", record })); } catch { /* dropped */ }
+        }
+      } else if (msg.type === "login_subscribe" && typeof msg.loginId === "string") {
+        const loginId: string = msg.loginId;
+        if (!loginSubs.has(loginId)) loginSubs.set(loginId, new Set());
+        loginSubs.get(loginId)!.add(ws);
+        const listener = (_lid: string, e: never) => broadcastLogin(loginId, e);
+        loginListeners.set(loginId, listener as any);
+        for (const event of loginRunner.subscribe(loginId, listener as any)) {
+          try { ws.send(JSON.stringify({ type: "login_event", loginId, event })); } catch { /* dropped */ }
+        }
+      } else if (msg.type === "login_input" && typeof msg.loginId === "string") {
+        loginRunner.writeInput(msg.loginId, String(msg.text ?? ""));
+      }
+    });
+    ws.on("close", () => {
+      for (const subs of threadSubs.values()) subs.delete(ws);
+      for (const [lid, subs] of loginSubs) {
+        subs.delete(ws);
+        const listener = loginListeners.get(lid);
+        if (listener) loginRunner.unsubscribe(lid, listener as any);
+      }
+    });
+  });
+
+  const close = async () => {
+    await sessionManager.closeAll().catch(() => {});
+    for (const client of wss.clients) { try { client.close(); } catch { /* noop */ } }
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    await app.close().catch(() => {});
+  };
+  app.addHook("onClose", async () => { await sessionManager.closeAll().catch(() => {}); });
+
+  return { app, sessionManager, loginRunner, secretStore, bridges, close };
+}

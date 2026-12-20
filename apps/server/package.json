@@ -12,10 +12,17 @@
   "dependencies": {
     "@noodlecup/bridges": "workspace:*",
     "@noodlecup/db": "workspace:*",
-    "@noodlecup/domain": "workspace:*"
+    "@noodlecup/domain": "workspace:*",
+    "fastify": "^5.12.10",
+    "ws": "^8.23.4"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/main.js",
+    "dev": "tsc -p tsconfig.json && node dist/main.js"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
   }
 }

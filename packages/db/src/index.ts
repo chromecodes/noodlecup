@@ -1,5 +1,4 @@
-/**
- * Drizzle SQLite (WAL) schema, migrations, and repositories.
- * No SQL outside this package. Phase 1 will populate this package per docs/v1-blueprint.md.
- */
-export { NOODLECUP_VERSION } from "@noodlecup/domain";
+export * from "./schema.js";
+export * from "./migrations.js";
+export * from "./client.js";
+export * from "./repositories.js";

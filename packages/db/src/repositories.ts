@@ -1,0 +1,185 @@
+import { randomUUID } from "node:crypto";
+import type {
+  CreateProfileInput,
+  CreateProjectInput,
+  CreateThreadInput,
+  NormalizedEvent,
+  PatchProfileInput,
+  PatchThreadInput,
+  ProfileRecord,
+  ProjectRecord,
+  ThreadEventRecord,
+  ThreadRecord,
+} from "@noodlecup/domain";
+import type { SqliteDb } from "./client.js";
+
+const now = () => Date.now();
+const uid = () => randomUUID();
+const DEFAULT_ACTOR = "local-user";
+
+// Row mappers: snake_case columns -> camelCase domain records.
+function toProject(r: any): ProjectRecord {
+  return { id: r.id, actorId: r.actor_id, name: r.name, rootPath: r.root_path, createdAt: r.created_at, updatedAt: r.updated_at };
+}
+function toProfile(r: any): ProfileRecord {
+  return {
+    id: r.id, actorId: r.actor_id, harnessId: r.harness_id, name: r.name, authMethod: r.auth_method,
+    envVarName: r.env_var_name ?? null, secretRef: r.secret_ref ?? null, credentialDir: r.credential_dir,
+    defaultModel: r.default_model ?? null, defaultEffort: r.default_effort ?? null,
+    accountLabel: r.account_label ?? null, planLabel: r.plan_label ?? null,
+    quotaSnapshotJson: r.quota_snapshot_json ?? null, status: r.status,
+    createdAt: r.created_at, updatedAt: r.updated_at,
+  };
+}
+function toThread(r: any): ThreadRecord {
+  return {
+    id: r.id, actorId: r.actor_id, projectId: r.project_id, profileId: r.profile_id, title: r.title,
+    harnessSessionId: r.harness_session_id ?? null, model: r.model ?? null, effort: r.effort ?? null,
+    permissionMode: r.permission_mode, status: r.status, lastError: r.last_error ?? null,
+    createdAt: r.created_at, updatedAt: r.updated_at,
+  };
+}
+function toEvent(r: any): ThreadEventRecord {
+  return { id: r.id, threadId: r.thread_id, seq: r.seq, actorId: r.actor_id, type: r.type, payloadJson: r.payload_json, createdAt: r.created_at };
+}
+
+export class ProjectsRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: CreateProjectInput): ProjectRecord {
+    const ts = now();
+    const rec: ProjectRecord = { id: uid(), actorId: input.actorId ?? DEFAULT_ACTOR, name: input.name, rootPath: input.rootPath, createdAt: ts, updatedAt: ts };
+    this.db.prepare(`INSERT INTO projects (id,actor_id,name,root_path,created_at,updated_at) VALUES (?,?,?,?,?,?)`)
+      .run(rec.id, rec.actorId, rec.name, rec.rootPath, rec.createdAt, rec.updatedAt);
+    return rec;
+  }
+  list(): ProjectRecord[] {
+    return (this.db.prepare(`SELECT * FROM projects ORDER BY created_at ASC`).all() as any[]).map(toProject);
+  }
+  get(id: string): ProjectRecord | null {
+    const r = this.db.prepare(`SELECT * FROM projects WHERE id=?`).get(id) as any;
+    return r ? toProject(r) : null;
+  }
+  delete(id: string): boolean {
+    // No cross-table join; ordered deletes inside one transaction.
+    const tx = this.db.prepare(`DELETE FROM thread_events WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`);
+    const tx2 = this.db.prepare(`DELETE FROM threads WHERE project_id=?`);
+    const tx3 = this.db.prepare(`DELETE FROM projects WHERE id=?`);
+    this.db.exec("BEGIN IMMEDIATE");
+    try { tx.run(id); tx2.run(id); const res = tx3.run(id); this.db.exec("COMMIT"); return Number(res.changes) > 0; }
+    catch (e) { this.db.exec("ROLLBACK"); throw e; }
+  }
+}
+
+export class ProfilesRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: CreateProfileInput): ProfileRecord {
+    const ts = now(); const id = uid();
+    const rec: ProfileRecord = {
+      id, actorId: input.actorId ?? DEFAULT_ACTOR, harnessId: input.harnessId, name: input.name,
+      authMethod: input.authMethod, envVarName: input.envVarName ?? null,
+      secretRef: input.authMethod === "api_key" ? `profile:${id}:secret` : null,
+      credentialDir: input.credentialDir ?? "",
+      defaultModel: input.defaultModel ?? null, defaultEffort: input.defaultEffort ?? null,
+      accountLabel: null, planLabel: null, quotaSnapshotJson: null,
+      status: input.authMethod === "api_key" ? "needs_auth" : "needs_auth",
+      createdAt: ts, updatedAt: ts,
+    };
+    this.db.prepare(`INSERT INTO profiles (id,actor_id,harness_id,name,auth_method,env_var_name,secret_ref,credential_dir,default_model,default_effort,account_label,plan_label,quota_snapshot_json,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(rec.id, rec.actorId, rec.harnessId, rec.name, rec.authMethod, rec.envVarName ?? null, rec.secretRef ?? null, rec.credentialDir, rec.defaultModel ?? null, rec.defaultEffort ?? null, rec.accountLabel ?? null, rec.planLabel ?? null, rec.quotaSnapshotJson ?? null, rec.status, rec.createdAt, rec.updatedAt);
+    return rec;
+  }
+  list(): ProfileRecord[] { return (this.db.prepare(`SELECT * FROM profiles ORDER BY created_at ASC`).all() as any[]).map(toProfile); }
+  get(id: string): ProfileRecord | null { const r = this.db.prepare(`SELECT * FROM profiles WHERE id=?`).get(id) as any; return r ? toProfile(r) : null; }
+  patch(id: string, input: PatchProfileInput): ProfileRecord | null {
+    const cur = this.get(id); if (!cur) return null;
+    const clean = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
+    const next = { ...cur, ...clean, updatedAt: now() } as ProfileRecord;
+    this.db.prepare(`UPDATE profiles SET name=?,default_model=?,default_effort=?,env_var_name=?,secret_ref=?,credential_dir=?,account_label=?,plan_label=?,quota_snapshot_json=?,status=?,updated_at=? WHERE id=?`)
+      .run(next.name, next.defaultModel ?? null, next.defaultEffort ?? null, next.envVarName ?? null, next.secretRef ?? null, next.credentialDir, next.accountLabel ?? null, next.planLabel ?? null, next.quotaSnapshotJson ?? null, next.status, next.updatedAt, id);
+    return this.get(id);
+  }
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM profiles WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
+export class ThreadsRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: CreateThreadInput): ThreadRecord {
+    const ts = now();
+    const rec: ThreadRecord = {
+      id: uid(), actorId: input.actorId ?? DEFAULT_ACTOR, projectId: input.projectId, profileId: input.profileId,
+      title: input.title ?? "New Thread", harnessSessionId: null, model: input.model ?? null, effort: input.effort ?? null,
+      permissionMode: input.permissionMode ?? "prompt", status: "idle", lastError: null, createdAt: ts, updatedAt: ts,
+    };
+    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,permission_mode,status,last_error,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.createdAt, rec.updatedAt);
+    return rec;
+  }
+  list(projectId?: string): ThreadRecord[] {
+    const rows = projectId
+      ? (this.db.prepare(`SELECT * FROM threads WHERE project_id=? ORDER BY updated_at DESC`).all(projectId) as any[])
+      : (this.db.prepare(`SELECT * FROM threads ORDER BY updated_at DESC`).all() as any[]);
+    return rows.map(toThread);
+  }
+  get(id: string): ThreadRecord | null { const r = this.db.prepare(`SELECT * FROM threads WHERE id=?`).get(id) as any; return r ? toThread(r) : null; }
+  patch(id: string, input: PatchThreadInput): ThreadRecord | null {
+    const cur = this.get(id); if (!cur) return null;
+    const clean = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
+    const next = { ...cur, ...clean, updatedAt: now() } as ThreadRecord;
+    this.db.prepare(`UPDATE threads SET title=?,profile_id=?,model=?,effort=?,permission_mode=?,status=?,harness_session_id=?,last_error=?,updated_at=? WHERE id=?`)
+      .run(next.title, next.profileId, next.model ?? null, next.effort ?? null, next.permissionMode, next.status, next.harnessSessionId ?? null, next.lastError ?? null, next.updatedAt, id);
+    return this.get(id);
+  }
+  delete(id: string): boolean {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`DELETE FROM thread_events WHERE thread_id=?`).run(id);
+      const r = this.db.prepare(`DELETE FROM threads WHERE id=?`).run(id);
+      this.db.exec("COMMIT"); return Number(r.changes) > 0;
+    } catch (e) { this.db.exec("ROLLBACK"); throw e; }
+  }
+}
+
+export class ThreadEventsRepository {
+  constructor(private db: SqliteDb) {}
+  /** Append with monotonic per-thread seq (computed and inserted atomically). */
+  append(threadId: string, actorId: string, event: NormalizedEvent): ThreadEventRecord {
+    const ts = now();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS m FROM thread_events WHERE thread_id=?`).get(threadId) as any;
+      const seq = Number(row.m) + 1;
+      const rec: ThreadEventRecord = { id: uid(), threadId, seq, actorId, type: event.type, payloadJson: JSON.stringify(event), createdAt: ts };
+      this.db.prepare(`INSERT INTO thread_events (id,thread_id,seq,actor_id,type,payload_json,created_at) VALUES (?,?,?,?,?,?,?)`)
+        .run(rec.id, rec.threadId, rec.seq, rec.actorId, rec.type, rec.payloadJson, rec.createdAt);
+      this.db.prepare(`UPDATE threads SET updated_at=? WHERE id=?`).run(ts, threadId);
+      this.db.exec("COMMIT");
+      return rec;
+    } catch (e) { this.db.exec("ROLLBACK"); throw e; }
+  }
+  listAfterSeq(threadId: string, afterSeq = 0, limit = 1000): ThreadEventRecord[] {
+    return (this.db.prepare(`SELECT * FROM thread_events WHERE thread_id=? AND seq>? ORDER BY seq ASC LIMIT ?`).all(threadId, afterSeq, limit) as any[]).map(toEvent);
+  }
+  listByThread(threadId: string, limit = 1000): ThreadEventRecord[] { return this.listAfterSeq(threadId, 0, limit); }
+  maxSeq(threadId: string): number {
+    const r = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS m FROM thread_events WHERE thread_id=?`).get(threadId) as any;
+    return Number(r.m);
+  }
+}
+
+export interface Repositories {
+  projects: ProjectsRepository;
+  profiles: ProfilesRepository;
+  threads: ThreadsRepository;
+  threadEvents: ThreadEventsRepository;
+}
+export function createRepositories(db: SqliteDb): Repositories {
+  return {
+    projects: new ProjectsRepository(db),
+    profiles: new ProfilesRepository(db),
+    threads: new ThreadsRepository(db),
+    threadEvents: new ThreadEventsRepository(db),
+  };
+}
