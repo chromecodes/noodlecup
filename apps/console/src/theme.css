@@ -1,0 +1,78 @@
+/* BB-style design tokens: neutral ramp derived from --canvas and --ink via color-mix(in oklch). */
+
+:root,
+.light {
+  --canvas: #ffffff;
+  --ink: #17171a;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, ui-monospace, monospace;
+
+  /* Text tiers (recompute automatically from active anchors) */
+  --foreground: var(--ink);
+  --muted-foreground: color-mix(in oklch, var(--ink) 70%, var(--canvas));
+  --subtle-foreground: color-mix(in oklch, var(--ink) 56%, var(--canvas));
+  --readback-foreground: color-mix(in oklch, var(--ink) 62%, var(--canvas));
+
+  /* Neutral ramp */
+  --background: var(--canvas);
+  --card: var(--canvas);
+  --popover: var(--canvas);
+  --secondary: color-mix(in oklch, var(--ink) 6%, var(--canvas));
+  --accent: color-mix(in oklch, var(--ink) 8%, var(--canvas));
+  --muted: color-mix(in oklch, var(--ink) 10%, var(--canvas));
+  --border: color-mix(in oklch, var(--ink) 13%, var(--canvas));
+  --border-hairline: color-mix(in oklch, var(--ink) 11%, var(--canvas));
+  --border-seam: color-mix(in oklch, var(--ink) 9%, var(--canvas));
+  --input: color-mix(in oklch, var(--ink) 22%, var(--canvas));
+  --surface-recessed: color-mix(in oklch, var(--ink) 4%, var(--canvas));
+  --surface-raised: color-mix(in oklch, var(--ink) 2.5%, var(--canvas));
+  --surface-scrim: color-mix(in oklch, var(--canvas) 88%, transparent);
+  --state-hover: color-mix(in oklch, var(--ink) 6%, transparent);
+  --state-active: color-mix(in oklch, var(--ink) 10%, transparent);
+
+  /* Sidebar */
+  --sidebar: color-mix(in oklch, var(--ink) 3%, var(--canvas));
+  --sidebar-foreground: var(--ink);
+  --sidebar-accent: color-mix(in oklch, var(--ink) 7%, var(--canvas));
+  --sidebar-border: var(--border-seam);
+
+  /* Accent-derived selection & focus */
+  --ring: var(--primary);
+  --surface-selected: color-mix(in oklch, var(--primary) 12%, transparent);
+  --surface-selected-border: color-mix(in oklch, var(--primary) 30%, transparent);
+  --file-accent: #2563eb;
+
+  /* Semantic status */
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --destructive-text: #b91c1c;
+  --surface-destructive: color-mix(in oklch, var(--destructive) 10%, transparent);
+  --surface-destructive-border: color-mix(in oklch, var(--destructive) 32%, transparent);
+  --warning: #d97706;
+  --warning-text: #b45309;
+  --surface-warning: color-mix(in oklch, var(--warning) 10%, transparent);
+  --surface-warning-border: color-mix(in oklch, var(--warning) 35%, transparent);
+  --attention: #d97706;
+  --success: #16a34a;
+  --radius: 0.625rem;
+}
+
+.dark {
+  --canvas: #141416;
+  --ink: #ececef;
+  --primary: #6e9df5;
+  --primary-foreground: #0c1220;
+  --sidebar: color-mix(in oklch, var(--ink) 2.2%, var(--canvas));
+  --file-accent: #7aa7f7;
+
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --destructive-text: #f87171;
+  --warning: #f59e0b;
+  --warning-text: #fbbf24;
+  --attention: #f59e0b;
+  --success: #22c55e;
+}

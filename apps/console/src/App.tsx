@@ -11,12 +11,54 @@ import type {
   ThreadRecord,
 } from "@noodlecup/domain";
 import { api, parseQuota, wsUrl, type HarnessInfo } from "./api.js";
+import {
+  AlertTriangleIcon,
+  ArrowLeftIcon,
+  ArrowUpIcon,
+  BrandMark,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  MessageIcon,
+  MoonIcon,
+  PanelLeftIcon,
+  PlusIcon,
+  RefreshIcon,
+  ShieldAlertIcon,
+  SlidersIcon,
+  SparklesIcon,
+  SquareIcon,
+  SunIcon,
+  TrashIcon,
+  WrenchIcon,
+  XIcon,
+} from "./icons.js";
+
+// ---------- theme persistence ----------
+type ThemeMode = "dark" | "light";
+const THEME_KEY = "noodlecup:theme";
+const THOUGHTS_KEY = "noodlecup:expand-thoughts";
+
+function readInitialTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch { /* ignore */ }
+  return "dark";
+}
+
+function readInitialExpandThoughts(): boolean {
+  try { return localStorage.getItem(THOUGHTS_KEY) === "1"; } catch { return false; }
+}
 
 // ---------- timeline folding ----------
 type TimelineItem =
   | { kind: "user"; key: string; text: string }
   | { kind: "assistant"; key: string; text: string; streaming: boolean }
-  | { kind: "thinking"; key: string; text: string }
+  | { kind: "thinking"; key: string; text: string; streaming: boolean }
   | { kind: "tool"; key: string; toolCallId: string; name: string; input?: string; output?: string; error?: string; done: boolean }
   | { kind: "permission"; key: string; requestId: string; title: string; description?: string; decision?: "allow" | "deny" }
   | { kind: "error"; key: string; message: string };
@@ -25,19 +67,44 @@ function parsePayload(r: ThreadEventRecord): NormalizedEvent | null {
   try { return JSON.parse(r.payloadJson) as NormalizedEvent; } catch { return null; }
 }
 
-function fold(records: ThreadEventRecord[]): TimelineItem[] {
+function fold(records: ThreadEventRecord[], isRunning: boolean): TimelineItem[] {
   const items: TimelineItem[] = [];
   let currentAssistant: { kind: "assistant"; key: string; text: string; streaming: boolean } | null = null;
-  let lastThinking: TimelineItem | null = null;
+  let currentThinking: { kind: "thinking"; key: string; text: string; streaming: boolean } | null = null;
+
+  const settleThinking = () => {
+    if (currentThinking) {
+      currentThinking.streaming = false;
+      currentThinking = null;
+    }
+  };
+  const settleAssistant = () => {
+    if (currentAssistant) {
+      currentAssistant.streaming = false;
+      currentAssistant = null;
+    }
+  };
+
   for (const r of records) {
     const e = parsePayload(r);
     if (!e) continue;
     switch (e.type) {
       case "user_message":
-        currentAssistant = null; lastThinking = null;
+        settleThinking();
+        settleAssistant();
         items.push({ kind: "user", key: `s${r.seq}`, text: e.text });
         break;
+      case "thinking":
+        settleAssistant();
+        if (currentThinking) {
+          currentThinking.text += e.text;
+        } else {
+          currentThinking = { kind: "thinking", key: `s${r.seq}`, text: e.text, streaming: true };
+          items.push(currentThinking);
+        }
+        break;
       case "assistant_delta":
+        settleThinking();
         if (!currentAssistant) {
           currentAssistant = { kind: "assistant", key: `s${r.seq}`, text: "", streaming: true };
           items.push(currentAssistant);
@@ -45,37 +112,86 @@ function fold(records: ThreadEventRecord[]): TimelineItem[] {
         currentAssistant.text += e.text;
         break;
       case "assistant_message":
-        if (currentAssistant) { currentAssistant.text = e.text || currentAssistant.text; currentAssistant.streaming = false; }
-        else items.push({ kind: "assistant", key: `s${r.seq}`, text: e.text, streaming: false });
+        settleThinking();
+        if (currentAssistant) {
+          currentAssistant.text = e.text || currentAssistant.text;
+          currentAssistant.streaming = false;
+        } else {
+          items.push({ kind: "assistant", key: `s${r.seq}`, text: e.text, streaming: false });
+        }
         currentAssistant = null;
         break;
-      case "thinking":
-        if (lastThinking && lastThinking.kind === "thinking") lastThinking.text += e.text;
-        else { lastThinking = { kind: "thinking", key: `s${r.seq}`, text: e.text }; items.push(lastThinking); }
-        break;
       case "tool_call":
-        items.push({ kind: "tool", key: `s${r.seq}`, toolCallId: e.toolCallId, name: e.name, ...(e.input !== undefined ? { input: JSON.stringify(e.input, null, 2) } : {}), done: false });
+        settleThinking();
+        settleAssistant();
+        items.push({
+          kind: "tool",
+          key: `s${r.seq}`,
+          toolCallId: e.toolCallId,
+          name: e.name,
+          ...(e.input !== undefined ? { input: JSON.stringify(e.input, null, 2) } : {}),
+          done: false,
+        });
         break;
       case "tool_result": {
-        const existing = [...items].reverse().find((i): i is Extract<TimelineItem, { kind: "tool" }> => i.kind === "tool" && i.toolCallId === e.toolCallId);
-        if (existing) { existing.done = true; if (e.output !== undefined) existing.output = e.output; if (e.error) existing.error = e.error; }
-        else items.push({ kind: "tool", key: `s${r.seq}`, toolCallId: e.toolCallId, name: e.name ?? "tool", ...(e.output !== undefined ? { output: e.output } : {}), ...(e.error ? { error: e.error } : {}), done: true });
+        settleThinking();
+        settleAssistant();
+        const existing = [...items]
+          .reverse()
+          .find((i): i is Extract<TimelineItem, { kind: "tool" }> => i.kind === "tool" && i.toolCallId === e.toolCallId);
+        if (existing) {
+          existing.done = true;
+          if (e.output !== undefined) existing.output = e.output;
+          if (e.error) existing.error = e.error;
+        } else {
+          items.push({
+            kind: "tool",
+            key: `s${r.seq}`,
+            toolCallId: e.toolCallId,
+            name: e.name ?? "tool",
+            ...(e.output !== undefined ? { output: e.output } : {}),
+            ...(e.error ? { error: e.error } : {}),
+            done: true,
+          });
+        }
         break;
       }
       case "permission_request":
-        items.push({ kind: "permission", key: `s${r.seq}`, requestId: e.requestId, title: e.title ?? "Permission requested", ...(e.description ? { description: e.description } : {}) });
+        settleThinking();
+        settleAssistant();
+        items.push({
+          kind: "permission",
+          key: `s${r.seq}`,
+          requestId: e.requestId,
+          title: e.title ?? "Permission requested",
+          ...(e.description ? { description: e.description } : {}),
+        });
         break;
       case "permission_response": {
-        const existing = [...items].reverse().find((i): i is Extract<TimelineItem, { kind: "permission" }> => i.kind === "permission" && i.requestId === e.requestId);
+        settleThinking();
+        const existing = [...items]
+          .reverse()
+          .find((i): i is Extract<TimelineItem, { kind: "permission" }> => i.kind === "permission" && i.requestId === e.requestId);
         if (existing) existing.decision = e.decision;
         break;
       }
       case "error":
+        settleThinking();
+        settleAssistant();
         items.push({ kind: "error", key: `s${r.seq}`, message: e.message });
         break;
       case "status":
+        if (e.status !== "running") {
+          settleThinking();
+          settleAssistant();
+        }
         break;
     }
+  }
+  // If the thread is no longer running, mark tail blocks settled.
+  if (!isRunning) {
+    settleThinking();
+    settleAssistant();
   }
   return items;
 }
@@ -85,11 +201,19 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   const [copied, setCopied] = useState(false);
   const textRef = useRef<HTMLPreElement>(null);
   return (
-    <div className="relative group">
+    <div className="group relative">
       <button
-        className="absolute right-2 top-2 z-10 rounded bg-zinc-700 px-2 py-0.5 text-xs text-zinc-200 opacity-0 group-hover:opacity-100"
-        onClick={() => { void navigator.clipboard?.writeText(textRef.current?.innerText ?? ""); setCopied(true); setTimeout(() => setCopied(false), 1200); }}
-      >{copied ? "Copied" : "Copy"}</button>
+        type="button"
+        className="absolute right-2 top-2 z-10 inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--popover)] px-2 py-1 text-[11px] text-[var(--muted-foreground)] opacity-0 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] group-hover:opacity-100"
+        onClick={() => {
+          void navigator.clipboard?.writeText(textRef.current?.innerText ?? "");
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1200);
+        }}
+      >
+        {copied ? <CheckIcon width={12} height={12} /> : <CopyIcon width={12} height={12} />}
+        <span>{copied ? "Copied" : "Copy"}</span>
+      </button>
       <pre ref={textRef}>{children}</pre>
     </div>
   );
@@ -98,7 +222,11 @@ function CodeBlock({ children }: { children?: ReactNode }) {
 function Markdown({ text }: { text: string }) {
   return (
     <div className="md-body">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]} components={{ pre: (p) => <CodeBlock>{p.children}</CodeBlock> }}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeHighlight]}
+        components={{ pre: (p) => <CodeBlock>{p.children}</CodeBlock> }}
+      >
         {text}
       </ReactMarkdown>
     </div>
@@ -106,19 +234,101 @@ function Markdown({ text }: { text: string }) {
 }
 
 function StatusDot({ status }: { status: string }) {
-  if (status === "running") return <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-amber-400" title="running" />;
-  if (status === "error") return <span className="inline-block h-2 w-2 rounded-full bg-red-500" title="error" />;
-  return <span className="inline-block h-2 w-2 rounded-full bg-emerald-500" title="idle" />;
+  if (status === "running") {
+    return <span className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--attention)]" title="running" />;
+  }
+  if (status === "error") {
+    return <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--destructive)]" title="error" />;
+  }
+  return <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--success)]" title="idle" />;
 }
 
-function Collapsible({ title, children, defaultOpen = false, tone = "" }: { title: string; children: ReactNode; defaultOpen?: boolean; tone?: string }) {
-  const [open, setOpen] = useState(defaultOpen);
+function ThoughtBlock({ text, streaming, forceOpen }: { text: string; streaming: boolean; forceOpen: boolean }) {
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  const open = userOpen ?? (streaming || forceOpen);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (streaming && open && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [text, streaming, open]);
+
+  const preview = useMemo(() => {
+    const clean = text.replace(/\s+/g, " ").trim();
+    return clean.length > 90 ? clean.slice(0, 90) + "…" : clean;
+  }, [text]);
+  const words = useMemo(() => text.trim().split(/\s+/).filter(Boolean).length, [text]);
+
   return (
-    <div className={`rounded-lg border border-zinc-700/70 bg-zinc-900/60 ${tone}`}>
-      <button className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-zinc-300" onClick={() => setOpen(!open)}>
-        <span>{open ? "▾" : "▸"}</span><span className="font-medium">{title}</span>
+    <div className="rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-raised)]">
+      <button
+        type="button"
+        onClick={() => setUserOpen(!open)}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--readback-foreground)] transition hover:bg-[var(--state-hover)]"
+      >
+        {open ? <ChevronDownIcon width={13} height={13} className="shrink-0 opacity-70" /> : <ChevronRightIcon width={13} height={13} className="shrink-0 opacity-70" />}
+        <SparklesIcon width={13} height={13} className={`shrink-0 ${streaming ? "animate-pulse text-[var(--primary)]" : "opacity-75"}`} />
+        <span className={`font-medium ${streaming ? "text-[var(--foreground)]" : ""}`}>{streaming ? "Thinking…" : "Thought"}</span>
+        {!open && preview ? (
+          <span className="min-w-0 flex-1 truncate text-[var(--subtle-foreground)]">{preview}</span>
+        ) : (
+          <span className="flex-1" />
+        )}
+        <span className="shrink-0 tabular-nums text-[11px] text-[var(--subtle-foreground)]">{words}w</span>
       </button>
-      {open ? <div className="px-3 pb-2 text-sm text-zinc-300">{children}</div> : null}
+      {open ? (
+        <div
+          ref={scrollRef}
+          className="max-h-72 overflow-y-auto border-t border-[var(--border-hairline)] px-3 py-2 font-[var(--font-sans)] text-[13px] leading-relaxed text-[var(--readback-foreground)]"
+        >
+          <div className="border-l-2 border-[var(--surface-selected-border)] pl-3 whitespace-pre-wrap">{text}</div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ToolRow({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-raised)]">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)]"
+      >
+        {open ? <ChevronDownIcon width={13} height={13} className="shrink-0 opacity-70" /> : <ChevronRightIcon width={13} height={13} className="shrink-0 opacity-70" />}
+        <WrenchIcon width={13} height={13} className="shrink-0 opacity-80" />
+        <span className="truncate font-mono text-[12px] text-[var(--foreground)]">{item.name}</span>
+        <span className="flex-1" />
+        {item.done ? (
+          item.error ? (
+            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--destructive-text)]"><AlertTriangleIcon width={12} height={12} />error</span>
+          ) : (
+            <span className="inline-flex items-center gap-1 text-[11px] text-[var(--success)]"><CheckIcon width={12} height={12} />done</span>
+          )
+        ) : (
+          <span className="inline-flex items-center gap-1 text-[11px] text-[var(--attention)]"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--attention)]" />running</span>
+        )}
+      </button>
+      {open ? (
+        <div className="space-y-2 border-t border-[var(--border-hairline)] p-3 text-xs">
+          {item.input ? (
+            <div>
+              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--subtle-foreground)]">Input</div>
+              <pre className="overflow-x-auto rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-2 font-mono text-[11.5px] text-[var(--foreground)]">{item.input}</pre>
+            </div>
+          ) : null}
+          {item.output ? (
+            <div>
+              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-[var(--subtle-foreground)]">Output</div>
+              <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-2 font-mono text-[11.5px] text-[var(--foreground)]">{item.output}</pre>
+            </div>
+          ) : null}
+          {item.error ? <div className="text-[var(--destructive-text)]">Error: {item.error}</div> : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -129,8 +339,13 @@ function quotaBadge(p: ProfileRecord): string | null {
   return p.planLabel ?? null;
 }
 
+const controlCls =
+  "rounded-md border border-[var(--border)] bg-[var(--surface-raised)] px-2 py-1 text-xs text-[var(--foreground)] outline-none transition hover:bg-[var(--state-hover)] focus:border-[var(--ring)]";
+
 // ---------- main app ----------
 export function App() {
+  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [expandThoughts, setExpandThoughts] = useState<boolean>(readInitialExpandThoughts);
   const [view, setView] = useState<"chat" | "providers">("chat");
   const [collapsed, setCollapsed] = useState(false);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
@@ -149,11 +364,22 @@ export function App() {
   const lastSeqRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("dark", theme === "dark");
+    root.classList.toggle("light", theme === "light");
+    try { localStorage.setItem(THEME_KEY, theme); } catch { /* ignore */ }
+  }, [theme]);
+
+  useEffect(() => {
+    try { localStorage.setItem(THOUGHTS_KEY, expandThoughts ? "1" : "0"); } catch { /* ignore */ }
+  }, [expandThoughts]);
+
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
   const activeProfile = profiles.find((p) => p.id === activeThread?.profileId) ?? null;
   const activeProject = projects.find((p) => p.id === activeThread?.projectId) ?? null;
-  const timeline = useMemo(() => fold(records), [records]);
   const isRunning = activeThread?.status === "running";
+  const timeline = useMemo(() => fold(records, isRunning), [records, isRunning]);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -287,89 +513,188 @@ export function App() {
   if (view === "providers") {
     return (
       <ProvidersView
-        harnesses={harnesses} profiles={profiles} secretBackend={secretBackend}
-        notice={error} onDismissNotice={() => setError(null)}
-        onBack={() => setView("chat")} onChanged={refreshAll}
+        harnesses={harnesses}
+        profiles={profiles}
+        secretBackend={secretBackend}
+        notice={error}
+        onDismissNotice={() => setError(null)}
+        onBack={() => setView("chat")}
+        onChanged={refreshAll}
+        theme={theme}
+        onToggleTheme={() => setTheme((m) => (m === "dark" ? "light" : "dark"))}
       />
     );
   }
 
   return (
-    <div className="flex h-full">
+    <div className="flex h-full bg-[var(--canvas)] text-[var(--foreground)]">
       {/* Sidebar */}
       {!collapsed ? (
-        <aside className="flex w-[260px] shrink-0 flex-col border-r border-zinc-800 bg-zinc-950">
-          <div className="flex items-center justify-between px-3 py-3">
-            <span className="font-semibold tracking-tight">🍜 Noodlecup</span>
-            <button className="rounded px-2 text-zinc-400 hover:bg-zinc-800" onClick={() => setCollapsed(true)} title="Collapse sidebar">‹</button>
+        <aside className="flex w-[260px] shrink-0 flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar)]">
+          <div className="flex items-center justify-between px-3 py-2.5">
+            <div className="flex items-center gap-2 text-sm font-semibold tracking-tight text-[var(--sidebar-foreground)]">
+              <BrandMark className="text-[var(--primary)]" width={16} height={16} />
+              <span>Noodlecup</span>
+            </div>
+            <button
+              type="button"
+              className="rounded-md p-1.5 text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+              onClick={() => setCollapsed(true)}
+              title="Collapse sidebar"
+            >
+              <PanelLeftIcon width={15} height={15} />
+            </button>
           </div>
-          <div className="px-3 pb-2">
-            <button className="w-full rounded-lg bg-zinc-800 px-3 py-1.5 text-sm hover:bg-zinc-700" onClick={() => void newThread()}>+ New Thread</button>
+          <div className="px-2.5 pb-2">
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[13px] font-medium text-[var(--foreground)] transition hover:bg-[var(--state-hover)]"
+              onClick={() => void newThread()}
+            >
+              <PlusIcon width={14} height={14} />
+              <span>New Thread</span>
+            </button>
           </div>
           <div className="flex-1 overflow-y-auto px-2 pb-2">
-            <div className="flex items-center justify-between px-1 py-1">
-              <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Projects</span>
-              <button className="text-xs text-zinc-400 hover:text-zinc-100" onClick={() => setAddingProject(!addingProject)}>Add Project</button>
+            <div className="flex items-center justify-between px-1.5 py-1.5">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">Projects</span>
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+                onClick={() => setAddingProject(!addingProject)}
+              >
+                <FolderPlusIcon width={12} height={12} />
+                <span>Add</span>
+              </button>
             </div>
             {addingProject ? <AddProjectForm onDone={handleCreateProject} onCancel={() => setAddingProject(false)} /> : null}
             {projects.map((p) => (
-              <div key={p.id} className="mb-2">
-                <div className="flex items-center justify-between px-1 text-xs text-zinc-400">
-                  <span className="truncate font-medium text-zinc-300" title={p.rootPath}>{p.name}</span>
-                  <button className="hover:text-red-400" title="Delete project" onClick={() => { void api.deleteProject(p.id).then(refreshAll); }}>×</button>
+              <div key={p.id} className="mb-2.5">
+                <div className="group flex items-center justify-between gap-1 px-1.5 py-0.5 text-xs text-[var(--muted-foreground)]">
+                  <span className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--foreground)]" title={p.rootPath}>
+                    <FolderIcon width={13} height={13} className="shrink-0 text-[var(--subtle-foreground)]" />
+                    <span className="truncate">{p.name}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="rounded p-0.5 text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--surface-destructive)] hover:text-[var(--destructive-text)] group-hover:opacity-100"
+                    title="Delete project"
+                    onClick={() => { void api.deleteProject(p.id).then(refreshAll); }}
+                  >
+                    <TrashIcon width={12} height={12} />
+                  </button>
                 </div>
-                {threads.filter((t) => t.projectId === p.id).map((t) => {
-                  const prof = profiles.find((x) => x.id === t.profileId);
-                  return (
-                    <button key={t.id} onClick={() => setActiveThreadId(t.id)}
-                      className={`mt-0.5 flex w-full items-center gap-2 rounded px-2 py-1 text-left text-sm ${t.id === activeThreadId ? "bg-zinc-800 text-zinc-50" : "text-zinc-300 hover:bg-zinc-900"}`}>
-                      <StatusDot status={t.status} />
-                      <span className="flex-1 truncate">{t.title}</span>
-                      {prof ? <span className="rounded bg-zinc-700 px-1 text-[10px] text-zinc-200">{prof.harnessId}</span> : null}
-                    </button>
-                  );
-                })}
-                {threads.filter((t) => t.projectId === p.id).length === 0 ? <div className="px-2 text-xs text-zinc-600">No threads</div> : null}
+                <div className="mt-0.5 space-y-0.5">
+                  {threads.filter((t) => t.projectId === p.id).map((t) => {
+                    const prof = profiles.find((x) => x.id === t.profileId);
+                    const selected = t.id === activeThreadId;
+                    return (
+                      <button
+                        type="button"
+                        key={t.id}
+                        onClick={() => setActiveThreadId(t.id)}
+                        className={`flex w-full items-center gap-2 rounded-lg border px-2 py-1.5 text-left text-[13px] transition ${
+                          selected
+                            ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
+                            : "border-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+                        }`}
+                      >
+                        <StatusDot status={t.status} />
+                        <span className="flex-1 truncate">{t.title}</span>
+                        {prof ? (
+                          <span className="shrink-0 rounded bg-[var(--muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)]">
+                            {prof.harnessId === "antigravity" ? "agy" : prof.harnessId}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                  {threads.filter((t) => t.projectId === p.id).length === 0 ? (
+                    <div className="px-2 py-1 text-xs text-[var(--subtle-foreground)]">No threads</div>
+                  ) : null}
+                </div>
               </div>
             ))}
-            {projects.length === 0 ? <div className="px-2 text-xs text-zinc-500">No projects yet. Use “Add Project”.</div> : null}
+            {projects.length === 0 ? (
+              <div className="px-2 py-1 text-xs text-[var(--subtle-foreground)]">No projects yet. Click “Add” above.</div>
+            ) : null}
           </div>
-          <button className="border-t border-zinc-800 px-3 py-2.5 text-left text-sm text-zinc-300 hover:bg-zinc-900" onClick={() => setView("providers")}>
-            Providers &amp; Accounts
-            {secretBackend ? <span className="ml-2 rounded bg-zinc-800 px-1 text-[10px] text-zinc-400">secrets: {secretBackend}</span> : null}
-          </button>
+          <div className="flex items-center border-t border-[var(--sidebar-border)] px-2 py-2">
+            <button
+              type="button"
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+              onClick={() => setView("providers")}
+            >
+              <SlidersIcon width={14} height={14} className="shrink-0" />
+              <span className="truncate">Providers &amp; Accounts</span>
+            </button>
+            <button
+              type="button"
+              className="rounded-lg p-1.5 text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+              onClick={() => setTheme((m) => (m === "dark" ? "light" : "dark"))}
+              title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+              aria-label="Toggle color theme"
+            >
+              {theme === "dark" ? <SunIcon width={14} height={14} /> : <MoonIcon width={14} height={14} />}
+            </button>
+          </div>
         </aside>
       ) : (
-        <div className="flex w-8 shrink-0 flex-col items-center border-r border-zinc-800 bg-zinc-950 py-3">
-          <button className="rounded px-1 text-zinc-400 hover:bg-zinc-800" onClick={() => setCollapsed(false)} title="Expand sidebar">›</button>
+        <div className="flex w-10 shrink-0 flex-col items-center border-r border-[var(--sidebar-border)] bg-[var(--sidebar)] py-2.5">
+          <button
+            type="button"
+            className="rounded-md p-1.5 text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+            onClick={() => setCollapsed(false)}
+            title="Expand sidebar"
+          >
+            <PanelLeftIcon width={15} height={15} />
+          </button>
         </div>
       )}
 
       {/* Main */}
-      <main className="flex min-w-0 flex-1 flex-col bg-[#0b0e14]">
-        {error ? <div className="border-b border-red-900 bg-red-950/60 px-4 py-1.5 text-xs text-red-200">{error} <button className="ml-2 underline" onClick={() => setError(null)}>dismiss</button></div> : null}
+      <main className="flex min-w-0 flex-1 flex-col bg-[var(--background)]">
+        {error ? (
+          <div className="flex items-center gap-2 border-b border-[var(--surface-destructive-border)] bg-[var(--surface-destructive)] px-4 py-1.5 text-xs text-[var(--destructive-text)]">
+            <AlertTriangleIcon width={13} height={13} className="shrink-0" />
+            <span className="flex-1">{error}</span>
+            <button type="button" className="rounded p-0.5 hover:bg-[var(--state-hover)]" onClick={() => setError(null)} aria-label="Dismiss error">
+              <XIcon width={13} height={13} />
+            </button>
+          </div>
+        ) : null}
+
         {activeThread ? (
           <>
-            <header className="flex flex-wrap items-center gap-2 border-b border-zinc-800 px-4 py-2">
+            <header className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--surface-scrim)] px-4 py-2 backdrop-blur-md">
+              <MessageIcon width={14} height={14} className="shrink-0 text-[var(--subtle-foreground)]" />
               <input
                 key={activeThread.id}
                 defaultValue={activeThread.title}
                 onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== activeThread.title) void patchActive({ title: v }); }}
                 onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }}
-                className="min-w-[140px] flex-1 rounded bg-transparent px-1 py-1 text-sm font-medium outline-none hover:bg-zinc-900 focus:bg-zinc-900"
+                className="min-w-[140px] flex-1 rounded-md bg-transparent px-1.5 py-1 text-sm font-medium text-[var(--foreground)] outline-none transition hover:bg-[var(--state-hover)] focus:bg-[var(--state-hover)]"
                 title="Thread title"
               />
               <select
                 aria-label="Profile"
                 value={activeThread.profileId}
-                onChange={(e) => { const pid = e.target.value; const prof = profiles.find((p) => p.id === pid); void patchActive({ profileId: pid, ...(prof?.defaultModel ? { model: prof.defaultModel } : {}) }); }}
-                className="max-w-[260px] rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+                onChange={(e) => {
+                  const pid = e.target.value;
+                  const prof = profiles.find((p) => p.id === pid);
+                  void patchActive({ profileId: pid, ...(prof?.defaultModel ? { model: prof.defaultModel } : {}) });
+                }}
+                className={`max-w-[250px] ${controlCls}`}
               >
                 {harnesses.map((h) => (
                   <optgroup key={h.harnessId} label={h.displayName}>
                     {profiles.filter((p) => p.harnessId === h.harnessId).map((p) => {
                       const qb = quotaBadge(p);
-                      return <option key={p.id} value={p.id}>{p.name}{p.accountLabel ? ` · ${p.accountLabel}` : ""}{p.planLabel ? ` · ${p.planLabel}` : ""}{qb ? ` · ${qb}` : ""} · {p.status}</option>;
+                      return (
+                        <option key={p.id} value={p.id}>
+                          {p.name}{p.accountLabel ? ` · ${p.accountLabel}` : ""}{p.planLabel ? ` · ${p.planLabel}` : ""}{qb ? ` · ${qb}` : ""} · {p.status}
+                        </option>
+                      );
                     })}
                   </optgroup>
                 ))}
@@ -378,69 +703,158 @@ export function App() {
                 aria-label="Model"
                 value={activeThread.model ?? ""}
                 onChange={(e) => void patchActive({ model: e.target.value || null })}
-                className="max-w-[240px] rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs"
+                className={`max-w-[220px] ${controlCls}`}
               >
-                <option value="">{activeProfile?.defaultModel ? `Profile default (${activeProfile.defaultModel})` : "Profile default model"}</option>
+                <option value="">{activeProfile?.defaultModel ? `Default (${activeProfile.defaultModel})` : "Profile default"}</option>
                 {modelsForActive.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                {activeThread.model && !modelsForActive.some((m) => m.id === activeThread.model) ? <option value={activeThread.model}>{activeThread.model}</option> : null}
+                {activeThread.model && !modelsForActive.some((m) => m.id === activeThread.model) ? (
+                  <option value={activeThread.model}>{activeThread.model}</option>
+                ) : null}
               </select>
-              <div className="flex overflow-hidden rounded border border-zinc-700 text-xs" role="group" aria-label="Permission mode">
+              <div className="flex overflow-hidden rounded-md border border-[var(--border)] text-xs" role="group" aria-label="Permission mode">
                 {(["prompt", "auto"] as const).map((mode) => (
-                  <button key={mode} onClick={() => void patchActive({ permissionMode: mode })}
-                    className={`px-2 py-1 ${activeThread.permissionMode === mode ? "bg-zinc-700 text-white" : "bg-zinc-900 text-zinc-400"}`}
-                    title={mode === "prompt" ? "Ask before tools" : "Auto-approve tools"}>{mode === "prompt" ? "Ask" : "Auto"}</button>
+                  <button
+                    type="button"
+                    key={mode}
+                    onClick={() => void patchActive({ permissionMode: mode })}
+                    className={`px-2 py-1 transition ${
+                      activeThread.permissionMode === mode
+                        ? "bg-[var(--surface-selected)] font-medium text-[var(--foreground)]"
+                        : "bg-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)]"
+                    }`}
+                    title={mode === "prompt" ? "Ask before tools" : "Auto-approve tools"}
+                  >
+                    {mode === "prompt" ? "Ask" : "Auto"}
+                  </button>
                 ))}
               </div>
-              {activeProject ? <span className="max-w-[220px] truncate rounded bg-zinc-900 px-2 py-1 text-xs text-zinc-400" title={activeProject.rootPath}>📁 {activeProject.rootPath}</span> : null}
-              <span className={`flex items-center gap-1 text-xs ${wsState === "open" ? "text-emerald-400" : "text-amber-400"}`}>
-                <span className={`h-2 w-2 rounded-full ${wsState === "open" ? "bg-emerald-400" : "bg-amber-400"}`} />{wsState}
+              <button
+                type="button"
+                onClick={() => setExpandThoughts((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition ${
+                  expandThoughts
+                    ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
+                    : "border-[var(--border)] text-[var(--muted-foreground)] hover:bg-[var(--state-hover)]"
+                }`}
+                title="Keep all thought blocks expanded"
+              >
+                <SparklesIcon width={12} height={12} />
+                <span>Thoughts</span>
+              </button>
+              {activeProject ? (
+                <span className="hidden max-w-[200px] items-center gap-1 truncate rounded-md bg-[var(--muted)] px-2 py-1 font-mono text-[11px] text-[var(--file-accent)] xl:inline-flex" title={activeProject.rootPath}>
+                  <FolderIcon width={12} height={12} className="shrink-0" />
+                  <span className="truncate">{activeProject.name}</span>
+                </span>
+              ) : null}
+              <span
+                className={`inline-flex items-center gap-1 text-[11px] ${wsState === "open" ? "text-[var(--success)]" : "text-[var(--warning-text)]"}`}
+                title={`WebSocket: ${wsState}`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${wsState === "open" ? "bg-[var(--success)]" : "bg-[var(--warning)]"}`} />
+                <span>{wsState}</span>
               </span>
             </header>
 
-            <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
-              {timeline.length === 0 ? <div className="text-sm text-zinc-500">No messages yet. Send the first prompt below.</div> : null}
-              {timeline.map((item) => <TimelineRow key={item.key} item={item} threadId={activeThread.id} onPermission={async (reqId, decision) => { await api.permission(activeThread.id, reqId, decision); }} />)}
+            <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6">
+              <div className="mx-auto max-w-3xl space-y-3.5">
+                {timeline.length === 0 ? (
+                  <div className="py-12 text-center text-sm text-[var(--subtle-foreground)]">
+                    No messages yet. Send the first prompt below.
+                  </div>
+                ) : null}
+                {timeline.map((item) => (
+                  <TimelineRow
+                    key={item.key}
+                    item={item}
+                    expandThoughts={expandThoughts}
+                    onPermission={async (reqId, decision) => { await api.permission(activeThread.id, reqId, decision); }}
+                  />
+                ))}
+              </div>
             </div>
 
-            <div className="border-t border-zinc-800 p-3">
-              <div className="flex items-end gap-2">
-                <textarea
-                  value={composer}
-                  onChange={(e) => setComposer(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }}
-                  rows={Math.min(6, Math.max(1, composer.split("\n").length))}
-                  placeholder="Message… (Enter to send, Shift+Enter for newline)"
-                  className="flex-1 resize-none rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm outline-none focus:border-zinc-500"
-                />
-                {isRunning ? (
-                  <button className="rounded-xl bg-red-700 px-4 py-2 text-sm font-medium hover:bg-red-600" onClick={() => { void api.cancel(activeThread.id).then(refreshAll); }}>Stop</button>
-                ) : (
-                  <button className="rounded-xl bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-white disabled:opacity-40" disabled={!composer.trim()} onClick={() => void send()}>Send</button>
-                )}
+            <div className="border-t border-[var(--border-hairline)] bg-[var(--canvas)] px-4 py-3">
+              <div className="mx-auto max-w-3xl">
+                <div className="flex items-end gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-raised)] p-2 shadow-xs transition focus-within:border-[var(--ring)]">
+                  <textarea
+                    value={composer}
+                    onChange={(e) => setComposer(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }}
+                    rows={Math.min(6, Math.max(1, composer.split("\n").length))}
+                    placeholder="Message… (Enter to send, Shift+Enter for newline)"
+                    className="flex-1 resize-none bg-transparent px-2 py-1 text-sm text-[var(--foreground)] placeholder:text-[var(--subtle-foreground)] outline-none"
+                  />
+                  {isRunning ? (
+                    <button
+                      type="button"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--destructive)] text-[var(--destructive-foreground)] transition hover:opacity-90"
+                      onClick={() => { void api.cancel(activeThread.id).then(refreshAll); }}
+                      title="Stop"
+                      aria-label="Stop"
+                    >
+                      <SquareIcon width={13} height={13} />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--primary)] text-[var(--primary-foreground)] transition hover:opacity-90 disabled:opacity-35"
+                      disabled={!composer.trim()}
+                      onClick={() => void send()}
+                      title="Send"
+                      aria-label="Send"
+                    >
+                      <ArrowUpIcon width={15} height={15} />
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </>
         ) : (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-zinc-400">
-            <div className="text-lg">🍜 Noodlecup</div>
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-[var(--muted-foreground)]">
+            <div className="flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--foreground)]">
+              <BrandMark className="text-[var(--primary)]" width={20} height={20} />
+              <span>Noodlecup</span>
+            </div>
             {profiles.length === 0 ? (
               <>
                 <p className="text-sm">Add a provider account or API key first to get started.</p>
-                <button className="rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-white" onClick={() => setView("providers")}>Providers &amp; Accounts</button>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-2 rounded-lg bg-[var(--primary)] px-4 py-2 text-sm font-medium text-[var(--primary-foreground)] transition hover:opacity-90"
+                  onClick={() => setView("providers")}
+                >
+                  <SlidersIcon width={14} height={14} />
+                  <span>Providers &amp; Accounts</span>
+                </button>
               </>
             ) : projects.length === 0 ? (
               <>
-                <p className="text-sm text-zinc-300">Your profile is ready ({profiles.find((p) => p.status === "ready")?.name ?? profiles[0]?.name}). Add a project folder to start chatting:</p>
+                <p className="text-sm text-[var(--foreground)]">
+                  Your profile is ready ({profiles.find((p) => p.status === "ready")?.name ?? profiles[0]?.name}). Add a project folder to start chatting:
+                </p>
                 <div className="w-full max-w-sm">
                   <AddProjectForm onDone={handleCreateProject} />
                 </div>
-                <button className="text-xs underline" onClick={() => setView("providers")}>Manage Providers &amp; Accounts</button>
+                <button type="button" className="text-xs text-[var(--muted-foreground)] underline underline-offset-2 hover:text-[var(--foreground)]" onClick={() => setView("providers")}>
+                  Manage Providers &amp; Accounts
+                </button>
               </>
             ) : (
               <>
                 <p className="text-sm">Select a thread or start a new one.</p>
-                <button className="rounded-lg bg-zinc-800 px-4 py-2 text-sm hover:bg-zinc-700" onClick={() => void newThread()}>+ New Thread</button>
-                <button className="text-sm underline" onClick={() => setView("providers")}>Providers &amp; Accounts</button>
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] px-4 py-2 text-sm font-medium text-[var(--foreground)] transition hover:bg-[var(--state-hover)]"
+                  onClick={() => void newThread()}
+                >
+                  <PlusIcon width={14} height={14} />
+                  <span>New Thread</span>
+                </button>
+                <button type="button" className="text-xs underline underline-offset-2 hover:text-[var(--foreground)]" onClick={() => setView("providers")}>
+                  Providers &amp; Accounts
+                </button>
               </>
             )}
           </div>
@@ -450,38 +864,80 @@ export function App() {
   );
 }
 
-function TimelineRow({ item, threadId, onPermission }: { item: TimelineItem; threadId: string; onPermission: (reqId: string, d: "allow" | "deny") => Promise<void> }) {
-  void threadId;
+function TimelineRow({
+  item,
+  expandThoughts,
+  onPermission,
+}: {
+  item: TimelineItem;
+  expandThoughts: boolean;
+  onPermission: (reqId: string, d: "allow" | "deny") => Promise<void>;
+}) {
   switch (item.kind) {
     case "user":
-      return <div className="flex justify-end"><div className="max-w-[75%] whitespace-pre-wrap rounded-2xl bg-zinc-800 px-4 py-2 text-sm">{item.text}</div></div>;
-    case "assistant":
-      return <div className="max-w-[85%] text-sm leading-relaxed text-zinc-100"><Markdown text={item.text || "…"} />{item.streaming ? <span className="animate-pulse text-zinc-500">▍</span> : null}</div>;
-    case "thinking":
-      return <Collapsible title="Thinking"><div className="whitespace-pre-wrap text-zinc-400 italic">{item.text}</div></Collapsible>;
-    case "tool":
       return (
-        <Collapsible title={`🔧 ${item.name} ${item.done ? (item.error ? "— error" : "— done") : "— running…"}`}>
-          {item.input ? <><div className="mb-1 text-xs uppercase text-zinc-500">Input</div><pre className="mb-2 overflow-x-auto rounded bg-black/40 p-2 text-xs">{item.input}</pre></> : null}
-          {item.output ? <><div className="mb-1 text-xs uppercase text-zinc-500">Output</div><pre className="overflow-x-auto whitespace-pre-wrap rounded bg-black/40 p-2 text-xs">{item.output}</pre></> : null}
-          {item.error ? <div className="text-red-300">Error: {item.error}</div> : null}
-        </Collapsible>
+        <div className="flex justify-end">
+          <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl border border-[var(--border-hairline)] bg-[var(--secondary)] px-4 py-2 text-[14px] leading-relaxed text-[var(--foreground)]">
+            {item.text}
+          </div>
+        </div>
       );
-    case "permission":
+    case "assistant":
       return (
-        <div className="rounded-lg border border-amber-700/70 bg-amber-950/40 px-3 py-2">
-          <div className="text-sm font-medium text-amber-200">{item.title}</div>
-          {item.description ? <div className="text-xs text-amber-100/80">{item.description}</div> : null}
-          {item.decision ? <div className="mt-1 text-xs text-zinc-300">Decision: {item.decision}</div> : (
-            <div className="mt-2 flex gap-2">
-              <button className="rounded bg-emerald-700 px-3 py-1 text-xs hover:bg-emerald-600" onClick={() => void onPermission(item.requestId, "allow")}>Allow</button>
-              <button className="rounded bg-red-800 px-3 py-1 text-xs hover:bg-red-700" onClick={() => void onPermission(item.requestId, "deny")}>Deny</button>
-            </div>
-          )}
+        <div className="max-w-full text-[var(--foreground)]">
+          <Markdown text={item.text || "…"} />
+          {item.streaming ? <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-[var(--primary)] align-middle" /> : null}
+        </div>
+      );
+    case "thinking":
+      return <ThoughtBlock text={item.text} streaming={item.streaming} forceOpen={expandThoughts} />;
+    case "tool":
+      return <ToolRow item={item} />;
+    case "permission":
+      if (item.decision) {
+        return (
+          <div className="flex items-center gap-2 rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs text-[var(--readback-foreground)]">
+            <ShieldAlertIcon width={13} height={13} className="shrink-0 opacity-65" />
+            <span className="min-w-0 flex-1 truncate font-mono">{item.title}</span>
+            <span className={`shrink-0 inline-flex items-center gap-1 ${item.decision === "allow" ? "text-[var(--success)]" : "text-[var(--destructive-text)]"}`}>
+              {item.decision === "allow" ? <CheckIcon width={12} height={12} /> : <XIcon width={12} height={12} />}
+              {item.decision === "allow" ? "allowed" : "denied"}
+            </span>
+          </div>
+        );
+      }
+      return (
+        <div className="rounded-[var(--radius)] border border-[var(--surface-warning-border)] bg-[var(--surface-warning)] px-3.5 py-2.5">
+          <div className="flex items-center gap-2 text-sm font-medium text-[var(--warning-text)]">
+            <ShieldAlertIcon width={15} height={15} className="shrink-0" />
+            <span>{item.title}</span>
+          </div>
+          {item.description ? <div className="mt-1 text-xs text-[var(--muted-foreground)]">{item.description}</div> : null}
+          <div className="mt-2.5 flex gap-2">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded-md bg-[var(--success)] px-3 py-1 text-xs font-medium text-white transition hover:opacity-90"
+              onClick={() => void onPermission(item.requestId, "allow")}
+            >
+              <CheckIcon width={12} height={12} />Allow
+            </button>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded-md bg-[var(--destructive)] px-3 py-1 text-xs font-medium text-[var(--destructive-foreground)] transition hover:opacity-90"
+              onClick={() => void onPermission(item.requestId, "deny")}
+            >
+              <XIcon width={12} height={12} />Deny
+            </button>
+          </div>
         </div>
       );
     case "error":
-      return <div className="rounded-lg border border-red-800 bg-red-950/50 px-3 py-2 text-sm text-red-200">⚠ {item.message}</div>;
+      return (
+        <div className="flex items-start gap-2 rounded-[var(--radius)] border border-[var(--surface-destructive-border)] bg-[var(--surface-destructive)] px-3.5 py-2.5 text-sm text-[var(--destructive-text)]">
+          <AlertTriangleIcon width={15} height={15} className="mt-0.5 shrink-0" />
+          <span>{item.message}</span>
+        </div>
+      );
   }
 }
 
@@ -498,23 +954,66 @@ function AddProjectForm({ onDone, onCancel }: { onDone: (name: string, rootPath:
     finally { setBusy(false); }
   };
   return (
-    <form className="mb-2 space-y-2 rounded-lg border border-zinc-800 bg-zinc-900 p-2.5" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-      <input className="w-full rounded bg-zinc-800 px-2 py-1.5 text-xs text-zinc-100 outline-none focus:ring-1 focus:ring-zinc-500" placeholder="Project name (e.g. noodlecup)" value={name} onChange={(e) => setName(e.target.value)} />
-      <input className="w-full rounded bg-zinc-800 px-2 py-1.5 text-xs text-zinc-100 outline-none focus:ring-1 focus:ring-zinc-500" placeholder="/absolute/path/to/project" value={path} onChange={(e) => setPath(e.target.value)} />
-      {formError ? <div className="text-xs text-red-300">{formError}</div> : null}
+    <form
+      className="mb-2 space-y-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-raised)] p-2.5"
+      onSubmit={(e) => { e.preventDefault(); void submit(); }}
+    >
+      <input
+        className="w-full rounded-md border border-[var(--border-hairline)] bg-[var(--canvas)] px-2.5 py-1.5 text-xs text-[var(--foreground)] placeholder:text-[var(--subtle-foreground)] outline-none focus:border-[var(--ring)]"
+        placeholder="Project name (e.g. noodlecup)"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+      />
+      <input
+        className="w-full rounded-md border border-[var(--border-hairline)] bg-[var(--canvas)] px-2.5 py-1.5 font-mono text-xs text-[var(--foreground)] placeholder:text-[var(--subtle-foreground)] outline-none focus:border-[var(--ring)]"
+        placeholder="/absolute/path/to/project"
+        value={path}
+        onChange={(e) => setPath(e.target.value)}
+      />
+      {formError ? <div className="text-xs text-[var(--destructive-text)]">{formError}</div> : null}
       <div className="flex gap-2">
-        <button type="submit" className="rounded bg-zinc-100 px-2.5 py-1 text-xs font-medium text-zinc-900 hover:bg-white disabled:opacity-40" disabled={busy || !name.trim() || !path.trim()}>{busy ? "Creating…" : "Create project"}</button>
-        {onCancel ? <button type="button" className="rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-700" onClick={onCancel}>Cancel</button> : null}
+        <button
+          type="submit"
+          className="rounded-md bg-[var(--primary)] px-2.5 py-1 text-xs font-medium text-[var(--primary-foreground)] transition hover:opacity-90 disabled:opacity-40"
+          disabled={busy || !name.trim() || !path.trim()}
+        >
+          {busy ? "Creating…" : "Create project"}
+        </button>
+        {onCancel ? (
+          <button
+            type="button"
+            className="rounded-md border border-[var(--border)] bg-transparent px-2 py-1 text-xs text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)]"
+            onClick={onCancel}
+          >
+            Cancel
+          </button>
+        ) : null}
       </div>
     </form>
   );
 }
 
 // ---------- Providers & Accounts ----------
-function ProvidersView({ harnesses, profiles, secretBackend, notice, onDismissNotice, onBack, onChanged }: {
-  harnesses: HarnessInfo[]; profiles: ProfileRecord[]; secretBackend: string;
-  notice?: string | null; onDismissNotice?: () => void;
-  onBack: () => void; onChanged: () => Promise<void>;
+function ProvidersView({
+  harnesses,
+  profiles,
+  secretBackend,
+  notice,
+  onDismissNotice,
+  onBack,
+  onChanged,
+  theme,
+  onToggleTheme,
+}: {
+  harnesses: HarnessInfo[];
+  profiles: ProfileRecord[];
+  secretBackend: string;
+  notice?: string | null;
+  onDismissNotice?: () => void;
+  onBack: () => void;
+  onChanged: () => Promise<void>;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
 }) {
   const [wizard, setWizard] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -527,53 +1026,120 @@ function ProvidersView({ harnesses, profiles, secretBackend, notice, onDismissNo
   };
 
   return (
-    <div className="mx-auto h-full w-full max-w-5xl overflow-y-auto p-6">
-      <div className="mb-4 flex items-center justify-between">
-        <h1 className="text-xl font-semibold">Providers &amp; Accounts</h1>
-        <button className="rounded bg-zinc-800 px-3 py-1.5 text-sm hover:bg-zinc-700" onClick={onBack}>← Back to chat</button>
-      </div>
-      <p className="mb-4 text-xs text-zinc-500">API keys are stored only in the server SecretStore ({secretBackend || "…"}) — never in SQLite or logs. Each profile is an isolated instance.</p>
-      {notice ? <div className="mb-3 rounded border border-amber-700 bg-amber-950/50 px-3 py-2 text-sm text-amber-200">{notice}{onDismissNotice ? <button className="ml-2 underline text-xs" onClick={onDismissNotice}>dismiss</button> : null}</div> : null}
-      {msg ? <div className="mb-3 rounded border border-red-800 bg-red-950/50 px-3 py-2 text-sm text-red-200">{msg}</div> : null}
-
-      <div className="mb-6 grid gap-3 md:grid-cols-3">
-        {harnesses.map((h) => (
-          <div key={h.harnessId} className="rounded-xl border border-zinc-800 bg-zinc-950 p-4">
-            <div className="font-medium">{h.displayName}</div>
-            <div className="text-xs text-zinc-500">{profiles.filter((p) => p.harnessId === h.harnessId).length} profile(s) · {h.authMethods.map((m) => m.label).join(", ")}</div>
+    <div className="h-full overflow-y-auto bg-[var(--canvas)] text-[var(--foreground)]">
+      <div className="mx-auto w-full max-w-4xl p-6">
+        <div className="mb-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <SlidersIcon width={18} height={18} className="text-[var(--primary)]" />
+            <h1 className="text-lg font-semibold tracking-tight">Providers &amp; Accounts</h1>
           </div>
-        ))}
-      </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="rounded-md border border-[var(--border)] p-1.5 text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+              onClick={onToggleTheme}
+              title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+            >
+              {theme === "dark" ? <SunIcon width={14} height={14} /> : <MoonIcon width={14} height={14} />}
+            </button>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-raised)] px-3 py-1.5 text-sm transition hover:bg-[var(--state-hover)]"
+              onClick={onBack}
+            >
+              <ArrowLeftIcon width={14} height={14} />
+              <span>Back to chat</span>
+            </button>
+          </div>
+        </div>
+        <p className="mb-4 text-xs text-[var(--muted-foreground)]">
+          API keys are stored only in the server SecretStore ({secretBackend || "…"}) — never in SQLite or logs. Each profile is an isolated instance.
+        </p>
+        {notice ? (
+          <div className="mb-3 flex items-center gap-2 rounded-[var(--radius)] border border-[var(--surface-warning-border)] bg-[var(--surface-warning)] px-3 py-2 text-sm text-[var(--warning-text)]">
+            <AlertTriangleIcon width={14} height={14} className="shrink-0" />
+            <span className="flex-1">{notice}</span>
+            {onDismissNotice ? <button type="button" className="text-xs underline" onClick={onDismissNotice}>dismiss</button> : null}
+          </div>
+        ) : null}
+        {msg ? (
+          <div className="mb-3 flex items-center gap-2 rounded-[var(--radius)] border border-[var(--surface-destructive-border)] bg-[var(--surface-destructive)] px-3 py-2 text-sm text-[var(--destructive-text)]">
+            <AlertTriangleIcon width={14} height={14} className="shrink-0" />
+            <span>{msg}</span>
+          </div>
+        ) : null}
 
-      <button className="mb-4 rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-white" onClick={() => setWizard(true)}>+ Add Account / Key</button>
-
-      <div className="space-y-3">
-        {profiles.map((p) => {
-          const q = parseQuota(p);
-          return (
-            <div key={p.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-              <StatusDot status={p.status === "ready" ? "idle" : p.status === "error" ? "error" : "running"} />
-              <div className="min-w-[180px] flex-1">
-                <div className="text-sm font-medium">{p.name} <span className="text-xs text-zinc-500">({p.harnessId} · {p.authMethod})</span></div>
-                <div className="text-xs text-zinc-500">
-                  {[p.accountLabel, p.planLabel, q ? `quota ${q.usedPct}% used` : null, p.defaultModel ? `model: ${p.defaultModel}` : null, `status: ${p.status}`].filter(Boolean).join(" · ")}
-                </div>
-                {q?.summary ? <div className="text-[11px] text-zinc-600">{q.summary}</div> : null}
+        <div className="mb-6 grid gap-3 md:grid-cols-3">
+          {harnesses.map((h) => (
+            <div key={h.harnessId} className="rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-raised)] p-4">
+              <div className="font-medium text-[var(--foreground)]">{h.displayName}</div>
+              <div className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+                {profiles.filter((p) => p.harnessId === h.harnessId).length} profile(s) · {h.authMethods.map((m) => m.label).join(", ")}
               </div>
-              <button className="rounded bg-zinc-800 px-2 py-1 text-xs hover:bg-zinc-700 disabled:opacity-40" disabled={busy !== null}
-                onClick={() => void act("refresh", async () => { await api.discover(p.id); })}>Refresh</button>
-              <button className="rounded bg-zinc-800 px-2 py-1 text-xs hover:bg-zinc-700 disabled:opacity-40" disabled={busy !== null}
-                onClick={() => void act("reauth", async () => { const { loginId } = await api.startLogin(p.id, true); setMsg(`Login started (${loginId}). Use “+ Add Account / Key” OAuth flow or watch server logs for the sign-in URL… actually open the login via re-auth again in wizard to see output inline.`); })}>Re-auth</button>
-              <DefaultModelEditor profile={p} onChanged={onChanged} />
-              <button className="rounded bg-red-900/70 px-2 py-1 text-xs hover:bg-red-800 disabled:opacity-40" disabled={busy !== null}
-                onClick={() => void act("delete", async () => { await api.deleteProfile(p.id); })}>Delete</button>
             </div>
-          );
-        })}
-        {profiles.length === 0 ? <div className="text-sm text-zinc-500">No profiles yet.</div> : null}
-      </div>
+          ))}
+        </div>
 
-      {wizard ? <AddAccountWizard harnesses={harnesses} onClose={() => setWizard(false)} onDone={async () => { setWizard(false); await onChanged(); }} /> : null}
+        <button
+          type="button"
+          className="mb-4 inline-flex items-center gap-1.5 rounded-lg bg-[var(--primary)] px-4 py-2 text-sm font-medium text-[var(--primary-foreground)] transition hover:opacity-90"
+          onClick={() => setWizard(true)}
+        >
+          <PlusIcon width={14} height={14} />
+          <span>Add Account / Key</span>
+        </button>
+
+        <div className="space-y-2.5">
+          {profiles.map((p) => {
+            const q = parseQuota(p);
+            return (
+              <div key={p.id} className="flex flex-wrap items-center gap-3 rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-raised)] p-3.5">
+                <StatusDot status={p.status === "ready" ? "idle" : p.status === "error" ? "error" : "running"} />
+                <div className="min-w-[180px] flex-1">
+                  <div className="text-sm font-medium text-[var(--foreground)]">
+                    {p.name} <span className="text-xs font-normal text-[var(--subtle-foreground)]">({p.harnessId} · {p.authMethod})</span>
+                  </div>
+                  <div className="text-xs text-[var(--muted-foreground)]">
+                    {[p.accountLabel, p.planLabel, q ? `quota ${q.usedPct}% used` : null, p.defaultModel ? `model: ${p.defaultModel}` : null, `status: ${p.status}`].filter(Boolean).join(" · ")}
+                  </div>
+                  {q?.summary ? <div className="mt-0.5 text-[11px] text-[var(--subtle-foreground)]">{q.summary}</div> : null}
+                </div>
+                <button
+                  type="button"
+                  className={`inline-flex items-center gap-1 ${controlCls} disabled:opacity-40`}
+                  disabled={busy !== null}
+                  onClick={() => void act("refresh", async () => { await api.discover(p.id); })}
+                >
+                  <RefreshIcon width={12} height={12} />Refresh
+                </button>
+                <button
+                  type="button"
+                  className={`${controlCls} disabled:opacity-40`}
+                  disabled={busy !== null}
+                  onClick={() => void act("reauth", async () => {
+                    const { loginId } = await api.startLogin(p.id, true);
+                    setMsg(`Login started (${loginId}). Use “+ Add Account / Key” OAuth flow to view the sign-in URL inline.`);
+                  })}
+                >
+                  Re-auth
+                </button>
+                <DefaultModelEditor profile={p} onChanged={onChanged} />
+                <button
+                  type="button"
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-destructive-border)] bg-[var(--surface-destructive)] px-2 py-1 text-xs text-[var(--destructive-text)] transition hover:opacity-80 disabled:opacity-40"
+                  disabled={busy !== null}
+                  onClick={() => void act("delete", async () => { await api.deleteProfile(p.id); })}
+                >
+                  <TrashIcon width={12} height={12} />Delete
+                </button>
+              </div>
+            );
+          })}
+          {profiles.length === 0 ? <div className="text-sm text-[var(--subtle-foreground)]">No profiles yet.</div> : null}
+        </div>
+
+        {wizard ? <AddAccountWizard harnesses={harnesses} onClose={() => setWizard(false)} onDone={async () => { setWizard(false); await onChanged(); }} /> : null}
+      </div>
     </div>
   );
 }
@@ -582,12 +1148,17 @@ function DefaultModelEditor({ profile, onChanged }: { profile: ProfileRecord; on
   const [models, setModels] = useState<Array<{ id: string; label: string }>>([]);
   useEffect(() => { void api.discover(profile.id).then((d) => setModels(d.models)).catch(() => {}); }, [profile.id]);
   return (
-    <select aria-label={`Default model for ${profile.name}`} value={profile.defaultModel ?? ""}
+    <select
+      aria-label={`Default model for ${profile.name}`}
+      value={profile.defaultModel ?? ""}
       onChange={(e) => { void api.patchProfile(profile.id, { defaultModel: e.target.value || null }).then(onChanged); }}
-      className="max-w-[180px] rounded bg-zinc-800 px-2 py-1 text-xs">
+      className={`max-w-[180px] ${controlCls}`}
+    >
       <option value="">Default model…</option>
       {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-      {profile.defaultModel && !models.some((m) => m.id === profile.defaultModel) ? <option value={profile.defaultModel}>{profile.defaultModel}</option> : null}
+      {profile.defaultModel && !models.some((m) => m.id === profile.defaultModel) ? (
+        <option value={profile.defaultModel}>{profile.defaultModel}</option>
+      ) : null}
     </select>
   );
 }
@@ -622,8 +1193,10 @@ function AddAccountWizard({ harnesses, onClose, onDone }: { harnesses: HarnessIn
     if (createdId) return createdId;
     const kind = authMethod?.kind === "api_key" ? "api_key" : "oauth_cli";
     const prof = await api.createProfile({
-      harnessId: harnessId as ProfileRecord["harnessId"], name: name.trim(),
-      authMethod: kind, ...(kind === "api_key" ? { envVarName: envVarName || authMethod?.envVarOptions?.[0] } : {}),
+      harnessId: harnessId as ProfileRecord["harnessId"],
+      name: name.trim(),
+      authMethod: kind,
+      ...(kind === "api_key" ? { envVarName: envVarName || authMethod?.envVarOptions?.[0] } : {}),
     });
     setCreatedId(prof.id);
     return prof.id;
@@ -657,68 +1230,85 @@ function AddAccountWizard({ harnesses, onClose, onDone }: { harnesses: HarnessIn
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true">
-      <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-zinc-700 bg-zinc-950 p-5">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs" role="dialog" aria-modal="true">
+      <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[var(--border)] bg-[var(--popover)] p-5 text-[var(--foreground)] shadow-xl">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="font-semibold">Add Account / Key</h2>
-          <button className="text-zinc-400 hover:text-white" onClick={() => { try { wsRef.current?.close(); } catch { /* noop */ } onClose(); }}>×</button>
+          <button
+            type="button"
+            className="rounded-md p-1 text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+            onClick={() => { try { wsRef.current?.close(); } catch { /* noop */ } onClose(); }}
+            aria-label="Close"
+          >
+            <XIcon width={15} height={15} />
+          </button>
         </div>
-        <div className="mb-4 flex gap-1">{[1, 2, 3, 4, 5].map((s) => <span key={s} className={`rounded px-2 py-0.5 text-xs ${step === s ? "bg-zinc-100 text-zinc-900" : "bg-zinc-800 text-zinc-400"}`}>Step {s}</span>)}</div>
-        {error ? <div className="mb-3 rounded border border-red-800 bg-red-950/60 px-3 py-2 text-xs text-red-200">{error}</div> : null}
+        <div className="mb-4 flex gap-1">
+          {[1, 2, 3, 4, 5].map((s) => (
+            <span key={s} className={`rounded-md px-2 py-0.5 text-xs ${step === s ? "bg-[var(--primary)] font-medium text-[var(--primary-foreground)]" : "bg-[var(--muted)] text-[var(--muted-foreground)]"}`}>
+              Step {s}
+            </span>
+          ))}
+        </div>
+        {error ? (
+          <div className="mb-3 rounded-md border border-[var(--surface-destructive-border)] bg-[var(--surface-destructive)] px-3 py-2 text-xs text-[var(--destructive-text)]">
+            {error}
+          </div>
+        ) : null}
 
         {step === 1 ? (
           <div className="space-y-2">
-            <label className="text-sm text-zinc-300">1 · Pick harness</label>
+            <label className="text-sm text-[var(--muted-foreground)]">1 · Pick harness</label>
             {harnesses.map((h) => (
-              <label key={h.harnessId} className={`flex cursor-pointer items-center gap-2 rounded border px-3 py-2 ${harnessId === h.harnessId ? "border-zinc-300 bg-zinc-900" : "border-zinc-800"}`}>
+              <label key={h.harnessId} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 transition ${harnessId === h.harnessId ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)]" : "border-[var(--border-hairline)] hover:bg-[var(--state-hover)]"}`}>
                 <input type="radio" name="harness" checked={harnessId === h.harnessId} onChange={() => setHarnessId(h.harnessId)} />
                 <span className="text-sm">{h.displayName}</span>
               </label>
             ))}
-            <button className="mt-2 rounded bg-zinc-100 px-3 py-1.5 text-sm text-zinc-900 disabled:opacity-40" disabled={!harness} onClick={() => setStep(2)}>Continue</button>
+            <button type="button" className="mt-2 rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-foreground)] disabled:opacity-40" disabled={!harness} onClick={() => setStep(2)}>Continue</button>
           </div>
         ) : null}
 
         {step === 2 && harness ? (
           <div className="space-y-2">
-            <label className="text-sm text-zinc-300">2 · Choose auth method</label>
+            <label className="text-sm text-[var(--muted-foreground)]">2 · Choose auth method</label>
             {harness.authMethods.map((m) => (
-              <label key={m.id} className={`flex cursor-pointer items-center gap-2 rounded border px-3 py-2 ${(authMethod?.id ?? "") === m.id ? "border-zinc-300 bg-zinc-900" : "border-zinc-800"}`}>
+              <label key={m.id} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 transition ${(authMethod?.id ?? "") === m.id ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)]" : "border-[var(--border-hairline)] hover:bg-[var(--state-hover)]"}`}>
                 <input type="radio" name="auth" checked={(authMethod?.id ?? "") === m.id} onChange={() => setAuthId(m.id)} />
                 <span className="text-sm">{m.label}</span>
               </label>
             ))}
             <div className="flex gap-2 pt-2">
-              <button className="rounded bg-zinc-800 px-3 py-1.5 text-sm" onClick={() => setStep(1)}>Back</button>
-              <button className="rounded bg-zinc-100 px-3 py-1.5 text-sm text-zinc-900" onClick={() => setStep(3)}>Continue</button>
+              <button type="button" className={controlCls} onClick={() => setStep(1)}>Back</button>
+              <button type="button" className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-foreground)]" onClick={() => setStep(3)}>Continue</button>
             </div>
           </div>
         ) : null}
 
         {step === 3 ? (
           <div className="space-y-2">
-            <label className="text-sm text-zinc-300">3 · Name this instance</label>
-            <input className="w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm" placeholder="e.g. pi-work, agy-personal" value={name} onChange={(e) => setName(e.target.value)} />
+            <label className="text-sm text-[var(--muted-foreground)]">3 · Name this instance</label>
+            <input className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-raised)] px-3 py-2 text-sm text-[var(--foreground)] outline-none focus:border-[var(--ring)]" placeholder="e.g. pi-work, agy-personal" value={name} onChange={(e) => setName(e.target.value)} />
             <div className="flex gap-2 pt-2">
-              <button className="rounded bg-zinc-800 px-3 py-1.5 text-sm" onClick={() => setStep(2)}>Back</button>
-              <button className="rounded bg-zinc-100 px-3 py-1.5 text-sm text-zinc-900 disabled:opacity-40" disabled={!name.trim()} onClick={() => setStep(4)}>Continue</button>
+              <button type="button" className={controlCls} onClick={() => setStep(2)}>Back</button>
+              <button type="button" className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-foreground)] disabled:opacity-40" disabled={!name.trim()} onClick={() => setStep(4)}>Continue</button>
             </div>
           </div>
         ) : null}
 
         {step === 4 && authMethod ? (
           <div className="space-y-3">
-            <label className="text-sm text-zinc-300">4 · {authMethod.kind === "api_key" ? "Enter API key" : "Sign in interactively"}</label>
+            <label className="text-sm text-[var(--muted-foreground)]">4 · {authMethod.kind === "api_key" ? "Enter API key" : "Sign in interactively"}</label>
             {authMethod.kind === "api_key" ? (
               <>
-                <select aria-label="Env var" className="w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-2 text-sm" value={envVarName} onChange={(e) => setEnvVarName(e.target.value)}>
+                <select aria-label="Env var" className={`w-full py-2 ${controlCls}`} value={envVarName} onChange={(e) => setEnvVarName(e.target.value)}>
                   <option value="">Environment variable for this key…</option>
                   {(authMethod.envVarOptions ?? []).map((v) => <option key={v} value={v}>{v}</option>)}
                 </select>
-                <input type="password" className="w-full rounded border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm" placeholder="API key (stored in SecretStore only)" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="off" />
+                <input type="password" className="w-full rounded-md border border-[var(--border)] bg-[var(--surface-raised)] px-3 py-2 text-sm text-[var(--foreground)] outline-none focus:border-[var(--ring)]" placeholder="API key (stored in SecretStore only)" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="off" />
                 <div className="flex gap-2">
-                  <button className="rounded bg-zinc-800 px-3 py-1.5 text-sm" onClick={() => setStep(3)}>Back</button>
-                  <button className="rounded bg-zinc-100 px-3 py-1.5 text-sm text-zinc-900 disabled:opacity-40" disabled={busy || !secret.trim()} onClick={() => void run(async () => {
+                  <button type="button" className={controlCls} onClick={() => setStep(3)}>Back</button>
+                  <button type="button" className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-foreground)] disabled:opacity-40" disabled={busy || !secret.trim()} onClick={() => void run(async () => {
                     const id = await createProfile();
                     await api.setSecret(id, secret.trim());
                     setSecret("");
@@ -729,25 +1319,25 @@ function AddAccountWizard({ harnesses, onClose, onDone }: { harnesses: HarnessIn
             ) : (
               <>
                 {authMethod.supportsNoBrowser ? (
-                  <label className="flex items-center gap-2 text-xs text-zinc-300">
+                  <label className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
                     <input type="checkbox" checked={noBrowser} onChange={(e) => setNoBrowser(e.target.checked)} />
                     No-browser flow (paste the authorization code below)
                   </label>
                 ) : null}
                 {!loginId ? (
                   <div className="flex gap-2">
-                    <button className="rounded bg-zinc-800 px-3 py-1.5 text-sm" onClick={() => setStep(3)}>Back</button>
-                    <button className="rounded bg-zinc-100 px-3 py-1.5 text-sm text-zinc-900 disabled:opacity-40" disabled={busy} onClick={() => void run(startInteractiveLogin)}>Start sign-in</button>
+                    <button type="button" className={controlCls} onClick={() => setStep(3)}>Back</button>
+                    <button type="button" className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-foreground)] disabled:opacity-40" disabled={busy} onClick={() => void run(startInteractiveLogin)}>Start sign-in</button>
                   </div>
                 ) : (
                   <>
-                    <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded bg-black/50 p-2 text-xs text-zinc-300">{loginLog.join("") || "Waiting for login output…"}</pre>
+                    <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-2 font-mono text-xs text-[var(--muted-foreground)]">{loginLog.join("") || "Waiting for login output…"}</pre>
                     <div className="flex gap-2">
-                      <input className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm" placeholder="Paste authorization code (if prompted)" value={authCode} onChange={(e) => setAuthCode(e.target.value)} />
-                      <button className="rounded bg-zinc-800 px-3 py-1.5 text-sm disabled:opacity-40" disabled={!authCode.trim() || !wsRef.current}
+                      <input className="flex-1 rounded-md border border-[var(--border)] bg-[var(--surface-raised)] px-2 py-1.5 text-sm text-[var(--foreground)] outline-none focus:border-[var(--ring)]" placeholder="Paste authorization code (if prompted)" value={authCode} onChange={(e) => setAuthCode(e.target.value)} />
+                      <button type="button" className={`${controlCls} disabled:opacity-40`} disabled={!authCode.trim() || !wsRef.current}
                         onClick={() => { wsRef.current?.send(JSON.stringify({ type: "login_input", loginId, text: authCode.trim() })); setAuthCode(""); }}>Submit code</button>
                     </div>
-                    <button className="rounded bg-zinc-100 px-3 py-1.5 text-sm text-zinc-900 disabled:opacity-40" disabled={busy}
+                    <button type="button" className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-foreground)] disabled:opacity-40" disabled={busy}
                       onClick={() => void run(finishDiscover)}>Test &amp; Discover</button>
                   </>
                 )}
@@ -759,12 +1349,19 @@ function AddAccountWizard({ harnesses, onClose, onDone }: { harnesses: HarnessIn
         {step === 5 && result ? (
           <div className="space-y-2 text-sm">
             <div className="font-medium">5 · Test &amp; Discover result</div>
-            <div>Authenticated: {result.authenticated ? "✅ yes" : "❌ no"}</div>
+            <div className="flex items-center gap-1.5">
+              Authenticated:{" "}
+              {result.authenticated ? (
+                <span className="inline-flex items-center gap-1 text-[var(--success)]"><CheckIcon width={14} height={14} />yes</span>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[var(--destructive-text)]"><XIcon width={14} height={14} />no</span>
+              )}
+            </div>
             {result.accountLabel ? <div>Account: {result.accountLabel}</div> : null}
             {result.planLabel ? <div>Plan: {result.planLabel}</div> : null}
-            <div>Models: {result.models.length ? result.models.map((m) => m.id).join(", ") : "(none discovered)"}</div>
-            <div>Quota: {result.quota ? `${result.quota.usedPct}% used${result.quota.summary ? ` — ${result.quota.summary}` : ""}` : "not exposed by this harness"}</div>
-            <button className="mt-2 rounded bg-zinc-100 px-4 py-1.5 font-medium text-zinc-900" onClick={() => { void onDone(); }}>Done</button>
+            <div className="text-[var(--muted-foreground)]">Models: {result.models.length ? result.models.map((m) => m.id).join(", ") : "(none discovered)"}</div>
+            <div className="text-[var(--muted-foreground)]">Quota: {result.quota ? `${result.quota.usedPct}% used${result.quota.summary ? ` — ${result.quota.summary}` : ""}` : "not exposed by this harness"}</div>
+            <button type="button" className="mt-2 rounded-md bg-[var(--primary)] px-4 py-1.5 font-medium text-[var(--primary-foreground)]" onClick={() => { void onDone(); }}>Done</button>
           </div>
         ) : null}
       </div>

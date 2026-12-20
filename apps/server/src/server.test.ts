@@ -211,4 +211,50 @@ describe("server API + WS (mock bridge)", () => {
       rmSync(d2, { recursive: true, force: true });
     }
   });
+
+  it("coalesces streaming thinking chunks and preserves order around tools/deltas", async () => {
+    const d3 = mkdtempSync(join(tmpdir(), "nc-think-"));
+    const db3 = openDb(join(d3, "app.db"));
+    const ss3 = await createSecretStore({ backend: "encrypted-file", homeDir: d3 });
+    let emitFn: ((e: any) => void) | null = null;
+    const fakeBridge: any = {
+      harnessId: "mock",
+      displayName: "Think Spy",
+      authMethods: () => [{ id: "api_key", label: "Key", kind: "api_key" }],
+      startLogin: () => { throw new Error("unused"); },
+      discover: async () => ({ authenticated: true, models: [], quota: null }),
+      openSession: async () => ({
+        sessionId: "s-think",
+        sendMessage: async () => {
+          emitFn?.({ type: "thinking", text: "First " });
+          emitFn?.({ type: "thinking", text: "thought." });
+          emitFn?.({ type: "tool_call", toolCallId: "tc1", name: "read", input: { path: "a.ts" } });
+          emitFn?.({ type: "thinking", text: "Second " });
+          emitFn?.({ type: "thinking", text: "thought." });
+          emitFn?.({ type: "assistant_delta", text: "Final answer" });
+        },
+        respondPermission: async () => {},
+        cancel: async () => {},
+        close: async () => {},
+        onEvent: (fn: (e: any) => void) => { emitFn = fn; return () => { emitFn = null; }; },
+      }),
+    };
+    const app3 = await buildApp({ repos: createRepositories(db3), secretStore: ss3, bridges: { mock: fakeBridge }, noodlecupHome: d3, allowMock: true });
+    try {
+      const repos3 = createRepositories(db3);
+      const proj = repos3.projects.create({ name: "P", rootPath: join(d3, "p") });
+      const prof = repos3.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: d3 });
+      const thr = repos3.threads.create({ projectId: proj.id, profileId: prof.id });
+      await app3.sessionManager.sendMessage(thr.id, "go");
+      await sleep(100);
+      const events = repos3.threadEvents.listAfterSeq(thr.id, 0);
+      expect(events.map((e) => e.type)).toEqual(["user_message", "thinking", "tool_call", "thinking", "assistant_delta"]);
+      expect(JSON.parse(events[1]!.payloadJson).text).toBe("First thought.");
+      expect(JSON.parse(events[3]!.payloadJson).text).toBe("Second thought.");
+    } finally {
+      await app3.close();
+      db3.close();
+      rmSync(d3, { recursive: true, force: true });
+    }
+  });
 });

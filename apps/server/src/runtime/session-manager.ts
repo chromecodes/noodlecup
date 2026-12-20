@@ -10,6 +10,8 @@ interface LiveSession {
   running: boolean;
   deltaBuffer: string;
   deltaTimer: ReturnType<typeof setTimeout> | null;
+  thinkingBuffer: string;
+  thinkingTimer: ReturnType<typeof setTimeout> | null;
   turnHadDelta: boolean;
   unsubscribe: () => void;
 }
@@ -63,10 +65,34 @@ export class SessionManager {
     this.onPersisted(rec);
   }
 
+  private flushThinking(threadId: string, live: LiveSession): void {
+    if (live.thinkingTimer) { clearTimeout(live.thinkingTimer); live.thinkingTimer = null; }
+    if (!live.thinkingBuffer) return;
+    const text = live.thinkingBuffer;
+    live.thinkingBuffer = "";
+    const rec = this.repos.threadEvents.append(threadId, live.profileId, { type: "thinking", text });
+    this.onPersisted(rec);
+  }
+
+  private flushBuffers(threadId: string, live: LiveSession): void {
+    this.flushThinking(threadId, live);
+    this.flushDelta(threadId, live);
+  }
+
   private handleEvent(threadId: string, live: LiveSession, event: NormalizedEvent): void {
     live.lastActivityAt = Date.now();
     if (event.type === "user_message") return; // server records user turns itself
+    if (event.type === "thinking") {
+      this.flushDelta(threadId, live);
+      live.thinkingBuffer += event.text;
+      if (!live.thinkingTimer) {
+        live.thinkingTimer = setTimeout(() => this.flushThinking(threadId, live), this.opts.coalesceMs ?? 250);
+        live.thinkingTimer.unref?.();
+      }
+      return;
+    }
     if (event.type === "assistant_delta") {
+      this.flushThinking(threadId, live);
       live.deltaBuffer += event.text;
       if (!live.deltaTimer) {
         live.deltaTimer = setTimeout(() => this.flushDelta(threadId, live), this.opts.coalesceMs ?? 250);
@@ -74,7 +100,7 @@ export class SessionManager {
       }
       return;
     }
-    this.flushDelta(threadId, live);
+    this.flushBuffers(threadId, live);
     if (event.type === "assistant_message" && live.turnHadDelta) {
       // Deltas already persisted coalesced; the final full text would duplicate.
       live.turnHadDelta = false;
@@ -118,7 +144,7 @@ export class SessionManager {
     });
     const live: LiveSession = {
       session, profileId: profile.id, lastActivityAt: Date.now(), running: false,
-      deltaBuffer: "", deltaTimer: null, turnHadDelta: false, unsubscribe: () => {},
+      deltaBuffer: "", deltaTimer: null, thinkingBuffer: "", thinkingTimer: null, turnHadDelta: false, unsubscribe: () => {},
     };
     live.unsubscribe = session.onEvent((e) => this.handleEvent(threadId, live, e));
     this.sessions.set(threadId, live);
@@ -141,7 +167,7 @@ export class SessionManager {
     void live.session.sendMessage(text).catch((e: Error) => {
       this.handleEvent(threadId, live, { type: "error", message: e.message });
     }).finally(() => {
-      this.flushDelta(threadId, live);
+      this.flushBuffers(threadId, live);
       live.running = false;
       live.lastActivityAt = Date.now();
       const t = this.repos.threads.get(threadId);
@@ -152,7 +178,7 @@ export class SessionManager {
   async cancel(threadId: string): Promise<void> {
     const live = this.sessions.get(threadId);
     if (!live) return;
-    this.flushDelta(threadId, live);
+    this.flushBuffers(threadId, live);
     await live.session.cancel();
     live.running = false;
     live.lastActivityAt = Date.now();
@@ -168,7 +194,7 @@ export class SessionManager {
     const live = this.sessions.get(threadId);
     if (!live) return;
     this.sessions.delete(threadId);
-    this.flushDelta(threadId, live);
+    this.flushBuffers(threadId, live);
     live.unsubscribe();
     try { await live.session.close(); } catch { /* shutdown best-effort */ }
   }
