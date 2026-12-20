@@ -1,4 +1,11 @@
-import type { HarnessBridge, HarnessSession, NormalizedEvent, ThreadEventRecord } from "@noodlecup/domain";
+import type {
+  HarnessBridge,
+  HarnessSession,
+  NormalizedEvent,
+  ProfileRecord,
+  ThreadEventRecord,
+  ThreadRecord,
+} from "@noodlecup/domain";
 import type { Repositories } from "@noodlecup/db";
 
 export type PersistedListener = (record: ThreadEventRecord) => void;
@@ -6,6 +13,8 @@ export type PersistedListener = (record: ThreadEventRecord) => void;
 interface LiveSession {
   session: HarnessSession;
   profileId: string;
+  /** `${profile.id}|${model}|${effort}|${permissionMode}` snapshot this session was opened with. */
+  configKey: string;
   lastActivityAt: number;
   running: boolean;
   deltaBuffer: string;
@@ -45,6 +54,11 @@ export class SessionManager {
     for (const [threadId, live] of [...this.sessions]) {
       if (!live.running && now - live.lastActivityAt > idleMs) await this.close(threadId);
     }
+  }
+
+  /** Configuration fingerprint: any change here forces a clean session reopen. */
+  private configKeyFor(thread: ThreadRecord, profile: ProfileRecord): string {
+    return `${profile.id}|${thread.model ?? ""}|${thread.effort ?? ""}|${thread.permissionMode}`;
   }
 
   private actorFor(event: NormalizedEvent, profileId: string): string {
@@ -124,12 +138,21 @@ export class SessionManager {
   }
 
   async getOrCreate(threadId: string): Promise<LiveSession> {
-    const existing = this.sessions.get(threadId);
-    if (existing) return existing;
     const thread = this.repos.threads.get(threadId);
     if (!thread) throw new Error(`thread not found: ${threadId}`);
     const profile = this.repos.profiles.get(thread.profileId);
     if (!profile) throw new Error(`profile not found: ${thread.profileId}`);
+    const configKey = this.configKeyFor(thread, profile);
+    const existing = this.sessions.get(threadId);
+    if (existing) {
+      if (existing.running || existing.configKey === configKey) return existing;
+      // Idle session whose model/effort/profile/permissionMode changed: close it
+      // cleanly and reopen with the updated configuration.
+      await this.close(threadId);
+    }
+    // Resume the harness session only when the profile is unchanged — a moved
+    // thread's old harnessSessionId belongs to a different agent account.
+    const keepResume = !existing || existing.profileId === profile.id;
     const project = this.repos.projects.get(thread.projectId);
     const cwd = this.opts.cwdForThread?.(thread.projectId) ?? project?.rootPath ?? process.cwd();
     const bridge = this.resolveBridge(profile.harnessId);
@@ -139,11 +162,11 @@ export class SessionManager {
       cwd,
       ...(thread.model ? { model: thread.model } : {}),
       ...(thread.effort ? { effort: thread.effort } : {}),
-      ...(thread.harnessSessionId ? { resumeSessionId: thread.harnessSessionId } : {}),
+      ...(keepResume && thread.harnessSessionId ? { resumeSessionId: thread.harnessSessionId } : {}),
       permissionMode: thread.permissionMode,
     });
     const live: LiveSession = {
-      session, profileId: profile.id, lastActivityAt: Date.now(), running: false,
+      session, profileId: profile.id, configKey, lastActivityAt: Date.now(), running: false,
       deltaBuffer: "", deltaTimer: null, thinkingBuffer: "", thinkingTimer: null, turnHadDelta: false, unsubscribe: () => {},
     };
     live.unsubscribe = session.onEvent((e) => this.handleEvent(threadId, live, e));

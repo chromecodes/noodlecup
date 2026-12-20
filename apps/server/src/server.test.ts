@@ -258,6 +258,83 @@ describe("server API + WS (mock bridge)", () => {
     }
   });
 
+  it("reopens idle sessions when thread model/effort/profile/permissionMode changes", async () => {
+    const d = mkdtempSync(join(tmpdir(), "nc-reopen-"));
+    const db = openDb(join(d, "app.db"));
+    const ss = await createSecretStore({ backend: "encrypted-file", homeDir: d });
+    const openCalls: any[] = [];
+    const closedIds: string[] = [];
+    const spyBridge: any = {
+      harnessId: "mock",
+      displayName: "Reopen Spy",
+      authMethods: () => [{ id: "api_key", label: "Key", kind: "api_key" }],
+      startLogin: () => { throw new Error("unused"); },
+      discover: async () => ({ authenticated: true, models: [], quota: null }),
+      openSession: async (opts: any) => {
+        openCalls.push(opts);
+        const sessionId = `spy-${openCalls.length}`;
+        return {
+          sessionId,
+          sendMessage: async () => {},
+          respondPermission: async () => {},
+          cancel: async () => {},
+          close: async () => { closedIds.push(sessionId); },
+          onEvent: () => () => {},
+        };
+      },
+    };
+    const app = await buildApp({ repos: createRepositories(db), secretStore: ss, bridges: { mock: spyBridge }, noodlecupHome: d, allowMock: true });
+    try {
+      const repos = createRepositories(db);
+      const proj = repos.projects.create({ name: "P", rootPath: join(d, "p") });
+      const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", envVarName: "MOCK_API_KEY", credentialDir: d });
+      const thr = repos.threads.create({ projectId: proj.id, profileId: prof.id, model: "model-a", effort: "low" });
+
+      const first = await app.sessionManager.getOrCreate(thr.id);
+      expect(openCalls).toHaveLength(1);
+      expect(openCalls[0]).toMatchObject({ model: "model-a", effort: "low", permissionMode: "prompt" });
+
+      // Unchanged configuration reuses the cached session verbatim.
+      expect(await app.sessionManager.getOrCreate(thr.id)).toBe(first);
+      expect(openCalls).toHaveLength(1);
+
+      // Effort change on an idle thread: clean close + reopen with the new
+      // effort, resuming the same harness session (profile unchanged).
+      repos.threads.patch(thr.id, { effort: "high" });
+      const second = await app.sessionManager.getOrCreate(thr.id);
+      expect(second).not.toBe(first);
+      expect(openCalls).toHaveLength(2);
+      expect(openCalls[1]).toMatchObject({ model: "model-a", effort: "high", resumeSessionId: "spy-1" });
+      expect(closedIds).toContain("spy-1");
+
+      // Model change reopens again, carrying the new effort and resume id.
+      repos.threads.patch(thr.id, { model: "model-b" });
+      const third = await app.sessionManager.getOrCreate(thr.id);
+      expect(third).not.toBe(second);
+      expect(openCalls).toHaveLength(3);
+      expect(openCalls[2]).toMatchObject({ model: "model-b", effort: "high", resumeSessionId: "spy-2" });
+
+      // Profile switch reopens WITHOUT resuming the old profile's session.
+      const prof2 = repos.profiles.create({ harnessId: "mock", name: "m2", authMethod: "api_key", envVarName: "MOCK_API_KEY", credentialDir: d });
+      repos.threads.patch(thr.id, { profileId: prof2.id });
+      const fourth = await app.sessionManager.getOrCreate(thr.id);
+      expect(openCalls).toHaveLength(4);
+      expect(openCalls[3]).toMatchObject({ model: "model-b", effort: "high" });
+      expect(openCalls[3].resumeSessionId).toBeUndefined();
+      expect(fourth.profileId).toBe(prof2.id);
+
+      // Permission mode change also forces a reopen.
+      repos.threads.patch(thr.id, { permissionMode: "auto" });
+      await app.sessionManager.getOrCreate(thr.id);
+      expect(openCalls).toHaveLength(5);
+      expect(openCalls[4]).toMatchObject({ permissionMode: "auto" });
+    } finally {
+      await app.close();
+      db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
   it("DELETE /api/profiles/:id returns 409 preserving secret until ?cascade=true", async () => {
     const proj = (await j("POST", "/api/projects", { name: "DelProj", rootPath: join(dir, "delproj") })).json;
     const prof = (await j("POST", "/api/profiles", { harnessId: "mock", name: "del-me", authMethod: "api_key", envVarName: "MOCK_API_KEY" })).json;

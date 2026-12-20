@@ -54,7 +54,7 @@ export function Composer({
   discoverLoading: ReadonlySet<string>;
   effort: string | null;
   onOpenModelSelector: () => void;
-  onSelectModel: (selection: { profileId: string; model: string }) => void;
+  onSelectModel: (selection: { profileId: string; model: string; effort: string | null }) => void;
   onEffortChange: (effort: string | null) => void;
   attachments: DraftAttachment[];
   onAttachmentsChange: (next: DraftAttachment[]) => void;

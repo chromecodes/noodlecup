@@ -259,5 +259,23 @@ export async function openAcpSession(client: AcpClient, opts: SessionLaunchOptio
   if (sessionId && opts.model) {
     try { await client.request("session/set_model", { sessionId, modelId: opts.model }); } catch { /* best-effort */ }
   }
+  if (sessionId && opts.effort) {
+    // Variant-encoded models (e.g. agy's `gemini-helium-high`) already carry the
+    // effort in the wire model ID; only ask for an explicit config option when
+    // the model ID does not encode it. Agents differ in option naming
+    // (`reasoning_effort` vs `thought_level`), and a missing option must never
+    // prevent the session from opening.
+    const wireModel = opts.model ?? "";
+    const effortEncodedInModel = wireModel.length > 0 && wireModel.endsWith(`-${opts.effort}`);
+    if (!effortEncodedInModel) {
+      try {
+        await client.request("session/set_config_option", { sessionId, configId: "reasoning_effort", value: opts.effort });
+      } catch {
+        try {
+          await client.request("session/set_config_option", { sessionId, configId: "thought_level", value: opts.effort });
+        } catch { /* agent does not expose an effort option */ }
+      }
+    }
+  }
   return new AcpSession(client, sessionId, opts.permissionMode);
 }

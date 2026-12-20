@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { ProfileDiscovery, ProfileRecord } from "@noodlecup/domain";
-import { EFFORT_LEVELS, filterModels, flattenModels } from "./models.js";
+import {
+  EFFORT_LEVELS,
+  availableEffortsForEntry,
+  detectModelEffort,
+  filterModels,
+  flattenModels,
+  resolveModelForEffort,
+} from "./models.js";
 
 function makeProfile(overrides: Partial<ProfileRecord> & Pick<ProfileRecord, "id" | "name" | "harnessId">): ProfileRecord {
   return {
@@ -32,6 +39,22 @@ const DISCOVERIES: Record<string, ProfileDiscovery> = {
   "p-782": discovery([{ id: "claude-sonnet", label: "Claude Sonnet" }]),
   "p-work": discovery([{ id: "gpt-5", label: "" }]),
 };
+
+/** agy returns 4 effort-variant rows per model — the dedup fixture. */
+const AGY_MODELS = [
+  { id: "gemini-helium-low", label: "Gemini Helium (Low)" },
+  { id: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
+  { id: "gemini-helium-high", label: "Gemini Helium (High)" },
+  { id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)" },
+  { id: "gemini-4-hydrogen-low", label: "Gemini Hydrogen (Low)" },
+  { id: "gemini-4-hydrogen-medium", label: "Gemini Hydrogen (Medium)" },
+  { id: "gemini-4-hydrogen-high", label: "Gemini Hydrogen (High)" },
+  { id: "gemini-4-hydrogen-xhigh", label: "Gemini Hydrogen (XHigh)" },
+];
+
+const AGY_PROFILE = makeProfile({ id: "p-agy", name: "agy-main", harnessId: "antigravity" });
+const AGY_PROFILE_2 = makeProfile({ id: "p-agy-2", name: "agy-alt", harnessId: "antigravity" });
+const AGY_DISCOVERIES: Record<string, ProfileDiscovery> = { "p-agy": discovery(AGY_MODELS) };
 
 describe("EFFORT_LEVELS", () => {
   it("maps every pill label to its wire value, with Default clearing effort", () => {
@@ -66,6 +89,120 @@ describe("flattenModels", () => {
     const entries = flattenModels(PROFILES, { "p-uae": DISCOVERIES["p-uae"]! });
     expect(entries.map((entry) => entry.profileId)).toEqual(["p-uae", "p-uae"]);
   });
+
+  it("collapses 8 agy effort-variant rows into 2 canonical rows with 4 variants each", () => {
+    const entries = flattenModels([AGY_PROFILE], AGY_DISCOVERIES);
+    expect(entries).toHaveLength(2);
+    expect(entries.map((entry) => entry.label)).toEqual(["Gemini Helium", "Gemini Hydrogen"]);
+    expect(entries.map((entry) => entry.baseModelId)).toEqual(["gemini-helium", "gemini-4-hydrogen"]);
+    expect(entries.map((entry) => entry.key)).toEqual(["p-agy:gemini-helium", "p-agy:gemini-4-hydrogen"]);
+
+    const helium = entries[0]!;
+    expect(helium.variants).toEqual({
+      low: "gemini-helium-low",
+      medium: "gemini-helium-medium",
+      high: "gemini-helium-high",
+      xhigh: "gemini-helium-xhigh",
+    });
+    // Representative wire ID prefers medium.
+    expect(helium.modelId).toBe("gemini-helium-medium");
+    expect(availableEffortsForEntry(helium)).toEqual(["low", "medium", "high", "xhigh"]);
+
+    const hydrogen = entries[1]!;
+    expect(Object.keys(hydrogen.variants)).toHaveLength(4);
+    expect(hydrogen.variants.high).toBe("gemini-4-hydrogen-high");
+    expect(hydrogen.modelId).toBe("gemini-4-hydrogen-medium");
+  });
+
+  it("keeps the same base model on two profiles as two separate rows", () => {
+    const entries = flattenModels(
+      [AGY_PROFILE, AGY_PROFILE_2],
+      { "p-agy": discovery(AGY_MODELS), "p-agy-2": discovery(AGY_MODELS) },
+    );
+    expect(entries).toHaveLength(4);
+    expect(entries.map((entry) => entry.key)).toEqual([
+      "p-agy:gemini-helium",
+      "p-agy:gemini-4-hydrogen",
+      "p-agy-2:gemini-helium",
+      "p-agy-2:gemini-4-hydrogen",
+    ]);
+    expect(entries.map((entry) => entry.profileName)).toEqual(["agy-main", "agy-main", "agy-alt", "agy-alt"]);
+  });
+
+  it("leaves non-grouped pi/opencode models untouched", () => {
+    const entries = flattenModels(PROFILES, DISCOVERIES);
+    for (const entry of entries) {
+      expect(entry.variants).toEqual({});
+      expect(availableEffortsForEntry(entry)).toBeNull();
+      expect(entry.baseModelId).toBe(entry.modelId);
+      expect(detectModelEffort(entry, entry.modelId)).toBeNull();
+    }
+    const gpt5 = entries.find((entry) => entry.key === "p-work:gpt-5")!;
+    expect(resolveModelForEffort(gpt5, "high")).toEqual({ model: "gpt-5", effort: "high" });
+    expect(resolveModelForEffort(gpt5, null)).toEqual({ model: "gpt-5", effort: null });
+    expect(resolveModelForEffort(gpt5, undefined)).toEqual({ model: "gpt-5", effort: null });
+  });
+
+  it("ignores effort-looking suffixes that are not offered effort pills", () => {
+    const entries = flattenModels(
+      [AGY_PROFILE],
+      { "p-agy": discovery([{ id: "model-minimal", label: "Model (Minimal)" }, { id: "plain", label: "Plain" }]) },
+    );
+    expect(entries.map((entry) => entry.modelId)).toEqual(["model-minimal", "plain"]);
+    expect(entries.every((entry) => Object.keys(entry.variants).length === 0)).toBe(true);
+  });
+});
+
+describe("resolveModelForEffort", () => {
+  const helium = flattenModels([AGY_PROFILE], AGY_DISCOVERIES)[0]!;
+
+  it("resolves exact wire IDs for Low/High/XHigh", () => {
+    expect(resolveModelForEffort(helium, "low")).toEqual({ model: "gemini-helium-low", effort: "low" });
+    expect(resolveModelForEffort(helium, "high")).toEqual({ model: "gemini-helium-high", effort: "high" });
+    expect(resolveModelForEffort(helium, "xhigh")).toEqual({ model: "gemini-helium-xhigh", effort: "xhigh" });
+  });
+
+  it("falls back medium -> high -> low -> first available for missing or unoffered efforts", () => {
+    // Default (null) and an unoffered level (max) both land on the medium variant.
+    expect(resolveModelForEffort(helium, null)).toEqual({ model: "gemini-helium-medium", effort: "medium" });
+    expect(resolveModelForEffort(helium, "max")).toEqual({ model: "gemini-helium-medium", effort: "medium" });
+
+    // A group offering only high+xhigh falls back to high, not medium.
+    const highOnly = flattenModels(
+      [AGY_PROFILE],
+      {
+        "p-agy": discovery([
+          { id: "gemini-x-high", label: "Gemini X (High)" },
+          { id: "gemini-x-xhigh", label: "Gemini X (XHigh)" },
+        ]),
+      },
+    )[0]!;
+    expect(resolveModelForEffort(highOnly, null)).toEqual({ model: "gemini-x-high", effort: "high" });
+    expect(resolveModelForEffort(highOnly, "low")).toEqual({ model: "gemini-x-high", effort: "high" });
+    expect(highOnly.modelId).toBe("gemini-x-high");
+  });
+});
+
+describe("detectModelEffort", () => {
+  const helium = flattenModels([AGY_PROFILE], AGY_DISCOVERIES)[0]!;
+  const gpt5 = flattenModels(PROFILES, DISCOVERIES).find((entry) => entry.key === "p-work:gpt-5")!;
+
+  it("infers the effort a wire model ID encodes, or null", () => {
+    expect(detectModelEffort(helium, "gemini-helium-high")).toBe("high");
+    expect(detectModelEffort(helium, "gemini-helium-xhigh")).toBe("xhigh");
+    expect(detectModelEffort(helium, "gemini-helium")).toBeNull();
+    expect(detectModelEffort(helium, "gemini-4-hydrogen-high")).toBeNull(); // different group
+    expect(detectModelEffort(gpt5, "gpt-5")).toBeNull();
+  });
+});
+
+describe("availableEffortsForEntry", () => {
+  it("returns variant keys for grouped models and null for non-grouped ones", () => {
+    const helium = flattenModels([AGY_PROFILE], AGY_DISCOVERIES)[0]!;
+    expect(availableEffortsForEntry(helium)).toEqual(["low", "medium", "high", "xhigh"]);
+    const gpt5 = flattenModels(PROFILES, DISCOVERIES).find((entry) => entry.key === "p-work:gpt-5")!;
+    expect(availableEffortsForEntry(gpt5)).toBeNull();
+  });
 });
 
 describe("filterModels", () => {
@@ -98,5 +235,22 @@ describe("filterModels", () => {
 
   it("returns nothing when no row matches", () => {
     expect(filterModels(entries, { query: "nonexistent-model", profileId: "all" })).toEqual([]);
+  });
+
+  it("matches variant wire IDs, base model IDs, and clean labels across providers", () => {
+    const agyEntries = flattenModels([AGY_PROFILE], AGY_DISCOVERIES);
+    // Exact variant wire ID resolves to its single grouped row (not 4 duplicate rows).
+    expect(filterModels(agyEntries, { query: "gemini-helium-xhigh", profileId: "all" }).map((entry) => entry.key)).toEqual([
+      "p-agy:gemini-helium",
+    ]);
+    // Base ID / clean label match one row per base model.
+    expect(filterModels(agyEntries, { query: "helium", profileId: "all" }).map((entry) => entry.key)).toEqual([
+      "p-agy:gemini-helium",
+    ]);
+    expect(filterModels(agyEntries, { query: "Gemini Hydrogen", profileId: "all" }).map((entry) => entry.key)).toEqual([
+      "p-agy:gemini-4-hydrogen",
+    ]);
+    // "xhigh" exists as a variant on both grouped rows.
+    expect(filterModels(agyEntries, { query: "xhigh", profileId: "all" })).toHaveLength(2);
   });
 });
