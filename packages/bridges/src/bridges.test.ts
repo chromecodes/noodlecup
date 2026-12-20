@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, writeFileSync, readFileSync, mkdirSyn
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { NormalizedEvent, ProfileRecord } from "@noodlecup/domain";
-import { createBridge, MockBridge, binaryExists, runCommand } from "./index.js";
+import { createBridge, MockBridge, PiBridge, AntigravityBridge, OpencodeBridge, binaryExists, runCommand } from "./index.js";
 import { opencodeEnv } from "./opencode/index.js";
 import { agyEnv, agySlotHome, antigravityDirs } from "./antigravity/index.js";
 import { childEnv } from "./util.js";
@@ -78,6 +78,40 @@ describe("mock bridge", () => {
     handle.onEvent((e) => seen.push(e.type));
     expect(await handle.wait()).toBe(0);
     expect(seen).toContain("url");
+  });
+
+  it("capabilities are declared honestly", () => {
+    expect(new MockBridge().capabilities()).toEqual({ manualCompaction: true, contextUsage: true, fork: true, editMessage: true });
+    expect(new PiBridge().capabilities().manualCompaction).toBe(true);
+    expect(new PiBridge().capabilities().contextUsage).toBe(true);
+    // agy 1.6.1 ACP has no compaction surface: never fabricate it.
+    expect(new AntigravityBridge().capabilities().manualCompaction).toBe(false);
+    expect(new AntigravityBridge().capabilities().contextUsage).toBe(false);
+    expect(new OpencodeBridge().capabilities().manualCompaction).toBe(true);
+  });
+
+  it("simulates context_usage updates and compact() lifecycle (started -> completed, fill reset)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-mockctx-"));
+    const bridge = new MockBridge();
+    const session = await bridge.openSession({ profile: profile(dir), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+    const events = collect(session);
+    await session.sendMessage("grow context please");
+    const usage = events.filter((e) => e.type === "context_usage");
+    expect(usage.length).toBeGreaterThan(0);
+    const lastUsage: any = usage[usage.length - 1];
+    expect(lastUsage.usedTokens).toBeGreaterThan(512);
+    expect(lastUsage.limitTokens).toBeGreaterThan(0);
+    expect(lastUsage.usedPct).toBeGreaterThanOrEqual(0);
+    expect(lastUsage.usedPct).toBeLessThanOrEqual(100);
+
+    await session!.compact!();
+    const compactions = events.filter((e) => e.type === "compaction");
+    expect(compactions.map((c: any) => c.status)).toEqual(["started", "completed"]);
+    const afterUsage: any = events.filter((e) => e.type === "context_usage").pop();
+    // usedPct drops after compaction (fill reset).
+    expect(afterUsage.usedTokens).toBeLessThan(lastUsage.usedTokens);
+    expect(afterUsage.usedPct).toBeLessThan(lastUsage.usedPct);
+    await session.close();
   });
 });
 
@@ -219,6 +253,223 @@ describe("ACP effort propagation (fake ACP server)", () => {
       expect(cfg[1]!.params).toMatchObject({ sessionId: "fake-effort-1", value: "medium" });
       await session.close();
     });
+  });
+});
+
+describe("ACP compaction + session/load fallback (fake ACP server)", () => {
+  const fakeAcpScript = (dir: string, name: string, extra: string) => {
+    const script = join(dir, name);
+    writeFileSync(script, `
+      import { createInterface } from "node:readline";
+      const rl = createInterface({ input: process.stdin });
+      const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+      let seq = 0;
+      rl.on("line", (line) => {
+        let m; try { m = JSON.parse(line); } catch { return; }
+        ${extra}
+        if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, clientCapabilities: { session: { compaction: {} } } } });
+        else if (m.method === "session/new") send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "fake-new" } });
+        else if (m.method === "session/prompt") {
+          globalThis.__promptId = m.id;
+          const text = m.params?.prompt?.[0]?.text ?? "";
+          if (text === "/compact") {
+            send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fake-1", update: { sessionUpdate: "compaction_update", compactionId: "cmp-1", status: "in_progress" } } });
+            send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fake-1", update: { sessionUpdate: "compaction_summary_chunk", compactionId: "cmp-1", content: { type: "text", text: "RAW SUMMARY PROSE MUST NOT SURFACE" } } } });
+            send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fake-1", update: { sessionUpdate: "compaction_update", compactionId: "cmp-1", status: "completed" } } });
+            send({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+          } else {
+            send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fake-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ok" } }, usage: { usedTokens: 4096, limitTokens: 16384 } } });
+            send({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+          }
+        }
+        else if (m.method === "session/cancel") send({ jsonrpc: "2.0", id: globalThis.__promptId, result: { stopReason: "cancelled" } });
+      });
+    `);
+    return script;
+  };
+
+  it("maps compaction_update lifecycle, suppresses summary chunks, maps usage metadata", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-comp-"));
+    const client = AcpClient.spawn(process.execPath, [fakeAcpScript(dir, "fake.mjs", "")], {});
+    const session = await openAcpSession(client, { profile: profile(dir), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+    const events = collect(session);
+    await session.sendMessage("hi");
+    const usage: any = events.find((e) => e.type === "context_usage");
+    expect(usage).toMatchObject({ usedTokens: 4096, limitTokens: 16384, usedPct: 25 });
+
+    await session.compact!();
+    const compactions: any[] = events.filter((e) => e.type === "compaction");
+    expect(compactions.map((c) => c.status)).toEqual(["started", "in_progress", "completed"]);
+    // The locally-synthesized "started" row carries its own id; agent rows carry cmp-1.
+    expect(compactions[0]!.compactionId).toMatch(/^compact-/);
+    expect(compactions.slice(1).map((c) => c.compactionId)).toEqual(["cmp-1", "cmp-1"]);
+    // Raw summary prose never reaches the event stream.
+    expect(JSON.stringify(events)).not.toContain("RAW SUMMARY PROSE");
+    await session.close();
+  });
+
+  it("maps vendor _<ns>/compaction notifications (opencode/compaction)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-vend-"));
+    const script = join(dir, "fake.mjs");
+    writeFileSync(script, `
+      import { createInterface } from "node:readline";
+      const rl = createInterface({ input: process.stdin });
+      const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+      rl.on("line", (line) => {
+        let m; try { m = JSON.parse(line); } catch { return; }
+        if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, clientCapabilities: { session: { compaction: {} } } } });
+        else if (m.method === "session/new") send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "fake-v" } });
+        else if (m.method === "session/prompt") {
+          // Vendor compaction lifecycle mid-prompt, as opencode emits it.
+          send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fake-v", update: { sessionUpdate: "session_info_update" }, _meta: { "opencode/compaction": { status: "started", messageId: "oc-1" } } } });
+          send({ jsonrpc: "2.0", method: "opencode/compaction", params: { status: "completed", compactionId: "oc-1" } });
+          send({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+        }
+      });
+    `);
+    const client = AcpClient.spawn(process.execPath, [script], {});
+    const session = await openAcpSession(client, { profile: profile(dir), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+    const events = collect(session);
+    await session.sendMessage("go");
+    const compactions: any[] = events.filter((e) => e.type === "compaction");
+    expect(compactions).toEqual([
+      { type: "compaction", compactionId: "oc-1", status: "started" },
+      { type: "compaction", compactionId: "oc-1", status: "completed" },
+    ]);
+    await session.close();
+  });
+
+  it("emits a non-fatal notice when session/load fails and falls back to session/new", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-load-"));
+    const script = join(dir, "fake.mjs");
+    writeFileSync(script, `
+      import { createInterface } from "node:readline";
+      const rl = createInterface({ input: process.stdin });
+      const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+      rl.on("line", (line) => {
+        let m; try { m = JSON.parse(line); } catch { return; }
+        if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, clientCapabilities: { session: { compaction: {} } } } });
+        else if (m.method === "session/load") send({ jsonrpc: "2.0", id: m.id, error: { code: -32002, message: "session not found" } });
+        else if (m.method === "session/new") send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "fresh-1" } });
+        else if (m.method === "session/prompt") send({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+      });
+    `);
+    const client = AcpClient.spawn(process.execPath, [script], {});
+    const session = await openAcpSession(client, { profile: profile(dir), resolvedSecrets: {}, cwd: dir, resumeSessionId: "stale-id", permissionMode: "auto" });
+    const events = collect(session);
+    const notice: any = events.find((e) => e.type === "compaction" && e.status === "cancelled");
+    expect(notice?.error).toContain("started fresh");
+    expect(session.sessionId).toBe("fresh-1");
+    await session.close();
+  });
+});
+
+describe("Pi bridge (fake pi RPC server)", () => {
+  it("captures the real session id via get_state and invokes onSessionIdChange", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-pi-"));
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const script = join(bin, "pi");
+    writeFileSync(script, `#!${process.execPath}
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let state = { sessionId: "pi-live-42", model: { id: "m", contextWindow: 100000 } };
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "get_state") send({ id: m.id, type: "response", command: "get_state", success: true, data: state });
+  else if (m.type === "get_session_stats") send({ id: m.id, type: "response", command: "get_session_stats", success: true, data: { sessionId: state.sessionId, contextUsage: { tokens: 25000, contextWindow: 100000, percent: 25 } } });
+  else if (m.type === "prompt") {
+    send({ type: "agent_start" });
+    send({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "hello" } });
+    send({ type: "agent_end", messages: [] });
+    send({ id: m.id, type: "response", command: "prompt", success: true, data: { disposition: "queued" } });
+  } else if (m.type === "compact") {
+    send({ type: "compaction_start", reason: "manual" });
+    send({ type: "compaction_end", reason: "manual", result: { summary: "s" }, aborted: false, willRetry: false });
+    send({ id: m.id, type: "response", command: "compact", success: true, data: { summary: "s" } });
+  } else if (m.type === "abort") {
+    send({ id: m.id, type: "response", command: "abort", success: true });
+  }
+});
+rl.on("close", () => process.exit(0));
+`);
+    chmodSync(script, 0o755);
+    // The bridge spawns "pi" from PATH; shim it with the fake RPC server.
+    const binDir = join(dir, "shim");
+    mkdirSync(binDir);
+    const shim = join(binDir, "pi");
+    writeFileSync(shim, `#!${process.execPath}\nrequire(${JSON.stringify(script)});\n`);
+    chmodSync(shim, 0o755);
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const bridge = new PiBridge();
+      const prof = profile(join(dir, "prof"), "pi");
+      const session = await bridge.openSession({ profile: prof, resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+      const events = collect(session);
+      const seenIds: string[] = [];
+      session.onSessionIdChange?.((id) => seenIds.push(id));
+      // The session ID is captured asynchronously via get_state at startup.
+      await waitFor(() => session.sessionId === "pi-live-42");
+      expect(session.sessionId).toBe("pi-live-42");
+      await session.sendMessage("hi");
+      await waitFor(() => events.some((e) => e.type === "context_usage"));
+      const usage: any = events.find((e) => e.type === "context_usage");
+      expect(usage).toMatchObject({ usedTokens: 25000, limitTokens: 100000, usedPct: 25 });
+
+      await session.compact!();
+      await waitFor(() => events.some((e) => e.type === "compaction" && e.status === "completed"));
+      const statuses = events.filter((e) => e.type === "compaction").map((e: any) => e.status);
+      expect(statuses).toEqual(["started", "completed"]);
+      await session.close();
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+  });
+
+  it("onSessionIdChange fires when the fake pi assigns a new id mid-stream", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-pi-id-"));
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir);
+    const script = join(binDir, "pi");
+    writeFileSync(script, `#!${process.execPath}
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let first = true;
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "get_state") {
+    send({ id: m.id, type: "response", command: "get_state", success: true, data: { sessionId: first ? null : "pi-assigned-7", model: { id: "m", contextWindow: 1000 } } });
+    first = false;
+  }
+  else if (m.type === "get_session_stats") send({ id: m.id, type: "response", command: "get_session_stats", success: true, data: { sessionId: "pi-assigned-7", contextUsage: null } });
+  else if (m.type === "prompt") {
+    send({ type: "agent_start" });
+    send({ type: "agent_end", messages: [] });
+    send({ id: m.id, type: "response", command: "prompt", success: true, data: {} });
+  }
+});
+rl.on("close", () => process.exit(0));
+`);
+    chmodSync(script, 0o755);
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const session = await new PiBridge().openSession({ profile: profile(join(dir, "p"), "pi"), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+      collect(session);
+      const seenIds: string[] = [];
+      session.onSessionIdChange?.((id) => seenIds.push(id));
+      expect(session.sessionId).toBeNull(); // lazy: no session file yet
+      await session.sendMessage("hi");
+      await waitFor(() => seenIds.includes("pi-assigned-7"));
+      expect(session.sessionId).toBe("pi-assigned-7");
+      await session.close();
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+
   });
 });
 

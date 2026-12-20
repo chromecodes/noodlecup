@@ -57,6 +57,51 @@ describe("foldTimeline", () => {
     };
     expect(foldTimeline([bad], false)).toEqual([]);
   });
+
+  it("folds compaction lifecycle into one calm row per compactionId", () => {
+    const items = foldTimeline([
+      ev(1, { type: "user_message", text: "long chat" }),
+      ev(2, { type: "compaction", compactionId: "c1", status: "started" }),
+      ev(3, { type: "compaction", compactionId: "c1", status: "in_progress" }),
+      ev(4, { type: "compaction", compactionId: "c1", status: "completed" }),
+      ev(5, { type: "compaction", compactionId: "c2", status: "started" }),
+      ev(6, { type: "compaction", compactionId: "c2", status: "failed", error: "model unavailable" }),
+    ], false);
+    const compactions = items.filter((i) => i.kind === "compaction");
+    expect(compactions).toHaveLength(2);
+    expect(compactions[0]).toMatchObject({ kind: "compaction", compactionId: "c1", status: "completed" });
+    expect(compactions[1]).toMatchObject({ kind: "compaction", compactionId: "c2", status: "failed", error: "model unavailable" });
+  });
+
+  it("updates the latest active compaction row when ids are absent", () => {
+    const items = foldTimeline([
+      ev(1, { type: "compaction", status: "started" }),
+      ev(2, { type: "compaction", status: "completed" }),
+      ev(3, { type: "compaction", status: "started" }),
+      ev(4, { type: "compaction", status: "cancelled" }),
+    ], false);
+    const compactions = items.filter((i) => i.kind === "compaction");
+    expect(compactions).toHaveLength(2);
+    expect(compactions[0]).toMatchObject({ status: "completed" });
+    expect(compactions[1]).toMatchObject({ status: "cancelled" });
+  });
+
+  it("ignores context_usage events in the main timeline", () => {
+    const items = foldTimeline([
+      ev(1, { type: "user_message", text: "hi" }),
+      ev(2, { type: "context_usage", usedTokens: 100, limitTokens: 1000, usedPct: 10 }),
+      ev(3, { type: "context_usage", usedTokens: 200, limitTokens: 1000, usedPct: 20 }),
+    ], false);
+    expect(items.map((i) => i.kind)).toEqual(["user"]);
+  });
+
+  it("folds handoff notes into a single row", () => {
+    const items = foldTimeline([
+      ev(1, { type: "handoff", profileName: "pi-work" }),
+    ], false);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "handoff", profileName: "pi-work" });
+  });
 });
 
 describe("format helpers", () => {

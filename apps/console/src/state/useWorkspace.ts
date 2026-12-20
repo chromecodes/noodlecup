@@ -7,7 +7,7 @@ import type {
   ThreadEventRecord,
   ThreadRecord,
 } from "@noodlecup/domain";
-import { api, wsUrl, type HarnessInfo } from "../api.js";
+import { api, wsUrl, type HarnessInfo, type ThreadContext } from "../api.js";
 import { foldTimeline } from "../lib/timeline.js";
 
 export type WsState = "connecting" | "open" | "closed";
@@ -28,6 +28,7 @@ export function useWorkspace() {
   const [wsState, setWsState] = useState<WsState>("connecting");
   const [secretBackend, setSecretBackend] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [threadContext, setThreadContext] = useState<ThreadContext | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const lastSeqRef = useRef(0);
   const inflightDiscoverRef = useRef<Set<string>>(new Set());
@@ -57,15 +58,24 @@ export function useWorkspace() {
     void api.health().then((h) => setSecretBackend(h.secretBackend)).catch(() => {});
   }, [refreshAll]);
 
+  const refreshThreadContext = useCallback(async (threadId: string) => {
+    try {
+      const ctx = await api.threadContext(threadId);
+      setThreadContext(ctx);
+    } catch { /* context endpoint is best-effort */ }
+  }, []);
+
   // Initial + afterSeq replay load when active thread changes
   useEffect(() => {
     if (!activeThreadId) {
       setRecords([]);
+      setThreadContext(null);
       lastSeqRef.current = 0;
       return;
     }
     let cancelled = false;
     setRecords([]);
+    setThreadContext(null);
     lastSeqRef.current = 0;
     void api.events(activeThreadId, 0).then((evs) => {
       if (cancelled) return;
@@ -74,8 +84,9 @@ export function useWorkspace() {
     }).catch((e: unknown) => {
       if (!cancelled) setError(e instanceof Error ? e.message : String(e));
     });
+    void refreshThreadContext(activeThreadId);
     return () => { cancelled = true; };
-  }, [activeThreadId]);
+  }, [activeThreadId, refreshThreadContext]);
 
   // WebSocket subscribe with reconnect + afterSeq replay handled server-side.
   useEffect(() => {
@@ -100,6 +111,8 @@ export function useWorkspace() {
               setRecords((cur) => (cur.some((r) => r.seq === rec.seq) ? cur : [...cur, rec]));
             }
             if (rec.type === "status" || rec.type === "error") void refreshAll();
+            // Context-affecting lifecycle events refresh the context pill.
+            if (rec.type === "compaction" || rec.type === "handoff") void refreshThreadContext(activeThreadId);
           }
         } catch { /* ignore malformed frame */ }
       };
@@ -117,7 +130,7 @@ export function useWorkspace() {
       if (retry) clearTimeout(retry);
       try { wsRef.current?.close(); } catch { /* noop */ }
     };
-  }, [activeThreadId, refreshAll]);
+  }, [activeThreadId, refreshAll, refreshThreadContext]);
 
   // Safety poll for thread status dots in sidebar
   useEffect(() => {
@@ -209,6 +222,9 @@ export function useWorkspace() {
     return created;
   }, []);
 
+  const activeHarness = activeProfile ? harnesses.find((h) => h.harnessId === activeProfile.harnessId) ?? null : null;
+  const activeCapabilities = threadContext?.capabilities ?? activeHarness?.capabilities ?? null;
+
   return {
     projects,
     profiles,
@@ -229,6 +245,9 @@ export function useWorkspace() {
     ensureAllDiscovered,
     wsState,
     secretBackend,
+    threadContext,
+    activeCapabilities,
+    refreshThreadContext,
     error,
     setError,
     refreshAll,

@@ -10,8 +10,24 @@ import type {
   ThreadRecord,
 } from "@noodlecup/domain";
 import type { Repositories } from "@noodlecup/db";
+import { buildHandoffPrompt, type HandoffOptions } from "./handoff.js";
 
 export type PersistedListener = (record: ThreadEventRecord) => void;
+
+/** Thrown when an operation conflicts with the thread's current state (HTTP 409). */
+export class ConflictError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConflictError";
+  }
+}
+/** Thrown when the active harness cannot service an operation (HTTP 400). */
+export class UnsupportedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsupportedError";
+  }
+}
 
 interface LiveSession {
   session: HarnessSession;
@@ -26,6 +42,11 @@ interface LiveSession {
   thinkingTimer: ReturnType<typeof setTimeout> | null;
   turnHadDelta: boolean;
   unsubscribe: () => void;
+  unsubSessionId: (() => void) | null;
+  /** Bounded handoff summary queued for the next sendMessage (cross-harness switch). */
+  pendingHandoff: string | null;
+  /** Last context_usage snapshot persisted, to throttle identical writes. */
+  lastPersistedUsage: string | null;
 }
 
 /**
@@ -33,6 +54,11 @@ interface LiveSession {
  * immediately (via onPersisted-flush + ephemeral listener below) and
  * persisted coalesced (250ms) so reload never loses a completed message
  * while SQLite writes stay bounded.
+ *
+ * Native session IDs are keyed by (thread, profile) in `thread_sessions`
+ * (blueprint §6): a thread switching profiles NEVER resumes another
+ * harness's session ID, and Pi's lazily assigned IDs are persisted the
+ * moment they arrive via onSessionIdChange.
  */
 export class SessionManager {
   private sessions = new Map<string, LiveSession>();
@@ -49,6 +75,7 @@ export class SessionManager {
       /** Noodlecup home; projectless threads get `<home>/scratch/<threadId>` as cwd. */
       noodlecupHome?: string;
       cwdForThread?: (projectId: string) => string;
+      handoff?: HandoffOptions;
     } = {},
   ) {
     const idleMs = opts.idleMs ?? 10 * 60_000;
@@ -139,6 +166,11 @@ export class SessionManager {
       }
       return;
     }
+    if (event.type === "context_usage") {
+      // Snapshots go onto thread_sessions only — never spam thread_events.
+      this.persistUsage(threadId, live, event);
+      return;
+    }
     this.flushBuffers(threadId, live);
     if (event.type === "assistant_message" && live.turnHadDelta) {
       // Deltas already persisted coalesced; the final full text would duplicate.
@@ -158,7 +190,61 @@ export class SessionManager {
     if (event.type === "error") {
       this.repos.threads.patch(threadId, { status: "error", lastError: event.message });
     }
+    if (event.type === "compaction" && event.status === "completed") {
+      this.repos.threadSessions.markCompacted(threadId, live.profileId);
+    }
     const rec = this.repos.threadEvents.append(threadId, this.actorFor(event, live.profileId), event);
+    this.onPersisted(rec);
+  }
+
+  private persistUsage(threadId: string, live: LiveSession, event: Extract<NormalizedEvent, { type: "context_usage" }>): void {
+    const fingerprint = `${event.usedTokens}:${event.limitTokens}:${event.usedPct}`;
+    if (fingerprint === live.lastPersistedUsage) return; // throttle identical snapshots
+    live.lastPersistedUsage = fingerprint;
+    this.repos.threadSessions.updateUsage(threadId, live.profileId, {
+      usedTokens: event.usedTokens,
+      limitTokens: event.limitTokens,
+      usedPct: event.usedPct,
+    });
+  }
+
+  /**
+   * Resumes the (thread, profile) native session, if any. The legacy
+   * `threads.harness_session_id` is only honored as a read fallback when the
+   * thread's profile has not since changed — never across profiles.
+   */
+  private resumeSessionIdFor(thread: { id: string; profileId: string }): string | undefined {
+    const row = this.repos.threadSessions.get(thread.id, thread.profileId);
+    if (row) return row.harnessSessionId;
+    return undefined; // no cross-profile fallback: a stale column must never leak into another harness
+  }
+
+  /**
+   * Cross-harness handoff: when this (thread, profile) has no session row yet
+   * but the thread already has history, synthesize a bounded summary once and
+   * prepend it to the first message on this profile. A subtle note in the
+   * timeline tells the user the handoff will ride along.
+   */
+  private maybeQueueHandoff(threadId: string, profile: ProfileRecord, live: LiveSession): void {
+    if (this.repos.threadSessions.get(threadId, profile.id)) return; // profile already has a native session
+    const history = this.repos.threadEvents.listByThread(threadId, 1000);
+    // Handoff applies when the thread switched to this profile mid-conversation:
+    // there must be prior turns recorded under a DIFFERENT profile. Assistant
+    // turns carry the acting profile's id as actorId; a brand-new thread (or
+    // one only ever touched by this profile) has none, so no summary is queued.
+    // Any assistant-side activity (final message, streamed delta, or thinking)
+    // counts, because the mock bridge only persists assistant_message when
+    // deltas were skipped.
+    const ASSISTANT_TYPES = new Set(["assistant_message", "assistant_delta", "thinking"]);
+    const priorTurnsFromOtherProfile = history.some((r) => ASSISTANT_TYPES.has(r.type) && r.actorId !== profile.id);
+    if (!priorTurnsFromOtherProfile) return;
+    const summary = buildHandoffPrompt(history, this.opts.handoff);
+    if (!summary.trim()) return;
+    live.pendingHandoff = summary;
+    const rec = this.repos.threadEvents.append(threadId, "system", {
+      type: "handoff",
+      profileName: profile.name,
+    });
     this.onPersisted(rec);
   }
 
@@ -175,29 +261,42 @@ export class SessionManager {
       // cleanly and reopen with the updated configuration.
       await this.close(threadId);
     }
-    // Resume the harness session only when the profile is unchanged — a moved
-    // thread's old harnessSessionId belongs to a different agent account.
-    const keepResume = !existing || existing.profileId === profile.id;
     const cwd = this.cwdFor(thread);
     const bridge = this.resolveBridge(profile.harnessId);
+    const resumeSessionId = this.resumeSessionIdFor(thread);
     const session = await bridge.openSession({
       profile,
       resolvedSecrets: this.resolveSecrets(profile.id),
       cwd,
       ...(thread.model ? { model: thread.model } : {}),
       ...(thread.effort ? { effort: thread.effort } : {}),
-      ...(keepResume && thread.harnessSessionId ? { resumeSessionId: thread.harnessSessionId } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
       permissionMode: thread.permissionMode,
     });
     const live: LiveSession = {
       session, profileId: profile.id, configKey, lastActivityAt: Date.now(), running: false,
-      deltaBuffer: "", deltaTimer: null, thinkingBuffer: "", thinkingTimer: null, turnHadDelta: false, unsubscribe: () => {},
+      deltaBuffer: "", deltaTimer: null, thinkingBuffer: "", thinkingTimer: null, turnHadDelta: false,
+      unsubscribe: () => {}, unsubSessionId: null, pendingHandoff: null, lastPersistedUsage: null,
     };
     live.unsubscribe = session.onEvent((e) => this.handleEvent(threadId, live, e));
-    this.sessions.set(threadId, live);
-    if (session.sessionId && session.sessionId !== thread.harnessSessionId) {
-      this.repos.threads.patch(threadId, { harnessSessionId: session.sessionId });
+    // Handoff decision happens BEFORE the session row exists: once this
+    // profile has a row, the cross-harness summary would never be queued.
+    this.maybeQueueHandoff(threadId, profile, live);
+    // Persist the native session ID the moment the harness assigns it (Pi
+    // creates its session lazily); also backfill the legacy column.
+    if (session.onSessionIdChange) {
+      live.unsubSessionId = session.onSessionIdChange((id) => {
+        this.repos.threadSessions.upsert({ threadId, profileId: profile.id, harnessSessionId: id });
+        this.repos.threads.patch(threadId, { harnessSessionId: id });
+      });
     }
+    if (session.sessionId) {
+      this.repos.threadSessions.upsert({ threadId, profileId: profile.id, harnessSessionId: session.sessionId });
+      if (session.sessionId !== thread.harnessSessionId) {
+        this.repos.threads.patch(threadId, { harnessSessionId: session.sessionId });
+      }
+    }
+    this.sessions.set(threadId, live);
     return live;
   }
 
@@ -220,7 +319,14 @@ export class SessionManager {
     }
     live.running = true;
     live.lastActivityAt = Date.now();
-    void live.session.sendMessage(text).catch((e: Error) => {
+    // Prepend a one-shot bounded handoff summary when this profile takes over
+    // a thread that already has history (blueprint §6).
+    let payload = text;
+    if (live.pendingHandoff) {
+      payload = `${live.pendingHandoff}\n\n---\n\n${text}`;
+      live.pendingHandoff = null;
+    }
+    void live.session.sendMessage(payload).catch((e: Error) => {
       this.handleEvent(threadId, live, { type: "error", message: e.message });
     }).finally(() => {
       this.flushBuffers(threadId, live);
@@ -246,12 +352,97 @@ export class SessionManager {
     await live.session.respondPermission(requestId, decision);
   }
 
+  /** Context snapshot for GET /api/threads/:id/context. */
+  async contextInfo(threadId: string): Promise<{
+    profileId: string;
+    harnessSessionId: string | null;
+    usedTokens: number | null;
+    limitTokens: number | null;
+    usedPct: number | null;
+    lastCompactedAt: number | null;
+    capabilities: { manualCompaction: boolean; contextUsage: boolean; fork: boolean; editMessage: boolean };
+  }> {
+    const thread = this.repos.threads.get(threadId);
+    if (!thread) throw new Error(`thread not found: ${threadId}`);
+    const profile = this.repos.profiles.get(thread.profileId);
+    if (!profile) throw new Error(`profile not found: ${thread.profileId}`);
+    const bridge = this.resolveBridge(profile.harnessId);
+    const row = this.repos.threadSessions.get(threadId, profile.id);
+    const live = this.sessions.get(threadId);
+    const liveId = live && live.profileId === profile.id ? live.session.sessionId : null;
+    return {
+      profileId: profile.id,
+      harnessSessionId: row?.harnessSessionId ?? liveId ?? null,
+      usedTokens: row?.contextUsedTokens ?? null,
+      limitTokens: row?.contextLimitTokens ?? null,
+      usedPct: row?.contextUsedPct ?? null,
+      lastCompactedAt: row?.lastCompactedAt ?? null,
+      capabilities: bridge.capabilities(),
+    };
+  }
+
+  /**
+   * Native manual compaction. 409 while the thread is running (a compaction
+   * mid-turn would corrupt the active tool call); 400 when the harness does
+   * not declare manualCompaction.
+   */
+  async compact(threadId: string): Promise<void> {
+    const thread = this.repos.threads.get(threadId);
+    if (!thread) throw new Error(`thread not found: ${threadId}`);
+    const live = this.sessions.get(threadId);
+    if (live?.running || thread.status === "running") {
+      throw new ConflictError("cannot compact while the thread is running");
+    }
+    const profile = this.repos.profiles.get(thread.profileId);
+    if (!profile) throw new Error(`profile not found: ${thread.profileId}`);
+    const bridge = this.resolveBridge(profile.harnessId);
+    if (!bridge.capabilities().manualCompaction) {
+      throw new UnsupportedError(`harness "${profile.harnessId}" does not support manual compaction`);
+    }
+    const session = await this.getOrCreate(threadId);
+    if (!session.session.compact) {
+      throw new UnsupportedError(`harness "${profile.harnessId}" does not support manual compaction`);
+    }
+    await session.session.compact();
+    this.repos.threadSessions.markCompacted(threadId, profile.id);
+  }
+
+  /**
+   * Drops the (thread, profile) session row and closes the live session so
+   * the next message starts a fresh native context. `thread_events` (the UI
+   * history) stays intact; withHandoff seeds the next turn with a bounded
+   * summary instead of a bare start.
+   */
+  async resetContext(threadId: string, opts: { withHandoff?: boolean } = {}): Promise<void> {
+    const thread = this.repos.threads.get(threadId);
+    if (!thread) throw new Error(`thread not found: ${threadId}`);
+    const profile = this.repos.profiles.get(thread.profileId);
+    if (!profile) throw new Error(`profile not found: ${thread.profileId}`);
+    const live = this.sessions.get(threadId);
+    if (live) {
+      if (live.running) throw new ConflictError("cannot reset context while the thread is running");
+      await this.close(threadId);
+    }
+    this.repos.threadSessions.deleteByThreadProfile(threadId, profile.id);
+    this.repos.threads.patch(threadId, { harnessSessionId: null });
+    if (opts.withHandoff) {
+      const history = this.repos.threadEvents.listByThread(threadId, 1000);
+      const summary = buildHandoffPrompt(history, this.opts.handoff);
+      if (summary.trim()) {
+        // Seed the next session with the summary via a fresh live session queue.
+        const nextLive = await this.getOrCreate(threadId);
+        nextLive.pendingHandoff = summary;
+      }
+    }
+  }
+
   async close(threadId: string): Promise<void> {
     const live = this.sessions.get(threadId);
     if (!live) return;
     this.sessions.delete(threadId);
     this.flushBuffers(threadId, live);
     live.unsubscribe();
+    live.unsubSessionId?.();
     try { await live.session.close(); } catch { /* shutdown best-effort */ }
   }
 

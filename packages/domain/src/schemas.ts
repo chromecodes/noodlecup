@@ -112,6 +112,19 @@ export const ThreadStatsSchema = z.object({
 });
 export type ThreadStats = z.infer<typeof ThreadStatsSchema>;
 
+/** Per-(thread, profile) native session mapping row (blueprint §4). */
+export const ThreadSessionSchema = z.object({
+  threadId: z.string(),
+  profileId: z.string(),
+  harnessSessionId: z.string(),
+  contextUsedTokens: z.number().nullable().optional(),
+  contextLimitTokens: z.number().nullable().optional(),
+  contextUsedPct: z.number().nullable().optional(),
+  lastCompactedAt: z.number().nullable().optional(),
+  updatedAt: z.number(),
+});
+export type ThreadSessionRecord = z.infer<typeof ThreadSessionSchema>;
+
 // ---- API request payloads (Zod-validated at the HTTP boundary) ----
 export const CreateProjectSchema = z.object({
   name: z.string().min(1),

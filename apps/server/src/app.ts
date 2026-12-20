@@ -24,7 +24,7 @@ import {
 import { createAllBridges } from "@noodlecup/bridges";
 import { type Repositories } from "@noodlecup/db";
 import { createSecretStore, type SecretStore } from "./secrets/store.js";
-import { SessionManager } from "./runtime/session-manager.js";
+import { ConflictError, SessionManager, UnsupportedError } from "./runtime/session-manager.js";
 import { LoginRunner } from "./runtime/login-runner.js";
 import { createDirectory, FsBrowserError, listDirectories } from "./runtime/fs-browser.js";
 import {
@@ -58,6 +58,7 @@ function bridgeList(bridges: Record<string, HarnessBridge>) {
   return Object.values(bridges).map((b) => ({
     harnessId: b.harnessId,
     displayName: b.displayName,
+    capabilities: b.capabilities(),
     authMethods: b.authMethods(),
   }));
 }
@@ -409,6 +410,50 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     try { await sessionManager.respondPermission(id, reqId, p.data!.decision); }
     catch (e: any) { return reply.code(409).send(bad(409, String(e?.message ?? e))); }
     return { ok: true as const };
+  });
+
+  // Context management (blueprint §6)
+  app.get("/api/threads/:id/context", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return await sessionManager.contextInfo(id);
+    } catch (e: any) {
+      const msg = String(e?.message ?? e);
+      if (/thread not found/.test(msg)) return reply.code(404).send(bad(404, "thread not found"));
+      return reply.code(409).send(bad(409, msg));
+    }
+  });
+  app.post("/api/threads/:id/compact", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    const thread = repos.threads.get(id)!;
+    const profile = repos.profiles.get(thread.profileId);
+    if (profile) await resolveSecretsAsync(profile);
+    try {
+      await sessionManager.compact(id);
+      return { ok: true as const };
+    } catch (e) {
+      if (e instanceof ConflictError) return reply.code(409).send(bad(409, e.message));
+      if (e instanceof UnsupportedError) return reply.code(400).send(bad(400, e.message));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/thread not found|profile not found/.test(msg)) return reply.code(404).send(bad(404, msg));
+      return reply.code(502).send(bad(502, msg));
+    }
+  });
+  app.post("/api/threads/:id/reset-context", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    const body = (req.body ?? {}) as { withHandoff?: unknown };
+    const withHandoff = body.withHandoff === true;
+    try {
+      await sessionManager.resetContext(id, { withHandoff });
+      return { ok: true as const };
+    } catch (e) {
+      if (e instanceof ConflictError) return reply.code(409).send(bad(409, e.message));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/thread not found/.test(msg)) return reply.code(404).send(bad(404, msg));
+      return reply.code(502).send(bad(502, msg));
+    }
   });
 
   // WebSocket

@@ -5,6 +5,7 @@ import { api } from "./api.js";
 import { BrandMark } from "./components/BrandMark.js";
 import { Composer } from "./components/Composer.js";
 import { ComposerStatusBar } from "./components/ComposerStatusBar.js";
+import { ContextMeter } from "./components/ContextMeter.js";
 import { FolderBrowserDialog } from "./components/FolderBrowserDialog.js";
 import { ManageProjectsDialog } from "./components/ManageProjectsDialog.js";
 import { NewThreadView, type NewThreadDraft } from "./components/NewThreadView.js";
@@ -287,6 +288,18 @@ export function App() {
                 if (ws.activeThreadId) await api.permission(ws.activeThreadId, reqId, decision);
               }}
             />
+            <div className="border-t border-[var(--border-hairline)] bg-[var(--canvas)]">
+              <div className="mx-auto flex max-w-3xl justify-end px-4 pt-1.5">
+                <ContextMeter
+                  threadId={ws.activeThread.id}
+                  context={ws.threadContext}
+                  capabilities={ws.activeCapabilities}
+                  isRunning={ws.isRunning}
+                  onRefresh={() => void ws.refreshThreadContext(ws.activeThread!.id)}
+                  onError={(m) => ws.setError(m)}
+                />
+              </div>
+            </div>
             <Composer
               value={composer}
               onChange={setComposer}

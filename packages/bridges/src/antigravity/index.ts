@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { lstatSync, mkdirSync, readdirSync, realpathSync, symlinkSync, unlinkSync } from "node:fs";
-import type { AuthMethodSpec, HarnessBridge, HarnessSession, LoginFlowHandle, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
+import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginFlowHandle, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
 import { AcpClient, openAcpSession } from "../acp/client.js";
 import { childEnv, ensureDir, runCommand, spawnLogin, type RunResult } from "../util.js";
 
@@ -130,6 +130,19 @@ function firstErrorLine(...results: RunResult[]): string | undefined {
 export class AntigravityBridge implements HarnessBridge {
   readonly harnessId = "antigravity" as const;
   readonly displayName = "Antigravity";
+  capabilities(): HarnessCapabilities {
+    return {
+      // agy 1.6.1 ACP (verified via binary inspection): no compaction_update
+      // session updates or client compaction capability echo are emitted, and
+      // no advertised /compact command exists in its ACP surface — manual
+      // compaction is NOT declared until live probing proves otherwise.
+      manualCompaction: false,
+      // No context-window fill metadata observed in agy session/update payloads.
+      contextUsage: false,
+      fork: false,
+      editMessage: false,
+    };
+  }
   authMethods(): AuthMethodSpec[] {
     return [{ id: "oauth_cli", label: "OAuth Sign-in (Google)", kind: "oauth_cli", supportsNoBrowser: true }];
   }

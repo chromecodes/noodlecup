@@ -6,7 +6,9 @@ export type TimelineItem =
   | { kind: "thinking"; key: string; text: string; streaming: boolean }
   | { kind: "tool"; key: string; toolCallId: string; name: string; input?: string; output?: string; error?: string; done: boolean }
   | { kind: "permission"; key: string; requestId: string; title: string; description?: string; decision?: "allow" | "deny" }
-  | { kind: "error"; key: string; message: string };
+  | { kind: "error"; key: string; message: string }
+  | { kind: "compaction"; key: string; compactionId?: string; status: "started" | "in_progress" | "completed" | "failed" | "cancelled"; error?: string }
+  | { kind: "handoff"; key: string; profileName: string };
 
 function parsePayload(record: ThreadEventRecord): NormalizedEvent | null {
   try { return JSON.parse(record.payloadJson) as NormalizedEvent; } catch { return null; }
@@ -129,11 +131,52 @@ export function foldTimeline(records: ThreadEventRecord[], isRunning: boolean): 
         settleAssistant();
         items.push({ kind: "error", key: `s${r.seq}`, message: e.message });
         break;
+      case "compaction": {
+        settleThinking();
+        settleAssistant();
+        // One calm lifecycle row: update the matching compactionId (or the
+        // latest active row when the agent omits ids) instead of stacking rows.
+        let existing: Extract<TimelineItem, { kind: "compaction" }> | undefined;
+        if (e.compactionId) {
+          existing = [...items]
+            .reverse()
+            .find((i): i is Extract<TimelineItem, { kind: "compaction" }> =>
+              i.kind === "compaction" && i.compactionId === e.compactionId) as Extract<TimelineItem, { kind: "compaction" }> | undefined;
+        }
+        if (!existing) {
+          existing = [...items]
+            .reverse()
+            .find((i): i is Extract<TimelineItem, { kind: "compaction" }> =>
+              i.kind === "compaction" && (i.status === "started" || i.status === "in_progress")) as Extract<TimelineItem, { kind: "compaction" }> | undefined;
+        }
+        if (existing) {
+          existing.status = e.status;
+          if (e.error) existing.error = e.error;
+        } else {
+          items.push({
+            kind: "compaction",
+            key: `s${r.seq}`,
+            ...(e.compactionId ? { compactionId: e.compactionId } : {}),
+            status: e.status,
+            ...(e.error ? { error: e.error } : {}),
+          });
+        }
+        break;
+      }
+      case "handoff":
+        settleThinking();
+        settleAssistant();
+        items.push({ kind: "handoff", key: `s${r.seq}`, profileName: e.profileName });
+        break;
       case "status":
         if (e.status !== "running") {
           settleThinking();
           settleAssistant();
         }
+        break;
+      case "context_usage":
+        // Context fill lives on thread_sessions / the context endpoint, never
+        // as timeline rows.
         break;
     }
   }
