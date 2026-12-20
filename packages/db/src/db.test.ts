@@ -55,4 +55,22 @@ describe("db repositories", () => {
     expect(existsSync(nested)).toBe(true);
     db.close();
   });
+
+  it("profile delete requires cascade when threads exist", () => {
+    const db = openDb(dbPath);
+    const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "P", rootPath: "/tmp/fk-p" });
+    const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: dir });
+    const thr = repos.threads.create({ projectId: proj.id, profileId: prof.id });
+    repos.threadEvents.append(thr.id, "user", { type: "user_message", text: "hi" });
+
+    expect(repos.threads.listByProfile(prof.id)).toHaveLength(1);
+    expect(() => repos.profiles.delete(prof.id)).toThrow(/FOREIGN KEY/i);
+    expect(repos.profiles.get(prof.id)).not.toBeNull();
+    expect(repos.profiles.delete(prof.id, { cascade: true })).toBe(true);
+    expect(repos.profiles.get(prof.id)).toBeNull();
+    expect(repos.threads.get(thr.id)).toBeNull();
+    expect(repos.threadEvents.listByThread(thr.id)).toEqual([]);
+    db.close();
+  });
 });

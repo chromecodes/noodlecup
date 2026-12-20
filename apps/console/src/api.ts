@@ -17,13 +17,30 @@ export interface HarnessInfo {
   authMethods: Array<{ id: string; label: string; kind: string; envVarOptions?: string[]; supportsNoBrowser?: boolean }>;
 }
 
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly path: string,
+    public readonly bodyText: string,
+    public readonly json: Record<string, unknown> | null,
+  ) {
+    super(`API ${path} failed (${status}): ${bodyText}`);
+    this.name = "ApiError";
+  }
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
     headers: body !== undefined ? { "content-type": "application/json" } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  if (!res.ok) throw new Error(`${method} ${path} failed (${res.status}): ${await res.text()}`);
+  if (!res.ok) {
+    const text = await res.text();
+    let json: Record<string, unknown> | null = null;
+    try { json = JSON.parse(text) as Record<string, unknown>; } catch { /* not json */ }
+    throw new ApiError(res.status, `${method} ${path}`, text, json);
+  }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
 }
@@ -37,7 +54,8 @@ export const api = {
   profiles: () => req<ProfileRecord[]>("GET", "/api/profiles"),
   createProfile: (b: CreateProfileInput) => req<ProfileRecord>("POST", "/api/profiles", b),
   patchProfile: (id: string, b: PatchProfileInput) => req<ProfileRecord>("PATCH", `/api/profiles/${id}`, b),
-  deleteProfile: (id: string) => req<void>("DELETE", `/api/profiles/${id}`),
+  deleteProfile: (id: string, cascade = false) =>
+    req<void>("DELETE", cascade ? `/api/profiles/${id}?cascade=true` : `/api/profiles/${id}`),
   setSecret: (id: string, secret: string) => req<{ ok: true }>("POST", `/api/profiles/${id}/secret`, { secret }),
   startLogin: (id: string, noBrowser?: boolean) => req<{ loginId: string }>("POST", `/api/profiles/${id}/login`, { noBrowser }),
   discover: (id: string) => req<ProfileDiscovery>("POST", `/api/profiles/${id}/discover`, {}),

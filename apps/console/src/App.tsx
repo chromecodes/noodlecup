@@ -10,7 +10,7 @@ import type {
   ThreadEventRecord,
   ThreadRecord,
 } from "@noodlecup/domain";
-import { api, parseQuota, wsUrl, type HarnessInfo } from "./api.js";
+import { api, ApiError, parseQuota, wsUrl, type HarnessInfo } from "./api.js";
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -1128,7 +1128,21 @@ function ProvidersView({
                   type="button"
                   className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-destructive-border)] bg-[var(--surface-destructive)] px-2 py-1 text-xs text-[var(--destructive-text)] transition hover:opacity-80 disabled:opacity-40"
                   disabled={busy !== null}
-                  onClick={() => void act("delete", async () => { await api.deleteProfile(p.id); })}
+                  onClick={() => void act("delete", async () => {
+                    try {
+                      await api.deleteProfile(p.id);
+                    } catch (e: unknown) {
+                      if (e instanceof ApiError && e.status === 409) {
+                        const count = typeof e.json?.threadCount === "number" ? e.json.threadCount : 0;
+                        const confirmed = window.confirm(
+                          `Profile "${p.name}" is used by ${count || "one or more"} thread(s).\n\nDelete this profile AND its thread history?`,
+                        );
+                        if (confirmed) await api.deleteProfile(p.id, true);
+                        return;
+                      }
+                      throw e;
+                    }
+                  })}
                 >
                   <TrashIcon width={12} height={12} />Delete
                 </button>

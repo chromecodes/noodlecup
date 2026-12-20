@@ -144,12 +144,24 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
   app.delete("/api/profiles/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
+    const q = req.query as { cascade?: string };
+    const cascade = q.cascade === "1" || q.cascade === "true";
     const profile = repos.profiles.get(id);
     if (!profile) return reply.code(404).send(bad(404, "profile not found"));
-    for (const t of repos.threads.list()) if (t.profileId === id) await sessionManager.close(t.id);
+    const dependentThreads = repos.threads.listByProfile(id);
+    if (dependentThreads.length > 0 && !cascade) {
+      return reply.code(409).send({
+        statusCode: 409,
+        error: `Profile is used by ${dependentThreads.length} thread(s). Confirm cascade delete to remove the profile and its thread history.`,
+        threadCount: dependentThreads.length,
+      });
+    }
+    for (const t of dependentThreads) await sessionManager.close(t.id).catch(() => {});
+    const deleted = repos.profiles.delete(id, { cascade });
+    if (!deleted) return reply.code(404).send(bad(404, "profile not found"));
     if (profile.secretRef) await secretStore.delete(profile.secretRef).catch(() => {});
     secretCache.delete(id);
-    return repos.profiles.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "profile not found"));
+    return reply.code(204).send();
   });
   app.post("/api/profiles/:id/secret", async (req, reply) => {
     const { id } = req.params as { id: string };

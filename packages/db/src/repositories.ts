@@ -98,9 +98,26 @@ export class ProfilesRepository {
       .run(next.name, next.defaultModel ?? null, next.defaultEffort ?? null, next.envVarName ?? null, next.secretRef ?? null, next.credentialDir, next.accountLabel ?? null, next.planLabel ?? null, next.quotaSnapshotJson ?? null, next.status, next.updatedAt, id);
     return this.get(id);
   }
-  delete(id: string): boolean {
-    const r = this.db.prepare(`DELETE FROM profiles WHERE id=?`).run(id);
-    return Number(r.changes) > 0;
+  delete(id: string, opts?: { cascade?: boolean }): boolean {
+    if (!opts?.cascade) {
+      const r = this.db.prepare(`DELETE FROM profiles WHERE id=?`).run(id);
+      return Number(r.changes) > 0;
+    }
+    // No cross-table join; ordered deletes inside one transaction.
+    const tx1 = this.db.prepare(`DELETE FROM thread_events WHERE thread_id IN (SELECT id FROM threads WHERE profile_id=?)`);
+    const tx2 = this.db.prepare(`DELETE FROM threads WHERE profile_id=?`);
+    const tx3 = this.db.prepare(`DELETE FROM profiles WHERE id=?`);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      tx1.run(id);
+      tx2.run(id);
+      const res = tx3.run(id);
+      this.db.exec("COMMIT");
+      return Number(res.changes) > 0;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
   }
 }
 
@@ -122,6 +139,9 @@ export class ThreadsRepository {
       ? (this.db.prepare(`SELECT * FROM threads WHERE project_id=? ORDER BY updated_at DESC`).all(projectId) as any[])
       : (this.db.prepare(`SELECT * FROM threads ORDER BY updated_at DESC`).all() as any[]);
     return rows.map(toThread);
+  }
+  listByProfile(profileId: string): ThreadRecord[] {
+    return (this.db.prepare(`SELECT * FROM threads WHERE profile_id=? ORDER BY updated_at DESC`).all(profileId) as any[]).map(toThread);
   }
   get(id: string): ThreadRecord | null { const r = this.db.prepare(`SELECT * FROM threads WHERE id=?`).get(id) as any; return r ? toThread(r) : null; }
   patch(id: string, input: PatchThreadInput): ThreadRecord | null {

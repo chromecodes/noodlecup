@@ -257,4 +257,22 @@ describe("server API + WS (mock bridge)", () => {
       rmSync(d3, { recursive: true, force: true });
     }
   });
+
+  it("DELETE /api/profiles/:id returns 409 preserving secret until ?cascade=true", async () => {
+    const proj = (await j("POST", "/api/projects", { name: "DelProj", rootPath: join(dir, "delproj") })).json;
+    const prof = (await j("POST", "/api/profiles", { harnessId: "mock", name: "del-me", authMethod: "api_key", envVarName: "MOCK_API_KEY" })).json;
+    await j("POST", `/api/profiles/${prof.id}/secret`, { secret: "keep-until-cascade" });
+    const thr = (await j("POST", "/api/threads", { projectId: proj.id, profileId: prof.id, title: "Owned" })).json;
+
+    const blocked = await j("DELETE", `/api/profiles/${prof.id}`);
+    expect(blocked.status).toBe(409);
+    expect(blocked.json.threadCount).toBe(1);
+    expect(await built.secretStore.get(prof.secretRef)).toBe("keep-until-cascade");
+    expect((await j("GET", `/api/threads/${thr.id}`)).status).toBe(200);
+
+    const removed = await j("DELETE", `/api/profiles/${prof.id}?cascade=true`);
+    expect(removed.status).toBe(204);
+    expect(await built.secretStore.get(prof.secretRef)).toBeNull();
+    expect((await j("GET", `/api/threads/${thr.id}`)).status).toBe(404);
+  });
 });
