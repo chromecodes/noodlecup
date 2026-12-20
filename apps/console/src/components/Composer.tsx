@@ -88,7 +88,7 @@ export function Composer({
   const canSend = value.trim().length > 0 || attachments.length > 0;
 
   return (
-    <div className="border-t border-[var(--border-hairline)] bg-[var(--canvas)] px-4 py-3">
+    <div className="bg-[var(--canvas)] px-4 py-3">
       <div className="mx-auto max-w-3xl">
         <input
           ref={fileInputRef}
