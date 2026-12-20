@@ -1,0 +1,145 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import rehypeHighlight from "rehype-highlight";
+import { AlertTriangle, Check, Copy, ShieldAlert, X } from "lucide-react";
+import type { TimelineItem } from "../lib/timeline.js";
+import { ThoughtBlock } from "./ThoughtBlock.js";
+import { ToolRow } from "./ToolRow.js";
+import { Alert } from "./ui/alert.js";
+import { Button } from "./ui/button.js";
+
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const textRef = useRef<HTMLPreElement>(null);
+
+  return (
+    <div className="group relative">
+      <button
+        type="button"
+        className="absolute right-2 top-2 z-10 inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--popover)] px-2 py-1 text-[11px] text-[var(--muted-foreground)] opacity-0 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] group-hover:opacity-100"
+        onClick={() => {
+          void navigator.clipboard?.writeText(textRef.current?.innerText ?? "");
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1200);
+        }}
+      >
+        {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+        <span>{copied ? "Copied" : "Copy"}</span>
+      </button>
+      <pre ref={textRef}>{children}</pre>
+    </div>
+  );
+}
+
+function PermissionCard({
+  item,
+  onPermission,
+}: {
+  item: Extract<TimelineItem, { kind: "permission" }>;
+  onPermission: (reqId: string, decision: "allow" | "deny") => Promise<void>;
+}) {
+  if (item.decision) {
+    return (
+      <div className="flex items-center gap-2 rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs text-[var(--readback-foreground)]">
+        <ShieldAlert className="h-3.5 w-3.5 shrink-0 opacity-65" />
+        <span className="min-w-0 flex-1 truncate font-mono">{item.title}</span>
+        <span className={`inline-flex shrink-0 items-center gap-1 ${item.decision === "allow" ? "text-[var(--success)]" : "text-[var(--destructive-text)]"}`}>
+          {item.decision === "allow" ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
+          {item.decision === "allow" ? "allowed" : "denied"}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-[var(--radius)] border border-[var(--surface-warning-border)] bg-[var(--surface-warning)] px-3.5 py-2.5">
+      <div className="flex items-center gap-2 text-sm font-medium text-[var(--warning-text)]">
+        <ShieldAlert className="h-4 w-4 shrink-0" />
+        <span>{item.title}</span>
+      </div>
+      {item.description ? <div className="mt-1 text-xs text-[var(--muted-foreground)]">{item.description}</div> : null}
+      <div className="mt-2.5 flex gap-2">
+        <Button variant="success" size="sm" onClick={() => void onPermission(item.requestId, "allow")}>
+          <Check className="h-3 w-3" />Allow
+        </Button>
+        <Button variant="destructiveSolid" size="sm" onClick={() => void onPermission(item.requestId, "deny")}>
+          <X className="h-3 w-3" />Deny
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function Timeline({
+  items,
+  recordsLength,
+  expandThoughts,
+  onPermission,
+}: {
+  items: TimelineItem[];
+  recordsLength: number;
+  expandThoughts: boolean;
+  onPermission: (reqId: string, decision: "allow" | "deny") => Promise<void>;
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [items.length, recordsLength]);
+
+  return (
+    <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6">
+      <div className="mx-auto max-w-3xl space-y-3.5">
+        {items.length === 0 ? (
+          <div className="py-12 text-center text-sm text-[var(--subtle-foreground)]">
+            No messages yet. Send the first prompt below.
+          </div>
+        ) : null}
+        {items.map((item) => {
+          switch (item.kind) {
+            case "user":
+              return (
+                <div key={item.key} className="flex justify-end">
+                  <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl border border-[var(--border-hairline)] bg-[var(--secondary)] px-4 py-2 text-[14px] leading-relaxed text-[var(--foreground)]">
+                    {item.text}
+                  </div>
+                </div>
+              );
+            case "assistant":
+              return (
+                <div key={item.key} className="max-w-full text-[var(--foreground)]">
+                  <div className="md-body">
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm]}
+                      rehypePlugins={[rehypeHighlight]}
+                      components={{ pre: (p) => <CodeBlock>{p.children}</CodeBlock> }}
+                    >
+                      {item.text || "…"}
+                    </ReactMarkdown>
+                  </div>
+                  {item.streaming ? (
+                    <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-[var(--primary)] align-middle" />
+                  ) : null}
+                </div>
+              );
+            case "thinking":
+              return <ThoughtBlock key={item.key} text={item.text} streaming={item.streaming} forceOpen={expandThoughts} />;
+            case "tool":
+              return <ToolRow key={item.key} item={item} />;
+            case "permission":
+              return <PermissionCard key={item.key} item={item} onPermission={onPermission} />;
+            case "error":
+              return (
+                <Alert key={item.key} variant="destructive" className="text-sm">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{item.message}</span>
+                </Alert>
+              );
+          }
+        })}
+      </div>
+    </div>
+  );
+}
