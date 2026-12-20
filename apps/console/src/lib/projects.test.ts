@@ -13,7 +13,7 @@ function project(id: string, name: string, rootPath: string): ProjectRecord {
   return { id, actorId: "a1", name, rootPath, createdAt: 0, updatedAt: 0 };
 }
 
-function thread(id: string, projectId: string, status: ThreadRecord["status"] = "idle"): ThreadRecord {
+function thread(id: string, projectId: string | null, status: ThreadRecord["status"] = "idle"): ThreadRecord {
   return {
     id,
     actorId: "a1",
@@ -80,6 +80,15 @@ describe("projectThreadStats", () => {
     const stats = projectThreadStats([project("p1", "a", "/a")], [thread("t1", "deleted-project", "running")]);
     expect(stats.total).toBe(1);
     expect(stats.byProject["p1"]?.count).toBe(0);
+  });
+
+  it("counts projectless threads toward the total but no project", () => {
+    const stats = projectThreadStats(
+      [project("p1", "a", "/a")],
+      [thread("t1", null, "running"), thread("t2", "p1", "idle")],
+    );
+    expect(stats.total).toBe(2);
+    expect(stats.byProject["p1"]).toEqual({ count: 1, hasRunning: false, hasError: false });
   });
 });
 

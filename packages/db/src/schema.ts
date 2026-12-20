@@ -36,9 +36,8 @@ export const profiles = sqliteTable("profiles", {
 export const threads = sqliteTable("threads", {
   id: text("id").primaryKey(),
   actorId: text("actor_id").notNull(),
-  projectId: text("project_id")
-    .notNull()
-    .references(() => projects.id),
+  /** Nullable: `NULL` marks a projectless thread running in an isolated scratch cwd. */
+  projectId: text("project_id").references(() => projects.id),
   profileId: text("profile_id")
     .notNull()
     .references(() => profiles.id),
@@ -46,6 +45,7 @@ export const threads = sqliteTable("threads", {
   harnessSessionId: text("harness_session_id"),
   model: text("model"),
   effort: text("effort"),
+  branchName: text("branch_name"),
   permissionMode: text("permission_mode").notNull(),
   status: text("status").notNull(),
   lastError: text("last_error"),

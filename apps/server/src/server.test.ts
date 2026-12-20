@@ -589,4 +589,125 @@ describe("server API + WS (mock bridge)", () => {
       rmSync(d4, { recursive: true, force: true });
     }
   });
+
+  it("projectless threads: creation via API and isolated scratch cwd", async () => {
+    const explicit = await j("POST", "/api/threads", { projectId: null, profileId, title: "Scratch" });
+    expect(explicit.status).toBe(201);
+    expect(explicit.json.projectId).toBeNull();
+    expect(explicit.json.branchName).toBeNull();
+
+    const omitted = await j("POST", "/api/threads", { profileId });
+    expect(omitted.status).toBe(201);
+    expect(omitted.json.projectId).toBeNull();
+
+    const all = await j("GET", "/api/threads");
+    expect(all.json.map((x: any) => x.id)).toContain(explicit.json.id);
+
+    // Unknown project ids still rejected; only null/omitted means projectless.
+    expect((await j("POST", "/api/threads", { projectId: "missing", profileId })).status).toBe(400);
+
+    // Projectless sessions launch inside <noodlecupHome>/scratch/<threadId>.
+    const d = mkdtempSync(join(tmpdir(), "nc-scratch-"));
+    const dbS = openDb(join(d, "app.db"));
+    const ssS = await createSecretStore({ backend: "encrypted-file", homeDir: d });
+    let capturedCwd: string | null = null;
+    const spyBridge: any = {
+      harnessId: "mock",
+      displayName: "Scratch Spy",
+      authMethods: () => [{ id: "api_key", label: "Key", kind: "api_key" }],
+      startLogin: () => { throw new Error("unused"); },
+      discover: async () => ({ authenticated: true, models: [], quota: null }),
+      openSession: async (opts: any) => {
+        capturedCwd = opts.cwd;
+        return {
+          sessionId: "s-scratch",
+          sendMessage: async () => {},
+          respondPermission: async () => {},
+          cancel: async () => {},
+          close: async () => {},
+          onEvent: () => () => {},
+        };
+      },
+    };
+    const appS = await buildApp({ repos: createRepositories(dbS), secretStore: ssS, bridges: { mock: spyBridge }, noodlecupHome: d, allowMock: true });
+    try {
+      const reposS = createRepositories(dbS);
+      const prof = reposS.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", envVarName: "MOCK_API_KEY", credentialDir: d });
+      const thr = reposS.threads.create({ projectId: null, profileId: prof.id });
+      await appS.sessionManager.getOrCreate(thr.id);
+      const scratch = join(d, "scratch", thr.id);
+      expect(capturedCwd).toBe(scratch);
+      expect(existsSync(scratch)).toBe(true);
+    } finally {
+      await appS.close();
+      dbS.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it("GET /api/projects/:id/git/branches reflects git and non-git roots", async () => {
+    const repo = join(dir, "gitrepo");
+    mkdirSync(repo, { recursive: true });
+    const g = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+    g("init", "-b", "main");
+    g("config", "user.email", "t@t.local");
+    g("config", "user.name", "T");
+    writeFileSync(join(repo, "a.txt"), "a");
+    g("add", ".");
+    g("commit", "-m", "init");
+    g("branch", "feature/demo");
+
+    const proj = await j("POST", "/api/projects", { name: "GitProj", rootPath: repo });
+    expect(proj.status).toBe(201);
+    const info = await j("GET", `/api/projects/${proj.json.id}/git/branches`);
+    expect(info.status).toBe(200);
+    expect(info.json).toMatchObject({ isGitRepo: true, currentBranch: "main", detached: false });
+    expect(info.json.branches).toEqual(expect.arrayContaining(["main", "feature/demo"]));
+
+    const plain = join(dir, "plainrepo");
+    mkdirSync(plain, { recursive: true });
+    const proj2 = await j("POST", "/api/projects", { name: "PlainProj", rootPath: plain });
+    const info2 = await j("GET", `/api/projects/${proj2.json.id}/git/branches`);
+    expect(info2.status).toBe(200);
+    expect(info2.json).toEqual({ isGitRepo: false, currentBranch: null, detached: false, branches: [] });
+
+    expect((await j("GET", "/api/projects/nope/git/branches")).status).toBe(404);
+  });
+
+  it("POST /api/threads validates branchName: unknown 409, dirty 409, clean checkout switches", async () => {
+    const repo = join(dir, "branchrepo");
+    mkdirSync(repo, { recursive: true });
+    const g = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+    g("init", "-b", "main");
+    g("config", "user.email", "t@t.local");
+    g("config", "user.name", "T");
+    writeFileSync(join(repo, "a.txt"), "a");
+    g("add", ".");
+    g("commit", "-m", "init");
+    g("branch", "other");
+    const proj = (await j("POST", "/api/projects", { name: "BranchProj", rootPath: repo })).json;
+
+    // Unknown branch → 409, nothing recorded.
+    const unknown = await j("POST", "/api/threads", { projectId: proj.id, profileId, branchName: "nope" });
+    expect(unknown.status).toBe(409);
+
+    // Existing branch but dirty worktree → 409 and HEAD stays put.
+    writeFileSync(join(repo, "a.txt"), "dirty");
+    const dirty = await j("POST", "/api/threads", { projectId: proj.id, profileId, branchName: "other" });
+    expect(dirty.status).toBe(409);
+    expect(g("rev-parse", "--abbrev-ref", "HEAD").trim()).toBe("main");
+    writeFileSync(join(repo, "a.txt"), "a"); // restore → clean again
+
+    // Clean worktree + existing branch → 201, recorded, HEAD really switches.
+    const created = await j("POST", "/api/threads", { projectId: proj.id, profileId, branchName: "other", title: "On other" });
+    expect(created.status).toBe(201);
+    expect(created.json.branchName).toBe("other");
+    expect(g("rev-parse", "--abbrev-ref", "HEAD").trim()).toBe("other");
+
+    // Requesting the current checkout branch records it without switching.
+    const same = await j("POST", "/api/threads", { projectId: proj.id, profileId, branchName: "other", title: "Same branch" });
+    expect(same.status).toBe(201);
+    expect(same.json.branchName).toBe("other");
+    expect(g("rev-parse", "--abbrev-ref", "HEAD").trim()).toBe("other");
+  });
 });

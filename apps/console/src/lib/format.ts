@@ -39,3 +39,17 @@ export function formatCostUsd(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return "—";
   return `$${n.toFixed(2)}`;
 }
+
+/**
+ * Concise initial thread title derived from the first message: first
+ * non-blank line, whitespace collapsed, truncated with an ellipsis.
+ */
+export function deriveThreadTitle(text: string, maxLen = 60): string {
+  const firstLine = text
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line.length > 0) ?? "";
+  const clean = firstLine.replace(/\s+/g, " ");
+  if (!clean) return "New Thread";
+  return clean.length > maxLen ? `${clean.slice(0, maxLen).trimEnd()}…` : clean;
+}

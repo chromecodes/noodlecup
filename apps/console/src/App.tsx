@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, FolderSearch, Plus, SlidersHorizontal, X } from "lucide-react";
+import { AlertTriangle, SlidersHorizontal, X } from "lucide-react";
 import type { ProjectGitInfo, ThreadStats } from "@noodlecup/domain";
 import { api } from "./api.js";
 import { BrandMark } from "./components/BrandMark.js";
@@ -7,11 +7,13 @@ import { Composer } from "./components/Composer.js";
 import { ComposerStatusBar } from "./components/ComposerStatusBar.js";
 import { FolderBrowserDialog } from "./components/FolderBrowserDialog.js";
 import { ManageProjectsDialog } from "./components/ManageProjectsDialog.js";
+import { NewThreadView, type NewThreadDraft } from "./components/NewThreadView.js";
 import { ProvidersView } from "./components/ProvidersView.js";
 import { Sidebar } from "./components/Sidebar.js";
 import { Timeline } from "./components/Timeline.js";
 import { Button } from "./components/ui/button.js";
 import { formatMessageWithAttachments, type DraftAttachment } from "./lib/attachments.js";
+import { deriveThreadTitle } from "./lib/format.js";
 import {
   readExpandThoughtsPref,
   readThemePref,
@@ -22,6 +24,15 @@ import {
 import { readSelectedProjectPref, writeSelectedProjectPref } from "./lib/projects.js";
 import { useWorkspace } from "./state/useWorkspace.js";
 
+const initialDraft = (): NewThreadDraft => ({
+  projectId: null,
+  branchName: null,
+  permissionMode: "prompt",
+  profileId: "",
+  model: "",
+  effort: null,
+});
+
 export function App() {
   const ws = useWorkspace();
   const [theme, setTheme] = useState<ThemeMode>(readThemePref);
@@ -30,11 +41,15 @@ export function App() {
   const [collapsed, setCollapsed] = useState(false);
   const [browseOpen, setBrowseOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
-  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(readSelectedProjectPref);
   const [composer, setComposer] = useState("");
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [gitInfo, setGitInfo] = useState<ProjectGitInfo | null>(null);
   const [threadStats, setThreadStats] = useState<ThreadStats | null>(null);
+
+  // Fresh new-thread start page: draft configuration only exists in memory —
+  // no thread row is created until the user hits Send.
+  const [composingNew, setComposingNew] = useState(false);
+  const [draft, setDraft] = useState<NewThreadDraft>(initialDraft);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -47,13 +62,13 @@ export function App() {
     writeExpandThoughtsPref(expandThoughts);
   }, [expandThoughts]);
 
-  // Fall back to "All Projects" when the persisted project no longer exists.
+  // Fall back to "No project" when the drafted project no longer exists.
   useEffect(() => {
-    if (selectedProjectId !== null && ws.projects.length > 0 && !ws.projects.some((p) => p.id === selectedProjectId)) {
-      setSelectedProjectId(null);
+    if (draft.projectId !== null && ws.projects.length > 0 && !ws.projects.some((p) => p.id === draft.projectId)) {
+      setDraft((cur) => ({ ...cur, projectId: null, branchName: null }));
       writeSelectedProjectPref(null);
     }
-  }, [ws.projects, selectedProjectId]);
+  }, [ws.projects, draft.projectId]);
 
   const toggleTheme = () => setTheme((m) => (m === "dark" ? "light" : "dark"));
 
@@ -87,39 +102,82 @@ export function App() {
     return () => { cancelled = true; };
   }, [statsThreadId]);
 
-  const handleNewThread = async () => {
+  /** Opens the fresh start page (optionally pre-selected to a project). */
+  const startNewThread = (projectId?: string | null) => {
     const profile = ws.profiles.find((p) => p.status === "ready") ?? ws.profiles[0];
     if (!profile) {
       ws.setError("Add a provider profile first to start a thread.");
       setView("providers");
       return;
     }
-    const project =
-      (selectedProjectId ? ws.projects.find((p) => p.id === selectedProjectId) : undefined) ??
-      (ws.activeThread ? ws.projects.find((p) => p.id === ws.activeThread?.projectId) : undefined) ??
-      ws.projects[0];
-    if (!project) {
-      // No project yet: go straight to the device folder browser — no raw path prompt.
-      setCollapsed(false);
-      setBrowseOpen(true);
-      return;
+    const initialProject = projectId !== undefined ? projectId : readSelectedProjectPref();
+    setDraft({
+      projectId: initialProject,
+      branchName: null,
+      permissionMode: "prompt",
+      profileId: profile.id,
+      model: profile.defaultModel ?? "",
+      effort: profile.defaultEffort ?? null,
+    });
+    setComposingNew(true);
+    setView("chat");
+  };
+
+  const handleDraftChange = (patch: Partial<NewThreadDraft>) => {
+    setDraft((cur) => {
+      const next = { ...cur, ...patch };
+      if (patch.projectId !== undefined && patch.projectId !== cur.projectId) {
+        writeSelectedProjectPref(next.projectId);
+        // A branch belongs to a project: switching projects drops the selection.
+        if (!("branchName" in patch)) next.branchName = null;
+      }
+      return next;
+    });
+  };
+
+  /** Send from the start page: create the thread lazily, post the first message, select it. */
+  const handleSendNewThread = async (message: { text: string; attachments: DraftAttachment[] }): Promise<boolean> => {
+    const payload = formatMessageWithAttachments(message.text, message.attachments);
+    if (!payload) return false;
+    const profile =
+      ws.profiles.find((p) => p.id === draft.profileId) ??
+      ws.profiles.find((p) => p.status === "ready") ??
+      ws.profiles[0];
+    if (!profile) {
+      ws.setError("Add a provider profile first to start a thread.");
+      setView("providers");
+      return false;
     }
     try {
       ws.setError(null);
-      await ws.createAndSelectThread(project.id, profile.id);
-      setView("chat");
+      const created = await ws.createAndSelectThread({
+        projectId: draft.projectId,
+        profileId: profile.id,
+        title: deriveThreadTitle(message.text),
+        ...(draft.model ? { model: draft.model } : {}),
+        ...(draft.effort ? { effort: draft.effort } : {}),
+        permissionMode: draft.permissionMode,
+        ...(draft.branchName ? { branchName: draft.branchName } : {}),
+      });
+      await api.sendMessage(created.id, payload);
+      setComposingNew(false);
+      return true;
     } catch (e: unknown) {
       ws.setError(e instanceof Error ? e.message : String(e));
+      return false;
     }
   };
 
-  const handleSelectProject = (id: string | null) => {
-    setSelectedProjectId(id);
-    writeSelectedProjectPref(id);
+  const handleSelectThread = (id: string) => {
+    setComposingNew(false);
+    ws.setActiveThreadId(id);
   };
 
   const handleDeleteProject = (id: string) => {
-    if (id === selectedProjectId) handleSelectProject(null);
+    if (id === draft.projectId) {
+      setDraft((cur) => ({ ...cur, projectId: null, branchName: null }));
+      writeSelectedProjectPref(null);
+    }
     void api.deleteProject(id).then(ws.refreshAll);
   };
 
@@ -127,10 +185,10 @@ export function App() {
     const created = await api.createProject({ name, rootPath });
     ws.setError(null);
     await ws.refreshAll();
-    const readyProfile = ws.profiles.find((p) => p.status === "ready") ?? ws.profiles[0];
-    if (readyProfile && ws.threads.length === 0) {
-      await ws.createAndSelectThread(created.id, readyProfile.id);
-      setView("chat");
+    // Browsed from the start page: adopt the new project into the draft.
+    if (composingNew) {
+      setDraft((cur) => ({ ...cur, projectId: created.id, branchName: null }));
+      writeSelectedProjectPref(created.id);
     }
   };
 
@@ -179,10 +237,9 @@ export function App() {
         profiles={ws.profiles}
         threads={ws.threads}
         activeThreadId={ws.activeThreadId}
-        onSelectThread={ws.setActiveThreadId}
-        onNewThread={() => void handleNewThread()}
-        selectedProjectId={selectedProjectId}
-        onSelectProject={handleSelectProject}
+        onSelectThread={handleSelectThread}
+        onNewThread={() => startNewThread()}
+        onNewThreadForProject={(projectId) => startNewThread(projectId)}
         onAddProject={() => setBrowseOpen(true)}
         onManageProjects={() => setManageOpen(true)}
         onDeleteProject={handleDeleteProject}
@@ -220,7 +277,7 @@ export function App() {
           </div>
         ) : null}
 
-        {ws.activeThread ? (
+        {ws.activeThread && !composingNew ? (
           <>
             <Timeline
               items={ws.timeline}
@@ -261,46 +318,30 @@ export function App() {
               onPatch={(patch) => void ws.patchActive(patch)}
             />
           </>
-        ) : (
+        ) : ws.profiles.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-[var(--muted-foreground)]">
             <div className="flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--foreground)]">
               <BrandMark className="h-5 w-5 text-[var(--primary)]" />
               <span>Noodlecup</span>
             </div>
-            {ws.profiles.length === 0 ? (
-              <>
-                <p className="text-sm">Add a provider account or API key first to get started.</p>
-                <Button variant="default" size="lg" onClick={() => setView("providers")}>
-                  <SlidersHorizontal className="h-3.5 w-3.5" />
-                  <span>Providers &amp; Accounts</span>
-                </Button>
-              </>
-            ) : ws.projects.length === 0 ? (
-              <>
-                <p className="text-sm text-[var(--foreground)]">
-                  Your profile is ready ({ws.profiles.find((p) => p.status === "ready")?.name ?? ws.profiles[0]?.name}). Browse your device to add a project folder and start chatting:
-                </p>
-                <Button variant="default" size="lg" onClick={() => setBrowseOpen(true)}>
-                  <FolderSearch className="h-4 w-4" />
-                  <span>Browse Folder…</span>
-                </Button>
-                <button type="button" className="cursor-pointer text-xs text-[var(--muted-foreground)] underline underline-offset-2 hover:text-[var(--foreground)]" onClick={() => setView("providers")}>
-                  Manage Providers &amp; Accounts
-                </button>
-              </>
-            ) : (
-              <>
-                <p className="text-sm">Select a thread or start a new one.</p>
-                <Button variant="secondary" size="lg" onClick={() => void handleNewThread()}>
-                  <Plus className="h-4 w-4" />
-                  <span>New Thread</span>
-                </Button>
-                <button type="button" className="cursor-pointer text-xs underline underline-offset-2 hover:text-[var(--foreground)]" onClick={() => setView("providers")}>
-                  Providers &amp; Accounts
-                </button>
-              </>
-            )}
+            <p className="text-sm">Add a provider account or API key first to get started.</p>
+            <Button variant="default" size="lg" onClick={() => setView("providers")}>
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Providers &amp; Accounts</span>
+            </Button>
           </div>
+        ) : (
+          <NewThreadView
+            projects={ws.projects}
+            profiles={ws.profiles}
+            discoveries={ws.discoveries}
+            discoverLoading={ws.discoverLoading}
+            draft={draft}
+            onDraftChange={handleDraftChange}
+            onOpenModelSelector={() => { void ws.ensureAllDiscovered(); }}
+            onBrowseFolder={() => setBrowseOpen(true)}
+            onSend={handleSendNewThread}
+          />
         )}
       </main>
     </div>

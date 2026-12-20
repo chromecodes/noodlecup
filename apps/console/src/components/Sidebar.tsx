@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { PatchThreadInput, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
 import {
+  ChevronDown,
   ChevronRight,
   Folder,
   FolderPlus,
+  Inbox,
   Moon,
   PanelLeft,
   Pin,
@@ -15,13 +17,16 @@ import {
 } from "lucide-react";
 import { harnessShortLabel } from "../lib/format.js";
 import type { ThemeMode } from "../lib/prefs.js";
+import { readCollapsedProjectsPref, writeCollapsedProjectsPref } from "../lib/prefs.js";
 import { cn } from "../lib/cn.js";
 import { BrandMark } from "./BrandMark.js";
-import { ProjectSelector } from "./ProjectSelector.js";
 import { StatusDot } from "./StatusDot.js";
 import { ThreadMenu } from "./ThreadMenu.js";
 import { Badge } from "./ui/badge.js";
 import { Button } from "./ui/button.js";
+
+const countBadgeClass =
+  "inline-flex shrink-0 items-center rounded bg-[var(--muted)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--muted-foreground)]";
 
 function ThreadRow({
   thread,
@@ -143,8 +148,7 @@ export function Sidebar({
   activeThreadId,
   onSelectThread,
   onNewThread,
-  selectedProjectId,
-  onSelectProject,
+  onNewThreadForProject,
   onAddProject,
   onManageProjects,
   onDeleteProject,
@@ -162,10 +166,10 @@ export function Sidebar({
   threads: ThreadRecord[];
   activeThreadId: string | null;
   onSelectThread: (id: string) => void;
+  /** Opens the fresh start page — no DB row is created here. */
   onNewThread: () => void;
-  /** Currently focused project filter; `null`/undefined means "All Projects". */
-  selectedProjectId?: string | null;
-  onSelectProject?: (id: string | null) => void;
+  /** Opens the fresh start page pre-selected to a project (hover `+`). */
+  onNewThreadForProject: (projectId: string) => void;
   onAddProject: () => void;
   onManageProjects: () => void;
   onDeleteProject: (id: string) => void;
@@ -176,15 +180,23 @@ export function Sidebar({
   theme: ThemeMode;
   onToggleTheme: () => void;
 }) {
+  // Collapsed project sections persist across sessions; "No project" and Archived are session-local.
+  const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set(readCollapsedProjectsPref()));
+  const [projectlessCollapsed, setProjectlessCollapsed] = useState(false);
   const [archivedOpen, setArchivedOpen] = useState(false);
-  const focusedProject = selectedProjectId ? projects.find((p) => p.id === selectedProjectId) ?? null : null;
 
-  const scopedArchived = focusedProject
-    ? threads.filter((t) => t.projectId === focusedProject.id && t.archivedAt != null)
-    : threads.filter((t) => t.archivedAt != null);
-  const scopedActive = focusedProject
-    ? threads.filter((t) => t.projectId === focusedProject.id && t.archivedAt == null)
-    : threads.filter((t) => t.archivedAt == null);
+  const projectlessThreads = threads.filter((t) => t.projectId === null && t.archivedAt == null);
+  const archivedThreads = threads.filter((t) => t.archivedAt != null);
+
+  const toggleProject = (id: string) => {
+    setCollapsedProjects((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      writeCollapsedProjectsPref([...next]);
+      return next;
+    });
+  };
 
   const renderThreadRow = (t: ThreadRecord) => (
     <ThreadRow
@@ -199,7 +211,7 @@ export function Sidebar({
     />
   );
 
-  const archivedSection = scopedArchived.length > 0 ? (
+  const archivedSection = archivedThreads.length > 0 ? (
     <div className="mt-2 border-t border-[var(--border-seam)] pt-1.5">
       <button
         type="button"
@@ -208,10 +220,10 @@ export function Sidebar({
         className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-[11px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)] transition hover:text-[var(--foreground)]"
       >
         <ChevronRight className={cn("h-3 w-3 shrink-0 transition-transform", archivedOpen && "rotate-90")} />
-        <span>Archived ({scopedArchived.length})</span>
+        <span>Archived ({archivedThreads.length})</span>
       </button>
       {archivedOpen ? (
-        <div className="mt-0.5 space-y-0.5">{scopedArchived.map(renderThreadRow)}</div>
+        <div className="mt-0.5 space-y-0.5">{archivedThreads.map(renderThreadRow)}</div>
       ) : null}
     </div>
   ) : null;
@@ -238,17 +250,7 @@ export function Sidebar({
         </Button>
       </div>
 
-      <div className="space-y-2 px-2.5 pb-2">
-        {onSelectProject ? (
-          <ProjectSelector
-            projects={projects}
-            threads={threads}
-            selectedProjectId={selectedProjectId ?? null}
-            onSelectProject={onSelectProject}
-            onAddProject={onAddProject}
-            onManageProjects={onManageProjects}
-          />
-        ) : null}
+      <div className="px-2.5 pb-2">
         <Button variant="secondary" size="md" className="w-full justify-start gap-2 rounded-lg" onClick={onNewThread}>
           <Plus className="h-3.5 w-3.5" />
           <span>New Thread</span>
@@ -256,66 +258,106 @@ export function Sidebar({
       </div>
 
       <div className="flex-1 overflow-y-auto px-2 pb-2">
-        {focusedProject ? (
-          <div className="mt-0.5 space-y-0.5">
-            {scopedActive.map(renderThreadRow)}
-            {scopedActive.length === 0 ? (
-              <div className="px-2 py-1 text-xs text-[var(--subtle-foreground)]">No threads</div>
-            ) : null}
-            {archivedSection}
+        {/* Projectless threads (threads with projectId === null) */}
+        {projectlessThreads.length > 0 ? (
+          <div className="mb-2.5">
+            <button
+              type="button"
+              onClick={() => setProjectlessCollapsed((v) => !v)}
+              className="flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-xs font-medium text-[var(--foreground)] transition hover:bg-[var(--state-hover)]"
+              aria-expanded={!projectlessCollapsed}
+            >
+              {projectlessCollapsed ? (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+              )}
+              <Inbox className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+              <span className="min-w-0 flex-1 truncate text-left">No project</span>
+              <span className={countBadgeClass}>{projectlessThreads.length}</span>
+            </button>
+            {projectlessCollapsed ? null : (
+              <div className="mt-0.5 space-y-0.5">{projectlessThreads.map(renderThreadRow)}</div>
+            )}
           </div>
-        ) : (
-          <>
-            <div className="flex items-center justify-between px-1.5 py-1.5">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">Projects</span>
-              <div className="flex items-center gap-0.5">
-                <Button variant="ghost" size="xs" className="h-5 gap-1 px-1.5 text-[11px]" onClick={onManageProjects} title="Manage projects">
-                  <Settings2 className="h-3 w-3" />
-                  <span>Manage</span>
-                </Button>
-                <Button variant="ghost" size="xs" className="h-5 gap-1 px-1.5 text-[11px]" onClick={onAddProject} title="Add a project from the folder browser">
-                  <FolderPlus className="h-3 w-3" />
-                  <span>Add</span>
-                </Button>
+        ) : null}
+
+        <div className="flex items-center justify-between px-1.5 py-1.5">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">Projects</span>
+          <div className="flex items-center gap-0.5">
+            <Button variant="ghost" size="xs" className="h-5 gap-1 px-1.5 text-[11px]" onClick={onManageProjects} title="Manage projects">
+              <Settings2 className="h-3 w-3" />
+              <span>Manage</span>
+            </Button>
+            <Button variant="ghost" size="xs" className="h-5 gap-1 px-1.5 text-[11px]" onClick={onAddProject} title="Add a project from the folder browser">
+              <FolderPlus className="h-3 w-3" />
+              <span>Add</span>
+            </Button>
+          </div>
+        </div>
+
+        {/* Every project renders as a collapsible group — all active threads always visible */}
+        {projects.map((p) => {
+          const projectThreads = threads.filter((t) => t.projectId === p.id && t.archivedAt == null);
+          const isCollapsed = collapsedProjects.has(p.id);
+          return (
+            <div key={p.id} className="mb-2.5">
+              <div className="group flex items-center gap-1 rounded px-1.5 py-0.5 text-xs transition hover:bg-[var(--state-hover)]">
+                <button
+                  type="button"
+                  onClick={() => toggleProject(p.id)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+                  aria-expanded={!isCollapsed}
+                  aria-label={`${isCollapsed ? "Expand" : "Collapse"} ${p.name}`}
+                  title={p.rootPath}
+                >
+                  {isCollapsed ? (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+                  )}
+                  <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+                  <span className="min-w-0 flex-1 truncate font-medium text-[var(--foreground)]">{p.name}</span>
+                  <span className={countBadgeClass}>{projectThreads.length}</span>
+                </button>
+                <button
+                  type="button"
+                  className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] group-hover:opacity-100"
+                  title={`New thread in ${p.name}`}
+                  aria-label={`New thread in ${p.name}`}
+                  onClick={() => onNewThreadForProject(p.id)}
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--surface-destructive)] hover:text-[var(--destructive-text)] group-hover:opacity-100"
+                  title="Delete project"
+                  aria-label={`Delete project ${p.name}`}
+                  onClick={() => onDeleteProject(p.id)}
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
               </div>
-            </div>
-
-            {projects.map((p) => {
-              const projectThreads = threads.filter((t) => t.projectId === p.id && t.archivedAt == null);
-              return (
-                <div key={p.id} className="mb-2.5">
-                  <div className="group flex items-center justify-between gap-1 px-1.5 py-0.5 text-xs">
-                    <span className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--foreground)]" title={p.rootPath}>
-                      <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
-                      <span className="truncate">{p.name}</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--surface-destructive)] hover:text-[var(--destructive-text)] group-hover:opacity-100"
-                      title="Delete project"
-                      aria-label={`Delete project ${p.name}`}
-                      onClick={() => onDeleteProject(p.id)}
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                  <div className="mt-0.5 space-y-0.5">
-                    {projectThreads.map(renderThreadRow)}
-                    {projectThreads.length === 0 ? (
-                      <div className="px-2 py-1 text-xs text-[var(--subtle-foreground)]">No threads</div>
-                    ) : null}
-                  </div>
+              {isCollapsed ? null : (
+                <div className="mt-0.5 space-y-0.5">
+                  {projectThreads.map(renderThreadRow)}
+                  {projectThreads.length === 0 ? (
+                    <div className="px-2 py-1 text-xs text-[var(--subtle-foreground)]">No threads</div>
+                  ) : null}
                 </div>
-              );
-            })}
+              )}
+            </div>
+          );
+        })}
 
-            {projects.length === 0 ? (
-              <div className="px-2 py-1 text-xs text-[var(--subtle-foreground)]">No projects yet. Click “Add” above.</div>
-            ) : null}
+        {projects.length === 0 ? (
+          <div className="px-2 py-1 text-xs text-[var(--subtle-foreground)]">
+            No projects yet. Start a projectless thread above, or click “Add” to browse a project folder.
+          </div>
+        ) : null}
 
-            {archivedSection}
-          </>
-        )}
+        {archivedSection}
       </div>
 
       <div className="flex items-center gap-1 border-t border-[var(--sidebar-border)] px-2 py-2">

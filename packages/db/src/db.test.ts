@@ -5,6 +5,66 @@ import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { openDb, createRepositories, ensureThreadColumns } from "./index.js";
 
+/**
+ * Legacy schema exactly as MIGRATION_001 first shipped: `threads.project_id`
+ * NOT NULL and no `branch_name` column. Used to exercise the upgrade path.
+ */
+const LEGACY_SQL = `
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  root_path TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS profiles (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  harness_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  auth_method TEXT NOT NULL,
+  env_var_name TEXT,
+  secret_ref TEXT,
+  credential_dir TEXT NOT NULL,
+  default_model TEXT,
+  default_effort TEXT,
+  account_label TEXT,
+  plan_label TEXT,
+  quota_snapshot_json TEXT,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS threads (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  project_id TEXT NOT NULL REFERENCES projects(id),
+  profile_id TEXT NOT NULL REFERENCES profiles(id),
+  title TEXT NOT NULL,
+  harness_session_id TEXT,
+  model TEXT,
+  effort TEXT,
+  permission_mode TEXT NOT NULL,
+  status TEXT NOT NULL,
+  last_error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS thread_events (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL REFERENCES threads(id),
+  seq INTEGER NOT NULL,
+  actor_id TEXT NOT NULL,
+  type TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(thread_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_thread_events_thread_seq ON thread_events(thread_id, seq);
+CREATE INDEX IF NOT EXISTS idx_threads_project ON threads(project_id);
+`;
+
 describe("db repositories", () => {
   let dir: string; let dbPath: string;
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "noodlecup-db-")); dbPath = join(dir, "test.db"); });
@@ -148,6 +208,122 @@ describe("db repositories", () => {
     const db2 = openDb(dbPath);
     ensureThreadColumns(db2);
     db2.close();
+  });
+
+  it("upgrades legacy threads table (NOT NULL project_id, no branch_name) with zero data loss", () => {
+    // Seed a legacy database with the old schema, rows, and events.
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(LEGACY_SQL);
+    const ts = 1700000000000;
+    legacy
+      .prepare(`INSERT INTO projects (id,actor_id,name,root_path,created_at,updated_at) VALUES (?,?,?,?,?,?)`)
+      .run("p1", "local-user", "Legacy", "/tmp/legacy", ts, ts);
+    legacy
+      .prepare(`INSERT INTO profiles (id,actor_id,harness_id,name,auth_method,credential_dir,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+      .run("pr1", "local-user", "mock", "m", "api_key", dir, "ready", ts, ts);
+    legacy
+      .prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,permission_mode,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`)
+      .run("t1", "local-user", "p1", "pr1", "Kept thread", "prompt", "idle", ts, ts);
+    legacy
+      .prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,model,effort,permission_mode,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+      .run("t2", "local-user", "p1", "pr1", "Second", "m1", "high", "auto", "error", ts, ts + 1);
+    legacy
+      .prepare(`INSERT INTO thread_events (id,thread_id,seq,actor_id,type,payload_json,created_at) VALUES (?,?,?,?,?,?,?)`)
+      .run("e1", "t1", 1, "user", "user_message", JSON.stringify({ type: "user_message", text: "hello" }), ts);
+    legacy
+      .prepare(`INSERT INTO thread_events (id,thread_id,seq,actor_id,type,payload_json,created_at) VALUES (?,?,?,?,?,?,?)`)
+      .run("e2", "t2", 1, "user", "user_message", JSON.stringify({ type: "user_message", text: "kept" }), ts);
+    legacy.close();
+
+    // Reopening runs the idempotent upgrade on top of the legacy schema.
+    const db = openDb(dbPath);
+    const repos = createRepositories(db);
+
+    // Schema converged: nullable project_id + branch_name present.
+    const cols = db.prepare(`PRAGMA table_info(threads)`).all() as Array<{ name: string; notnull: number }>;
+    expect(cols.find((c) => c.name === "project_id")?.notnull).toBe(0);
+    expect(cols.some((c) => c.name === "branch_name")).toBe(true);
+    expect((db.prepare(`PRAGMA foreign_key_check`).all() as unknown[])).toHaveLength(0);
+
+    // Every pre-existing row survives verbatim, including events and FK wiring.
+    const t1 = repos.threads.get("t1");
+    expect(t1).toMatchObject({ id: "t1", projectId: "p1", title: "Kept thread", branchName: null });
+    const t2 = repos.threads.get("t2");
+    expect(t2).toMatchObject({ id: "t2", projectId: "p1", model: "m1", effort: "high", permissionMode: "auto", status: "error" });
+    expect(repos.threadEvents.listAfterSeq("t1", 0)).toHaveLength(1);
+    expect(repos.threadEvents.listAfterSeq("t2", 0)).toHaveLength(1);
+    expect(JSON.parse(repos.threadEvents.listAfterSeq("t2", 0)[0]!.payloadJson)).toEqual({ type: "user_message", text: "kept" });
+
+    // The upgraded table accepts projectless threads and branch names.
+    const projectless = repos.threads.create({ projectId: null, profileId: "pr1", title: "Fresh", branchName: "main" });
+    expect(projectless.projectId).toBeNull();
+    expect(repos.threads.get(projectless.id)?.branchName).toBe("main");
+    // Event append still enforces the threads FK after the swap.
+    repos.threadEvents.append(projectless.id, "user", { type: "user_message", text: "after upgrade" });
+    expect(() =>
+      db.prepare(`INSERT INTO thread_events (id,thread_id,seq,actor_id,type,payload_json,created_at) VALUES (?,?,?,?,?,?,?)`)
+        .run("eX", "missing-thread", 1, "user", "user_message", "{}", ts),
+    ).toThrow(/FOREIGN KEY/i);
+
+    // Re-running migrate is a no-op (idempotent).
+    db.close();
+    const reopened = openDb(dbPath);
+    expect(createRepositories(reopened).threads.list()).toHaveLength(3);
+    reopened.close();
+  });
+
+  it("projectless thread CRUD works with foreign keys ON", () => {
+    const db = openDb(dbPath);
+    const repos = createRepositories(db);
+    expect((db.prepare(`PRAGMA foreign_keys`).get() as any).foreign_keys).toBe(1);
+
+    const proj = repos.projects.create({ name: "P", rootPath: "/tmp/fk-on" });
+    const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: dir });
+
+    const standalone = repos.threads.create({ projectId: null, profileId: prof.id, title: "Standalone" });
+    expect(standalone.projectId).toBeNull();
+    expect(standalone.branchName).toBeNull();
+    const attached = repos.threads.create({ projectId: proj.id, profileId: prof.id, title: "Attached" });
+
+    expect(repos.threads.list()).toHaveLength(2);
+    expect(repos.threads.list(null).map((t) => t.id)).toEqual([standalone.id]);
+    expect(repos.threads.list(proj.id).map((t) => t.id)).toEqual([attached.id]);
+    expect(repos.threads.list(undefined).map((t) => t.id).sort()).toEqual([attached.id, standalone.id].sort());
+
+    const patched = repos.threads.patch(standalone.id, { title: "Renamed", branchName: "feature/x", effort: "low" });
+    expect(patched).toMatchObject({ title: "Renamed", branchName: "feature/x", effort: "low", projectId: null });
+    expect(repos.threads.get(standalone.id)?.branchName).toBe("feature/x");
+
+    repos.threadEvents.append(standalone.id, "user", { type: "user_message", text: "hi" });
+    expect(repos.threadEvents.listByThread(standalone.id)).toHaveLength(1);
+
+    // FK still enforced for unknown project ids.
+    expect(() => repos.threads.create({ projectId: "nope", profileId: prof.id })).toThrow(/FOREIGN KEY/i);
+
+    expect(repos.threads.delete(standalone.id)).toBe(true);
+    expect(repos.threadEvents.listByThread(standalone.id)).toHaveLength(0);
+    db.close();
+  });
+
+  it("deleting a project leaves projectless threads and their events intact", () => {
+    const db = openDb(dbPath);
+    const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "Doomed", rootPath: "/tmp/doomed" });
+    const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: dir });
+    const standalone = repos.threads.create({ projectId: null, profileId: prof.id, title: "Survivor" });
+    const attached = repos.threads.create({ projectId: proj.id, profileId: prof.id, title: "Collateral" });
+    repos.threadEvents.append(standalone.id, "user", { type: "user_message", text: "keep me" });
+    repos.threadEvents.append(attached.id, "user", { type: "user_message", text: "gone" });
+
+    expect(repos.projects.delete(proj.id)).toBe(true);
+
+    expect(repos.threads.get(attached.id)).toBeNull();
+    expect(repos.threadEvents.listByThread(attached.id)).toHaveLength(0);
+    const survivor = repos.threads.get(standalone.id);
+    expect(survivor).toMatchObject({ id: standalone.id, projectId: null, title: "Survivor" });
+    expect(repos.threadEvents.listByThread(standalone.id)).toHaveLength(1);
+    expect(repos.threads.list(null).map((t) => t.id)).toEqual([standalone.id]);
+    db.close();
   });
 
   it("profile delete requires cascade when threads exist", () => {

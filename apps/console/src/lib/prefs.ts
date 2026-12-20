@@ -22,3 +22,19 @@ export function readExpandThoughtsPref(): boolean {
 export function writeExpandThoughtsPref(expanded: boolean): void {
   try { localStorage.setItem(THOUGHTS_KEY, expanded ? "1" : "0"); } catch { /* ignore */ }
 }
+
+const COLLAPSED_PROJECTS_KEY = "noodlecup:collapsed-projects";
+
+/** Ids of sidebar project sections the user collapsed; empty list when unset. */
+export function readCollapsedProjectsPref(): string[] {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_PROJECTS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch { return []; }
+}
+
+export function writeCollapsedProjectsPref(ids: string[]): void {
+  try { localStorage.setItem(COLLAPSED_PROJECTS_KEY, JSON.stringify(ids)); } catch { /* ignore */ }
+}

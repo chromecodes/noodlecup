@@ -11,6 +11,7 @@ import type {
   ProfileDiscovery,
   ProfileRecord,
   ProjectGitInfo,
+  ProjectGitBranches,
   ProjectRecord,
   ThreadEventRecord,
   ThreadRecord,
@@ -59,6 +60,9 @@ export const api = {
   patchProject: (id: string, b: PatchProjectInput) => req<ProjectRecord>("PATCH", `/api/projects/${id}`, b),
   deleteProject: (id: string) => req<void>("DELETE", `/api/projects/${id}`),
   projectGit: (id: string) => req<ProjectGitInfo>("GET", `/api/projects/${id}/git`),
+  /** Local git branches + current HEAD for a project root (non-git roots are fine). */
+  projectBranches: (projectId: string) =>
+    req<ProjectGitBranches>("GET", `/api/projects/${encodeURIComponent(projectId)}/git/branches`),
   fsList: (path?: string, showHidden = false) =>
     req<FsListResponse>("GET", `/api/fs/list?path=${encodeURIComponent(path ?? "")}&showHidden=${showHidden ? 1 : 0}`),
   fsMkdir: (b: FsMkdirInput) => req<FsEntry>("POST", "/api/fs/mkdir", b),
@@ -71,6 +75,7 @@ export const api = {
   startLogin: (id: string, noBrowser?: boolean) => req<{ loginId: string }>("POST", `/api/profiles/${id}/login`, { noBrowser }),
   discover: (id: string) => req<ProfileDiscovery>("POST", `/api/profiles/${id}/discover`, {}),
   threads: (projectId?: string) => req<ThreadRecord[]>("GET", projectId ? `/api/threads?projectId=${encodeURIComponent(projectId)}` : "/api/threads"),
+  /** `projectId: null` (or omitted) creates a projectless thread; `branchName` is optional. */
   createThread: (b: CreateThreadInput) => req<ThreadRecord>("POST", "/api/threads", b),
   patchThread: (id: string, b: PatchThreadInput) => req<ThreadRecord>("PATCH", `/api/threads/${id}`, b),
   deleteThread: (id: string) => req<void>("DELETE", `/api/threads/${id}`),

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { NormalizedEvent, ThreadEventRecord } from "@noodlecup/domain";
 import { foldTimeline } from "./timeline.js";
-import { harnessShortLabel, previewText, wordCount } from "./format.js";
+import { deriveThreadTitle, harnessShortLabel, previewText, wordCount } from "./format.js";
 
 function ev(seq: number, event: NormalizedEvent): ThreadEventRecord {
   return {
@@ -67,5 +67,13 @@ describe("format helpers", () => {
     expect(wordCount("   ")).toBe(0);
     expect(previewText("hello   world\nagain", 10)).toBe("hello worl…");
     expect(previewText("short", 20)).toBe("short");
+  });
+
+  it("derives concise thread titles from the first message", () => {
+    expect(deriveThreadTitle("Fix the sidebar collapse\nand more")).toBe("Fix the sidebar collapse");
+    expect(deriveThreadTitle("\n\n  spaced   out  \nsecond line")).toBe("spaced out");
+    expect(deriveThreadTitle("x".repeat(80))).toBe(`${"x".repeat(60)}…`);
+    expect(deriveThreadTitle("   ")).toBe("New Thread");
+    expect(deriveThreadTitle("")).toBe("New Thread");
   });
 });
