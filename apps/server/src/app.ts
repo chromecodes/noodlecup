@@ -8,6 +8,8 @@ import {
   CreateProjectSchema,
   CreateThreadSchema,
   FsMkdirSchema,
+  GitCheckoutInputSchema,
+  GitCreateBranchInputSchema,
   LoginStartSchema,
   PatchProfileSchema,
   PatchProjectSchema,
@@ -29,6 +31,8 @@ import { LoginRunner } from "./runtime/login-runner.js";
 import { createDirectory, FsBrowserError, listDirectories } from "./runtime/fs-browser.js";
 import {
   checkoutBranch,
+  createBranch,
+  getGitStatus,
   getProjectGitInfo,
   isCleanWorkingTree,
   listProjectGitBranches,
@@ -151,6 +155,44 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const project = repos.projects.get(id);
     if (!project) return reply.code(404).send(bad(404, "project not found"));
     return listProjectGitBranches(project.rootPath);
+  });
+
+  // Full git state for a project root: branch, dirty summary, ahead/behind,
+  // linked-worktree detection, and local branches.
+  app.get("/api/projects/:id/git/status", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    return getGitStatus(project.rootPath);
+  });
+
+  // Switch branches. Only ever a plain checkout: a dirty working tree is
+  // refused with 409 rather than discarded.
+  app.post("/api/projects/:id/git/checkout", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const p = parse(GitCheckoutInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid git checkout payload"));
+    if (!(await isCleanWorkingTree(project.rootPath))) {
+      return reply.code(409).send(bad(409, "Working tree has uncommitted changes. Commit or stash before switching branches."));
+    }
+    const result = await checkoutBranch(project.rootPath, p.data!.branch);
+    if (!result.ok) return reply.code(400).send(bad(400, result.error));
+    return reply.code(200).send(await getGitStatus(project.rootPath));
+  });
+
+  // Create a local branch, checking it out unless `checkout: false`. Never
+  // `--force`: git's own duplicate-name error surfaces as 400.
+  app.post("/api/projects/:id/git/branches", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const p = parse(GitCreateBranchInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid git branch payload"));
+    const result = await createBranch(project.rootPath, p.data!.name, p.data!.checkout ?? true);
+    if (!result.ok) return reply.code(400).send(bad(400, result.error));
+    return reply.code(201).send(await getGitStatus(project.rootPath));
   });
 
   // Read-only git info for a project (branch, detached HEAD).

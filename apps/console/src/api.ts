@@ -5,6 +5,7 @@ import type {
   FsEntry,
   FsListResponse,
   FsMkdirInput,
+  GitStatus,
   PatchProfileInput,
   PatchProjectInput,
   PatchThreadInput,
@@ -81,6 +82,15 @@ export const api = {
   /** Local git branches + current HEAD for a project root (non-git roots are fine). */
   projectBranches: (projectId: string) =>
     req<ProjectGitBranches>("GET", `/api/projects/${encodeURIComponent(projectId)}/git/branches`),
+  /** Full git state: branch, dirty summary, ahead/behind, worktree, branches. */
+  projectGitStatus: (projectId: string) =>
+    req<GitStatus>("GET", `/api/projects/${encodeURIComponent(projectId)}/git/status`),
+  /** Switch branches; rejects a dirty working tree with 409. Returns fresh status. */
+  checkoutProjectBranch: (projectId: string, branch: string) =>
+    req<GitStatus>("POST", `/api/projects/${encodeURIComponent(projectId)}/git/checkout`, { branch }),
+  /** Create a local branch (checked out by default). Returns fresh status. */
+  createProjectBranch: (projectId: string, name: string, checkout = true) =>
+    req<GitStatus>("POST", `/api/projects/${encodeURIComponent(projectId)}/git/branches`, { name, checkout }),
   fsList: (path?: string, showHidden = false) =>
     req<FsListResponse>("GET", `/api/fs/list?path=${encodeURIComponent(path ?? "")}&showHidden=${showHidden ? 1 : 0}`),
   fsMkdir: (b: FsMkdirInput) => req<FsEntry>("POST", "/api/fs/mkdir", b),
