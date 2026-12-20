@@ -94,8 +94,8 @@ export class ProfilesRepository {
     const cur = this.get(id); if (!cur) return null;
     const clean = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
     const next = { ...cur, ...clean, updatedAt: now() } as ProfileRecord;
-    this.db.prepare(`UPDATE profiles SET name=?,default_model=?,default_effort=?,env_var_name=?,account_label=?,plan_label=?,quota_snapshot_json=?,status=?,updated_at=? WHERE id=?`)
-      .run(next.name, next.defaultModel ?? null, next.defaultEffort ?? null, next.envVarName ?? null, next.accountLabel ?? null, next.planLabel ?? null, next.quotaSnapshotJson ?? null, next.status, next.updatedAt, id);
+    this.db.prepare(`UPDATE profiles SET name=?,default_model=?,default_effort=?,env_var_name=?,secret_ref=?,credential_dir=?,account_label=?,plan_label=?,quota_snapshot_json=?,status=?,updated_at=? WHERE id=?`)
+      .run(next.name, next.defaultModel ?? null, next.defaultEffort ?? null, next.envVarName ?? null, next.secretRef ?? null, next.credentialDir, next.accountLabel ?? null, next.planLabel ?? null, next.quotaSnapshotJson ?? null, next.status, next.updatedAt, id);
     return this.get(id);
   }
   delete(id: string): boolean {

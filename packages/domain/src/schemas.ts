@@ -100,6 +100,8 @@ export const CreateProfileSchema = z.object({
 export type CreateProfileInput = z.infer<typeof CreateProfileSchema>;
 
 export const PatchProfileSchema = z.object({
+  secretRef: z.string().nullable().optional(),
+  credentialDir: z.string().optional(),
   name: z.string().min(1).optional(),
   defaultModel: z.string().nullable().optional(),
   defaultEffort: z.string().nullable().optional(),

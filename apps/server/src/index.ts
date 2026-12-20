@@ -1,6 +1,5 @@
-/**
- * Local HTTP + WebSocket API server, session lifecycle, SecretStore, login runner.
- * Phase 3 will populate this package per docs/v1-blueprint.md.
- */
 export { NOODLECUP_VERSION } from "@noodlecup/domain";
 export * from "./secrets/index.js";
+export * from "./app.js";
+export * from "./runtime/session-manager.js";
+export * from "./runtime/login-runner.js";
