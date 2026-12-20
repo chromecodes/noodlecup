@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, Plus, SlidersHorizontal, X } from "lucide-react";
+import { AlertTriangle, FolderSearch, Plus, SlidersHorizontal, X } from "lucide-react";
 import { api } from "./api.js";
-import { AddProjectForm } from "./components/AddProjectForm.js";
 import { BrandMark } from "./components/BrandMark.js";
 import { Composer } from "./components/Composer.js";
+import { FolderBrowserDialog } from "./components/FolderBrowserDialog.js";
+import { ManageProjectsDialog } from "./components/ManageProjectsDialog.js";
 import { ProvidersView } from "./components/ProvidersView.js";
 import { Sidebar } from "./components/Sidebar.js";
 import { ThreadHeader } from "./components/ThreadHeader.js";
@@ -26,7 +27,8 @@ export function App() {
   const [expandThoughts, setExpandThoughts] = useState<boolean>(readExpandThoughtsPref);
   const [view, setView] = useState<"chat" | "providers">("chat");
   const [collapsed, setCollapsed] = useState(false);
-  const [addingProject, setAddingProject] = useState(false);
+  const [browseOpen, setBrowseOpen] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(readSelectedProjectPref);
   const [composer, setComposer] = useState("");
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
@@ -64,9 +66,9 @@ export function App() {
       (ws.activeThread ? ws.projects.find((p) => p.id === ws.activeThread?.projectId) : undefined) ??
       ws.projects[0];
     if (!project) {
+      // No project yet: go straight to the device folder browser — no raw path prompt.
       setCollapsed(false);
-      setAddingProject(true);
-      ws.setError("Add a project folder first — your profile is ready. Once added, your first thread starts automatically.");
+      setBrowseOpen(true);
       return;
     }
     try {
@@ -90,7 +92,6 @@ export function App() {
 
   const handleCreateProject = async (name: string, rootPath: string) => {
     const created = await api.createProject({ name, rootPath });
-    setAddingProject(false);
     ws.setError(null);
     await ws.refreshAll();
     const readyProfile = ws.profiles.find((p) => p.status === "ready") ?? ws.profiles[0];
@@ -149,13 +150,27 @@ export function App() {
         onNewThread={() => void handleNewThread()}
         selectedProjectId={selectedProjectId}
         onSelectProject={handleSelectProject}
-        addingProject={addingProject}
-        onToggleAddProject={setAddingProject}
-        onCreateProject={handleCreateProject}
+        onAddProject={() => setBrowseOpen(true)}
+        onManageProjects={() => setManageOpen(true)}
         onDeleteProject={handleDeleteProject}
         onOpenProviders={() => setView("providers")}
         theme={theme}
         onToggleTheme={toggleTheme}
+      />
+
+      <FolderBrowserDialog
+        open={browseOpen}
+        onClose={() => setBrowseOpen(false)}
+        title="Add Project"
+        onPick={(folderPath, projectName) => handleCreateProject(projectName, folderPath)}
+      />
+      <ManageProjectsDialog
+        open={manageOpen}
+        onClose={() => setManageOpen(false)}
+        projects={ws.projects}
+        threads={ws.threads}
+        onChanged={ws.refreshAll}
+        onCreateProject={handleCreateProject}
       />
 
       <main className="flex min-w-0 flex-1 flex-col bg-[var(--background)]">
@@ -227,11 +242,12 @@ export function App() {
             ) : ws.projects.length === 0 ? (
               <>
                 <p className="text-sm text-[var(--foreground)]">
-                  Your profile is ready ({ws.profiles.find((p) => p.status === "ready")?.name ?? ws.profiles[0]?.name}). Add a project folder to start chatting:
+                  Your profile is ready ({ws.profiles.find((p) => p.status === "ready")?.name ?? ws.profiles[0]?.name}). Browse your device to add a project folder and start chatting:
                 </p>
-                <div className="w-full max-w-sm">
-                  <AddProjectForm onDone={handleCreateProject} />
-                </div>
+                <Button variant="default" size="lg" onClick={() => setBrowseOpen(true)}>
+                  <FolderSearch className="h-4 w-4" />
+                  <span>Browse Folder…</span>
+                </Button>
                 <button type="button" className="cursor-pointer text-xs text-[var(--muted-foreground)] underline underline-offset-2 hover:text-[var(--foreground)]" onClick={() => setView("providers")}>
                   Manage Providers &amp; Accounts
                 </button>

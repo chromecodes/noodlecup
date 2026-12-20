@@ -1,9 +1,8 @@
 import type { ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
-import { Folder, FolderPlus, Moon, PanelLeft, Plus, SlidersHorizontal, Sun, Trash2 } from "lucide-react";
+import { Folder, FolderPlus, Moon, PanelLeft, Plus, Settings2, SlidersHorizontal, Sun, Trash2 } from "lucide-react";
 import { harnessShortLabel } from "../lib/format.js";
 import type { ThemeMode } from "../lib/prefs.js";
 import { cn } from "../lib/cn.js";
-import { AddProjectForm } from "./AddProjectForm.js";
 import { BrandMark } from "./BrandMark.js";
 import { ProjectSelector } from "./ProjectSelector.js";
 import { StatusDot } from "./StatusDot.js";
@@ -21,10 +20,8 @@ export function Sidebar({
   onNewThread,
   selectedProjectId,
   onSelectProject,
+  onAddProject,
   onManageProjects,
-  addingProject,
-  onToggleAddProject,
-  onCreateProject,
   onDeleteProject,
   onOpenProviders,
   theme,
@@ -41,10 +38,8 @@ export function Sidebar({
   /** Currently focused project filter; `null`/undefined means "All Projects". */
   selectedProjectId?: string | null;
   onSelectProject?: (id: string | null) => void;
-  onManageProjects?: () => void;
-  addingProject: boolean;
-  onToggleAddProject: (open: boolean) => void;
-  onCreateProject: (name: string, rootPath: string) => Promise<void>;
+  onAddProject: () => void;
+  onManageProjects: () => void;
   onDeleteProject: (id: string) => void;
   onOpenProviders: () => void;
   theme: ThemeMode;
@@ -104,7 +99,7 @@ export function Sidebar({
             threads={threads}
             selectedProjectId={selectedProjectId ?? null}
             onSelectProject={onSelectProject}
-            onAddProject={() => onToggleAddProject(true)}
+            onAddProject={onAddProject}
             onManageProjects={onManageProjects}
           />
         ) : null}
@@ -116,26 +111,27 @@ export function Sidebar({
 
       <div className="flex-1 overflow-y-auto px-2 pb-2">
         {focusedProject ? (
-          <>
-            {addingProject ? <AddProjectForm onDone={onCreateProject} onCancel={() => onToggleAddProject(false)} /> : null}
-            <div className="mt-0.5 space-y-0.5">
-              {focusedThreads.map(renderThreadRow)}
-              {focusedThreads.length === 0 ? (
-                <div className="px-2 py-1 text-xs text-[var(--subtle-foreground)]">No threads</div>
-              ) : null}
-            </div>
-          </>
+          <div className="mt-0.5 space-y-0.5">
+            {focusedThreads.map(renderThreadRow)}
+            {focusedThreads.length === 0 ? (
+              <div className="px-2 py-1 text-xs text-[var(--subtle-foreground)]">No threads</div>
+            ) : null}
+          </div>
         ) : (
           <>
             <div className="flex items-center justify-between px-1.5 py-1.5">
               <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">Projects</span>
-              <Button variant="ghost" size="xs" className="h-5 gap-1 px-1.5 text-[11px]" onClick={() => onToggleAddProject(!addingProject)}>
-                <FolderPlus className="h-3 w-3" />
-                <span>Add</span>
-              </Button>
+              <div className="flex items-center gap-0.5">
+                <Button variant="ghost" size="xs" className="h-5 gap-1 px-1.5 text-[11px]" onClick={onManageProjects} title="Manage projects">
+                  <Settings2 className="h-3 w-3" />
+                  <span>Manage</span>
+                </Button>
+                <Button variant="ghost" size="xs" className="h-5 gap-1 px-1.5 text-[11px]" onClick={onAddProject} title="Add a project from the folder browser">
+                  <FolderPlus className="h-3 w-3" />
+                  <span>Add</span>
+                </Button>
+              </div>
             </div>
-
-            {addingProject ? <AddProjectForm onDone={onCreateProject} onCancel={() => onToggleAddProject(false)} /> : null}
 
             {projects.map((p) => {
               const projectThreads = threads.filter((t) => t.projectId === p.id);

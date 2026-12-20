@@ -25,6 +25,22 @@ describe("db repositories", () => {
     db.close();
   });
 
+  it("projects patch renames and moves rootPath, null when missing", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const p = repos.projects.create({ name: "Old", rootPath: "/tmp/patch-old" });
+    const renamed = repos.projects.patch(p.id, { name: "New" });
+    expect(renamed?.name).toBe("New");
+    expect(renamed?.rootPath).toBe("/tmp/patch-old");
+    expect(renamed?.updatedAt).toBeGreaterThanOrEqual(p.updatedAt);
+    const moved = repos.projects.patch(p.id, { rootPath: "/tmp/patch-new" });
+    expect(moved?.rootPath).toBe("/tmp/patch-new");
+    expect(moved?.name).toBe("New");
+    const both = repos.projects.patch(p.id, { name: "Both", rootPath: "/tmp/patch-both" });
+    expect(both).toMatchObject({ name: "Both", rootPath: "/tmp/patch-both" });
+    expect(repos.projects.patch("missing-id", { name: "X" })).toBeNull();
+    db.close();
+  });
+
   it("monotonic thread_events.seq and afterSeq replay", () => {
     const db = openDb(dbPath); const repos = createRepositories(db);
     const p = repos.projects.create({ name: "D", rootPath: "/tmp/d2" });
