@@ -65,22 +65,27 @@ export function ProcessLoopBlock({ item }: { item: ProcessLoopItem }) {
   const open = userOpen ?? item.streaming;
 
   return (
-    <div className="rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-raised)]">
+    <div>
       <button
         type="button"
         onClick={() => setUserOpen(!open)}
         aria-expanded={open}
-        className="flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius)] px-3 py-1.5 text-left text-xs transition hover:bg-[var(--state-hover)]"
+        className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs transition hover:bg-[var(--state-hover)]"
       >
         {open ? <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />}
         {item.streaming ? (
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--primary)]" />
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--muted-foreground)]" />
         ) : item.errorCount > 0 ? (
           <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--destructive-text)]" />
         ) : (
           <Check className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
         )}
-        <span className={cn("font-medium", item.streaming ? "text-[var(--foreground)]" : "text-[var(--readback-foreground)]")}>
+        <span
+          className={cn(
+            "font-medium",
+            item.streaming ? "nc-shimmer-text" : "text-[var(--readback-foreground)]",
+          )}
+        >
           {summaryText(item)}
         </span>
         {item.errorCount > 0 ? (
@@ -90,11 +95,11 @@ export function ProcessLoopBlock({ item }: { item: ProcessLoopItem }) {
           </span>
         ) : null}
         <span className="flex-1" />
-        <ListTree className="h-3.5 w-3.5 shrink-0 opacity-50" />
+        <ListTree className="h-3.5 w-3.5 shrink-0 opacity-45" />
       </button>
       {open ? (
-        <div className="space-y-1 border-t border-[var(--border-hairline)] px-2 py-1.5">
-          <div className="ml-2 space-y-1 border-l border-[var(--border-hairline)] pl-2">
+        <div className="mt-0.5 px-1 py-0.5">
+          <div className="ml-2 space-y-0.5 border-l border-[var(--border-hairline)] pl-2.5">
             {item.steps.map((step) => {
               switch (step.kind) {
                 case "thinking":

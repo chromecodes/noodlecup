@@ -135,20 +135,27 @@ export function Timeline({
   items,
   recordsLength,
   expandThoughts = false,
+  isRunning = false,
   onPermission,
 }: {
   items: TimelineItem[];
   recordsLength: number;
   expandThoughts?: boolean;
+  isRunning?: boolean;
   onPermission: (reqId: string, decision: "allow" | "deny") => Promise<void>;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const displayItems = useMemo(() => groupTimelineForDisplay(items), [items]);
+  const lastItem = displayItems[displayItems.length - 1];
+  const showWaitingLoader =
+    isRunning &&
+    !(lastItem?.kind === "process_loop" && lastItem.streaming) &&
+    !(lastItem?.kind === "assistant" && lastItem.streaming);
 
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [items.length, recordsLength]);
+  }, [items.length, recordsLength, showWaitingLoader]);
 
   return (
     <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6">
@@ -203,6 +210,12 @@ export function Timeline({
               return <HandoffRow key={item.key} item={item} />;
           }
         })}
+        {showWaitingLoader ? (
+          <div className="flex items-center gap-2 px-1.5 py-1 text-xs" role="status" aria-live="polite">
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--muted-foreground)]" />
+            <span className="nc-shimmer-text font-medium">Cooking…</span>
+          </div>
+        ) : null}
       </div>
     </div>
   );

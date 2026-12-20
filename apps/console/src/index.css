@@ -60,3 +60,33 @@ body {
 .light .md-body pre code.hljs {
   filter: invert(0.92) hue-rotate(180deg);
 }
+
+/* Pure-CSS shimmering text loader for active agent turns */
+@keyframes nc-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.nc-shimmer-text {
+  background: linear-gradient(
+    90deg,
+    var(--subtle-foreground) 0%,
+    var(--subtle-foreground) 38%,
+    var(--foreground) 50%,
+    var(--subtle-foreground) 62%,
+    var(--subtle-foreground) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: nc-shimmer 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nc-shimmer-text {
+    background: none;
+    color: var(--muted-foreground);
+    animation: none;
+  }
+}

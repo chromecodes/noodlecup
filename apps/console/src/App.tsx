@@ -261,6 +261,7 @@ export function App() {
             <Timeline
               items={ws.timeline}
               recordsLength={ws.recordsLength}
+              isRunning={ws.isRunning}
               onPermission={async (reqId, decision) => {
                 if (ws.activeThreadId) await api.permission(ws.activeThreadId, reqId, decision);
               }}
