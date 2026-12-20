@@ -1,0 +1,66 @@
+import type {
+  CreateProfileInput,
+  CreateProjectInput,
+  CreateThreadInput,
+  PatchProfileInput,
+  PatchThreadInput,
+  ProfileDiscovery,
+  ProfileRecord,
+  ProjectRecord,
+  ThreadEventRecord,
+  ThreadRecord,
+} from "@noodlecup/domain";
+
+export interface HarnessInfo {
+  harnessId: string;
+  displayName: string;
+  authMethods: Array<{ id: string; label: string; kind: string; envVarOptions?: string[]; supportsNoBrowser?: boolean }>;
+}
+
+async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(`${method} ${path} failed (${res.status}): ${await res.text()}`);
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const api = {
+  harnesses: () => req<HarnessInfo[]>("GET", "/api/harnesses"),
+  health: () => req<{ ok: boolean; secretBackend: string }>("GET", "/api/health"),
+  projects: () => req<ProjectRecord[]>("GET", "/api/projects"),
+  createProject: (b: CreateProjectInput) => req<ProjectRecord>("POST", "/api/projects", b),
+  deleteProject: (id: string) => req<void>("DELETE", `/api/projects/${id}`),
+  profiles: () => req<ProfileRecord[]>("GET", "/api/profiles"),
+  createProfile: (b: CreateProfileInput) => req<ProfileRecord>("POST", "/api/profiles", b),
+  patchProfile: (id: string, b: PatchProfileInput) => req<ProfileRecord>("PATCH", `/api/profiles/${id}`, b),
+  deleteProfile: (id: string) => req<void>("DELETE", `/api/profiles/${id}`),
+  setSecret: (id: string, secret: string) => req<{ ok: true }>("POST", `/api/profiles/${id}/secret`, { secret }),
+  startLogin: (id: string, noBrowser?: boolean) => req<{ loginId: string }>("POST", `/api/profiles/${id}/login`, { noBrowser }),
+  discover: (id: string) => req<ProfileDiscovery>("POST", `/api/profiles/${id}/discover`, {}),
+  threads: (projectId?: string) => req<ThreadRecord[]>("GET", projectId ? `/api/threads?projectId=${encodeURIComponent(projectId)}` : "/api/threads"),
+  createThread: (b: CreateThreadInput) => req<ThreadRecord>("POST", "/api/threads", b),
+  patchThread: (id: string, b: PatchThreadInput) => req<ThreadRecord>("PATCH", `/api/threads/${id}`, b),
+  deleteThread: (id: string) => req<void>("DELETE", `/api/threads/${id}`),
+  events: (threadId: string, afterSeq = 0) => req<ThreadEventRecord[]>("GET", `/api/threads/${threadId}/events?afterSeq=${afterSeq}`),
+  sendMessage: (threadId: string, text: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/messages`, { text }),
+  cancel: (threadId: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/cancel`, {}),
+  permission: (threadId: string, reqId: string, decision: "allow" | "deny") =>
+    req<{ ok: true }>("POST", `/api/threads/${threadId}/permissions/${encodeURIComponent(reqId)}`, { decision }),
+};
+
+export function parseQuota(p: ProfileRecord): { usedPct: number; summary?: string } | null {
+  if (!p.quotaSnapshotJson) return null;
+  try {
+    const q = JSON.parse(p.quotaSnapshotJson) as { usedPct?: number; summary?: string };
+    return typeof q.usedPct === "number" ? { usedPct: q.usedPct, ...(q.summary ? { summary: q.summary } : {}) } : null;
+  } catch { return null; }
+}
+
+export function wsUrl(): string {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${location.host}/ws`;
+}
