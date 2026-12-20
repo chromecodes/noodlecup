@@ -1,5 +1,7 @@
 # Multi-Agent Orchestration — One Project, Many Instances
 
+> **Superseded / Reordered:** Active v1.0 implementation is governed by [`docs/v1-blueprint.md`](../docs/v1-blueprint.md). Multi-agent orchestration now uses switch-mediated shared-workspace concurrency with worktree promotion (not mandatory worktree-per-agent), governed by [`docs/m0-blueprint.md`](../docs/m0-blueprint.md) (scheduled as v1.1). This document is kept as historical context only.
+
 > Planning concept. The concrete scenario that validates the instance model in
 > agent-configuration.md. Feeds open question #3 (bridge contract) and the
 > failure-routing loops moat (research/plan.md).

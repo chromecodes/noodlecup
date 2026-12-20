@@ -1,5 +1,7 @@
 # Noodlecup — Working Plan (Draft)
 
+> **Superseded / Reordered:** Active v1.0 implementation is governed by [`docs/v1-blueprint.md`](../docs/v1-blueprint.md) (bb-style Chat UI + Pi/Antigravity/OpenCode + multi-profile auth). Orchestration, switch file locks, and 3-way merge handovers are governed by [`docs/m0-blueprint.md`](../docs/m0-blueprint.md) (scheduled as v1.1). This document is kept as historical context only.
+
 > Status: seed document. Detailed planning happens in a planning session;
 > this file records the agreed direction so planning starts from evidence,
 > not from scratch. See research.md for the evidence behind each choice and
