@@ -17,6 +17,7 @@ import {
   writeThemePref,
   type ThemeMode,
 } from "./lib/prefs.js";
+import { readSelectedProjectPref, writeSelectedProjectPref } from "./lib/projects.js";
 import { useWorkspace } from "./state/useWorkspace.js";
 
 export function App() {
@@ -26,6 +27,7 @@ export function App() {
   const [view, setView] = useState<"chat" | "providers">("chat");
   const [collapsed, setCollapsed] = useState(false);
   const [addingProject, setAddingProject] = useState(false);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(readSelectedProjectPref);
   const [composer, setComposer] = useState("");
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
 
@@ -40,6 +42,14 @@ export function App() {
     writeExpandThoughtsPref(expandThoughts);
   }, [expandThoughts]);
 
+  // Fall back to "All Projects" when the persisted project no longer exists.
+  useEffect(() => {
+    if (selectedProjectId !== null && ws.projects.length > 0 && !ws.projects.some((p) => p.id === selectedProjectId)) {
+      setSelectedProjectId(null);
+      writeSelectedProjectPref(null);
+    }
+  }, [ws.projects, selectedProjectId]);
+
   const toggleTheme = () => setTheme((m) => (m === "dark" ? "light" : "dark"));
 
   const handleNewThread = async () => {
@@ -49,7 +59,10 @@ export function App() {
       setView("providers");
       return;
     }
-    const project = (ws.activeThread ? ws.projects.find((p) => p.id === ws.activeThread?.projectId) : undefined) ?? ws.projects[0];
+    const project =
+      (selectedProjectId ? ws.projects.find((p) => p.id === selectedProjectId) : undefined) ??
+      (ws.activeThread ? ws.projects.find((p) => p.id === ws.activeThread?.projectId) : undefined) ??
+      ws.projects[0];
     if (!project) {
       setCollapsed(false);
       setAddingProject(true);
@@ -63,6 +76,16 @@ export function App() {
     } catch (e: unknown) {
       ws.setError(e instanceof Error ? e.message : String(e));
     }
+  };
+
+  const handleSelectProject = (id: string | null) => {
+    setSelectedProjectId(id);
+    writeSelectedProjectPref(id);
+  };
+
+  const handleDeleteProject = (id: string) => {
+    if (id === selectedProjectId) handleSelectProject(null);
+    void api.deleteProject(id).then(ws.refreshAll);
   };
 
   const handleCreateProject = async (name: string, rootPath: string) => {
@@ -124,10 +147,12 @@ export function App() {
         activeThreadId={ws.activeThreadId}
         onSelectThread={ws.setActiveThreadId}
         onNewThread={() => void handleNewThread()}
+        selectedProjectId={selectedProjectId}
+        onSelectProject={handleSelectProject}
         addingProject={addingProject}
         onToggleAddProject={setAddingProject}
         onCreateProject={handleCreateProject}
-        onDeleteProject={(id) => { void api.deleteProject(id).then(ws.refreshAll); }}
+        onDeleteProject={handleDeleteProject}
         onOpenProviders={() => setView("providers")}
         theme={theme}
         onToggleTheme={toggleTheme}
