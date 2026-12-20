@@ -33,6 +33,7 @@ export function projectThreadStats(projects: ProjectRecord[], threads: ThreadRec
   let total = 0;
   for (const t of threads) {
     total += 1;
+    if (t.projectId === null) continue; // projectless threads count toward total only
     const stat = byProject[t.projectId];
     if (!stat) continue; // thread referencing an unknown/deleted project still counts toward total
     stat.count += 1;

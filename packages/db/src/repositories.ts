@@ -34,8 +34,9 @@ function toProfile(r: any): ProfileRecord {
 }
 function toThread(r: any): ThreadRecord {
   return {
-    id: r.id, actorId: r.actor_id, projectId: r.project_id, profileId: r.profile_id, title: r.title,
+    id: r.id, actorId: r.actor_id, projectId: r.project_id ?? null, profileId: r.profile_id, title: r.title,
     harnessSessionId: r.harness_session_id ?? null, model: r.model ?? null, effort: r.effort ?? null,
+    branchName: r.branch_name ?? null,
     permissionMode: r.permission_mode, status: r.status, lastError: r.last_error ?? null,
     createdAt: r.created_at, updatedAt: r.updated_at,
   };
@@ -135,18 +136,22 @@ export class ThreadsRepository {
   create(input: CreateThreadInput): ThreadRecord {
     const ts = now();
     const rec: ThreadRecord = {
-      id: uid(), actorId: input.actorId ?? DEFAULT_ACTOR, projectId: input.projectId, profileId: input.profileId,
+      id: uid(), actorId: input.actorId ?? DEFAULT_ACTOR, projectId: input.projectId ?? null, profileId: input.profileId,
       title: input.title ?? "New Thread", harnessSessionId: null, model: input.model ?? null, effort: input.effort ?? null,
+      branchName: input.branchName ?? null,
       permissionMode: input.permissionMode ?? "prompt", status: "idle", lastError: null, createdAt: ts, updatedAt: ts,
     };
-    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,permission_mode,status,last_error,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.createdAt, rec.updatedAt);
+    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.createdAt, rec.updatedAt);
     return rec;
   }
-  list(projectId?: string): ThreadRecord[] {
-    const rows = projectId
-      ? (this.db.prepare(`SELECT * FROM threads WHERE project_id=? ORDER BY updated_at DESC`).all(projectId) as any[])
-      : (this.db.prepare(`SELECT * FROM threads ORDER BY updated_at DESC`).all() as any[]);
+  /** `undefined` → all threads, `null` → projectless only, id → that project's threads. */
+  list(projectId?: string | null): ThreadRecord[] {
+    const rows = (projectId === undefined
+      ? this.db.prepare(`SELECT * FROM threads ORDER BY updated_at DESC`).all()
+      : projectId === null
+        ? this.db.prepare(`SELECT * FROM threads WHERE project_id IS NULL ORDER BY updated_at DESC`).all()
+        : this.db.prepare(`SELECT * FROM threads WHERE project_id=? ORDER BY updated_at DESC`).all(projectId)) as any[];
     return rows.map(toThread);
   }
   listByProfile(profileId: string): ThreadRecord[] {
@@ -157,8 +162,8 @@ export class ThreadsRepository {
     const cur = this.get(id); if (!cur) return null;
     const clean = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
     const next = { ...cur, ...clean, updatedAt: now() } as ThreadRecord;
-    this.db.prepare(`UPDATE threads SET title=?,profile_id=?,model=?,effort=?,permission_mode=?,status=?,harness_session_id=?,last_error=?,updated_at=? WHERE id=?`)
-      .run(next.title, next.profileId, next.model ?? null, next.effort ?? null, next.permissionMode, next.status, next.harnessSessionId ?? null, next.lastError ?? null, next.updatedAt, id);
+    this.db.prepare(`UPDATE threads SET title=?,profile_id=?,model=?,effort=?,branch_name=?,permission_mode=?,status=?,harness_session_id=?,last_error=?,updated_at=? WHERE id=?`)
+      .run(next.title, next.profileId, next.model ?? null, next.effort ?? null, next.branchName ?? null, next.permissionMode, next.status, next.harnessSessionId ?? null, next.lastError ?? null, next.updatedAt, id);
     return this.get(id);
   }
   delete(id: string): boolean {

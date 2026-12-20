@@ -26,6 +26,7 @@ import { createSecretStore, type SecretStore } from "./secrets/store.js";
 import { SessionManager } from "./runtime/session-manager.js";
 import { LoginRunner } from "./runtime/login-runner.js";
 import { createDirectory, FsBrowserError, listDirectories } from "./runtime/fs-browser.js";
+import { checkoutBranch, isCleanWorkingTree, listProjectGitBranches } from "./runtime/git-info.js";
 
 export interface BuildAppOptions {
   repos: Repositories;
@@ -99,6 +100,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     if (!b) throw new Error(`no bridge registered for harness: ${harnessId}`);
     return b;
   }, (profileId) => resolveSecrets(profileId), broadcastThread, {
+    noodlecupHome: home,
     ...(opts.sessionIdleMs !== undefined ? { idleMs: opts.sessionIdleMs } : {}),
   });
   // Prime the secret cache whenever a profile is about to be used via routes.
@@ -134,6 +136,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const { id } = req.params as { id: string };
     for (const t of repos.threads.list(id)) await sessionManager.close(t.id).catch(() => {});
     return repos.projects.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "project not found"));
+  });
+  // Local git branches + current HEAD for a project root (non-git dirs are fine).
+  app.get("/api/projects/:id/git/branches", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    return listProjectGitBranches(project.rootPath);
   });
 
   // Device folder browser — directories only, never file contents.
@@ -258,8 +267,36 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   app.post("/api/threads", async (req, reply) => {
     const p = parse(CreateThreadSchema, req.body);
     if (!p.success) return reply.code(400).send(bad(400, "invalid thread payload"));
+    const input = p.data!;
+    // Projectless threads (projectId null/omitted) are allowed; a provided
+    // project and the profile must exist.
+    if (input.projectId && !repos.projects.get(input.projectId)) {
+      return reply.code(400).send(bad(400, "project or profile not found"));
+    }
+    if (!repos.profiles.get(input.profileId)) {
+      return reply.code(400).send(bad(400, "project or profile not found"));
+    }
+    // Branch selection on a git project: the branch must exist, and switching
+    // only happens on a clean working tree via plain checkout — never forced.
+    const branchName = input.branchName ?? null;
+    if (branchName && input.projectId) {
+      const project = repos.projects.get(input.projectId)!;
+      const info = await listProjectGitBranches(project.rootPath);
+      if (info.isGitRepo && branchName !== info.currentBranch) {
+        if (!info.branches.includes(branchName)) {
+          return reply.code(409).send(bad(409, `branch "${branchName}" does not exist in ${project.name}`));
+        }
+        if (!(await isCleanWorkingTree(project.rootPath))) {
+          return reply.code(409).send(bad(409, `working tree has uncommitted changes; commit or stash before switching to "${branchName}"`));
+        }
+        const checkedOut = await checkoutBranch(project.rootPath, branchName);
+        if (!checkedOut.ok) {
+          return reply.code(409).send(bad(409, `checkout "${branchName}" failed: ${checkedOut.error}`));
+        }
+      }
+    }
     try {
-      const created = repos.threads.create(p.data!);
+      const created = repos.threads.create(input);
       return reply.code(201).send(created);
     } catch { return reply.code(400).send(bad(400, "project or profile not found")); }
   });

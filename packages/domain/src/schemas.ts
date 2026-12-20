@@ -54,12 +54,14 @@ export type ProfileRecord = z.infer<typeof ProfileSchema>;
 export const ThreadSchema = z.object({
   id: z.string(),
   actorId: z.string(),
-  projectId: z.string(),
+  /** `null` marks a projectless thread (runs in an isolated scratch cwd). */
+  projectId: z.string().nullable(),
   profileId: z.string(),
   title: z.string(),
   harnessSessionId: z.string().nullable().optional(),
   model: z.string().nullable().optional(),
   effort: z.string().nullable().optional(),
+  branchName: z.string().nullable().optional(),
   permissionMode: PermissionModeSchema,
   status: ThreadStatusSchema,
   lastError: z.string().nullable().optional(),
@@ -114,11 +116,13 @@ export const PatchProfileSchema = z.object({
 export type PatchProfileInput = z.infer<typeof PatchProfileSchema>;
 
 export const CreateThreadSchema = z.object({
-  projectId: z.string().min(1),
+  /** Omitted or `null` creates a projectless thread. */
+  projectId: z.string().nullable().optional(),
   profileId: z.string().min(1),
   title: z.string().optional(),
   model: z.string().optional(),
   effort: z.string().optional(),
+  branchName: z.string().nullable().optional(),
   permissionMode: PermissionModeSchema.optional(),
   actorId: z.string().optional(),
 });
@@ -129,6 +133,7 @@ export const PatchThreadSchema = z.object({
   profileId: z.string().optional(),
   model: z.string().nullable().optional(),
   effort: z.string().nullable().optional(),
+  branchName: z.string().nullable().optional(),
   permissionMode: PermissionModeSchema.optional(),
   status: ThreadStatusSchema.optional(),
   harnessSessionId: z.string().nullable().optional(),
@@ -170,6 +175,15 @@ export const FsMkdirSchema = z.object({
   name: z.string().min(1),
 });
 export type FsMkdirInput = z.infer<typeof FsMkdirSchema>;
+
+// ---- Git branch metadata for a project root (GET /api/projects/:id/git/branches) ----
+export const ProjectGitBranchesSchema = z.object({
+  isGitRepo: z.boolean(),
+  currentBranch: z.string().nullable(),
+  detached: z.boolean(),
+  branches: z.array(z.string()),
+});
+export type ProjectGitBranches = z.infer<typeof ProjectGitBranchesSchema>;
 
 export const SendMessageSchema = z.object({ text: z.string().min(1) });
 export const PermissionResponseSchema = z.object({ decision: z.enum(["allow", "deny"]) });

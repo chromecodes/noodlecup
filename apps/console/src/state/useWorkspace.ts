@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  CreateThreadInput,
   ProfileDiscovery,
   ProfileRecord,
   ProjectRecord,
@@ -172,8 +173,9 @@ export function useWorkspace() {
     }
   }, [activeThreadId]);
 
-  const createAndSelectThread = useCallback(async (projectId: string, profileId: string) => {
-    const created = await api.createThread({ projectId, profileId, title: "New Thread" });
+  /** Creates a thread (project attached or `projectId: null` projectless), selects it, and returns the record. */
+  const createAndSelectThread = useCallback(async (input: CreateThreadInput) => {
+    const created = await api.createThread({ ...input, title: input.title ?? "New Thread" });
     setThreads((cur) => [created, ...cur]);
     setActiveThreadId(created.id);
     return created;

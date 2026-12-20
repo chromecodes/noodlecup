@@ -1,3 +1,6 @@
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type {
   HarnessBridge,
   HarnessSession,
@@ -40,7 +43,13 @@ export class SessionManager {
     private resolveBridge: (harnessId: string) => HarnessBridge,
     private resolveSecrets: (profileId: string) => Record<string, string>,
     private onPersisted: PersistedListener,
-    private opts: { idleMs?: number; coalesceMs?: number; cwdForThread?: (projectId: string) => string } = {},
+    private opts: {
+      idleMs?: number;
+      coalesceMs?: number;
+      /** Noodlecup home; projectless threads get `<home>/scratch/<threadId>` as cwd. */
+      noodlecupHome?: string;
+      cwdForThread?: (projectId: string) => string;
+    } = {},
   ) {
     const idleMs = opts.idleMs ?? 10 * 60_000;
     if (idleMs > 0) {
@@ -59,6 +68,22 @@ export class SessionManager {
   /** Configuration fingerprint: any change here forces a clean session reopen. */
   private configKeyFor(thread: ThreadRecord, profile: ProfileRecord): string {
     return `${profile.id}|${thread.model ?? ""}|${thread.effort ?? ""}|${thread.permissionMode}`;
+  }
+
+  /**
+   * Working directory for a thread: the project root for attached threads, or
+   * a dedicated isolated `<noodlecupHome>/scratch/<threadId>` directory for
+   * projectless threads so agents never touch an unintended repository.
+   */
+  private cwdFor(thread: ThreadRecord): string {
+    if (thread.projectId === null) {
+      const home = this.opts.noodlecupHome ?? process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
+      const scratch = join(home, "scratch", thread.id);
+      mkdirSync(scratch, { recursive: true });
+      return scratch;
+    }
+    const project = this.repos.projects.get(thread.projectId);
+    return this.opts.cwdForThread?.(thread.projectId) ?? project?.rootPath ?? process.cwd();
   }
 
   private actorFor(event: NormalizedEvent, profileId: string): string {
@@ -153,8 +178,7 @@ export class SessionManager {
     // Resume the harness session only when the profile is unchanged — a moved
     // thread's old harnessSessionId belongs to a different agent account.
     const keepResume = !existing || existing.profileId === profile.id;
-    const project = this.repos.projects.get(thread.projectId);
-    const cwd = this.opts.cwdForThread?.(thread.projectId) ?? project?.rootPath ?? process.cwd();
+    const cwd = this.cwdFor(thread);
     const bridge = this.resolveBridge(profile.harnessId);
     const session = await bridge.openSession({
       profile,
