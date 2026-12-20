@@ -7,6 +7,7 @@ import { cn } from "../lib/cn.js";
 import { compactPath, filterProjects } from "../lib/projects.js";
 import { BrandMark } from "./BrandMark.js";
 import { Composer } from "./Composer.js";
+import { PermissionSelector } from "./PermissionSelector.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 
 /** Draft configuration for a not-yet-created thread; owned by the App. */
@@ -40,7 +41,7 @@ export interface NewThreadViewProps {
 }
 
 const pillClass =
-  "inline-flex h-8 min-w-0 max-w-[260px] cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] px-2.5 text-xs font-medium text-[var(--foreground)] outline-none transition hover:bg-[var(--state-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]";
+  "inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] px-2.5 text-xs font-medium text-[var(--foreground)] outline-none transition hover:bg-[var(--state-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]";
 
 /**
  * BB-style fresh start page shown for `+ New Thread` and whenever no thread
@@ -174,21 +175,18 @@ export function NewThreadView({
             }}
           >
             <PopoverTrigger
-              className={cn(pillClass, projectOpen && "border-[var(--ring)] bg-[var(--state-hover)]")}
+              className={cn(pillClass, "w-[172px] justify-between", projectOpen && "border-[var(--ring)] bg-[var(--state-hover)]")}
               aria-label="Select project for the new thread"
               title={selectedProject ? selectedProject.rootPath : "Start a projectless thread"}
             >
-              {selectedProject ? (
-                <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
-              ) : (
-                <Inbox className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
-              )}
-              <span className="min-w-0 truncate">{selectedProject ? selectedProject.name : "No project"}</span>
-              {selectedProject ? (
-                <span className="hidden max-w-[150px] truncate text-[11px] font-normal text-[var(--subtle-foreground)] sm:inline">
-                  {compactPath(selectedProject.rootPath)}
-                </span>
-              ) : null}
+              <span className="flex min-w-0 items-center gap-1.5">
+                {selectedProject ? (
+                  <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+                ) : (
+                  <Inbox className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+                )}
+                <span className="min-w-0 truncate">{selectedProject ? selectedProject.name : "No project"}</span>
+              </span>
               <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)] transition-transform", projectOpen && "rotate-180")} />
             </PopoverTrigger>
             <PopoverContent side="bottom" align="start" initialFocus={projectSearchRef} className="w-[290px] p-1">
@@ -279,12 +277,14 @@ export function NewThreadView({
               }}
             >
               <PopoverTrigger
-                className={cn(pillClass, branchOpen && "border-[var(--ring)] bg-[var(--state-hover)]")}
+                className={cn(pillClass, "w-[152px] justify-between", branchOpen && "border-[var(--ring)] bg-[var(--state-hover)]")}
                 aria-label="Select git branch for the new thread"
                 title={branches.currentBranch ? `Current branch: ${branches.currentBranch}` : "No current branch"}
               >
-                <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
-                <span className="min-w-0 truncate">{branchLabel}</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <GitBranch className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" />
+                  <span className="min-w-0 truncate">{branchLabel}</span>
+                </span>
                 <ChevronDown className={cn("h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)] transition-transform", branchOpen && "rotate-180")} />
               </PopoverTrigger>
               <PopoverContent side="bottom" align="start" initialFocus={branchSearchRef} className="w-[250px] p-1">
@@ -344,29 +344,12 @@ export function NewThreadView({
             </Popover>
           ) : null}
 
-          {/* Permission mode: Ask | Auto */}
-          <div
-            className="ml-auto inline-flex shrink-0 items-center rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] p-0.5"
-            role="group"
-            aria-label="Permission mode for the new thread"
-          >
-            {(["prompt", "auto"] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => onDraftChange({ permissionMode: mode })}
-                aria-pressed={draft.permissionMode === mode}
-                title={mode === "prompt" ? "Ask before running tools or commands" : "Run tools and commands automatically"}
-                className={cn(
-                  "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition",
-                  draft.permissionMode === mode
-                    ? "bg-[var(--surface-selected)] text-[var(--foreground)]"
-                    : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
-                )}
-              >
-                {mode === "prompt" ? "Ask" : "Auto"}
-              </button>
-            ))}
+          {/* Permission mode dropdown (shared selector with full descriptions) */}
+          <div className="ml-auto shrink-0">
+            <PermissionSelector
+              value={draft.permissionMode}
+              onChange={(permissionMode) => onDraftChange({ permissionMode })}
+            />
           </div>
         </div>
       </div>
