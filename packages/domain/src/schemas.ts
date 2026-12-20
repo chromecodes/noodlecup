@@ -101,6 +101,42 @@ export const ProjectGitInfoSchema = z.object({
 });
 export type ProjectGitInfo = z.infer<typeof ProjectGitInfoSchema>;
 
+// ---- Full git status for a project root (GET /api/projects/:id/git/status) ----
+/**
+ * Everything the branch selector needs for one project root. Non-git or
+ * missing paths report `isGitRepo: false` with otherwise-empty fields.
+ */
+export const GitStatusSchema = z.object({
+  isGitRepo: z.boolean(),
+  /** Branch name, or the short SHA when `detached` is true. */
+  branch: z.string().nullable(),
+  detached: z.boolean(),
+  dirty: z.boolean(),
+  changedCount: z.number(),
+  /** Commits ahead of the upstream branch; 0 when no upstream is configured. */
+  ahead: z.number(),
+  behind: z.number(),
+  /** True when this checkout is a linked `git worktree` rather than the main one. */
+  isWorktree: z.boolean(),
+  /** Absolute path of the current working tree when `isGitRepo`. */
+  worktreePath: z.string().nullable(),
+  /** Short display label: directory basename, or "main checkout" when primary. */
+  worktreeLabel: z.string().nullable(),
+  branches: z.array(z.string()),
+});
+export type GitStatus = z.infer<typeof GitStatusSchema>;
+
+// ---- Git branch mutations (POST /api/projects/:id/git/{checkout,branches}) ----
+export const GitCheckoutInputSchema = z.object({ branch: z.string().min(1) });
+export type GitCheckoutInput = z.infer<typeof GitCheckoutInputSchema>;
+
+export const GitCreateBranchInputSchema = z.object({
+  name: z.string().min(1),
+  /** Switch to the new branch right away; defaults to `true`. */
+  checkout: z.boolean().optional(),
+});
+export type GitCreateBranchInput = z.infer<typeof GitCreateBranchInputSchema>;
+
 // ---- Thread usage stats (honest: null whenever the harness does not report) ----
 export const ThreadStatsSchema = z.object({
   inputTokens: z.number().nullable(),

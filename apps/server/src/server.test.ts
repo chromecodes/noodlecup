@@ -817,4 +817,124 @@ describe("server API + WS (mock bridge)", () => {
     expect(same.json.branchName).toBe("other");
     expect(g("rev-parse", "--abbrev-ref", "HEAD").trim()).toBe("other");
   });
+
+  it("GET /api/projects/:id/git/status reports full state, worktree flags, and 404", async () => {
+    const repo = join(dir, "statusrepo");
+    makeGitRepo(repo);
+    execFileSync("git", ["-C", repo, "branch", "feature/demo"]);
+    const proj = (await j("POST", "/api/projects", { name: "StatusProj", rootPath: repo })).json;
+
+    const clean = await j("GET", `/api/projects/${proj.id}/git/status`);
+    expect(clean.status).toBe(200);
+    expect(clean.json).toEqual({
+      isGitRepo: true,
+      branch: "main",
+      detached: false,
+      dirty: false,
+      changedCount: 0,
+      ahead: 0,
+      behind: 0,
+      isWorktree: false,
+      worktreePath: repo,
+      worktreeLabel: "main checkout",
+      branches: expect.arrayContaining(["main", "feature/demo"]),
+    });
+
+    // Dirty state flows straight through to the client.
+    writeFileSync(join(repo, "a.txt"), "dirty");
+    writeFileSync(join(repo, "untracked.txt"), "new");
+    const dirty = await j("GET", `/api/projects/${proj.id}/git/status`);
+    expect(dirty.json).toMatchObject({ dirty: true, changedCount: 2 });
+    writeFileSync(join(repo, "a.txt"), "x");
+    rmSync(join(repo, "untracked.txt"));
+
+    // A linked worktree is reported with its own path and label.
+    const linked = join(dir, "statusrepo-linked");
+    execFileSync("git", ["-C", repo, "worktree", "add", "-q", "-b", "wt-branch", linked]);
+    const wtProj = (await j("POST", "/api/projects", { name: "StatusWtProj", rootPath: linked })).json;
+    const wt = await j("GET", `/api/projects/${wtProj.id}/git/status`);
+    expect(wt.status).toBe(200);
+    expect(wt.json).toMatchObject({ isWorktree: true, branch: "wt-branch", worktreePath: linked, worktreeLabel: "statusrepo-linked" });
+
+    // Non-git roots are a clean negative, not an error.
+    const plainRoot = join(dir, "statusplain");
+    mkdirSync(plainRoot, { recursive: true });
+    const plainProj = (await j("POST", "/api/projects", { name: "StatusPlain", rootPath: plainRoot })).json;
+    const plain = await j("GET", `/api/projects/${plainProj.id}/git/status`);
+    expect(plain.status).toBe(200);
+    expect(plain.json).toEqual({
+      isGitRepo: false,
+      branch: null,
+      detached: false,
+      dirty: false,
+      changedCount: 0,
+      ahead: 0,
+      behind: 0,
+      isWorktree: false,
+      worktreePath: null,
+      worktreeLabel: null,
+      branches: [],
+    });
+
+    expect((await j("GET", "/api/projects/nope/git/status")).status).toBe(404);
+  });
+
+  it("POST /api/projects/:id/git/branches creates and checks out a branch", async () => {
+    const repo = join(dir, "createrepo");
+    makeGitRepo(repo);
+    const g = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+    const proj = (await j("POST", "/api/projects", { name: "CreateProj", rootPath: repo })).json;
+
+    const created = await j("POST", `/api/projects/${proj.id}/git/branches`, { name: "feature/new" });
+    expect(created.status).toBe(201);
+    expect(created.json).toMatchObject({ isGitRepo: true, branch: "feature/new", detached: false });
+    expect(created.json.branches).toEqual(expect.arrayContaining(["main", "feature/new"]));
+    expect(g("rev-parse", "--abbrev-ref", "HEAD")).toBe("feature/new");
+
+    // `checkout: false` creates the branch and leaves HEAD alone.
+    const stayed = await j("POST", `/api/projects/${proj.id}/git/branches`, { name: "later", checkout: false });
+    expect(stayed.status).toBe(201);
+    expect(stayed.json.branch).toBe("feature/new");
+    expect(stayed.json.branches).toContain("later");
+    expect(g("rev-parse", "--abbrev-ref", "HEAD")).toBe("feature/new");
+
+    // Duplicate name and malformed names are 400 with git's own message.
+    const dupe = await j("POST", `/api/projects/${proj.id}/git/branches`, { name: "main" });
+    expect(dupe.status).toBe(400);
+    expect(dupe.json.error).toMatch(/already exists/i);
+    for (const name of ["", "-force", "bad..name", "a b", "topic.lock"]) {
+      expect((await j("POST", `/api/projects/${proj.id}/git/branches`, { name })).status, name).toBe(400);
+    }
+    expect((await j("POST", `/api/projects/${proj.id}/git/branches`, {})).status).toBe(400);
+    expect((await j("POST", "/api/projects/nope/git/branches", { name: "x" })).status).toBe(404);
+  });
+
+  it("POST /api/projects/:id/git/checkout switches on a clean tree and 409s when dirty", async () => {
+    const repo = join(dir, "checkoutrepo");
+    makeGitRepo(repo);
+    const g = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+    g("branch", "other");
+    const proj = (await j("POST", "/api/projects", { name: "CheckoutProj", rootPath: repo })).json;
+
+    // Clean tree → 200 with fresh status, HEAD really moved.
+    const ok = await j("POST", `/api/projects/${proj.id}/git/checkout`, { branch: "other" });
+    expect(ok.status).toBe(200);
+    expect(ok.json).toMatchObject({ branch: "other", detached: false, dirty: false });
+    expect(g("rev-parse", "--abbrev-ref", "HEAD")).toBe("other");
+
+    // Dirty tree → 409 and HEAD stays put.
+    writeFileSync(join(repo, "a.txt"), "dirty");
+    g("branch", "third");
+    const dirty = await j("POST", `/api/projects/${proj.id}/git/checkout`, { branch: "third" });
+    expect(dirty.status).toBe(409);
+    expect(dirty.json.error).toBe("Working tree has uncommitted changes. Commit or stash before switching branches.");
+    expect(g("rev-parse", "--abbrev-ref", "HEAD")).toBe("other");
+    g("clean", "-f", "a.txt"); // remove untracked file → clean again
+
+    // Unknown branch and bad payloads are 400.
+    expect((await j("POST", `/api/projects/${proj.id}/git/checkout`, { branch: "nope" })).status).toBe(400);
+    expect((await j("POST", `/api/projects/${proj.id}/git/checkout`, {})).status).toBe(400);
+    expect((await j("POST", `/api/projects/${proj.id}/git/checkout`, { branch: "" })).status).toBe(400);
+    expect((await j("POST", "/api/projects/nope/git/checkout", { branch: "other" })).status).toBe(404);
+  });
 });
