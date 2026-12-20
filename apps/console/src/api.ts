@@ -11,10 +11,28 @@ import type {
   ThreadRecord,
 } from "@noodlecup/domain";
 
+export interface HarnessCapabilities {
+  manualCompaction: boolean;
+  contextUsage: boolean;
+  fork: boolean;
+  editMessage: boolean;
+}
+
 export interface HarnessInfo {
   harnessId: string;
   displayName: string;
+  capabilities: HarnessCapabilities;
   authMethods: Array<{ id: string; label: string; kind: string; envVarOptions?: string[]; supportsNoBrowser?: boolean }>;
+}
+
+export interface ThreadContext {
+  profileId: string;
+  harnessSessionId: string | null;
+  usedTokens: number | null;
+  limitTokens: number | null;
+  usedPct: number | null;
+  lastCompactedAt: number | null;
+  capabilities: HarnessCapabilities;
 }
 
 export class ApiError extends Error {
@@ -68,6 +86,10 @@ export const api = {
   cancel: (threadId: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/cancel`, {}),
   permission: (threadId: string, reqId: string, decision: "allow" | "deny") =>
     req<{ ok: true }>("POST", `/api/threads/${threadId}/permissions/${encodeURIComponent(reqId)}`, { decision }),
+  threadContext: (threadId: string) => req<ThreadContext>("GET", `/api/threads/${threadId}/context`),
+  compactThread: (threadId: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/compact`, {}),
+  resetThreadContext: (threadId: string, withHandoff = false) =>
+    req<{ ok: true }>("POST", `/api/threads/${threadId}/reset-context`, { withHandoff }),
 };
 
 export function parseQuota(p: ProfileRecord): { usedPct: number; summary?: string } | null {

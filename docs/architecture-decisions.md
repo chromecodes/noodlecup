@@ -118,3 +118,40 @@ no-op for pi. ACP harnesses (agy/opencode) gate via
 
 Implemented in `apps/server/src/secrets/` per blueprint §4, usable from
 Phase 1 tests before the HTTP server exists (Phase 3).
+
+## Context management: harness capability declarations (Phases 0–3)
+
+`HarnessBridge.capabilities()` must report real, verifiable flags — never
+fabricated ones. Verified per harness:
+
+- **pi 1.10.0** (RPC bundle inspection + live probes): native `compact` RPC
+  command, `get_session_stats` → `contextUsage {tokens, contextWindow,
+  percent}` (tokens may be `null` right after a compaction), lazy session
+  IDs captured via `get_state`, `--fork` support. All four capability flags
+  declared true.
+- **opencode v2.6.4** (bundle inspection): ACP gates `compaction_update` +
+  `opencode/compaction` `_meta` notifications behind
+  `clientCapabilities.session.compaction` and registers a `compact` command,
+  so `manualCompaction: true`. No context-window fill metadata observed in
+  `session/update` payloads → `contextUsage: false`.
+- **agy 1.6.1** (binary inspection): no `compaction_update` session updates,
+  no compaction capability echo, and no advertised `/compact` in its ACP
+  surface → all flags false until live probing proves otherwise. The shared
+  ACP client still maps compaction notifications defensively, so a future agy
+  version that starts emitting them works without bridge changes.
+
+Quirks worth remembering:
+
+- Pi assigns its session file lazily: a brand-new `pi --mode rpc` process has
+  no session ID until the first prompt (or an explicit `get_state` after
+  startup). `PiSession` polls `get_state` at open and after every turn and
+  fires `onSessionIdChange` so the server persists the real ID immediately.
+- Pi's `compaction_end` events carry `aborted` / `errorMessage` / `result`;
+  the bridge maps them to cancelled / failed / completed lifecycle rows and
+  never surfaces summary prose.
+- The mock bridge only persists a final `assistant_message` event when
+  streamed deltas were skipped; the server's cross-profile handoff detection
+  therefore counts `assistant_delta`/`thinking` rows as prior-activity proof.
+- A profile switch mid-thread must close the stale live session before the
+  next turn, or `getOrCreate` would reuse the previous profile's session and
+  silently skip the handoff summary (found via live browser verification).

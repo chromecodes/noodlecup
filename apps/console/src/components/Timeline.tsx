@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
-import { AlertTriangle, Check, Copy, ShieldAlert, X } from "lucide-react";
+import { AlertTriangle, ArrowLeftRight, Check, Copy, Loader2, ShieldAlert, X } from "lucide-react";
 import type { TimelineItem } from "../lib/timeline.js";
 import { ThoughtBlock } from "./ThoughtBlock.js";
 import { ToolRow } from "./ToolRow.js";
@@ -67,6 +67,67 @@ function PermissionCard({
           <X className="h-3 w-3" />Deny
         </Button>
       </div>
+    </div>
+  );
+}
+
+function CompactionRow({ item }: { item: Extract<TimelineItem, { kind: "compaction" }> }) {
+  if (item.status === "started" || item.status === "in_progress") {
+    return (
+      <div className="flex items-center gap-2 px-1 text-[11px] text-[var(--muted-foreground)]" role="status">
+        <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+        <span className="inline-flex items-center gap-1.5">
+          <Loader2 className="h-3 w-3 animate-spin" />
+          <span>Compacting context…</span>
+        </span>
+        <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+      </div>
+    );
+  }
+  if (item.status === "completed") {
+    return (
+      <div className="flex items-center gap-2 px-1 text-[11px] text-[var(--subtle-foreground)]">
+        <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+        <span className="inline-flex items-center gap-1.5">
+          <Check className="h-3 w-3" />
+          <span>Context compacted</span>
+        </span>
+        <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+      </div>
+    );
+  }
+  if (item.status === "cancelled") {
+    return (
+      <div className="flex items-center gap-2 px-1 text-[11px] text-[var(--subtle-foreground)]">
+        <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+        <span className="inline-flex items-center gap-1.5">
+          <span>{item.error ?? "Compaction cancelled"}</span>
+        </span>
+        <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-center gap-2 px-1 text-[11px] text-[var(--destructive-text)]" role="status">
+      <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+      <span className="inline-flex items-center gap-1.5">
+        <AlertTriangle className="h-3 w-3" />
+        <span>Compaction failed{item.error ? `: ${item.error}` : ""}</span>
+      </span>
+      <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+    </div>
+  );
+}
+
+function HandoffRow({ item }: { item: Extract<TimelineItem, { kind: "handoff" }> }) {
+  return (
+    <div className="flex items-center gap-2 px-1 text-[11px] text-[var(--muted-foreground)]">
+      <span className="h-px flex-1 bg-[var(--border-hairline)]" />
+      <span className="inline-flex items-center gap-1.5">
+        <ArrowLeftRight className="h-3 w-3" />
+        <span>Switched to {item.profileName} — next message will include a compact handoff summary.</span>
+      </span>
+      <span className="h-px flex-1 bg-[var(--border-hairline)]" />
     </div>
   );
 }
@@ -137,6 +198,10 @@ export function Timeline({
                   <span>{item.message}</span>
                 </Alert>
               );
+            case "compaction":
+              return <CompactionRow key={item.key} item={item} />;
+            case "handoff":
+              return <HandoffRow key={item.key} item={item} />;
           }
         })}
       </div>

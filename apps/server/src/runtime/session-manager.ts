@@ -192,12 +192,11 @@ export class SessionManager {
     // there must be prior turns recorded under a DIFFERENT profile. Assistant
     // turns carry the acting profile's id as actorId; a brand-new thread (or
     // one only ever touched by this profile) has none, so no summary is queued.
-    // The mock bridge only persists final assistant_message rows when deltas
-    // were skipped, so also accept coalesced assistant_delta rows as proof of
-    // prior activity from another profile.
-    const priorTurnsFromOtherProfile = history.some(
-      (r) => (r.type === "assistant_message" || r.type === "assistant_delta") && r.actorId !== profile.id,
-    );
+    // Any assistant-side activity (final message, streamed delta, or thinking)
+    // counts, because the mock bridge only persists assistant_message when
+    // deltas were skipped.
+    const ASSISTANT_TYPES = new Set(["assistant_message", "assistant_delta", "thinking"]);
+    const priorTurnsFromOtherProfile = history.some((r) => ASSISTANT_TYPES.has(r.type) && r.actorId !== profile.id);
     if (!priorTurnsFromOtherProfile) return;
     const summary = buildHandoffPrompt(history, this.opts.handoff);
     if (!summary.trim()) return;
@@ -210,12 +209,21 @@ export class SessionManager {
   }
 
   async getOrCreate(threadId: string): Promise<LiveSession> {
-    const existing = this.sessions.get(threadId);
-    if (existing) return existing;
     const thread = this.repos.threads.get(threadId);
     if (!thread) throw new Error(`thread not found: ${threadId}`);
     const profile = this.repos.profiles.get(thread.profileId);
     if (!profile) throw new Error(`profile not found: ${thread.profileId}`);
+    const existing = this.sessions.get(threadId);
+    if (existing) {
+      // A profile switch invalidates the live session: it belongs to another
+      // harness/profile and must never carry over (blueprint §2/§6). Close it
+      // so the new profile gets a fresh session and the handoff path runs.
+      if (existing.profileId !== profile.id && !existing.running) {
+        await this.close(threadId);
+      } else {
+        return existing;
+      }
+    }
     const project = this.repos.projects.get(thread.projectId);
     const cwd = this.opts.cwdForThread?.(thread.projectId) ?? project?.rootPath ?? process.cwd();
     const bridge = this.resolveBridge(profile.harnessId);
