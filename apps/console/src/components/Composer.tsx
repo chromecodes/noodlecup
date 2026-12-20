@@ -2,7 +2,6 @@ import { useRef, useState, type ChangeEvent } from "react";
 import {
   ArrowUp,
   Bookmark,
-  ChevronDown,
   FileText,
   ImagePlus,
   Mic,
@@ -12,6 +11,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import type { ProfileDiscovery, ProfileRecord } from "@noodlecup/domain";
 import {
   fileToDraftAttachment,
   formatBytes,
@@ -19,6 +19,7 @@ import {
 } from "../lib/attachments.js";
 import { useVoiceInput } from "../state/useVoiceInput.js";
 import { SavedPromptsDialog, SkillsDialog } from "./ComposerDialogs.js";
+import { ModelSelector } from "./ModelSelector.js";
 import { Button } from "./ui/button.js";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "./ui/menu.js";
 import { cn } from "../lib/cn.js";
@@ -30,9 +31,14 @@ export function Composer({
   onStop,
   isRunning,
   model,
-  defaultModel,
-  models,
-  onModelChange,
+  profiles,
+  activeProfileId,
+  discoveries,
+  discoverLoading,
+  effort,
+  onOpenModelSelector,
+  onSelectModel,
+  onEffortChange,
   attachments,
   onAttachmentsChange,
 }: {
@@ -42,9 +48,14 @@ export function Composer({
   onStop: () => void;
   isRunning: boolean;
   model: string;
-  defaultModel?: string | null;
-  models: Array<{ id: string; label: string }>;
-  onModelChange: (model: string | null) => void;
+  profiles: ProfileRecord[];
+  activeProfileId: string | null;
+  discoveries: Record<string, ProfileDiscovery>;
+  discoverLoading: ReadonlySet<string>;
+  effort: string | null;
+  onOpenModelSelector: () => void;
+  onSelectModel: (selection: { profileId: string; model: string }) => void;
+  onEffortChange: (effort: string | null) => void;
   attachments: DraftAttachment[];
   onAttachmentsChange: (next: DraftAttachment[]) => void;
 }) {
@@ -158,21 +169,17 @@ export function Composer({
                 </MenuContent>
               </Menu>
 
-              <div className="relative flex min-w-0 items-center">
-                <select
-                  aria-label="Model"
-                  value={model}
-                  onChange={(e) => onModelChange(e.target.value || null)}
-                  className="h-8 max-w-[240px] cursor-pointer appearance-none truncate rounded-xl border border-transparent bg-transparent pl-2.5 pr-7 text-xs font-medium text-[var(--muted-foreground)] outline-none transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus:border-[var(--ring)]"
-                >
-                  <option value="">{defaultModel ? `Default (${defaultModel})` : "Profile default model"}</option>
-                  {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                  {model && !models.some((m) => m.id === model) ? (
-                    <option value={model}>{model}</option>
-                  ) : null}
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-[var(--subtle-foreground)]" />
-              </div>
+              <ModelSelector
+                profiles={profiles}
+                activeProfileId={activeProfileId}
+                activeModel={model || null}
+                discoveries={discoveries}
+                discoverLoading={discoverLoading}
+                effort={effort}
+                onOpenModelSelector={onOpenModelSelector}
+                onSelectModel={onSelectModel}
+                onEffortChange={onEffortChange}
+              />
             </div>
 
             {/* Right controls: Voice input + Send / Kill */}

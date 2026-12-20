@@ -173,9 +173,14 @@ export function App() {
               }}
               isRunning={ws.isRunning}
               model={ws.activeThread.model ?? ""}
-              defaultModel={ws.activeProfile?.defaultModel ?? null}
-              models={ws.modelsForActive}
-              onModelChange={(model) => void ws.patchActive({ model })}
+              profiles={ws.profiles}
+              activeProfileId={ws.activeThread.profileId}
+              discoveries={ws.discoveries}
+              discoverLoading={ws.discoverLoading}
+              effort={ws.activeThread.effort ?? null}
+              onOpenModelSelector={() => { void ws.ensureAllDiscovered(); }}
+              onSelectModel={({ profileId, model }) => { void ws.patchActive({ profileId, model }); }}
+              onEffortChange={(effort) => { void ws.patchActive({ effort }); }}
               attachments={attachments}
               onAttachmentsChange={setAttachments}
             />
