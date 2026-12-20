@@ -161,7 +161,16 @@ export class SessionManager {
     const rec = this.repos.threadEvents.append(threadId, "user", { type: "user_message", text });
     this.onPersisted(rec);
     this.repos.threads.patch(threadId, { status: "running" });
-    const live = await this.getOrCreate(threadId);
+    let live: LiveSession;
+    try {
+      live = await this.getOrCreate(threadId);
+    } catch (e) {
+      // Session creation failed (e.g. profile not signed in): surface the
+      // error on the thread instead of leaving it stuck in "running".
+      const msg = e instanceof Error ? e.message : String(e);
+      this.repos.threads.patch(threadId, { status: "error", lastError: msg });
+      throw e;
+    }
     live.running = true;
     live.lastActivityAt = Date.now();
     void live.session.sendMessage(text).catch((e: Error) => {

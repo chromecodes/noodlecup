@@ -9,5 +9,6 @@ describe("domain schemas", () => {
   it("validates profile + discovery", () => {
     expect(CreateProfileSchema.parse({ harnessId: "pi", name: "x", authMethod: "api_key" }).name).toBe("x");
     expect(ProfileDiscoverySchema.parse({ authenticated: false, models: [], quota: null }).quota).toBeNull();
+    expect(ProfileDiscoverySchema.parse({ authenticated: false, models: [], quota: null, error: "not signed in" }).error).toBe("not signed in");
   });
 });

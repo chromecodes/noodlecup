@@ -40,14 +40,71 @@ every profile because they come from the inherited process environment,
 not stored credentials — child env is constructed per profile with
 `resolvedSecrets` applied on top.
 
-## Antigravity discover/login flags (Phase 2, live finding)
+## Antigravity discover/login flags (Phase 2, live finding — superseded)
 
 agy 1.6.1: `--gemini-dir`/`--app-data-dir` are accepted only by
 `agy acp`. `agy models`, `agy login`, and `agy usage --json` reject
-them. Decision: ACP sessions use per-profile dirs; `discover()` and
-`startLogin()` run the ambient-account subcommands. Multi-profile agy
-isolation therefore applies to sessions; a second Google login cannot
-be separated at the `agy login` layer in this CLI version.
+them. The original Phase 2 decision (sessions isolated, discover/login
+on the ambient account) was WRONG in effect: live testing showed agy
+stores its OAuth token in the OS keyring, which is per-USER, not
+per-directory — so even `agy acp --gemini-dir <profile>` authenticated
+every profile as the ambient account, and both profiles in the console
+reported the same Google account.
+
+## Antigravity auth isolation fix (supersedes the Phase 2 decision)
+
+Verified live on agy 1.6.1:
+
+- `HOME=<other> agy login --status` → still signed in (token is in the keyring).
+- `HOME=<other> AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login --status` →
+  "Error: not signed in" (exit 1): file-token mode ignores the keyring.
+- `agy login --status` exits 0 only when signed in; the signed-in line
+  starts with "Signed in as <email>".
+
+Decision: every agy child process for a profile runs with
+
+1. `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (token becomes a file under the
+   gemini dir instead of the per-user keyring, and plugin secrets live
+   under the profile's config dir), and
+2. `HOME=<credentialDir>/home` — a profile-owned slot home containing only
+   profile state: `.gemini` links to the profile's `<credentialDir>/gemini`
+   (so subcommands without `--gemini-dir` resolve `$HOME/.gemini` there),
+   and `.config` / `.local/share` / `.local/state` / `.cache` are real
+   profile-owned directories with matching `XDG_*` env overrides. The real
+   home is deliberately NOT mirrored: symlinking `~/.config`, `~/.local`,
+   `~/.cache`, `~/.ssh`, `~/.aws`, `~/.noodlecup`, etc. would leak plugin
+   secrets (`~/.config/antigravity/plugin-secrets.json`) and other
+   credentials across concurrently running profiles. Legacy mirror-home
+   symlinks are removed when preparing a slot home.
+
+`openSession` keeps `--gemini-dir <credentialDir>/gemini` and passes
+`--app-data-dir antigravity-cli` (agy's default CLI app-data directory).
+`agy login` writes its OAuth token files under
+`gemini/antigravity-cli/` (`antigravity-oauth-token` for legacy, or
+`antigravity-oauth-token-unified` plus its `-unified-session` marker),
+and `agy acp` resolves its token store as `<appDataDir>/antigravity-oauth-token`
+(or `-unified` when the session marker exists). An earlier version passed
+`--app-data-dir app-data` (→ `gemini/app-data`), so ACP never saw the
+profile's login token and every `session/new` failed with
+`Authentication required` even though `agy login --status` and `agy models`
+succeeded. Keep the ACP app-data dir at `antigravity-cli`; legacy
+`gemini/app-data` remnants from before this fix are unused.
+
+Discovery separates "signed in" from "usable": `discover()` still reports
+`authenticated: true` when `agy login --status` succeeds, but a failed
+`agy models` (e.g. `Eligibility check failed` for an account Google will
+not verify) populates `ProfileDiscovery.error`; `/api/profiles/:id/discover`
+maps that state to profile status `error` instead of `ready`. Signed-out
+profiles are `needs_auth` and have stale account/plan labels cleared.
+`openSession` closes a failed ACP client and translates `session/new`
+`Authentication required`; the message route maps such failures to
+`needs_auth`/`error` with a 409 instead of leaving the profile ready.
+
+Consequence: profiles start signed OUT even when the ambient CLI login
+exists; each profile logs in once through its own flow. The ambient
+keyring token cannot be migrated automatically (it is not readable as a
+file), so pre-fix profiles need one re-login each. After that, multiple
+agy profiles can run concurrently with isolated tokens, config and caches.
 
 ## Pi permission gating (Phase 2)
 

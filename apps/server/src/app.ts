@@ -195,10 +195,19 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     if (!bridge) return reply.code(400).send(bad(400, "no bridge for harness"));
     const resolved = await resolveSecretsAsync(profile);
     const discovery = await bridge.discover(profile, resolved);
+    // Signed in is not necessarily usable: a profile can have valid Google
+    // credentials but still fail provider eligibility (surfaced via `error`).
+    const status = !discovery.authenticated ? "needs_auth" : discovery.error ? "error" : "ready";
     repos.profiles.patch(id, {
-      status: discovery.authenticated ? "ready" : "needs_auth",
-      ...(discovery.accountLabel !== undefined ? { accountLabel: discovery.accountLabel } : {}),
-      ...(discovery.planLabel !== undefined ? { planLabel: discovery.planLabel } : {}),
+      status,
+      // Clear stale labels when the profile is signed out, so the console never
+      // shows an account the profile is no longer authenticated as.
+      ...(discovery.accountLabel !== undefined
+        ? { accountLabel: discovery.accountLabel }
+        : discovery.authenticated ? {} : { accountLabel: null }),
+      ...(discovery.planLabel !== undefined
+        ? { planLabel: discovery.planLabel }
+        : discovery.authenticated ? {} : { planLabel: null }),
       quotaSnapshotJson: discovery.quota ? JSON.stringify(discovery.quota) : null,
       ...(discovery.models[0] && !profile.defaultModel ? { defaultModel: discovery.models[0].id } : {}),
     });
@@ -249,7 +258,27 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     if (!p.success) return reply.code(400).send(bad(400, "invalid message"));
     const profile = repos.profiles.get(thread.profileId);
     if (profile) await resolveSecretsAsync(profile);
-    await sessionManager.sendMessage(id, p.data!.text);
+    if (profile && profile.status === "needs_auth") {
+      return reply.code(409).send({
+        statusCode: 409,
+        error: `Profile "${profile.name}" is not signed in. Sign in via Profiles → ${profile.name} before sending messages.`,
+      });
+    }
+    try {
+      await sessionManager.sendMessage(id, p.data!.text);
+    } catch (e: any) {
+      // Thread is already marked error by the session manager.
+      const msg = String(e?.message ?? e);
+      if (profile && /\bAuthentication required\b|\bnot signed in\b|\bnot authenticated\b|\bEligibility check failed\b/i.test(msg)) {
+        const ineligible = /Eligibility check failed/i.test(msg) || profile.status === "error";
+        repos.profiles.patch(profile.id, {
+          status: ineligible ? "error" : "needs_auth",
+          ...(ineligible ? {} : { accountLabel: null, planLabel: null }),
+        });
+        return reply.code(409).send(bad(409, msg));
+      }
+      return reply.code(502).send(bad(502, msg));
+    }
     return reply.code(202).send({ ok: true as const });
   });
   app.post("/api/threads/:id/cancel", async (req, reply) => {
@@ -319,6 +348,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
 
   const close = async () => {
+    await loginRunner.cancelAll().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
     for (const client of wss.clients) { try { client.close(); } catch { /* noop */ } }
     await new Promise<void>((resolve) => wss.close(() => resolve()));

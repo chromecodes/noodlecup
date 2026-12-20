@@ -275,4 +275,78 @@ describe("server API + WS (mock bridge)", () => {
     expect(await built.secretStore.get(prof.secretRef)).toBeNull();
     expect((await j("GET", `/api/threads/${thr.id}`)).status).toBe(404);
   });
+
+  it("maps antigravity eligibility errors to status error and auth failures to needs_auth", async () => {
+    const d4 = mkdtempSync(join(tmpdir(), "nc-elig-"));
+    const db4 = openDb(join(d4, "app.db"));
+    const ss4 = await createSecretStore({ backend: "encrypted-file", homeDir: d4 });
+    const repos4 = createRepositories(db4);
+    let discovery: any = {
+      authenticated: true,
+      accountLabel: "uae@example.com",
+      models: [],
+      quota: null,
+      error: "Error: Eligibility check failed: Your current account is not eligible for Antigravity.",
+    };
+    let openError = "Antigravity profile \"UAE\" is not authenticated: session/new failed: Authentication required";
+    const spyBridge: any = {
+      harnessId: "antigravity",
+      displayName: "Antigravity",
+      authMethods: () => [{ id: "oauth_cli", label: "OAuth", kind: "oauth_cli" }],
+      startLogin: () => { throw new Error("unused"); },
+      discover: async () => discovery,
+      openSession: async () => { throw new Error(openError); },
+    };
+    const app4 = await buildApp({ repos: repos4, secretStore: ss4, bridges: { antigravity: spyBridge }, noodlecupHome: d4 });
+    await app4.app.listen({ port: 0, host: "127.0.0.1" });
+    const addr = app4.app.server.address() as any;
+    const base4 = `http://127.0.0.1:${addr.port}`;
+    const call = async (method: string, path: string, body?: unknown): Promise<{ status: number; json: any }> => {
+      const res = await fetch(base4 + path, {
+        method,
+        headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      return { status: res.status, json: await res.json().catch(() => null) };
+    };
+    try {
+      const prof = repos4.profiles.create({ harnessId: "antigravity", name: "UAE", authMethod: "oauth_cli", credentialDir: join(d4, "uae") });
+      const proj = repos4.projects.create({ name: "P", rootPath: join(d4, "proj") });
+      const thr = repos4.threads.create({ projectId: proj.id, profileId: prof.id });
+
+      const d1 = await call("POST", `/api/profiles/${prof.id}/discover`, {});
+      expect(d1.status).toBe(200);
+      expect(d1.json.error).toContain("Eligibility check failed");
+      expect(repos4.profiles.get(prof.id)).toMatchObject({ status: "error", accountLabel: "uae@example.com" });
+
+      // Signed in but ineligible: session launch fails, profile stays error.
+      const send = await call("POST", `/api/threads/${thr.id}/messages`, { text: "hi" });
+      expect(send.status).toBe(409);
+      expect(repos4.profiles.get(prof.id)?.status).toBe("error");
+      expect(repos4.threads.get(thr.id)?.status).toBe("error");
+
+      // Signed-out discovery clears labels and marks needs_auth.
+      discovery = { authenticated: false, models: [], quota: null, error: "Error: not signed in; run 'agy login' to sign in" };
+      const d2 = await call("POST", `/api/profiles/${prof.id}/discover`, {});
+      expect(d2.json.authenticated).toBe(false);
+      expect(repos4.profiles.get(prof.id)).toMatchObject({ status: "needs_auth", accountLabel: null, planLabel: null });
+
+      // Usable discovery marks ready.
+      discovery = { authenticated: true, accountLabel: "782@example.com", models: [{ id: "m1", label: "M1" }], quota: null };
+      await call("POST", `/api/profiles/${prof.id}/discover`, {});
+      expect(repos4.profiles.get(prof.id)).toMatchObject({ status: "ready", accountLabel: "782@example.com" });
+
+      // Token expiry/revocation while launching a ready session maps to needs_auth.
+      openError = "Antigravity profile \"UAE\" is not authenticated: session/new failed: Authentication required";
+      const thr2 = repos4.threads.create({ projectId: proj.id, profileId: prof.id });
+      const send2 = await call("POST", `/api/threads/${thr2.id}/messages`, { text: "hi" });
+      expect(send2.status).toBe(409);
+      expect(repos4.profiles.get(prof.id)?.status).toBe("needs_auth");
+      expect(repos4.profiles.get(prof.id)?.accountLabel).toBeNull();
+    } finally {
+      await app4.close();
+      db4.close();
+      rmSync(d4, { recursive: true, force: true });
+    }
+  });
 });

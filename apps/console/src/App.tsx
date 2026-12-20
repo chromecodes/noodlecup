@@ -1108,7 +1108,10 @@ function ProvidersView({
                   type="button"
                   className={`inline-flex items-center gap-1 ${controlCls} disabled:opacity-40`}
                   disabled={busy !== null}
-                  onClick={() => void act("refresh", async () => { await api.discover(p.id); })}
+                  onClick={() => void act("refresh", async () => {
+                    const d = await api.discover(p.id);
+                    if (d.error) setMsg(`${p.name}: ${d.error}`);
+                  })}
                 >
                   <RefreshIcon width={12} height={12} />Refresh
                 </button>
@@ -1189,6 +1192,7 @@ function AddAccountWizard({ harnesses, onClose, onDone }: { harnesses: HarnessIn
   const [noBrowser, setNoBrowser] = useState(true);
   const [createdId, setCreatedId] = useState<string | null>(null);
   const [loginId, setLoginId] = useState<string | null>(null);
+  const [loginExit, setLoginExit] = useState<number | null>(null);
   const [loginLog, setLoginLog] = useState<string[]>([]);
   const [authCode, setAuthCode] = useState("");
   const [result, setResult] = useState<ProfileDiscovery | null>(null);
@@ -1216,10 +1220,22 @@ function AddAccountWizard({ harnesses, onClose, onDone }: { harnesses: HarnessIn
     return prof.id;
   };
 
+  const discoverProfile = async (id: string) => {
+    const d = await api.discover(id);
+    setResult(d);
+    setStep(5);
+  };
+
+  const finishDiscover = async () => {
+    if (!createdId) return;
+    await discoverProfile(createdId);
+  };
+
   const startInteractiveLogin = async () => {
     const id = await createProfile();
     const { loginId: lid } = await api.startLogin(id, noBrowser);
     setLoginId(lid);
+    setLoginExit(null);
     setLoginLog([]);
     const ws = new WebSocket(wsUrl());
     wsRef.current = ws;
@@ -1230,17 +1246,18 @@ function AddAccountWizard({ harnesses, onClose, onDone }: { harnesses: HarnessIn
         if (m.type === "login_event" && m.event) {
           const e = m.event;
           setLoginLog((cur) => [...cur, e.type === "output" ? (e.text ?? "") : e.type === "url" ? `[url] ${e.url}` : e.type === "exit" ? `[exit ${e.code}]` : `[${e.type}]`]);
+          if (e.type === "exit") {
+            const code = e.code ?? -1;
+            setLoginExit(code);
+            if (code === 0) {
+              // Sign-in completed: immediately discover instead of letting the
+              // user click Test & Discover before the token is written.
+              void run(() => discoverProfile(id));
+            }
+          }
         }
       } catch { /* ignore */ }
     };
-  };
-
-  const finishDiscover = async () => {
-    const id = createdId;
-    if (!id) return;
-    const d = await api.discover(id);
-    setResult(d);
-    setStep(5);
   };
 
   return (
@@ -1346,13 +1363,27 @@ function AddAccountWizard({ harnesses, onClose, onDone }: { harnesses: HarnessIn
                 ) : (
                   <>
                     <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-2 font-mono text-xs text-[var(--muted-foreground)]">{loginLog.join("") || "Waiting for login output…"}</pre>
-                    <div className="flex gap-2">
-                      <input className="flex-1 rounded-md border border-[var(--border)] bg-[var(--surface-raised)] px-2 py-1.5 text-sm text-[var(--foreground)] outline-none focus:border-[var(--ring)]" placeholder="Paste authorization code (if prompted)" value={authCode} onChange={(e) => setAuthCode(e.target.value)} />
-                      <button type="button" className={`${controlCls} disabled:opacity-40`} disabled={!authCode.trim() || !wsRef.current}
-                        onClick={() => { wsRef.current?.send(JSON.stringify({ type: "login_input", loginId, text: authCode.trim() })); setAuthCode(""); }}>Submit code</button>
-                    </div>
-                    <button type="button" className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-foreground)] disabled:opacity-40" disabled={busy}
-                      onClick={() => void run(finishDiscover)}>Test &amp; Discover</button>
+                    {loginExit === null ? (
+                      <>
+                        <div className="flex gap-2">
+                          <input className="flex-1 rounded-md border border-[var(--border)] bg-[var(--surface-raised)] px-2 py-1.5 text-sm text-[var(--foreground)] outline-none focus:border-[var(--ring)]" placeholder="Paste authorization code or full callback URL" value={authCode} onChange={(e) => setAuthCode(e.target.value)} />
+                          <button type="button" className={`${controlCls} disabled:opacity-40`} disabled={!authCode.trim() || !wsRef.current}
+                            onClick={() => { wsRef.current?.send(JSON.stringify({ type: "login_input", loginId, text: authCode.trim() })); setAuthCode(""); }}>Submit code</button>
+                        </div>
+                        <div className="text-xs text-[var(--muted-foreground)]">Open the URL above, sign in with the Google account for this profile, then paste the authorization code (or full callback URL) here. Discovery runs automatically once the login command exits.</div>
+                      </>
+                    ) : loginExit !== 0 ? (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--destructive-text)]">
+                        <span>Sign-in failed (login command exited with code {loginExit}). Check the output above and try again.</span>
+                        <button type="button" className={controlCls} onClick={() => { setLoginId(null); setLoginExit(null); setLoginLog([]); setAuthCode(""); }}>Start over</button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs text-[var(--success)]">Sign-in completed.</span>
+                        <button type="button" className="rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-foreground)] disabled:opacity-40" disabled={busy}
+                          onClick={() => void run(finishDiscover)}>Test &amp; Discover</button>
+                      </div>
+                    )}
                   </>
                 )}
               </>
@@ -1375,7 +1406,23 @@ function AddAccountWizard({ harnesses, onClose, onDone }: { harnesses: HarnessIn
             {result.planLabel ? <div>Plan: {result.planLabel}</div> : null}
             <div className="text-[var(--muted-foreground)]">Models: {result.models.length ? result.models.map((m) => m.id).join(", ") : "(none discovered)"}</div>
             <div className="text-[var(--muted-foreground)]">Quota: {result.quota ? `${result.quota.usedPct}% used${result.quota.summary ? ` — ${result.quota.summary}` : ""}` : "not exposed by this harness"}</div>
-            <button type="button" className="mt-2 rounded-md bg-[var(--primary)] px-4 py-1.5 font-medium text-[var(--primary-foreground)]" onClick={() => { void onDone(); }}>Done</button>
+            {result.error ? (
+              <div className="rounded-md border border-[var(--surface-destructive-border)] bg-[var(--surface-destructive)] px-3 py-2 text-xs text-[var(--destructive-text)]">
+                {result.error}
+              </div>
+            ) : null}
+            <div className="mt-2 flex gap-2">
+              {!result.authenticated && authMethod?.kind !== "api_key" ? (
+                <button
+                  type="button"
+                  className={controlCls}
+                  onClick={() => { setLoginId(null); setLoginExit(null); setLoginLog([]); setResult(null); setAuthCode(""); setStep(4); }}
+                >
+                  Retry sign-in
+                </button>
+              ) : null}
+              <button type="button" className="rounded-md bg-[var(--primary)] px-4 py-1.5 font-medium text-[var(--primary-foreground)]" onClick={() => { void onDone(); }}>Done</button>
+            </div>
           </div>
         ) : null}
       </div>

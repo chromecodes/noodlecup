@@ -38,6 +38,13 @@ export class LoginRunner {
     await this.flows.get(loginId)?.handle.cancel();
   }
 
+  /** Cancel every tracked login child (used on server shutdown). */
+  async cancelAll(): Promise<void> {
+    const entries = [...this.flows.values()];
+    this.flows.clear();
+    await Promise.all(entries.map((e) => e.handle.cancel().catch(() => { /* best-effort */ })));
+  }
+
   log(loginId: string): LoginEvent[] {
     return [...(this.flows.get(loginId)?.log ?? [])];
   }

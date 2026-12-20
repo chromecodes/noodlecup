@@ -1,11 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { mkdtempSync } from "node:fs";
-import { writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, writeFileSync, readFileSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { NormalizedEvent, ProfileRecord } from "@noodlecup/domain";
 import { createBridge, MockBridge, binaryExists, runCommand } from "./index.js";
 import { opencodeEnv } from "./opencode/index.js";
+import { agyEnv, agySlotHome, antigravityDirs } from "./antigravity/index.js";
 import { childEnv } from "./util.js";
 import { AcpClient, openAcpSession } from "./acp/client.js";
 
@@ -166,6 +167,192 @@ describe("opencode isolation (live CLI, env-clean)", () => {
   }, 90_000);
 });
 
+describe("antigravity auth isolation (slot home + file token storage)", () => {
+  it("agySlotHome isolates .gemini/.config/.local/.cache and never links the real home", () => {
+    const realHome = mkdtempSync(join(tmpdir(), "nc-agy-realhome-"));
+    const base = mkdtempSync(join(tmpdir(), "nc-agy-prof-"));
+    // Fake ambient home with credentials and configs that must not leak.
+    writeFileSync(join(realHome, "alpha"), "a");
+    mkdirSync(join(realHome, ".gemini"), { recursive: true });
+    writeFileSync(join(realHome, ".gemini", "ambient-marker"), "ambient");
+    mkdirSync(join(realHome, ".config", "antigravity"), { recursive: true });
+    writeFileSync(join(realHome, ".config", "antigravity", "plugin-secrets.json"), "secret");
+    mkdirSync(join(realHome, ".cache"), { recursive: true });
+    writeFileSync(join(realHome, ".cache", "ambient"), "secret");
+    mkdirSync(join(realHome, ".ssh"), { recursive: true });
+    writeFileSync(join(realHome, ".ssh", "id_rsa"), "secret");
+    mkdirSync(join(realHome, ".aws"), { recursive: true });
+    writeFileSync(join(realHome, ".aws", "credentials"), "secret");
+    mkdirSync(join(realHome, ".noodlecup"), { recursive: true });
+    writeFileSync(join(realHome, ".noodlecup", "noodlecup.db"), "secret");
+
+    const prof = profile(join(base, "p1"), "antigravity");
+    const slot = agySlotHome(prof);
+    expect(slot).toBe(join(prof.credentialDir, "home"));
+    // .gemini points at the profile's own gemini dir, never the ambient one.
+    expect(realpathSync(join(slot, ".gemini"))).toBe(realpathSync(antigravityDirs(prof).geminiDir));
+    expect(() => readFileSync(join(slot, ".gemini", "ambient-marker"))).toThrow();
+    expect(antigravityDirs(prof).appDataDir).toBe(join(prof.credentialDir, "gemini", "antigravity-cli"));
+    // XDG dirs are real profile-owned directories, not links to the real home.
+    for (const dir of [".config", ".local", ".cache"]) {
+      expect(lstatSync(join(slot, dir)).isSymbolicLink()).toBe(false);
+    }
+    expect(() => readFileSync(join(slot, ".config", "antigravity", "plugin-secrets.json"))).toThrow();
+    expect(() => readFileSync(join(slot, ".cache", "ambient"))).toThrow();
+    for (const leak of ["alpha", ".ssh", ".aws", ".noodlecup"]) {
+      expect(existsSync(join(slot, leak))).toBe(false);
+    }
+    // The real ambient home stays untouched.
+    expect(readFileSync(join(realHome, ".config", "antigravity", "plugin-secrets.json"), "utf8")).toBe("secret");
+    // Idempotent second call.
+    expect(agySlotHome(prof)).toBe(slot);
+
+    // Legacy mirror-farm symlinks are cleaned without touching their targets.
+    const legacy = profile(join(base, "legacy"), "antigravity");
+    const legacySlot = join(legacy.credentialDir, "home");
+    mkdirSync(legacySlot, { recursive: true });
+    symlinkSync(join(realHome, ".config"), join(legacySlot, ".config"));
+    symlinkSync(join(realHome, ".ssh"), join(legacySlot, ".ssh"));
+    symlinkSync(join(realHome, ".gemini"), join(legacySlot, ".gemini"));
+    expect(agySlotHome(legacy)).toBe(legacySlot);
+    expect(lstatSync(join(legacySlot, ".config")).isSymbolicLink()).toBe(false);
+    expect(() => readFileSync(join(legacySlot, ".config", "antigravity", "plugin-secrets.json"))).toThrow();
+    expect(existsSync(join(legacySlot, ".ssh"))).toBe(false);
+    expect(realpathSync(join(legacySlot, ".gemini"))).toBe(realpathSync(antigravityDirs(legacy).geminiDir));
+    expect(readFileSync(join(realHome, ".ssh", "id_rsa"), "utf8")).toBe("secret");
+  });
+
+  it("agyEnv forces file token storage, isolated HOME/XDG, and strips ambient secrets", () => {
+    const prevSecret = process.env.OPENAI_API_KEY;
+    const prevXdg = process.env.XDG_CONFIG_HOME;
+    process.env.OPENAI_API_KEY = "ambient-openai-secret";
+    process.env.XDG_CONFIG_HOME = "/tmp/ambient-xdg";
+    try {
+      const base = mkdtempSync(join(tmpdir(), "nc-agy-env-"));
+      const prof = profile(join(base, "p"), "antigravity");
+      const env = agyEnv(prof, {}, { EXTRA_FLAG: "1" });
+      const slot = join(prof.credentialDir, "home");
+      expect(env.HOME).toBe(slot);
+      expect(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+      expect(env.XDG_CONFIG_HOME).toBe(join(slot, ".config"));
+      expect(env.XDG_DATA_HOME).toBe(join(slot, ".local", "share"));
+      expect(env.XDG_STATE_HOME).toBe(join(slot, ".local", "state"));
+      expect(env.XDG_CACHE_HOME).toBe(join(slot, ".cache"));
+      expect(env.OPENAI_API_KEY).toBeUndefined();
+      expect(env.EXTRA_FLAG).toBe("1");
+    } finally {
+      if (prevSecret === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = prevSecret;
+      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = prevXdg;
+    }
+  });
+
+  it("discover distinguishes signed-in-but-ineligible from signed-out and surfaces usable models", async () => {
+    const base = mkdtempSync(join(tmpdir(), "nc-agy-disc-"));
+    const bin = join(base, "bin");
+    mkdirSync(bin);
+    const script = join(bin, "agy");
+    writeFileSync(script, `#!/bin/sh
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+  case "$FAKE_AGY_MODE" in
+    ineligible|usable) echo "Signed in as user@example.com (Google OAuth)."; exit 0 ;;
+    *) echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1 ;;
+  esac
+fi
+if [ "$1" = "models" ]; then
+  case "$FAKE_AGY_MODE" in
+    usable) printf 'Fetching available models...\\nmodel-a\\tModel A\\nmodel-b\\tModel B\\n'; exit 0 ;;
+    ineligible) printf 'Fetching available models...\\n'; echo "Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue." >&2; exit 1 ;;
+    *) echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1 ;;
+  esac
+fi
+if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
+  if [ "$FAKE_AGY_MODE" = "usable" ]; then
+    printf '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.8,"description":"ok","reset_time":"2026-12-22T00:00:00Z"}]}]}}}'
+    exit 0
+  fi
+  echo "Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue." >&2
+  exit 1
+fi
+exit 1
+`);
+    chmodSync(script, 0o755);
+    const prevPath = process.env.PATH;
+    const prevMode = process.env.FAKE_AGY_MODE;
+    process.env.PATH = `${bin}:${prevPath ?? ""}`;
+    try {
+      const bridge = createBridge("antigravity");
+      const prof = profile(join(base, "p"), "antigravity");
+
+      process.env.FAKE_AGY_MODE = "ineligible";
+      const ineligible = await bridge.discover(prof, {});
+      expect(ineligible.authenticated).toBe(true); // signed in...
+      expect(ineligible.error).toContain("Eligibility check failed"); // ...but not usable
+      expect(ineligible.models).toEqual([]);
+      expect(ineligible.quota).toBeNull();
+      expect(ineligible.accountLabel).toBe("user@example.com");
+
+      process.env.FAKE_AGY_MODE = "signedout";
+      const signedOut = await bridge.discover(prof, {});
+      expect(signedOut.authenticated).toBe(false);
+      expect(signedOut.error).toContain("not signed in");
+      expect(signedOut.models).toEqual([]);
+
+      process.env.FAKE_AGY_MODE = "usable";
+      const usable = await bridge.discover(prof, {});
+      expect(usable.authenticated).toBe(true);
+      expect(usable.error).toBeUndefined();
+      expect(usable.models.map((m) => m.id)).toEqual(["model-a", "model-b"]);
+      expect(usable.quota?.usedPct).toBe(20);
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+      if (prevMode === undefined) delete process.env.FAKE_AGY_MODE; else process.env.FAKE_AGY_MODE = prevMode;
+    }
+  });
+
+  it("openSession translates ACP Authentication required and closes the failed process", async () => {
+    const base = mkdtempSync(join(tmpdir(), "nc-agy-acp-"));
+    const bin = join(base, "bin");
+    mkdirSync(bin);
+    const argvFile = join(base, "argv.json");
+    const script = join(bin, "agy");
+    writeFileSync(script, `#!${process.execPath}
+const fs = require("node:fs");
+if (process.env.FAKE_ARGV_FILE) fs.writeFileSync(process.env.FAKE_ARGV_FILE, JSON.stringify(process.argv.slice(2)));
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1 } });
+  else if (m.method === "session/new") send({ jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "Authentication required" } });
+});
+rl.on("close", () => process.exit(0));
+`);
+    chmodSync(script, 0o755);
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${bin}:${prevPath ?? ""}`;
+    try {
+      const bridge = createBridge("antigravity");
+      const prof = profile(join(base, "p"), "antigravity");
+      await expect(bridge.openSession({
+        profile: prof,
+        resolvedSecrets: { FAKE_ARGV_FILE: argvFile },
+        cwd: base,
+        permissionMode: "auto",
+      })).rejects.toThrow(/not authenticated: session\/new failed: Authentication required/);
+      // ACP must use the same app-data directory (`antigravity-cli`) where
+      // `agy login` stores its token; otherwise session/new sees no token.
+      const argv = JSON.parse(readFileSync(argvFile, "utf8")) as string[];
+      expect(argv).toContain("--gemini-dir");
+      expect(argv[argv.indexOf("--gemini-dir") + 1]).toBe(antigravityDirs(prof).geminiDir);
+      expect(argv).toContain("--app-data-dir");
+      expect(argv[argv.indexOf("--app-data-dir") + 1]).toBe("antigravity-cli");
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+  });
+});
+
 describe("live smoke (gated NOODLECUP_LIVE_SMOKE=1)", () => {
   it("discover for installed CLIs", async () => {
     if (process.env.NOODLECUP_LIVE_SMOKE !== "1") { console.warn("live smoke skipped (set NOODLECUP_LIVE_SMOKE=1)"); return; }
@@ -178,4 +365,16 @@ describe("live smoke (gated NOODLECUP_LIVE_SMOKE=1)", () => {
       expect(disc.models.length).toBeGreaterThan(0);
     }
   }, 180_000);
+
+  it("fresh antigravity profiles never inherit the ambient CLI login", async () => {
+    if (process.env.NOODLECUP_LIVE_SMOKE !== "1") { console.warn("live smoke skipped (set NOODLECUP_LIVE_SMOKE=1)"); return; }
+    if (!binaryExists("agy")) { console.warn("agy not on PATH - skipping"); return; }
+    const base = mkdtempSync(join(tmpdir(), "nc-agy-iso-"));
+    const bridge = createBridge("antigravity");
+    const d1 = await bridge.discover(profile(join(base, "one"), "antigravity"), {});
+    const d2 = await bridge.discover(profile(join(base, "two"), "antigravity"), {});
+    // Even if the ambient CLI is signed in, fresh profiles must report signed out.
+    expect(d1.authenticated).toBe(false);
+    expect(d2.authenticated).toBe(false);
+  }, 120_000);
 });

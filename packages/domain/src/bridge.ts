@@ -11,6 +11,8 @@ export interface AuthMethodSpec {
 }
 
 export const ProfileDiscoverySchema = z.object({
+  // Signed in / credential accepted. May still be unusable (see `error`):
+  // an account can authenticate with Google yet fail provider eligibility.
   authenticated: z.boolean(),
   accountLabel: z.string().optional(),
   planLabel: z.string().optional(),
@@ -22,6 +24,9 @@ export const ProfileDiscoverySchema = z.object({
       summary: z.string().optional(),
     })
     .nullable(),
+  // Human-readable reason the harness cannot run turns (signed out,
+  // provider eligibility failure, CLI error). Never contains secrets.
+  error: z.string().optional(),
 });
 export type ProfileDiscovery = z.infer<typeof ProfileDiscoverySchema>;
 
