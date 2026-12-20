@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, SlidersHorizontal, X } from "lucide-react";
-import type { ProjectGitInfo } from "@noodlecup/domain";
+import type { GitStatus } from "@noodlecup/domain";
 import { api } from "./api.js";
 import { BrandMark } from "./components/BrandMark.js";
 import { Composer } from "./components/Composer.js";
 import { ComposerStatusBar } from "./components/ComposerStatusBar.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { FolderBrowserDialog } from "./components/FolderBrowserDialog.js";
+import { GitBranchSelector } from "./components/GitBranchSelector.js";
 import { ManageProjectsDialog } from "./components/ManageProjectsDialog.js";
 import { NewThreadView, type NewThreadDraft } from "./components/NewThreadView.js";
 import { ProvidersView } from "./components/ProvidersView.js";
@@ -37,7 +38,8 @@ export function App() {
   const [manageOpen, setManageOpen] = useState(false);
   const [composer, setComposer] = useState("");
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
-  const [gitInfo, setGitInfo] = useState<ProjectGitInfo | null>(null);
+  const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
+  const [gitLoading, setGitLoading] = useState(false);
 
   // Fresh new-thread start page: draft configuration only exists in memory —
   // no thread row is created until the user hits Send.
@@ -61,18 +63,21 @@ export function App() {
 
   const toggleTheme = () => setTheme((m) => (m === "dark" ? "light" : "dark"));
 
-  // Live git branch for the active thread's project (status bar).
+  // Live git status (branch, dirty state, ahead/behind, worktree) for the active thread's project.
   const activeProjectId = ws.activeThread?.projectId ?? null;
   useEffect(() => {
     if (!activeProjectId) {
-      setGitInfo(null);
+      setGitStatus(null);
+      setGitLoading(false);
       return;
     }
     let cancelled = false;
+    setGitLoading(true);
     api
-      .projectGit(activeProjectId)
-      .then((info) => { if (!cancelled) setGitInfo(info); })
-      .catch(() => { if (!cancelled) setGitInfo(null); });
+      .projectGitStatus(activeProjectId)
+      .then((status) => { if (!cancelled) setGitStatus(status); })
+      .catch(() => { if (!cancelled) setGitStatus(null); })
+      .finally(() => { if (!cancelled) setGitLoading(false); });
     return () => { cancelled = true; };
   }, [activeProjectId]);
 
@@ -283,8 +288,18 @@ export function App() {
             <ComposerStatusBar
               thread={ws.activeThread}
               project={ws.activeProject}
-              gitInfo={gitInfo}
+              gitInfo={gitStatus ? { isGitRepo: gitStatus.isGitRepo, branch: gitStatus.branch, detached: gitStatus.detached } : null}
+              worktreeLabel={gitStatus?.isGitRepo ? gitStatus.worktreeLabel : null}
               wsState={ws.wsState}
+              branchSlot={
+                <GitBranchSelector
+                  projectId={activeProjectId}
+                  status={gitStatus}
+                  loading={gitLoading}
+                  onStatusChange={setGitStatus}
+                  onError={(m) => ws.setError(m)}
+                />
+              }
               contextSlot={
                 <ContextMeter
                   threadId={ws.activeThread.id}
