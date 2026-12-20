@@ -1,43 +1,50 @@
-/* BB-style design tokens: neutral ramp derived from --canvas and --ink via color-mix(in oklch). */
+/* Strict 3-tone zinc theme tokens.
+   Dark: zinc 950 workspace / zinc 900 surfaces / zinc 850 borders, soft white ink.
+   Light: zinc 100 workspace / zinc 50 surfaces / zinc 200 borders, soft dark ink. */
 
 :root,
 .light {
-  --canvas: #ffffff;
-  --ink: #17171a;
+  /* Workspace tone (zinc 100) */
+  --canvas: oklch(0.967 0.001 286.375);
+  --background: oklch(0.967 0.001 286.375);
+
+  /* Ink & accent anchors */
+  --ink: oklch(0.21 0.006 285.885);
   --primary: #2563eb;
-  --primary-foreground: #ffffff;
+  --primary-foreground: oklch(0.98 0.001 286);
 
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", Menlo, Monaco, Consolas, ui-monospace, monospace;
 
-  /* Text tiers (recompute automatically from active anchors) */
+  /* Text tiers (derived from ink + canvas) */
   --foreground: var(--ink);
   --muted-foreground: color-mix(in oklch, var(--ink) 70%, var(--canvas));
   --subtle-foreground: color-mix(in oklch, var(--ink) 56%, var(--canvas));
   --readback-foreground: color-mix(in oklch, var(--ink) 62%, var(--canvas));
 
-  /* Neutral ramp */
-  --background: var(--canvas);
-  --card: var(--canvas);
-  --popover: var(--canvas);
-  --secondary: color-mix(in oklch, var(--ink) 6%, var(--canvas));
-  --accent: color-mix(in oklch, var(--ink) 8%, var(--canvas));
-  --muted: color-mix(in oklch, var(--ink) 10%, var(--canvas));
-  --border: color-mix(in oklch, var(--ink) 13%, var(--canvas));
-  --border-hairline: color-mix(in oklch, var(--ink) 11%, var(--canvas));
-  --border-seam: color-mix(in oklch, var(--ink) 9%, var(--canvas));
-  --input: color-mix(in oklch, var(--ink) 22%, var(--canvas));
-  --surface-recessed: color-mix(in oklch, var(--ink) 4%, var(--canvas));
-  --surface-raised: color-mix(in oklch, var(--ink) 2.5%, var(--canvas));
+  /* Surfaces (zinc 50, lower white variation) */
+  --card: oklch(0.985 0.001 286.375);
+  --popover: oklch(0.985 0.001 286.375);
+  --secondary: oklch(0.985 0.001 286.375);
+  --accent: oklch(0.985 0.001 286.375);
+  --muted: oklch(0.985 0.001 286.375);
+  --surface-raised: oklch(0.985 0.001 286.375);
+  --surface-recessed: oklch(0.985 0.001 286.375);
   --surface-scrim: color-mix(in oklch, var(--canvas) 88%, transparent);
   --state-hover: color-mix(in oklch, var(--ink) 6%, transparent);
   --state-active: color-mix(in oklch, var(--ink) 10%, transparent);
 
+  /* Borders (zinc 200) */
+  --border: oklch(0.915 0.004 286.32);
+  --border-hairline: oklch(0.915 0.004 286.32);
+  --border-seam: oklch(0.915 0.004 286.32);
+  --input: oklch(0.915 0.004 286.32);
+
   /* Sidebar */
-  --sidebar: color-mix(in oklch, var(--ink) 3%, var(--canvas));
+  --sidebar: oklch(0.985 0.001 286.375);
   --sidebar-foreground: var(--ink);
-  --sidebar-accent: color-mix(in oklch, var(--ink) 7%, var(--canvas));
-  --sidebar-border: var(--border-seam);
+  --sidebar-accent: oklch(0.985 0.001 286.375);
+  --sidebar-border: oklch(0.915 0.004 286.32);
 
   /* Accent-derived selection & focus */
   --ring: var(--primary);
@@ -47,7 +54,7 @@
 
   /* Semantic status */
   --destructive: #dc2626;
-  --destructive-foreground: #ffffff;
+  --destructive-foreground: oklch(0.98 0.001 286);
   --destructive-text: #b91c1c;
   --surface-destructive: color-mix(in oklch, var(--destructive) 10%, transparent);
   --surface-destructive-border: color-mix(in oklch, var(--destructive) 32%, transparent);
@@ -61,15 +68,46 @@
 }
 
 .dark {
-  --canvas: #141416;
-  --ink: #ececef;
+  /* Workspace tone (zinc 950) */
+  --canvas: oklch(0.141 0.005 285.823);
+  --background: oklch(0.141 0.005 285.823);
+
+  /* Soft white ink tiers (no harsh pure #ffffff) */
+  --ink: oklch(0.92 0.003 286);
+  --foreground: var(--ink);
+  --sidebar-foreground: var(--ink);
+  --muted-foreground: oklch(0.72 0.004 286);
+  --subtle-foreground: oklch(0.58 0.004 286);
+  --readback-foreground: oklch(0.66 0.004 286);
+
+  /* Surfaces (zinc 900) */
+  --sidebar: oklch(0.210 0.006 285.885);
+  --card: oklch(0.210 0.006 285.885);
+  --popover: oklch(0.210 0.006 285.885);
+  --secondary: oklch(0.210 0.006 285.885);
+  --accent: oklch(0.210 0.006 285.885);
+  --muted: oklch(0.210 0.006 285.885);
+  --surface-raised: oklch(0.210 0.006 285.885);
+  --surface-recessed: oklch(0.210 0.006 285.885);
+  --sidebar-accent: oklch(0.210 0.006 285.885);
+  --surface-scrim: color-mix(in oklch, oklch(0.141 0.005 285.823) 88%, transparent);
+  --state-hover: color-mix(in oklch, var(--ink) 6%, transparent);
+  --state-active: color-mix(in oklch, var(--ink) 10%, transparent);
+
+  /* Borders (zinc 850) */
+  --border: oklch(0.242 0.006 286.0);
+  --border-hairline: oklch(0.242 0.006 286.0);
+  --border-seam: oklch(0.242 0.006 286.0);
+  --sidebar-border: oklch(0.242 0.006 286.0);
+  --input: oklch(0.242 0.006 286.0);
+
+  /* Accent & semantic status */
   --primary: #6e9df5;
   --primary-foreground: #0c1220;
-  --sidebar: color-mix(in oklch, var(--ink) 2.2%, var(--canvas));
   --file-accent: #7aa7f7;
 
   --destructive: #ef4444;
-  --destructive-foreground: #ffffff;
+  --destructive-foreground: oklch(0.98 0.001 286);
   --destructive-text: #f87171;
   --warning: #f59e0b;
   --warning-text: #fbbf24;
