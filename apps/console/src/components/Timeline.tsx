@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { AlertTriangle, ArrowLeftRight, Check, Copy, Loader2, ShieldAlert, X } from "lucide-react";
 import { groupTimelineForDisplay, type TimelineItem } from "../lib/timeline.js";
+import { useSmoothStream } from "../state/useSmoothStream.js";
 import { ProcessLoopBlock } from "./ProcessLoopBlock.js";
 import { Alert } from "./ui/alert.js";
 import { Button } from "./ui/button.js";
@@ -27,6 +28,39 @@ function CodeBlock({ children }: { children?: ReactNode }) {
         <span>{copied ? "Copied" : "Copy"}</span>
       </button>
       <pre ref={textRef}>{children}</pre>
+    </div>
+  );
+}
+
+function AssistantMessage({
+  item,
+  onAdvance,
+}: {
+  item: Extract<TimelineItem, { kind: "assistant" }>;
+  onAdvance: () => void;
+}) {
+  const { displayed, animating } = useSmoothStream(item.text, item.streaming);
+
+  // Follow the reveal as it prints; the callback only pins scroll while the
+  // user is near the bottom, so reading earlier output is never hijacked.
+  useEffect(() => {
+    onAdvance();
+  }, [displayed, onAdvance]);
+
+  return (
+    <div className="max-w-full text-[var(--foreground)]">
+      <div className="md-body">
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm]}
+          rehypePlugins={[rehypeHighlight]}
+          components={{ pre: (p) => <CodeBlock>{p.children}</CodeBlock> }}
+        >
+          {displayed || (item.streaming ? "…" : "")}
+        </ReactMarkdown>
+      </div>
+      {item.streaming || animating ? (
+        <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-[var(--primary)] align-middle" />
+      ) : null}
     </div>
   );
 }
@@ -152,10 +186,19 @@ export function Timeline({
     !(lastItem?.kind === "process_loop" && lastItem.streaming) &&
     !(lastItem?.kind === "assistant" && lastItem.streaming);
 
-  useEffect(() => {
+  // Only pin to the bottom when the user is already near it, so scrolling up
+  // to read earlier output is never hijacked by streaming updates.
+  const scrollIfNearBottom = useCallback(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [items.length, recordsLength, showWaitingLoader]);
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, []);
+
+  useEffect(() => {
+    scrollIfNearBottom();
+  }, [items.length, recordsLength, showWaitingLoader, scrollIfNearBottom]);
 
   return (
     <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6">
@@ -178,22 +221,7 @@ export function Timeline({
                 </div>
               );
             case "assistant":
-              return (
-                <div key={item.key} className="max-w-full text-[var(--foreground)]">
-                  <div className="md-body">
-                    <ReactMarkdown
-                      remarkPlugins={[remarkGfm]}
-                      rehypePlugins={[rehypeHighlight]}
-                      components={{ pre: (p) => <CodeBlock>{p.children}</CodeBlock> }}
-                    >
-                      {item.text || "…"}
-                    </ReactMarkdown>
-                  </div>
-                  {item.streaming ? (
-                    <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-[var(--primary)] align-middle" />
-                  ) : null}
-                </div>
-              );
+              return <AssistantMessage key={item.key} item={item} onAdvance={scrollIfNearBottom} />;
             case "permission":
               // Only pending/undecided cards land here; decided ones live in loops.
               return <PermissionCard key={item.key} item={item} onPermission={onPermission} />;
