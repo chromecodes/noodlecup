@@ -110,6 +110,8 @@ export const api = {
   patchThread: (id: string, b: PatchThreadInput) => req<ThreadRecord>("PATCH", `/api/threads/${id}`, b),
   deleteThread: (id: string) => req<void>("DELETE", `/api/threads/${id}`),
   regenerateThreadTitle: (id: string) => req<ThreadRecord>("POST", `/api/threads/${id}/regenerate-title`, {}),
+  forkThread: (threadId: string, upToSeq: number, title?: string) =>
+    req<ThreadRecord>("POST", `/api/threads/${encodeURIComponent(threadId)}/fork`, { upToSeq, ...(title ? { title } : {}) }),
   threadStats: (id: string) => req<ThreadStats>("GET", `/api/threads/${id}/stats`),
   events: (threadId: string, afterSeq = 0) => req<ThreadEventRecord[]>("GET", `/api/threads/${threadId}/events?afterSeq=${afterSeq}`),
   sendMessage: (threadId: string, text: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/messages`, { text }),

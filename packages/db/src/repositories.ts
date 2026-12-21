@@ -183,6 +183,32 @@ export class ThreadsRepository {
       .run(next.title, next.profileId, next.model ?? null, next.effort ?? null, next.branchName ?? null, next.permissionMode, next.status, next.harnessSessionId ?? null, next.lastError ?? null, next.pinnedAt ?? null, next.archivedAt ?? null, next.lastReadAt ?? 0, next.notificationLevel ?? "inherit", next.updatedAt, id);
     return this.get(id);
   }
+  /**
+   * Fork a thread at `upToSeq`: one atomic transaction creates a new thread
+   * (copying project/profile/model/effort/branch/permissionMode, with a clean
+   * `harnessSessionId = null` and no copied native session) and clones every
+   * `thread_events` row with `seq <= upToSeq`, preserving seq/payload/timestamps.
+   * Returns null when the source thread does not exist; throws on out-of-range upToSeq.
+   */
+  fork(sourceThreadId: string, upToSeq: number, title?: string): ThreadRecord | null {
+    const source = this.get(sourceThreadId);
+    if (!source) return null;
+    if (!Number.isInteger(upToSeq) || upToSeq < 1) throw new Error("upToSeq out of range");
+    const maxRow = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS m FROM thread_events WHERE thread_id=?`).get(sourceThreadId) as any;
+    if (upToSeq > Number(maxRow.m)) throw new Error("upToSeq out of range");
+    const ts = now();
+    const id = uid();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(id, source.actorId, source.projectId, source.profileId, title ?? source.title, null, source.model ?? null, source.effort ?? null, source.branchName ?? null, source.permissionMode, "idle", null, null, null, ts, source.notificationLevel ?? "inherit", ts, ts);
+      const events = this.db.prepare(`SELECT * FROM thread_events WHERE thread_id=? AND seq<=? ORDER BY seq ASC`).all(sourceThreadId, upToSeq) as any[];
+      const insertEvent = this.db.prepare(`INSERT INTO thread_events (id,thread_id,seq,actor_id,type,payload_json,created_at) VALUES (?,?,?,?,?,?,?)`);
+      for (const e of events) insertEvent.run(uid(), id, e.seq, e.actor_id, e.type, e.payload_json, e.created_at);
+      this.db.exec("COMMIT");
+    } catch (e) { this.db.exec("ROLLBACK"); throw e; }
+    return this.get(id);
+  }
   delete(id: string): boolean {
     this.db.exec("BEGIN IMMEDIATE");
     try {

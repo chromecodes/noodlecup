@@ -7,6 +7,7 @@ import {
   CreateProfileSchema,
   CreateProjectSchema,
   CreateThreadSchema,
+  ForkThreadSchema,
   FsMkdirSchema,
   GitCheckoutInputSchema,
   GitCreateBranchInputSchema,
@@ -374,6 +375,19 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const { id } = req.params as { id: string };
     await sessionManager.close(id);
     return repos.threads.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "thread not found"));
+  });
+  app.post("/api/threads/:id/fork", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(ForkThreadSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid fork payload"));
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    try {
+      const forked = repos.threads.fork(id, p.data!.upToSeq, p.data!.title);
+      return forked ? reply.code(201).send(forked) : reply.code(404).send(bad(404, "thread not found"));
+    } catch (e: any) {
+      if (/upToSeq out of range/.test(String(e?.message ?? e))) return reply.code(400).send(bad(400, "upToSeq out of range"));
+      throw e;
+    }
   });
   app.post("/api/threads/:id/regenerate-title", async (req, reply) => {
     const { id } = req.params as { id: string };

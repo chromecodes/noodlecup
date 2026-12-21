@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Check, ChevronDown, ChevronRight, ShieldAlert, X } from "lucide-react";
+import { BarChart3, Check, ChevronDown, ChevronRight, ShieldAlert, X } from "lucide-react";
 import { formatDuration, groupStepsIntoPhases, type ProcessPhase } from "../lib/processFormat.js";
 import type { ProcessStep } from "../lib/timeline.js";
 import { cn } from "../lib/cn.js";
@@ -16,6 +16,10 @@ type ProcessLoopItem = {
   toolCount: number;
   errorCount: number;
   durationMs?: number;
+  seq?: number;
+  upToSeq?: number;
+  startedAt?: number;
+  endedAt?: number;
 };
 
 function PermissionStepRow({ item }: { item: Extract<ProcessStep, { kind: "permission" }> }) {
@@ -91,14 +95,25 @@ function PhaseSection({ phase }: { phase: ProcessPhase }) {
  * rail containing collapsible natural-language phase summaries and individual
  * single-line step rows.
  */
-export function ProcessLoopBlock({ item }: { item: ProcessLoopItem }) {
+export function ProcessLoopBlock({ item, onAnalyze }: { item: ProcessLoopItem; onAnalyze?: () => void }) {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const open = userOpen ?? item.streaming;
   const phases = useMemo(() => groupStepsIntoPhases(item.steps), [item.steps]);
   const dur = item.durationMs !== undefined ? formatDuration(item.durationMs) : "";
 
   return (
-    <div>
+    <div className="group/loop relative">
+      {onAnalyze ? (
+        <button
+          type="button"
+          title="Analyze loop"
+          aria-label="Analyze loop"
+          className="absolute -top-0.5 right-1 cursor-pointer rounded-md border border-[var(--border-hairline)] bg-[var(--popover)] p-1 text-[var(--muted-foreground)] opacity-0 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] group-hover/loop:opacity-100"
+          onClick={(e) => { e.stopPropagation(); onAnalyze(); }}
+        >
+          <BarChart3 className="h-3.5 w-3.5" />
+        </button>
+      ) : null}
       <button
         type="button"
         onClick={() => setUserOpen(!open)}

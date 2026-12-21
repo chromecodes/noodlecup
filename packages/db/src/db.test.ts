@@ -399,6 +399,36 @@ describe("db repositories", () => {
     db.close();
   });
 
+  it("threads.fork clones events up to seq atomically with clean session", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "ForkP", rootPath: "/tmp/fork-test" });
+    const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: dir });
+    const src = repos.threads.create({ projectId: proj.id, profileId: prof.id, title: "Original", model: "m1", effort: "high", branchName: "main", permissionMode: "auto" });
+    repos.threads.patch(src.id, { harnessSessionId: "sess-123" });
+    repos.threadSessions.upsert({ threadId: src.id, profileId: prof.id, harnessSessionId: "sess-123" });
+    repos.threadEvents.append(src.id, "user", { type: "user_message", text: "one" });
+    repos.threadEvents.append(src.id, "assistant", { type: "assistant_message", text: "two" });
+    repos.threadEvents.append(src.id, "user", { type: "user_message", text: "three" });
+
+    const forked = repos.threads.fork(src.id, 2)!;
+    expect(forked.id).not.toBe(src.id);
+    expect(forked.harnessSessionId).toBeNull();
+    expect(forked).toMatchObject({ projectId: proj.id, profileId: prof.id, model: "m1", effort: "high", branchName: "main", permissionMode: "auto", title: "Original", status: "idle" });
+    const evs = repos.threadEvents.listByThread(forked.id);
+    expect(evs.map((e) => e.seq)).toEqual([1, 2]);
+    expect(JSON.parse(evs[1]!.payloadJson)).toEqual({ type: "assistant_message", text: "two" });
+    expect(evs[0]!.id).not.toBe(repos.threadEvents.listByThread(src.id)[0]!.id);
+    // Clean native session: no copied thread_sessions row.
+    expect(repos.threadSessions.get(forked.id, prof.id)).toBeNull();
+    // Original untouched.
+    expect(repos.threadEvents.listByThread(src.id)).toHaveLength(3);
+    expect(repos.threads.fork(src.id, 2, "Custom fork")?.title).toBe("Custom fork");
+    expect(repos.threads.fork("missing", 1)).toBeNull();
+    expect(() => repos.threads.fork(src.id, 99)).toThrow(/out of range/);
+    expect(() => repos.threads.fork(src.id, 0)).toThrow(/out of range/);
+    db.close();
+  });
+
   it("profile delete requires cascade when threads exist", () => {
     const db = openDb(dbPath);
     const repos = createRepositories(db);

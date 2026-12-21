@@ -1,43 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import rehypeHighlight from "rehype-highlight";
-import { AlertTriangle, ArrowLeftRight, Check, Copy, Loader2, ShieldAlert, X } from "lucide-react";
-import { groupTimelineForDisplay, type TimelineItem } from "../lib/timeline.js";
+import { AlertTriangle, ArrowLeftRight, Check, Loader2, ShieldAlert, X } from "lucide-react";
+import { groupTimelineForDisplay, type DisplayTimelineItem, type TimelineItem } from "../lib/timeline.js";
+import { analyzeLoop, type LoopAnalysis } from "../lib/loopAnalysis.js";
 import { useSmoothStream } from "../state/useSmoothStream.js";
+import { useSpeechSynthesis } from "../state/useSpeechSynthesis.js";
 import { ProcessLoopBlock } from "./ProcessLoopBlock.js";
+import { CopyButton } from "./CopyButton.js";
+import { MessageActionBar } from "./MessageActionBar.js";
+import { LoopAnalysisDialog } from "./LoopAnalysisDialog.js";
+import { MarkdownRenderer } from "./markdown/MarkdownRenderer.js";
 import { Alert } from "./ui/alert.js";
 import { Button } from "./ui/button.js";
-
-function CodeBlock({ children }: { children?: ReactNode }) {
-  const [copied, setCopied] = useState(false);
-  const textRef = useRef<HTMLPreElement>(null);
-
-  return (
-    <div className="group relative">
-      <button
-        type="button"
-        className="absolute right-2 top-2 z-10 inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--popover)] px-2 py-1 text-[11px] text-[var(--muted-foreground)] opacity-0 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] group-hover:opacity-100"
-        onClick={() => {
-          void navigator.clipboard?.writeText(textRef.current?.innerText ?? "");
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1200);
-        }}
-      >
-        {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-        <span>{copied ? "Copied" : "Copy"}</span>
-      </button>
-      <pre ref={textRef}>{children}</pre>
-    </div>
-  );
-}
 
 function AssistantMessage({
   item,
   onAdvance,
+  speechSupported,
+  speakingKey,
+  onSpeakToggle,
+  onForkThread,
+  onAnalyzeLoop,
 }: {
   item: Extract<TimelineItem, { kind: "assistant" }>;
   onAdvance: () => void;
+  speechSupported: boolean;
+  speakingKey: string | null;
+  onSpeakToggle: (key: string, text: string) => void;
+  onForkThread?: (upToSeq: number) => void;
+  onAnalyzeLoop?: () => void;
 }) {
   const { displayed, animating } = useSmoothStream(item.text, item.streaming);
 
@@ -48,18 +38,23 @@ function AssistantMessage({
   }, [displayed, onAdvance]);
 
   return (
-    <div className="max-w-full text-[var(--foreground)]">
+    <div className="group max-w-full text-[var(--foreground)]">
       <div className="md-body">
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          rehypePlugins={[rehypeHighlight]}
-          components={{ pre: (p) => <CodeBlock>{p.children}</CodeBlock> }}
-        >
-          {displayed || (item.streaming ? "…" : "")}
-        </ReactMarkdown>
+        <MarkdownRenderer text={displayed || (item.streaming ? "…" : "")} streaming={item.streaming || animating} />
       </div>
       {item.streaming || animating ? (
         <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-[var(--primary)] align-middle" />
+      ) : item.text ? (
+        <MessageActionBar
+          text={item.text}
+          messageKey={item.key}
+          upToSeq={item.upToSeq ?? item.seq}
+          speechSupported={speechSupported}
+          isSpeaking={speakingKey === item.key}
+          onSpeakToggle={onSpeakToggle}
+          {...(onForkThread ? { onFork: onForkThread } : {})}
+          {...(onAnalyzeLoop ? { onAnalyze: onAnalyzeLoop } : {})}
+        />
       ) : null}
     </div>
   );
@@ -171,12 +166,17 @@ export function Timeline({
   expandThoughts = false,
   isRunning = false,
   onPermission,
+  onForkThread,
+  onAskAI,
 }: {
   items: TimelineItem[];
   recordsLength: number;
   expandThoughts?: boolean;
   isRunning?: boolean;
   onPermission: (reqId: string, decision: "allow" | "deny") => Promise<void>;
+  /** Optional fork wiring (parent passes useWorkspace.forkThread for the active thread). */
+  onForkThread?: (upToSeq: number) => void;
+  onAskAI?: (prompt: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const displayItems = useMemo(() => groupTimelineForDisplay(items), [items]);
@@ -185,6 +185,19 @@ export function Timeline({
     isRunning &&
     !(lastItem?.kind === "process_loop" && lastItem.streaming) &&
     !(lastItem?.kind === "assistant" && lastItem.streaming);
+  const speech = useSpeechSynthesis();
+  const [analysis, setAnalysis] = useState<LoopAnalysis | null>(null);
+  const [analysisOpen, setAnalysisOpen] = useState(false);
+  const openLoopAnalysis = useCallback((loop: Extract<DisplayTimelineItem, { kind: "process_loop" }>, assistantText?: string) => {
+    setAnalysis(analyzeLoop({
+      steps: loop.steps,
+      assistantText,
+      ...(loop.durationMs !== undefined ? { durationMs: loop.durationMs } : {}),
+      ...(loop.startedAt !== undefined ? { startedAt: loop.startedAt } : {}),
+      ...(loop.endedAt !== undefined ? { endedAt: loop.endedAt } : {}),
+    }));
+    setAnalysisOpen(true);
+  }, []);
 
   // Only pin to the bottom when the user is already near it, so scrolling up
   // to read earlier output is never hijacked by streaming updates.
@@ -208,20 +221,43 @@ export function Timeline({
             No messages yet. Send the first prompt below.
           </div>
         ) : null}
-        {displayItems.map((item) => {
+        {displayItems.map((item, idx) => {
           switch (item.kind) {
-            case "process_loop":
-              return <ProcessLoopBlock key={item.key} item={item} />;
+            case "process_loop": {
+              const next = displayItems[idx + 1];
+              return (
+                <ProcessLoopBlock
+                  key={item.key}
+                  item={item}
+                  onAnalyze={() => openLoopAnalysis(item, next?.kind === "assistant" ? next.text : undefined)}
+                />
+              );
+            }
             case "user":
               return (
-                <div key={item.key} className="flex justify-end">
+                <div key={item.key} className="group flex items-start justify-end gap-1.5">
+                  <CopyButton text={item.text} label="Copy message" className="mt-1.5 shrink-0 opacity-0 transition group-hover:opacity-100" />
                   <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl border border-[var(--border-hairline)] bg-[var(--secondary)] px-4 py-2 text-[14px] leading-relaxed text-[var(--foreground)]">
                     {item.text}
                   </div>
                 </div>
               );
-            case "assistant":
-              return <AssistantMessage key={item.key} item={item} onAdvance={scrollIfNearBottom} />;
+            case "assistant": {
+              const prev = displayItems[idx - 1];
+              const prevLoop = prev?.kind === "process_loop" ? prev : undefined;
+              return (
+                <AssistantMessage
+                  key={item.key}
+                  item={item}
+                  onAdvance={scrollIfNearBottom}
+                  speechSupported={speech.supported}
+                  speakingKey={speech.activeKey}
+                  onSpeakToggle={speech.toggle}
+                  {...(onForkThread ? { onForkThread } : {})}
+                  {...(prevLoop ? { onAnalyzeLoop: () => openLoopAnalysis(prevLoop, item.text) } : {})}
+                />
+              );
+            }
             case "permission":
               // Only pending/undecided cards land here; decided ones live in loops.
               return <PermissionCard key={item.key} item={item} onPermission={onPermission} />;
@@ -244,6 +280,7 @@ export function Timeline({
             <span className="nc-shimmer-text font-medium">Cooking…</span>
           </div>
         ) : null}
+        <LoopAnalysisDialog open={analysisOpen} onOpenChange={setAnalysisOpen} analysis={analysis} {...(onAskAI ? { onAskAI } : {})} />
       </div>
     </div>
   );

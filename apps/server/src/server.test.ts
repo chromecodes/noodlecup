@@ -175,6 +175,27 @@ describe("server API + WS (mock bridge)", () => {
     expect((await j("POST", "/api/threads/missing-id/regenerate-title", {})).status).toBe(404);
   });
 
+  it("POST /api/threads/:id/fork clones up to seq with clean session; 404/400 handled", async () => {
+    const t = (await j("POST", "/api/threads", { projectId, profileId, title: "ForkSource" })).json;
+    const send = await j("POST", `/api/threads/${t.id}/messages`, { text: "fork me please" });
+    expect(send.status).toBe(202);
+    await sleep(250);
+    const evs = (await j("GET", `/api/threads/${t.id}/events`)).json;
+    expect(evs.length).toBeGreaterThan(1);
+    const upToSeq = evs[evs.length - 1].seq;
+    const forked = await j("POST", `/api/threads/${t.id}/fork`, { upToSeq });
+    expect(forked.status).toBe(201);
+    expect(forked.json.id).not.toBe(t.id);
+    expect(forked.json.harnessSessionId).toBeNull();
+    expect(forked.json.title).toBe("ForkSource");
+    const fevs = (await j("GET", `/api/threads/${forked.json.id}/events`)).json;
+    expect(fevs).toHaveLength(upToSeq);
+    expect((await j("POST", `/api/threads/${t.id}/fork`, { upToSeq: 0 })).status).toBe(400);
+    expect((await j("POST", `/api/threads/${t.id}/fork`, { upToSeq: 99999 })).status).toBe(400);
+    expect((await j("POST", `/api/threads/${t.id}/fork`, {})).status).toBe(400);
+    expect((await j("POST", `/api/threads/missing-id/fork`, { upToSeq: 1 })).status).toBe(404);
+  });
+
   it("GET /api/threads/:id/stats returns honest nulls (never fabricated)", async () => {
     const t = (await j("POST", "/api/threads", { projectId, profileId })).json;
     const stats = await j("GET", `/api/threads/${t.id}/stats`);
