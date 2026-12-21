@@ -39,6 +39,8 @@ export interface ThreadContext {
   usedTokens: number | null;
   limitTokens: number | null;
   usedPct: number | null;
+  /** True when usage/limit are estimated (model window + ~4 chars/token), not harness-reported. */
+  estimated?: boolean;
   lastCompactedAt: number | null;
   capabilities: HarnessCapabilities;
 }

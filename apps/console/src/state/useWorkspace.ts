@@ -112,7 +112,9 @@ export function useWorkspace() {
             }
             if (rec.type === "status" || rec.type === "error") void refreshAll();
             // Context-affecting lifecycle events refresh the context pill.
-            if (rec.type === "compaction" || rec.type === "handoff") void refreshThreadContext(activeThreadId);
+            // `status` fires at every turn start/end, so usage updates
+            // automatically after each turn; compaction/handoff resize context.
+            if (rec.type === "status" || rec.type === "compaction" || rec.type === "handoff") void refreshThreadContext(activeThreadId);
           }
         } catch { /* ignore malformed frame */ }
       };

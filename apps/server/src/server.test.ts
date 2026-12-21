@@ -521,22 +521,34 @@ describe("server API + WS (mock bridge)", () => {
     expect(t.status).toBe(201);
     const tid = t.json.id;
 
-    // Context before any session: no session row yet.
+    // Context before any session: no session row, no events, unknown model
+    // ("mock-1" has no known window): nothing to report, nothing estimated.
     const before = await j("GET", `/api/threads/${tid}/context`);
     expect(before.status).toBe(200);
     expect(before.json.profileId).toBe(profileId);
     expect(before.json.capabilities.manualCompaction).toBe(true);
     expect(before.json.harnessSessionId).toBeNull();
+    expect(before.json.usedTokens).toBeNull();
+    expect(before.json.limitTokens).toBeNull();
+    expect(before.json.usedPct).toBeNull();
+    expect(before.json.estimated).toBe(false);
 
     // One turn: mock emits context_usage, persisted onto thread_sessions only.
+    // (Mid-turn the endpoint already serves an event estimate, so wait for
+    // the harness-reported snapshot: estimated flips back to false.)
     const send = await j("POST", `/api/threads/${tid}/messages`, { text: "fill context" });
     expect(send.status).toBe(202);
-    await waitFor(async () => (await j("GET", `/api/threads/${tid}/context`)).json.usedTokens !== null);
+    await waitFor(async () => {
+      const c = (await j("GET", `/api/threads/${tid}/context`)).json;
+      return c.usedTokens !== null && c.estimated === false;
+    });
     const ctx = await j("GET", `/api/threads/${tid}/context`);
     expect(ctx.json.harnessSessionId).toBe("mock-session");
     expect(ctx.json.usedTokens).toBeGreaterThan(0);
     expect(ctx.json.limitTokens).toBeGreaterThan(0);
     expect(ctx.json.usedPct).toBeGreaterThanOrEqual(0);
+    // Harness-reported usage is never flagged as estimated.
+    expect(ctx.json.estimated).toBe(false);
 
     // context_usage never spams thread_events.
     const events = await j("GET", `/api/threads/${tid}/events?afterSeq=0`);
@@ -555,11 +567,17 @@ describe("server API + WS (mock bridge)", () => {
     expect(compactions).toEqual(["started", "completed"]);
 
     // Reset context: thread_sessions row cleared, thread_events preserved.
+    // Without a harness usage row the endpoint falls back to an honest
+    // estimate over the preserved events; "mock-1" has no known window, so
+    // limit/pct stay null rather than being fabricated.
     const reset = await j("POST", `/api/threads/${tid}/reset-context`, { withHandoff: false });
     expect(reset.status).toBe(200);
     const ctx3 = await j("GET", `/api/threads/${tid}/context`);
     expect(ctx3.json.harnessSessionId).toBeNull();
-    expect(ctx3.json.usedTokens).toBeNull();
+    expect(ctx3.json.estimated).toBe(true);
+    expect(ctx3.json.usedTokens).toBeGreaterThan(0);
+    expect(ctx3.json.limitTokens).toBeNull();
+    expect(ctx3.json.usedPct).toBeNull();
     const events3 = await j("GET", `/api/threads/${tid}/events?afterSeq=0`);
     expect(events3.json.some((e: any) => e.type === "user_message")).toBe(true);
     expect(events3.json.some((e: any) => e.type === "compaction")).toBe(true);
@@ -568,6 +586,38 @@ describe("server API + WS (mock bridge)", () => {
     expect((await j("GET", `/api/threads/nope/context`)).status).toBe(404);
     expect((await j("POST", `/api/threads/nope/compact`, {})).status).toBe(404);
     expect((await j("POST", `/api/threads/nope/reset-context`, {})).status).toBe(404);
+  });
+
+  it("GET /api/threads/:id/context estimates from events when the harness never emits context_usage", async () => {
+    // Thread with a known model window whose turn ends via a denied
+    // permission: the mock ends the turn before ever emitting context_usage,
+    // so the endpoint must fall back to the model window + event estimate
+    // and flag the result as estimated.
+    const longText = "lorem ipsum dolor sit amet ".repeat(400) + "[permission]";
+    const t = await j("POST", "/api/threads", { projectId, profileId, title: "EstCtx", model: "claude-sonnet-4-5" });
+    expect(t.status).toBe(201);
+    const tid = t.json.id;
+
+    const send = await j("POST", `/api/threads/${tid}/messages`, { text: longText });
+    expect(send.status).toBe(202);
+    await waitFor(async () => {
+      const evs = await j("GET", `/api/threads/${tid}/events?afterSeq=0`);
+      return evs.json.some((e: any) => e.type === "permission_request");
+    });
+    const deny = await j("POST", `/api/threads/${tid}/permissions/mock-perm-1`, { decision: "deny" });
+    expect(deny.status).toBe(200);
+    await waitFor(async () => (await j("GET", `/api/threads/${tid}`)).json.status === "idle");
+
+    const ctx = await j("GET", `/api/threads/${tid}/context`);
+    expect(ctx.status).toBe(200);
+    expect(ctx.json.limitTokens).toBe(200_000); // claude- window from the thread model
+    expect(ctx.json.usedTokens).toBeGreaterThan(0); // estimated from thread events
+    expect(ctx.json.estimated).toBe(true);
+    // usedPct stays consistent with the reported used/limit pair.
+    expect(ctx.json.usedPct).toBe(
+      Math.min(100, Math.round((ctx.json.usedTokens / ctx.json.limitTokens) * 1000) / 10),
+    );
+    expect(ctx.json.usedPct).toBeGreaterThan(0);
   });
 
   it("compact returns 409 while the thread is running", async () => {
