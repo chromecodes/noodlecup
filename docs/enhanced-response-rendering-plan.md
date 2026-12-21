@@ -16,7 +16,25 @@
 
 ---
 
-## 1. Architecture Overview
+## 1. Reusable Architecture (Use Anywhere)
+
+Every piece is designed as a **standalone, prop-driven, reusable building block** — zero coupling to `Timeline.tsx`, `useWorkspace`, or `api.*`. Any view (Chat, Home, Dashboard, Usage, Git, Mobile PWA, or a future `@noodlecup/ui` package) can import and use any component directly:
+
+- **Pure headless logic (`src/lib/`):** `parseCallout`, `chartSchema`, `speechText`, `loopAnalysis`, `smoothStream` — zero React, zero DOM, zero API imports; 100% unit-testable and portable anywhere.
+- **Standalone presentational components (`src/components/markdown/`):** take plain data + optional callbacks (`onCopy?`, `onSpeak?`, `onFork?`, `onAnalyze?`) — **no direct `api.*` or store imports** inside any markdown/action/analysis component!
+- **Single barrel export (`src/components/markdown/index.ts`):**
+  ```ts
+  export { MarkdownRenderer } from "./MarkdownRenderer.js";
+  export { RichCodeBlock } from "./RichCodeBlock.js";
+  export { CalloutBlock } from "./CalloutBlock.js";
+  export { RichTable } from "./RichTable.js";
+  export { MermaidBlock } from "./MermaidBlock.js";
+  export { ChartBlock } from "./ChartBlock.js";
+  export { MathBlock } from "./MathBlock.js";
+  export { BlockErrorBoundary } from "./BlockErrorBoundary.js";
+  ```
+- **Theme-portable:** uses only CSS custom properties (`--canvas`, `--surface-recessed`, `--border-hairline`, `--foreground`, `--primary`, `--success`, `--warning`, `--destructive`) — zero hardcoded hex colors, works in dark/light mode and any host app.
+- **Easy future extraction:** zero circular deps so `markdown/` + pure `lib/` helpers can lift straight into a shared workspace package (e.g. `packages/rich-ui`) with zero rewrites.
 
 ```text
 apps/console/src/
