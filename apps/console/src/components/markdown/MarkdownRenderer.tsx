@@ -1,5 +1,5 @@
-import { Children, isValidElement, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import { Children, isValidElement, useMemo, type ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
@@ -10,6 +10,8 @@ import { MathBlock } from "./MathBlock.js";
 import { MermaidBlock } from "./MermaidBlock.js";
 import { RichCodeBlock } from "./RichCodeBlock.js";
 import { RichTable } from "./RichTable.js";
+import { HeadingSection } from "./HeadingSection.js";
+import { splitMarkdownByHeadings } from "./headingSections.js";
 import { parseCallout, type CalloutKind } from "./parseCallout.js";
 import { cn } from "../../lib/cn.js";
 
@@ -78,18 +80,20 @@ function fenceLang(className?: string): string {
   return m ? m[1]! : "";
 }
 
-export function MarkdownRenderer({ text, streaming = false }: MarkdownRendererProps) {
-  const fenceCount = (text.match(/```/g) ?? []).length;
-  const deferFence = streaming && fenceCount % 2 === 1;
-  const dollarCount = (text.match(/\$\$/g) ?? []).length;
-  const deferMath = streaming && dollarCount % 2 === 1;
-  const rendered = transformCallouts(text);
+interface ContentProps {
+  text: string;
+  deferFence: boolean;
+  deferMath: boolean;
+  streaming: boolean;
+}
 
-  return (
-    <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkMath]}
-      rehypePlugins={[rehypeHighlight]}
-      components={{
+/**
+ * Inner markdown rendering. The `components` map is memoized on the defer
+ * flags only — a fresh map every render would remount visual blocks
+ * (mermaid/chart/math) on each streaming frame and cause flicker.
+ */
+function MarkdownContent({ text, deferFence, deferMath, streaming }: ContentProps) {
+  const components = useMemo<Components>(() => ({
         pre: ({ children }) => {
           const codeEl = Children.toArray(children)[0];
           const className = isValidElement(codeEl) ? String((codeEl.props as { className?: string }).className ?? "") : "";
@@ -151,9 +155,38 @@ export function MarkdownRenderer({ text, streaming = false }: MarkdownRendererPr
           }
           return <input type={type} checked={checked} disabled={disabled} />;
         },
-      }}
+      }), [deferFence, deferMath, streaming]);
+
+  return (
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm, remarkMath]}
+      rehypePlugins={[rehypeHighlight]}
+      components={components}
     >
-      {rendered}
+      {text}
     </ReactMarkdown>
+  );
+}
+
+export function MarkdownRenderer({ text, streaming = false }: MarkdownRendererProps) {
+  const fenceCount = (text.match(/```/g) ?? []).length;
+  const deferFence = streaming && fenceCount % 2 === 1;
+  const dollarCount = (text.match(/\$\$/g) ?? []).length;
+  const deferMath = streaming && dollarCount % 2 === 1;
+
+  const sections = useMemo(() => splitMarkdownByHeadings(transformCallouts(text)), [text]);
+
+  return (
+    <>
+      {sections.map((section, i) =>
+        section.heading ? (
+          <HeadingSection key={`${section.heading.level}-${section.heading.title}-${i}`} level={section.heading.level} title={section.heading.title}>
+            <MarkdownContent text={section.source} deferFence={deferFence} deferMath={deferMath} streaming={streaming} />
+          </HeadingSection>
+        ) : (
+          <MarkdownContent key={`intro-${i}`} text={section.source} deferFence={deferFence} deferMath={deferMath} streaming={streaming} />
+        ),
+      )}
+    </>
   );
 }

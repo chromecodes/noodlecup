@@ -337,6 +337,10 @@ export function App() {
           onPermission={async (reqId, decision) => {
             if (ws.activeThreadId) await api.permission(ws.activeThreadId, reqId, decision);
           }}
+          onForkThread={(upToSeq) => {
+            if (ws.activeThreadId) void ws.forkThread(ws.activeThreadId, upToSeq);
+          }}
+          onAskAI={(prompt) => setComposer(prompt)}
         />
         <Composer
           value={composer}

@@ -118,3 +118,41 @@ body {
     animation: none;
   }
 }
+
+/* Mermaid wireframe: theme edges/markers/labels via CSS tokens (mermaid's
+   own themeVariables color parser does not accept CSS var()/oklch values). */
+.mermaid-svg svg .flowchart-link,
+.mermaid-svg svg .edge-thickness-normal,
+.mermaid-svg svg .edge-thickness-thick,
+.mermaid-svg svg .edge-thickness-invisible {
+  stroke: var(--muted-foreground);
+}
+.mermaid-svg svg .marker,
+.mermaid-svg svg marker path {
+  fill: var(--muted-foreground);
+  stroke: var(--muted-foreground);
+}
+.mermaid-svg svg .label text,
+.mermaid-svg svg .nodeLabel,
+.mermaid-svg svg .edgeLabel {
+  fill: var(--foreground);
+}
+
+/* BB clean diagram style: no colored node fills (even author classDef),
+   hairline zinc borders, foreground labels, muted edges. */
+.mermaid-svg svg .node rect,
+.mermaid-svg svg .node circle,
+.mermaid-svg svg .node ellipse,
+.mermaid-svg svg .node polygon,
+.mermaid-svg svg .node path,
+.mermaid-svg svg .cluster rect {
+  fill: transparent !important;
+  stroke: var(--border-hairline) !important;
+}
+.mermaid-svg svg text {
+  fill: var(--foreground) !important;
+}
+.mermaid-svg svg .edgeLabel,
+.mermaid-svg svg .edgeLabels {
+  background-color: transparent !important;
+}

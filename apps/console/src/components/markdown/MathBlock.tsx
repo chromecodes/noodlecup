@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { CopyButton } from "../CopyButton.js";
 import { cn } from "../../lib/cn.js";
 
@@ -9,8 +9,8 @@ export interface MathBlockProps {
   defer?: boolean;
 }
 
-/** Lazy KaTeX renderer: `katex` is dynamic-imported only when math is present. */
-export function MathBlock({ tex, display = false, defer = false }: MathBlockProps) {
+/** Lazy KaTeX renderer: `katex` is dynamic-imported only when math is present. Memoized against streaming re-renders. */
+export const MathBlock = memo(function MathBlock({ tex, display = false, defer = false }: MathBlockProps) {
   const [html, setHtml] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -49,4 +49,4 @@ export function MathBlock({ tex, display = false, defer = false }: MathBlockProp
       <CopyButton text={tex} label="Copy LaTeX" className="absolute right-0 top-0 opacity-0 transition group-hover/math:opacity-100" />
     </span>
   );
-}
+});
