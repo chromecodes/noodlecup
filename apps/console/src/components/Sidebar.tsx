@@ -256,6 +256,7 @@ export function Sidebar({
   onRegenerateTitle,
   theme,
   onToggleTheme,
+  hideFooter = false,
 }: {
   collapsed: boolean;
   onToggleCollapse: () => void;
@@ -275,6 +276,8 @@ export function Sidebar({
   onRegenerateTitle: (id: string) => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
+  /** When true, Providers + theme toggle are omitted (they live on the activity rail instead). */
+  hideFooter?: boolean;
 }) {
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set(readCollapsedProjectsPref()));
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
@@ -465,15 +468,17 @@ export function Sidebar({
 
       {/* Quiet single-row footer */}
       <div className="flex items-center gap-0.5 border-t border-[var(--sidebar-border)] px-2 py-2">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="min-w-0 flex-1 justify-start gap-2 rounded-lg px-2 text-xs text-[var(--muted-foreground)]"
-          onClick={onOpenProviders}
-        >
-          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">Providers</span>
-        </Button>
+        {hideFooter ? null : (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="min-w-0 flex-1 justify-start gap-2 rounded-lg px-2 text-xs text-[var(--muted-foreground)]"
+            onClick={onOpenProviders}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Providers</span>
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="icon-sm"
@@ -492,15 +497,17 @@ export function Sidebar({
         >
           <Settings2 className="h-3.5 w-3.5" />
         </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          onClick={onToggleTheme}
-          title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-          aria-label="Toggle color theme"
-        >
-          {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-        </Button>
+        {hideFooter ? null : (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={onToggleTheme}
+            title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+            aria-label="Toggle color theme"
+          >
+            {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          </Button>
+        )}
       </div>
     </aside>
   );
