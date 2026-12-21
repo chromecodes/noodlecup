@@ -47,8 +47,13 @@ export function ContextMeter({
   const [busy, setBusy] = useState(false);
 
   const usedPct = context?.usedPct ?? null;
+  const usedTokens = context?.usedTokens ?? null;
+  const limitTokens = context?.limitTokens ?? null;
+  /** Estimated values (model window + ~4 chars/token) are always shown with a `~` prefix. */
+  const estimated = context?.estimated === true;
   const canCompact = capabilities?.manualCompaction === true;
-  const hasUsage = usedPct !== null && context?.limitTokens != null;
+  const hasUsage = usedPct !== null && limitTokens != null;
+  const hasEstimateOnly = usedTokens !== null && limitTokens === null;
 
   useEffect(() => {
     if (!busy) return;
@@ -83,7 +88,12 @@ export function ContextMeter({
     }
   }, [threadId, withHandoff, onRefresh, onError]);
 
-  const pctLabel = hasUsage ? `Context ${Math.round(usedPct!)}%` : "Context";
+  const pctLabel = hasUsage ? `Context ${estimated ? "~" : ""}${Math.round(usedPct!)}%` : "Context";
+  const triggerText = hasUsage
+    ? `${estimated ? "~" : ""}${Math.round(usedPct!)}%`
+    : hasEstimateOnly
+      ? `${estimated ? "~" : ""}${formatTokens(usedTokens!)} tok`
+      : "—";
 
   return (
     <Popover.Root>
@@ -92,11 +102,17 @@ export function ContextMeter({
           "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl border border-transparent bg-transparent px-2.5 text-xs font-medium outline-none transition hover:bg-[var(--state-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
           toneFor(usedPct),
         )}
-        title={hasUsage ? `${context!.usedTokens?.toLocaleString()} of ${context!.limitTokens?.toLocaleString()} tokens used` : "Context usage"}
+        title={
+          hasUsage
+            ? `${estimated ? "~" : ""}${usedTokens?.toLocaleString()} of ${limitTokens?.toLocaleString()} tokens used${estimated ? " (estimated)" : ""}`
+            : hasEstimateOnly
+              ? `${estimated ? "~" : ""}${usedTokens?.toLocaleString()} tokens in conversation${estimated ? " (estimated)" : ""}`
+              : "Context usage"
+        }
         aria-label={pctLabel}
       >
         <ContextDonut pct={hasUsage ? usedPct : null} label={pctLabel} />
-        <span className="tabular-nums">{hasUsage ? `${Math.round(usedPct!)}%` : "—"}</span>
+        <span className="tabular-nums">{triggerText}</span>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="top" align="end" sideOffset={8} className="z-50">
@@ -111,7 +127,7 @@ export function ContextMeter({
                 <div className="flex justify-between">
                   <span>Used</span>
                   <span className="font-mono text-[var(--foreground)]">
-                    {formatTokens(context!.usedTokens!)} / {formatTokens(context!.limitTokens!)}
+                    {estimated ? "~" : ""}{formatTokens(usedTokens!)} / {formatTokens(limitTokens!)}
                   </span>
                 </div>
                 <div className="h-1.5 overflow-hidden rounded-full bg-[var(--surface-recessed)]">
@@ -126,9 +142,19 @@ export function ContextMeter({
               </div>
             ) : (
               <div className="mt-2 text-xs text-[var(--subtle-foreground)]">
-                {context?.harnessSessionId ? "No usage data from this harness yet." : "No active session yet."}
+                {hasEstimateOnly
+                  ? `${estimated ? "~" : ""}${formatTokens(usedTokens!)} tok in conversation${estimated ? " (estimated)" : ""}`
+                  : context?.harnessSessionId
+                    ? "No usage data from this harness yet."
+                    : "No active session yet."}
               </div>
             )}
+
+            {estimated ? (
+              <div className="mt-2 text-[11px] text-[var(--subtle-foreground)]">
+                Estimated from conversation (~4 chars/token) · model window limit.
+              </div>
+            ) : null}
 
             {context?.lastCompactedAt ? (
               <div className="mt-2 text-[11px] text-[var(--subtle-foreground)]">

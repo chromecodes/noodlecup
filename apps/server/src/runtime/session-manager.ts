@@ -10,6 +10,7 @@ import type {
   ThreadRecord,
 } from "@noodlecup/domain";
 import type { Repositories } from "@noodlecup/db";
+import { estimateTokensFromEvents, knownContextWindow } from "./context-estimate.js";
 import { buildHandoffPrompt, type HandoffOptions } from "./handoff.js";
 
 export type PersistedListener = (record: ThreadEventRecord) => void;
@@ -352,13 +353,21 @@ export class SessionManager {
     await live.session.respondPermission(requestId, decision);
   }
 
-  /** Context snapshot for GET /api/threads/:id/context. */
+  /**
+   * Context snapshot for GET /api/threads/:id/context (context-limit
+   * blueprint §2). Harness-reported `context_usage` always wins and is
+   * flagged `estimated: false`. Otherwise the limit falls back to the
+   * model's known context window and usage to a ~4 chars/token estimate
+   * over the thread events, flagged `estimated: true` so the UI can show
+   * it honestly instead of passing an estimate off as measured.
+   */
   async contextInfo(threadId: string): Promise<{
     profileId: string;
     harnessSessionId: string | null;
     usedTokens: number | null;
     limitTokens: number | null;
     usedPct: number | null;
+    estimated: boolean;
     lastCompactedAt: number | null;
     capabilities: { manualCompaction: boolean; contextUsage: boolean; fork: boolean; editMessage: boolean };
   }> {
@@ -370,12 +379,44 @@ export class SessionManager {
     const row = this.repos.threadSessions.get(threadId, profile.id);
     const live = this.sessions.get(threadId);
     const liveId = live && live.profileId === profile.id ? live.session.sessionId : null;
+
+    const reportedUsed = row?.contextUsedTokens ?? null;
+    const reportedLimit = row?.contextLimitTokens ?? null;
+    const limitTokens = reportedLimit ?? knownContextWindow(thread.model ?? profile.defaultModel);
+
+    let usedTokens: number | null;
+    let estimated: boolean;
+    if (reportedUsed !== null) {
+      usedTokens = reportedUsed;
+      estimated = false;
+    } else {
+      const events = this.repos.threadEvents.listByThread(threadId, 1000);
+      const est = estimateTokensFromEvents(events);
+      if (est > 0 || limitTokens !== null) {
+        usedTokens = est;
+        estimated = true;
+      } else {
+        usedTokens = null;
+        estimated = false;
+      }
+    }
+
+    let usedPct: number | null;
+    if (row?.contextUsedPct != null && reportedUsed !== null) {
+      usedPct = row.contextUsedPct;
+    } else if (usedTokens !== null && limitTokens !== null && limitTokens > 0) {
+      usedPct = Math.min(100, Math.round((usedTokens / limitTokens) * 1000) / 10);
+    } else {
+      usedPct = null;
+    }
+
     return {
       profileId: profile.id,
       harnessSessionId: row?.harnessSessionId ?? liveId ?? null,
-      usedTokens: row?.contextUsedTokens ?? null,
-      limitTokens: row?.contextLimitTokens ?? null,
-      usedPct: row?.contextUsedPct ?? null,
+      usedTokens,
+      limitTokens,
+      usedPct,
+      estimated,
       lastCompactedAt: row?.lastCompactedAt ?? null,
       capabilities: bridge.capabilities(),
     };
