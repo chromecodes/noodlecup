@@ -199,16 +199,18 @@ export function availableEffortsForEntry(entry: ModelEntry): EffortKey[] | null 
 export interface ModelFilter {
   query: string;
   profileId?: string | null;
+  /** Provider scope; only consulted when `query` is empty and `profileId` is "all"/unset. */
+  harnessId?: string | null;
 }
 
 /**
  * Filter flattened model rows. A non-empty query searches across ALL
  * profiles/providers (the active tab filter is intentionally ignored) and
  * matches baseModelId, label, modelId, any variant wire ID, profileName, or
- * harnessId case-insensitively. An empty query scopes to `profileId`
- * (or returns everything for "all").
+ * harnessId case-insensitively. An empty query scopes to `profileId` first,
+ * then to `harnessId` (or returns everything when both are "all"/unset).
  */
-export function filterModels(entries: readonly ModelEntry[], { query, profileId }: ModelFilter): ModelEntry[] {
+export function filterModels(entries: readonly ModelEntry[], { query, profileId, harnessId }: ModelFilter): ModelEntry[] {
   const needle = query.trim().toLowerCase();
   if (needle.length > 0) {
     return entries.filter((entry) => {
@@ -221,6 +223,90 @@ export function filterModels(entries: readonly ModelEntry[], { query, profileId 
       );
     });
   }
-  if (!profileId || profileId === "all") return [...entries];
-  return entries.filter((entry) => entry.profileId === profileId);
+  if (profileId && profileId !== "all") {
+    return entries.filter((entry) => entry.profileId === profileId);
+  }
+  if (harnessId && harnessId !== "all") {
+    return entries.filter((entry) => entry.harnessId === harnessId);
+  }
+  return [...entries];
+}
+
+/** One provider group: a unique harnessId plus every profile owning it. */
+export interface HarnessGroup {
+  harnessId: string;
+  profiles: ProfileRecord[];
+}
+
+/**
+ * Group profiles by `harnessId`, preserving first-seen order, so two
+ * `antigravity` profiles collapse into ONE provider entry for the icon tier.
+ * Profiles without discoveries still appear — their icon is never hidden.
+ */
+export function uniqueHarnesses(profiles: readonly ProfileRecord[]): HarnessGroup[] {
+  const order: string[] = [];
+  const byHarness = new Map<string, ProfileRecord[]>();
+  for (const profile of profiles) {
+    const list = byHarness.get(profile.harnessId);
+    if (list) {
+      list.push(profile);
+    } else {
+      byHarness.set(profile.harnessId, [profile]);
+      order.push(profile.harnessId);
+    }
+  }
+  return order.map((harnessId) => ({ harnessId, profiles: byHarness.get(harnessId)! }));
+}
+
+/** One display row: identical `${harnessId}:${baseModelId}` merged across configs. */
+export interface MergedModelEntry {
+  /** Stable `${harnessId}:${baseModelId}` key. */
+  key: string;
+  harnessId: string;
+  baseModelId: string;
+  label: string;
+  /** Chosen representative — prefers `preferredProfileId`, else the first entry. */
+  primary: ModelEntry;
+  /** All underlying per-profile entries owning this model. */
+  configs: ModelEntry[];
+}
+
+/**
+ * Collapse duplicate `${harnessId}:${baseModelId}` rows across multiple
+ * profiles of the same provider into ONE display row, so e.g. `Gemini Helium`
+ * on Gravity782 + GravityUae renders once while viewing `All` configs.
+ * `primary` prefers the entry whose `profileId` matches `preferredProfileId`;
+ * when filtered to a single profile, `configs` naturally has length 1.
+ */
+export function mergeModelsForDisplay(
+  entries: readonly ModelEntry[],
+  preferredProfileId?: string | null,
+): MergedModelEntry[] {
+  const order: string[] = [];
+  const byKey = new Map<string, ModelEntry[]>();
+  for (const entry of entries) {
+    const key = `${entry.harnessId}:${entry.baseModelId}`;
+    const list = byKey.get(key);
+    if (list) {
+      list.push(entry);
+    } else {
+      byKey.set(key, [entry]);
+      order.push(key);
+    }
+  }
+  return order.map((key) => {
+    const configs = byKey.get(key)!;
+    const preferred = preferredProfileId
+      ? configs.find((entry) => entry.profileId === preferredProfileId)
+      : undefined;
+    const primary = preferred ?? configs[0]!;
+    return {
+      key,
+      harnessId: primary.harnessId,
+      baseModelId: primary.baseModelId,
+      label: primary.label,
+      primary,
+      configs,
+    };
+  });
 }

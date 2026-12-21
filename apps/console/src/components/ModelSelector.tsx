@@ -1,11 +1,5 @@
-import { useMemo, useState, type ReactNode } from "react";
-import {
-  Check,
-  ChevronDown,
-  Layers,
-  LoaderCircle,
-  Search,
-} from "lucide-react";
+import { useMemo, useState } from "react";
+import { Check, ChevronDown, Layers, LoaderCircle, Search } from "lucide-react";
 import type { ProfileDiscovery, ProfileRecord } from "@noodlecup/domain";
 import { cn } from "../lib/cn.js";
 import {
@@ -14,7 +8,9 @@ import {
   detectModelEffort,
   filterModels,
   flattenModels,
+  mergeModelsForDisplay,
   resolveModelForEffort,
+  uniqueHarnesses,
   type ModelEntry,
 } from "../lib/models.js";
 import { Badge } from "./ui/badge.js";
@@ -22,37 +18,6 @@ import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 import { ProviderIcon } from "./ProviderIcon.js";
 
 const ALL_TAB = "all";
-
-function ProfileTab({
-  active,
-  label,
-  icon,
-  loading,
-  onClick,
-}: {
-  active: boolean;
-  label: string;
-  icon: ReactNode;
-  loading?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={label}
-      className={cn(
-        "inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition",
-        active
-          ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
-          : "border-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
-      )}
-    >
-      {loading ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : icon}
-      <span className="max-w-[120px] truncate">{label}</span>
-    </button>
-  );
-}
 
 export function ModelSelector({
   profiles,
@@ -76,11 +41,24 @@ export function ModelSelector({
   onEffortChange: (effort: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<string>(ALL_TAB);
+  /** Tier 1: ALL_TAB or a harnessId — one icon per unique provider. */
+  const [providerTab, setProviderTab] = useState<string>(ALL_TAB);
+  /** Tier 2: ALL_TAB or a specific profile.id (config). */
+  const [configTab, setConfigTab] = useState<string>(ALL_TAB);
   const [query, setQuery] = useState("");
 
   const entries = useMemo(() => flattenModels(profiles, discoveries), [profiles, discoveries]);
-  const visible = useMemo(() => filterModels(entries, { query, profileId: tab }), [entries, query, tab]);
+  const harnesses = useMemo(() => uniqueHarnesses(profiles), [profiles]);
+  const configsForProvider = useMemo(
+    () => (providerTab === ALL_TAB ? profiles : profiles.filter((profile) => profile.harnessId === providerTab)),
+    [profiles, providerTab],
+  );
+  const visible = useMemo(
+    () => filterModels(entries, { query, profileId: configTab, harnessId: providerTab }),
+    [entries, query, configTab, providerTab],
+  );
+  const preferredConfigId = configTab === ALL_TAB ? null : configTab;
+  const merged = useMemo(() => mergeModelsForDisplay(visible, preferredConfigId), [visible, preferredConfigId]);
 
   const defaultModel = profiles.find((profile) => profile.id === activeProfileId)?.defaultModel ?? null;
   const effectiveModel = activeModel ?? defaultModel;
@@ -126,7 +104,10 @@ export function ModelSelector({
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     if (next) {
-      setTab(activeProfileId ?? ALL_TAB);
+      // Reopening highlights the user's current provider & config immediately.
+      const activeProfile = profiles.find((profile) => profile.id === activeProfileId);
+      setProviderTab(activeProfile?.harnessId ?? ALL_TAB);
+      setConfigTab(activeProfileId ?? ALL_TAB);
       setQuery("");
       onOpenModelSelector();
     }
@@ -142,6 +123,30 @@ export function ModelSelector({
     }
     onEffortChange(level.value);
   };
+
+  const iconButtonClass = (active: boolean) =>
+    cn(
+      "inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border transition",
+      active
+        ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
+        : "border-transparent hover:bg-[var(--state-hover)]",
+    );
+
+  const configChipClass = (active: boolean) =>
+    cn(
+      "shrink-0 cursor-pointer rounded-lg border px-2 py-0.5 text-[11px] font-medium transition",
+      active
+        ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
+        : "border-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+    );
+
+  // Clear empty-state message naming the current scope (config > provider > all).
+  const scopeLabel =
+    configTab !== ALL_TAB
+      ? (profiles.find((profile) => profile.id === configTab)?.name ?? "this config")
+      : providerTab !== ALL_TAB
+        ? providerTab
+        : "any provider";
 
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
@@ -163,29 +168,83 @@ export function ModelSelector({
       </PopoverTrigger>
 
       <PopoverContent className="w-[380px] max-w-[calc(100vw-2rem)]">
-        {/* Top: horizontal provider/profile tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--border-hairline)] p-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <ProfileTab
-            active={tab === ALL_TAB}
-            label="All"
-            icon={<Layers className="h-3.5 w-3.5" />}
-            onClick={() => setTab(ALL_TAB)}
-          />
-          {profiles.map((profile) => (
-            <ProfileTab
-              key={profile.id}
-              active={tab === profile.id}
-              label={profile.name}
-              icon={<ProviderIcon harnessId={profile.harnessId} className="h-3.5 w-3.5" />}
-              loading={discoverLoading.has(profile.id)}
-              onClick={() => setTab(profile.id)}
-            />
-          ))}
+        {/* Tier 1 — Provider icon list: icons ONLY, one per unique harnessId. */}
+        <div className="flex h-10 items-center gap-1 overflow-x-auto border-b border-[var(--border-hairline)] px-2">
+          <button
+            type="button"
+            title="All providers"
+            aria-label="All providers"
+            onClick={() => {
+              setProviderTab(ALL_TAB);
+              setConfigTab(ALL_TAB);
+            }}
+            className={iconButtonClass(providerTab === ALL_TAB)}
+          >
+            <Layers className="h-4 w-4" />
+          </button>
+          {harnesses.map((harness) => {
+            const discovering = harness.profiles.some((profile) => discoverLoading.has(profile.id));
+            return (
+              <button
+                key={harness.harnessId}
+                type="button"
+                title={harness.harnessId}
+                aria-label={harness.harnessId}
+                onClick={() => {
+                  setProviderTab(harness.harnessId);
+                  setConfigTab(harness.profiles.length === 1 ? harness.profiles[0]!.id : ALL_TAB);
+                }}
+                className={iconButtonClass(providerTab === harness.harnessId)}
+              >
+                {discovering ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin" />
+                ) : (
+                  <ProviderIcon harnessId={harness.harnessId} className="h-4 w-4" />
+                )}
+              </button>
+            );
+          })}
         </div>
 
-        {/* Middle: fixed-height model list — one row per canonical model per profile */}
+        {/* Tier 2 — Config name list: profile names for the selected provider. */}
+        <div className="flex h-9 items-center gap-1 overflow-x-auto border-b border-[var(--border-hairline)] px-2">
+          {configsForProvider.length > 1 ? (
+            <button
+              type="button"
+              onClick={() => setConfigTab(ALL_TAB)}
+              className={configChipClass(configTab === ALL_TAB)}
+            >
+              All
+            </button>
+          ) : null}
+          {configsForProvider.length === 1 ? (
+            <button
+              type="button"
+              onClick={() => setConfigTab(configsForProvider[0]!.id)}
+              className={configChipClass(configTab === configsForProvider[0]!.id || configTab === ALL_TAB)}
+            >
+              {configsForProvider[0]!.name}
+            </button>
+          ) : (
+            configsForProvider.map((profile) => (
+              <button
+                key={profile.id}
+                type="button"
+                onClick={() => setConfigTab(profile.id)}
+                className={configChipClass(configTab === profile.id)}
+              >
+                {profile.name}
+              </button>
+            ))
+          )}
+          {configsForProvider.length === 0 ? (
+            <span className="text-[11px] text-[var(--subtle-foreground)]">No configs yet</span>
+          ) : null}
+        </div>
+
+        {/* Tier 3 — Model name list: fixed height, merged per harnessId:baseModelId. */}
         <div className="h-[220px] overflow-y-auto p-1.5">
-          {visible.length === 0 ? (
+          {merged.length === 0 ? (
             anyDiscovering ? (
               <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--muted-foreground)]">
                 <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
@@ -194,7 +253,7 @@ export function ModelSelector({
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-1 px-4 text-center">
                 <span className="text-xs text-[var(--muted-foreground)]">
-                  {searching ? "No models match your search." : "No models discovered for this profile yet."}
+                  {searching ? "No models match your search." : `No models discovered for ${scopeLabel} yet.`}
                 </span>
                 {searching ? (
                   <span className="text-[11px] text-[var(--subtle-foreground)]">Try a different provider or model name.</span>
@@ -202,15 +261,19 @@ export function ModelSelector({
               </div>
             )
           ) : (
-            visible.map((entry) => {
-              const isActive = activeEntry !== null && activeEntry.key === entry.key;
+            merged.map((row) => {
+              const isActive =
+                activeEntry !== null &&
+                (configTab === ALL_TAB
+                  ? row.configs.some((entry) => entry.key === activeEntry.key)
+                  : row.primary.key === activeEntry.key);
               return (
                 <button
-                  key={entry.key}
+                  key={row.key}
                   type="button"
                   onClick={() => {
-                    const resolved = resolveModelForEffort(entry, effectiveEffort);
-                    onSelectModel({ profileId: entry.profileId, model: resolved.model, effort: resolved.effort });
+                    const resolved = resolveModelForEffort(row.primary, effectiveEffort);
+                    onSelectModel({ profileId: row.primary.profileId, model: resolved.model, effort: resolved.effort });
                     setOpen(false);
                   }}
                   className={cn(
@@ -218,9 +281,9 @@ export function ModelSelector({
                     isActive && "bg-[var(--surface-selected)] text-[var(--foreground)]",
                   )}
                 >
-                  <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                  <span className="min-w-0 flex-1 truncate">{row.label}</span>
                   <span className="shrink-0 rounded border border-[var(--border-hairline)] px-1.5 py-0.5 text-[10px] text-[var(--subtle-foreground)]">
-                    {entry.profileName}
+                    {row.configs.length > 1 ? `${row.configs.length} configs` : row.primary.profileName}
                   </span>
                   {isActive ? <Check className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" /> : null}
                 </button>
@@ -229,8 +292,8 @@ export function ModelSelector({
           )}
         </div>
 
-        {/* Effort levels: immediate, popover stays open */}
-        <div className="flex items-center gap-1 overflow-x-auto border-t border-[var(--border-hairline)] px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {/* Tier 4 — Reasoning selector: effort pills, popover stays open. */}
+        <div className="flex h-9 items-center gap-1 overflow-x-auto border-t border-[var(--border-hairline)] px-2">
           <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-[var(--subtle-foreground)]">
             Effort
           </span>
