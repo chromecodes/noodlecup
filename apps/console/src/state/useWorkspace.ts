@@ -224,6 +224,19 @@ export function useWorkspace() {
     return created;
   }, []);
 
+  /** Fork the active (or given) thread at `upToSeq`; prepends, selects, and returns the new thread. */
+  const forkThread = useCallback(async (threadId: string, upToSeq: number, title?: string) => {
+    try {
+      const created = await api.forkThread(threadId, upToSeq, title);
+      setThreads((cur) => [created, ...cur.filter((t) => t.id !== created.id)]);
+      setActiveThreadId(created.id);
+      return created;
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }, []);
+
   const activeHarness = activeProfile ? harnesses.find((h) => h.harnessId === activeProfile.harnessId) ?? null : null;
   const activeCapabilities = threadContext?.capabilities ?? activeHarness?.capabilities ?? null;
 
@@ -258,5 +271,6 @@ export function useWorkspace() {
     deleteThread,
     regenerateThreadTitle,
     createAndSelectThread,
+    forkThread,
   };
 }

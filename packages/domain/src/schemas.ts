@@ -269,6 +269,12 @@ export const ProjectGitBranchesSchema = z.object({
 });
 export type ProjectGitBranches = z.infer<typeof ProjectGitBranchesSchema>;
 
+export const ForkThreadSchema = z.object({
+  upToSeq: z.number().int().min(1),
+  title: z.string().min(1).optional(),
+});
+export type ForkThreadInput = z.infer<typeof ForkThreadSchema>;
+
 export const SendMessageSchema = z.object({ text: z.string().min(1) });
 export const PermissionResponseSchema = z.object({ decision: z.enum(["allow", "deny"]) });
 export const SecretInputSchema = z.object({ secret: z.string().min(1) });

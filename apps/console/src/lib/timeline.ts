@@ -1,11 +1,11 @@
 import type { NormalizedEvent, ThreadEventRecord } from "@noodlecup/domain";
 
 export type TimelineItem =
-  | { kind: "user"; key: string; text: string }
-  | { kind: "assistant"; key: string; text: string; streaming: boolean }
-  | { kind: "thinking"; key: string; text: string; streaming: boolean }
-  | { kind: "tool"; key: string; toolCallId: string; name: string; input?: string; output?: string; error?: string; done: boolean }
-  | { kind: "permission"; key: string; requestId: string; title: string; description?: string; decision?: "allow" | "deny" }
+  | { kind: "user"; key: string; text: string; seq?: number; upToSeq?: number; at?: number }
+  | { kind: "assistant"; key: string; text: string; streaming: boolean; seq?: number; upToSeq?: number; at?: number }
+  | { kind: "thinking"; key: string; text: string; streaming: boolean; seq?: number; upToSeq?: number; at?: number }
+  | { kind: "tool"; key: string; toolCallId: string; name: string; input?: string; output?: string; error?: string; done: boolean; seq?: number; upToSeq?: number; at?: number }
+  | { kind: "permission"; key: string; requestId: string; title: string; description?: string; decision?: "allow" | "deny"; seq?: number; upToSeq?: number; at?: number }
   | { kind: "error"; key: string; message: string }
   | { kind: "compaction"; key: string; compactionId?: string; status: "started" | "in_progress" | "completed" | "failed" | "cancelled"; error?: string }
   | { kind: "handoff"; key: string; profileName: string };
@@ -43,32 +43,35 @@ export function foldTimeline(records: ThreadEventRecord[], isRunning: boolean): 
       case "user_message":
         settleThinking();
         settleAssistant();
-        items.push({ kind: "user", key: `s${r.seq}`, text: e.text });
+        items.push({ kind: "user", key: `s${r.seq}`, text: e.text, seq: r.seq, upToSeq: r.seq, at: r.createdAt });
         break;
       case "thinking":
         settleAssistant();
         if (currentThinking) {
           currentThinking.text += e.text;
+          currentThinking.upToSeq = r.seq;
         } else {
-          currentThinking = { kind: "thinking", key: `s${r.seq}`, text: e.text, streaming: true };
+          currentThinking = { kind: "thinking", key: `s${r.seq}`, text: e.text, streaming: true, seq: r.seq, upToSeq: r.seq, at: r.createdAt };
           items.push(currentThinking);
         }
         break;
       case "assistant_delta":
         settleThinking();
         if (!currentAssistant) {
-          currentAssistant = { kind: "assistant", key: `s${r.seq}`, text: "", streaming: true };
+          currentAssistant = { kind: "assistant", key: `s${r.seq}`, text: "", streaming: true, seq: r.seq, upToSeq: r.seq, at: r.createdAt };
           items.push(currentAssistant);
         }
         currentAssistant.text += e.text;
+        currentAssistant.upToSeq = r.seq;
         break;
       case "assistant_message":
         settleThinking();
         if (currentAssistant) {
           currentAssistant.text = e.text || currentAssistant.text;
           currentAssistant.streaming = false;
+          currentAssistant.upToSeq = r.seq;
         } else {
-          items.push({ kind: "assistant", key: `s${r.seq}`, text: e.text, streaming: false });
+          items.push({ kind: "assistant", key: `s${r.seq}`, text: e.text, streaming: false, seq: r.seq, upToSeq: r.seq, at: r.createdAt });
         }
         currentAssistant = null;
         break;
@@ -81,6 +84,7 @@ export function foldTimeline(records: ThreadEventRecord[], isRunning: boolean): 
           toolCallId: e.toolCallId,
           name: e.name,
           ...(e.input !== undefined ? { input: JSON.stringify(e.input, null, 2) } : {}),
+          seq: r.seq, upToSeq: r.seq, at: r.createdAt,
           done: false,
         });
         break;
@@ -102,6 +106,7 @@ export function foldTimeline(records: ThreadEventRecord[], isRunning: boolean): 
             name: e.name ?? "tool",
             ...(e.output !== undefined ? { output: e.output } : {}),
             ...(e.error ? { error: e.error } : {}),
+            seq: r.seq, upToSeq: r.seq, at: r.createdAt,
             done: true,
           });
         }
@@ -116,6 +121,7 @@ export function foldTimeline(records: ThreadEventRecord[], isRunning: boolean): 
           requestId: e.requestId,
           title: e.title ?? "Permission requested",
           ...(e.description ? { description: e.description } : {}),
+          seq: r.seq, upToSeq: r.seq, at: r.createdAt,
         });
         break;
       case "permission_response": {
@@ -205,6 +211,11 @@ export type DisplayTimelineItem =
       thoughtCount: number;
       toolCount: number;
       errorCount: number;
+      seq?: number;
+      upToSeq?: number;
+      startedAt?: number;
+      endedAt?: number;
+      durationMs?: number;
     };
 
 /**
@@ -253,6 +264,13 @@ export function groupTimelineForDisplay(items: TimelineItem[]): DisplayTimelineI
       if (!item.done) loop.streaming = true;
       if (item.error !== undefined) loop.errorCount += 1;
     }
+    const stepSeq = "seq" in item ? item.seq : undefined;
+    const stepAt = "at" in item ? item.at : undefined;
+    if (loop.seq === undefined && stepSeq !== undefined) loop.seq = stepSeq;
+    if (stepSeq !== undefined) loop.upToSeq = stepSeq;
+    if (loop.startedAt === undefined && stepAt !== undefined) loop.startedAt = stepAt;
+    if (stepAt !== undefined) loop.endedAt = stepAt;
+    if (loop.startedAt !== undefined && loop.endedAt !== undefined) loop.durationMs = Math.max(0, loop.endedAt - loop.startedAt);
     loop.steps.push(item);
   }
   closeLoop();
