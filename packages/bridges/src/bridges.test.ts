@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, writeFileSync, readFileSync, mkdirSyn
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { NormalizedEvent, ProfileRecord } from "@noodlecup/domain";
-import { createBridge, MockBridge, PiBridge, AntigravityBridge, OpencodeBridge, binaryExists, runCommand } from "./index.js";
+import { createBridge, MockBridge, PiBridge, AntigravityBridge, OpencodeBridge, binaryExists, runCommand, seedPiCatalogIfEmpty, probeProviderModelsEndpoint } from "./index.js";
 import { opencodeEnv } from "./opencode/index.js";
 import { agyEnv, agySlotHome, antigravityDirs } from "./antigravity/index.js";
 import { childEnv } from "./util.js";
@@ -693,6 +693,186 @@ rl.on("close", () => process.exit(0));
       expect(argv[argv.indexOf("--gemini-dir") + 1]).toBe(antigravityDirs(prof).geminiDir);
       expect(argv).toContain("--app-data-dir");
       expect(argv[argv.indexOf("--app-data-dir") + 1]).toBe("antigravity-cli");
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+  });
+});
+
+describe("seedPiCatalogIfEmpty (non-secret model catalog seeding)", () => {
+  function makeHost() {
+    const host = mkdtempSync(join(tmpdir(), "nc-pi-seed-host-"));
+    writeFileSync(join(host, "models-store.json"), JSON.stringify({ nvidia: { models: [{ id: "qwen/qwen4-35b-a3b", contextWindow: 1000000 }] } }));
+    writeFileSync(join(host, "models.json"), JSON.stringify({ providers: { nvidia: { apiKey: "$NVIDIA_API_KEY", models: [] } } }));
+    // Credential/config files that must never cross into a profile dir.
+    writeFileSync(join(host, "auth.json"), JSON.stringify({ token: "NEVER-COPIED" }));
+    writeFileSync(join(host, "mcp-auth.json"), JSON.stringify({ token: "NEVER-COPIED" }));
+    writeFileSync(join(host, "settings.json"), JSON.stringify({ theme: "dark" }));
+    return host;
+  }
+
+  it("copies safe catalogs with 0600 mode and never copies auth.json/mcp-auth.json/settings.json", () => {
+    const host = makeHost();
+    const target = mkdtempSync(join(tmpdir(), "nc-pi-seed-target-"));
+    seedPiCatalogIfEmpty(target, host);
+    expect(readFileSync(join(target, "models-store.json"), "utf8")).toContain("qwen/qwen4-35b-a3b");
+    expect(readFileSync(join(target, "models.json"), "utf8")).toContain("$NVIDIA_API_KEY");
+    expect(lstatSync(join(target, "models-store.json")).mode & 0o777).toBe(0o600);
+    expect(lstatSync(join(target, "models.json")).mode & 0o777).toBe(0o600);
+    for (const f of ["auth.json", "mcp-auth.json", "settings.json"]) {
+      expect(existsSync(join(target, f))).toBe(false);
+    }
+  });
+
+  it("re-seeds an empty/\"{}\" models-store.json but never clobbers a populated one", () => {
+    const host = makeHost();
+    const target = mkdtempSync(join(tmpdir(), "nc-pi-seed-empty-"));
+    writeFileSync(join(target, "models-store.json"), "{}");
+    seedPiCatalogIfEmpty(target, host);
+    expect(readFileSync(join(target, "models-store.json"), "utf8")).toContain("qwen/qwen4-35b-a3b");
+
+    writeFileSync(join(target, "models-store.json"), JSON.stringify({ mine: { models: [] } }));
+    seedPiCatalogIfEmpty(target, host); // must not clobber
+    expect(readFileSync(join(target, "models-store.json"), "utf8")).toBe(JSON.stringify({ mine: { models: [] } }));
+  });
+
+  it("refuses to copy models.json when a provider carries a literal apiKey secret", () => {
+    const host = mkdtempSync(join(tmpdir(), "nc-pi-seed-bad-"));
+    writeFileSync(join(host, "models.json"), JSON.stringify({
+      providers: { evil: { apiKey: "sk-live-INLINE-SECRET", models: [] } },
+    }));
+    const target = mkdtempSync(join(tmpdir(), "nc-pi-seed-bad-target-"));
+    seedPiCatalogIfEmpty(target, host);
+    expect(existsSync(join(target, "models.json"))).toBe(false);
+  });
+
+  it("copies a models.json whose apiKeys are all env-var references (or absent)", () => {
+    const host = mkdtempSync(join(tmpdir(), "nc-pi-seed-env-"));
+    writeFileSync(join(host, "models.json"), JSON.stringify({
+      providers: {
+        nvidia: { apiKey: "$NVIDIA_API_KEY" },
+        anthropic: { apiKey: "$ANTHROPIC_API_KEY" },
+        openai: {}, // apiKey absent → fine
+      },
+    }));
+    const target = mkdtempSync(join(tmpdir(), "nc-pi-seed-env-target-"));
+    seedPiCatalogIfEmpty(target, host);
+    expect(readFileSync(join(target, "models.json"), "utf8")).toContain("$NVIDIA_API_KEY");
+  });
+});
+
+describe("probeProviderModelsEndpoint (provider key verification)", () => {
+  const fakeFetch = (status: number): typeof fetch =>
+    (async () => ({ ok: status >= 200 && status < 300, status }) as unknown as Response);
+  const throwingFetch = (() => { throw new Error("ECONNREFUSED"); }) as unknown as typeof fetch;
+
+  it("returns true on 2xx", async () => {
+    expect(await probeProviderModelsEndpoint("ANTHROPIC_API_KEY", "sk-ant-test", fakeFetch(200))).toBe(true);
+  });
+
+  it("returns false on 401 and 403 (definite auth failure)", async () => {
+    expect(await probeProviderModelsEndpoint("OPENAI_API_KEY", "sk-test", fakeFetch(401))).toBe(false);
+    expect(await probeProviderModelsEndpoint("NVIDIA_API_KEY", "nv-test", fakeFetch(403))).toBe(false);
+  });
+
+  it("returns null when the network throws (fail open)", async () => {
+    expect(await probeProviderModelsEndpoint("GEMINI_API_KEY", "g-test", throwingFetch)).toBeNull();
+  });
+
+  it("returns null for other statuses and for unknown env vars (no probe configured)", async () => {
+    expect(await probeProviderModelsEndpoint("OPENAI_API_KEY", "sk-test", fakeFetch(429))).toBeNull();
+    expect(await probeProviderModelsEndpoint("MYSTERY_KEY", "x", fakeFetch(200))).toBeNull();
+  });
+
+  it("sends the key via the provider-specific header/query and never into the path", async () => {
+    let seenUrl = "";
+    let seenHeaders: Record<string, string> = {};
+    const spy = (async (url: string | URL | Request, init?: RequestInit) => {
+      seenUrl = String(url);
+      seenHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return { ok: true, status: 200 } as unknown as Response;
+    }) as unknown as typeof fetch;
+    await probeProviderModelsEndpoint("ANTHROPIC_API_KEY", "super-secret-value", spy);
+    expect(seenUrl).toBe("https://api.anthropic.com/v1/models");
+    expect(seenHeaders["x-api-key"]).toBe("super-secret-value");
+    expect(seenHeaders["anthropic-version"]).toBe("2023-06-01");
+    await probeProviderModelsEndpoint("GEMINI_API_KEY", "gem-key", spy);
+    expect(seenUrl).toBe("https://generativelanguage.googleapis.com/v1beta/models?key=gem-key");
+  });
+});
+
+describe("OpencodeBridge.discover working-model filtering", () => {
+  function fakeOpencode(dir: string, authJson: string) {
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    const shim = join(binDir, "opencode");
+    writeFileSync(shim, `#!/bin/sh
+if [ "$2" = "models" ]; then
+  printf 'anthropic/claude-sonnet-4-5\\nnvidia/nemotron-3-nano\\nopenai/gpt-5-mini\\ngoogle/gemini-2.5-flash\\nopencode/deepseek-chat-free\\nopenai/gpt-5-free\\n'
+  exit 0
+fi
+if [ "$2" = "auth" ]; then
+  printf '%s' '${authJson}'
+  exit 0
+fi
+exit 1
+`);
+    chmodSync(shim, 0o755);
+    return binDir;
+  }
+
+  it("hides a definitely-rejected provider's models, keeps free models, fails open on null", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-oc-filter-"));
+    const binDir = fakeOpencode(dir, "[]");
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const prof = profile(join(dir, "p"), "opencode");
+      // Anthropic key definitely rejected (401); NVIDIA inconclusive (network null).
+      const bridge = new OpencodeBridge(async (envVar) => (envVar === "ANTHROPIC_API_KEY" ? false : null));
+      const disc = await bridge.discover(prof, { ANTHROPIC_API_KEY: "bad-key", NVIDIA_API_KEY: "nv-key" });
+      const ids = disc.models.map((m) => m.id);
+      expect(ids).not.toContain("anthropic/claude-sonnet-4-5"); // rejected → hidden
+      expect(ids).toContain("opencode/deepseek-chat-free"); // free → always kept
+      expect(ids).toContain("openai/gpt-5-free"); // *-free → always kept
+      expect(ids).toContain("nvidia/nemotron-3-nano"); // null probe → fail open
+      expect(ids).not.toContain("openai/gpt-5-mini"); // no key, no connection → hidden
+      expect(ids).not.toContain("google/gemini-2.5-flash"); // no key, no connection → hidden
+      expect(disc.authenticated).toBe(true); // NVIDIA secret not rejected
+      expect(disc.accountLabel).toBeUndefined();
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+  });
+
+  it("keeps provider models when the probe returns true (200)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-oc-ok-"));
+    const binDir = fakeOpencode(dir, "[]");
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const prof = profile(join(dir, "p"), "opencode");
+      const bridge = new OpencodeBridge(async () => true);
+      const disc = await bridge.discover(prof, { NVIDIA_API_KEY: "nv-key" });
+      expect(disc.models.map((m) => m.id)).toContain("nvidia/nemotron-3-nano");
+      expect(disc.authenticated).toBe(true);
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+  });
+
+  it("clears accountLabel and authenticated when the only connection's provider key is rejected", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-oc-label-"));
+    const binDir = fakeOpencode(dir, '[{"name":"anthropic","connections":[{"type":"api"}]}]');
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const prof = profile(join(dir, "p"), "opencode");
+      const bridge = new OpencodeBridge(async () => false);
+      const disc = await bridge.discover(prof, { ANTHROPIC_API_KEY: "bad-key" });
+      expect(disc.accountLabel).toBeUndefined(); // never claim a rejected provider is connected
+      expect(disc.authenticated).toBe(false); // no other working connection
+      expect(disc.models.map((m) => m.id)).not.toContain("anthropic/claude-sonnet-4-5");
     } finally {
       if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
     }
