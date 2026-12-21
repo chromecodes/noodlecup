@@ -11,9 +11,18 @@ Replace the generic wire-stroke placeholder icons in `apps/console/src/component
 
 ## Authentic Logo Geometry (`apps/console/src/components/ProviderIcon.tsx`, `viewBox="0 0 24 24"`)
 
-1. **`pi` (`PiMark` — Pi coding agent brand mark):**
-   - Replace the thin stroke `π` with a **bold, solid filled pixel/block geometric mark** matching Pi's real square/blocky mark (solid top horizontal block bar + solid vertical left leg + solid vertical right leg with clean blocky foot, `fill="currentColor"`).
-   - Must read clearly and solidly at `14px × 14px` in the sidebar and `16px × 16px` in `ProvidersView`.
+1. **`pi` (`PiMark` — Pi coding agent pixel "P I" brand mark):**
+   - Replace the thin stroke `π` with **Pi's exact pixelated 4×4 block logo** matching:
+     ```
+     ▀▀█
+     █▀ █
+     ```
+   - Exact `4×4` pixel grid (cell size `5`, origin `(2,2)` in `viewBox="0 0 24 24"`, `fill="currentColor"`):
+     - Row 0: cols 0, 1, 2 → `<rect x="2" y="2" width="15" height="5" />`
+     - Row 1: col 2 → `<rect x="12" y="7" width="5" height="5" />`
+     - Row 2: cols 0, 1, 3 → `<rect x="2" y="12" width="10" height="5" />` and `<rect x="17" y="12" width="5" height="5" />`
+     - Row 3: cols 0, 3 → `<rect x="2" y="17" width="5" height="5" />` and `<rect x="17" y="17" width="5" height="5" />`
+   - Crisp sharp edges (no `rx`), reads unmistakably as Pi's real logo at `14px × 14px` and `16px × 16px`.
 
 2. **`antigravity` (`AntigravityMark` — Google Antigravity logo silhouette):**
    - Replace the thin semicircular wire arc with **Antigravity's real filled logo silhouette**: an open, smooth rounded-apex **"A"-arch without a crossbar**, thick through the shoulders, tapering cleanly into **softly outward-flared curved feet** (`fill="currentColor"`, `viewBox="0 0 24 24"`).
