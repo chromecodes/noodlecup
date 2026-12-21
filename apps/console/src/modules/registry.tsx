@@ -1,0 +1,175 @@
+import { Gauge, GitBranch, Home, LayoutDashboard, MessageSquare } from "lucide-react";
+import { parseQuota } from "../api.js";
+import { DashboardView } from "../components/modules/DashboardView.js";
+import { GitView } from "../components/modules/GitView.js";
+import { UsageView } from "../components/modules/UsageView.js";
+import { isRunning, isUnread } from "../lib/sidebar.js";
+import type { ModuleBadge, NoodlecupModule } from "./types.js";
+
+/**
+ * Declarative module registry — the single seam for built-in and future
+ * plugin modules. The shell renders `module.render(ctx)` and reads
+ * `module.getBadge(ctx)`; there are zero `if (view === ...)` chains.
+ * Register a new module with `registerModule(def)` and it automatically
+ * joins the rail order, overflow menu, shortcuts, and prefs persistence.
+ */
+export const builtinModules: NoodlecupModule[] = [];
+
+/** Live alias of the registry array (built-ins + any registered plugins). */
+export const modules: NoodlecupModule[] = builtinModules;
+export const registry: NoodlecupModule[] = builtinModules;
+
+/** Add (or replace, by id) a module. Plugins use `category: "plugin"`. */
+export function registerModule(def: NoodlecupModule): NoodlecupModule {
+  const existing = builtinModules.findIndex((m) => m.id === def.id);
+  if (existing >= 0) builtinModules[existing] = def;
+  else builtinModules.push(def);
+  return def;
+}
+
+export function getModules(): NoodlecupModule[] {
+  return [...builtinModules].sort((a, b) => a.defaultOrder - b.defaultOrder);
+}
+
+export function getModule(id: string): NoodlecupModule | undefined {
+  return builtinModules.find((m) => m.id === id);
+}
+
+export const getBuiltinModules = getModules;
+
+function chatBadge(ctx: Parameters<NonNullable<NoodlecupModule["getBadge"]>>[0]): ModuleBadge | null {
+  const running = ctx.threads.filter((t) => isRunning(t)).length;
+  if (running > 0) {
+    return { kind: "dot", tone: "attention", value: running, label: `${running} running thread${running === 1 ? "" : "s"}` };
+  }
+  const unread = ctx.threads.filter((t) => isUnread(t) && t.id !== ctx.activeThreadId).length;
+  if (unread > 0) {
+    return { kind: "dot", tone: "primary", value: unread, label: `${unread} unread thread${unread === 1 ? "" : "s"}` };
+  }
+  return null;
+}
+
+function dashboardBadge(ctx: Parameters<NonNullable<NoodlecupModule["getBadge"]>>[0]): ModuleBadge | null {
+  const errors = ctx.threads.filter((t) => t.status === "error").length;
+  if (errors === 0) return null;
+  return { kind: "count", tone: "destructive", value: errors, label: `${errors} errored thread${errors === 1 ? "" : "s"}` };
+}
+
+function usageBadge(ctx: Parameters<NonNullable<NoodlecupModule["getBadge"]>>[0]): ModuleBadge | null {
+  const hot = ctx.profiles.filter((p) => {
+    const quota = parseQuota(p);
+    return quota !== null && quota.usedPct >= 80;
+  }).length;
+  if (hot === 0) return null;
+  return { kind: "dot", tone: "warning", value: hot, label: `${hot} quota${hot === 1 ? "" : "s"} at or above 80%` };
+}
+
+function gitBadge(ctx: Parameters<NonNullable<NoodlecupModule["getBadge"]>>[0]): ModuleBadge | null {
+  const dirty = Object.values(ctx.gitStatuses).filter((s) => s.isGitRepo && s.dirty).length;
+  if (dirty === 0) return null;
+  return { kind: "count", tone: "neutral", value: dirty, label: `${dirty} dirty ${dirty === 1 ? "repo" : "repos"}` };
+}
+
+registerModule({
+  id: "home",
+  label: "Home",
+  description: "Start a new thread",
+  icon: Home,
+  category: "core",
+  defaultPinned: true,
+  defaultOrder: 1,
+  removable: true,
+  hasThreadSidebar: true,
+  shortcut: "1",
+  render: (ctx) => ctx.renderHome?.() ?? null,
+});
+
+registerModule({
+  id: "chat",
+  label: "Chat",
+  description: "Current thread conversation",
+  icon: MessageSquare,
+  category: "core",
+  defaultPinned: true,
+  defaultOrder: 2,
+  // Core fallback: never removable, so the rail can never become empty.
+  removable: false,
+  hasThreadSidebar: true,
+  shortcut: "2",
+  getBadge: chatBadge,
+  render: (ctx) => ctx.renderChat?.() ?? ctx.renderHome?.() ?? null,
+});
+
+registerModule({
+  id: "dashboard",
+  label: "Dashboard",
+  description: "Projects and threads overview",
+  icon: LayoutDashboard,
+  category: "builtin",
+  defaultPinned: true,
+  defaultOrder: 3,
+  removable: true,
+  hasThreadSidebar: false,
+  shortcut: "3",
+  getBadge: dashboardBadge,
+  render: (ctx) => (
+    <DashboardView
+      projects={ctx.projects}
+      profiles={ctx.profiles}
+      threads={ctx.threads}
+      gitStatuses={ctx.gitStatuses}
+      openThread={ctx.openThread}
+      startNewThread={ctx.startNewThread}
+    />
+  ),
+});
+
+registerModule({
+  id: "usage",
+  label: "Usage",
+  description: "Quotas, context, and token usage",
+  icon: Gauge,
+  category: "builtin",
+  defaultPinned: true,
+  defaultOrder: 4,
+  removable: true,
+  hasThreadSidebar: false,
+  shortcut: "4",
+  getBadge: usageBadge,
+  render: (ctx) => (
+    <UsageView
+      profiles={ctx.profiles}
+      threads={ctx.threads}
+      threadContexts={ctx.threadContexts}
+      openThread={ctx.openThread}
+      refreshAll={ctx.refreshAll}
+      onError={ctx.onError}
+    />
+  ),
+});
+
+registerModule({
+  id: "git",
+  label: "Git",
+  description: "Repositories, branches, and worktrees",
+  icon: GitBranch,
+  category: "builtin",
+  defaultPinned: true,
+  defaultOrder: 5,
+  removable: true,
+  hasThreadSidebar: false,
+  shortcut: "5",
+  getBadge: gitBadge,
+  render: (ctx) => (
+    <GitView
+      projects={ctx.projects}
+      gitStatuses={ctx.gitStatuses}
+      startNewThread={ctx.startNewThread}
+      refreshAll={ctx.refreshAll}
+      onGitStatusChange={ctx.onGitStatusChange}
+      onError={ctx.onError}
+    />
+  ),
+});
+
+export default builtinModules;

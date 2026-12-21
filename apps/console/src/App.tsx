@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, SlidersHorizontal, X } from "lucide-react";
 import type { GitStatus } from "@noodlecup/domain";
 import { api } from "./api.js";
+import { ActivityRail } from "./components/ActivityRail.js";
 import { BrandMark } from "./components/BrandMark.js";
 import { Composer } from "./components/Composer.js";
 import { ComposerStatusBar } from "./components/ComposerStatusBar.js";
+import { CustomizeRailDialog } from "./components/CustomizeRailDialog.js";
 import { ContextMeter } from "./components/ContextMeter.js";
 import { FolderBrowserDialog } from "./components/FolderBrowserDialog.js";
 import { GitBranchSelector } from "./components/GitBranchSelector.js";
@@ -18,6 +20,18 @@ import { formatMessageWithAttachments, type DraftAttachment } from "./lib/attach
 import { deriveThreadTitle } from "./lib/format.js";
 import { readThemePref, writeThemePref, type ThemeMode } from "./lib/prefs.js";
 import { readSelectedProjectPref, writeSelectedProjectPref } from "./lib/projects.js";
+import {
+  defaultRailPrefs,
+  normalizeRailPrefs,
+  orderModules,
+  readRailPrefs,
+  recordActiveModule,
+  resolveStartupModule,
+  writeRailPrefs,
+  type RailPrefs,
+} from "./lib/railPrefs.js";
+import { builtinModules, getModule } from "./modules/registry.js";
+import type { ModuleContext } from "./modules/types.js";
 import { useWorkspace } from "./state/useWorkspace.js";
 
 const initialDraft = (): NewThreadDraft => ({
@@ -33,7 +47,12 @@ export function App() {
   const ws = useWorkspace();
   const [theme, setTheme] = useState<ThemeMode>(readThemePref);
   const [view, setView] = useState<"chat" | "providers">("chat");
-  const [collapsed, setCollapsed] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => readRailPrefs(builtinModules));
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  /** Explicitly chosen module; `null` means "resolve from startup prefs". */
+  const [selectedModuleId, setSelectedModuleId] = useState<string | null>(null);
+  const [gitStatuses, setGitStatuses] = useState<Record<string, GitStatus>>({});
   const [browseOpen, setBrowseOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [composer, setComposer] = useState("");
@@ -63,6 +82,49 @@ export function App() {
 
   const toggleTheme = () => setTheme((m) => (m === "dark" ? "light" : "dark"));
 
+  // --- Activity rail / module shell ---
+  const normalizedPrefs = normalizeRailPrefs(railPrefs, builtinModules);
+  const orderedModules = orderModules(normalizedPrefs, builtinModules);
+  const hiddenIdSet = new Set(normalizedPrefs.hidden);
+  const visibleModules = orderedModules.filter((m) => !hiddenIdSet.has(m.id));
+  const hiddenModules = orderedModules.filter((m) => hiddenIdSet.has(m.id));
+
+  const startupModuleId = resolveStartupModule(normalizedPrefs, {
+    hasActiveThread: ws.activeThreadId !== null,
+    activeThreadId: ws.activeThreadId,
+  });
+  const activeModule =
+    getModule(selectedModuleId ?? startupModuleId) ?? getModule("chat") ?? builtinModules[0] ?? null;
+  const activeModuleId = activeModule?.id ?? "chat";
+
+  const handleGitStatusChange = useCallback((projectId: string, status: GitStatus) => {
+    setGitStatuses((cur) => (cur[projectId] === status ? cur : { ...cur, [projectId]: status }));
+  }, []);
+
+  const updateRailPrefs = (next: RailPrefs) => {
+    setRailPrefs(next);
+    writeRailPrefs(next);
+  };
+
+  const selectModule = (id: string) => {
+    setSelectedModuleId(id);
+    setRailPrefs((cur) => {
+      const next = recordActiveModule(cur, id, builtinModules);
+      writeRailPrefs(next);
+      return next;
+    });
+  };
+
+  const handleToggleSidebar = () => {
+    if (!activeModule?.hasThreadSidebar) {
+      // No thread sidebar on this module: jump to Chat and open it there.
+      selectModule("chat");
+      setSidebarOpen(true);
+      return;
+    }
+    setSidebarOpen((v) => !v);
+  };
+
   // Live git status (branch, dirty state, ahead/behind, worktree) for the active thread's project.
   const activeProjectId = ws.activeThread?.projectId ?? null;
   useEffect(() => {
@@ -80,6 +142,44 @@ export function App() {
       .finally(() => { if (!cancelled) setGitLoading(false); });
     return () => { cancelled = true; };
   }, [activeProjectId]);
+
+  // Per-project git statuses for rail badges and the Dashboard/Git modules.
+  useEffect(() => {
+    if (ws.projects.length === 0) return;
+    let cancelled = false;
+    for (const project of ws.projects) {
+      api
+        .projectGitStatus(project.id)
+        .then((status) => { if (!cancelled) handleGitStatusChange(project.id, status); })
+        .catch(() => { /* non-git/missing roots simply report no status */ });
+    }
+    return () => { cancelled = true; };
+  }, [ws.projects, handleGitStatusChange]);
+
+  // Ctrl/Cmd+1..5 → Nth visible rail module; Ctrl/Cmd+B → thread sidebar.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (view === "providers") return;
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable=\"true\"]")) return;
+      if (e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        handleToggleSidebar();
+        return;
+      }
+      if (/^[1-5]$/.test(e.key)) {
+        const mod = visibleModules[Number(e.key) - 1];
+        if (mod) {
+          e.preventDefault();
+          selectModule(mod.id);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, visibleModules, activeModuleId]);
 
   /** Opens the fresh start page (optionally pre-selected to a project). */
   const startNewThread = (projectId?: string | null) => {
@@ -99,7 +199,8 @@ export function App() {
       effort: profile.defaultEffort ?? null,
     });
     setComposingNew(true);
-    setView("chat");
+    // The start page lives on Home (falling back to Chat when Home is hidden).
+    selectModule(visibleModules.some((m) => m.id === "home") ? "home" : "chat");
   };
 
   const handleDraftChange = (patch: Partial<NewThreadDraft>) => {
@@ -140,6 +241,7 @@ export function App() {
       });
       await api.sendMessage(created.id, payload);
       setComposingNew(false);
+      selectModule("chat");
       return true;
     } catch (e: unknown) {
       ws.setError(e instanceof Error ? e.message : String(e));
@@ -150,6 +252,8 @@ export function App() {
   const handleSelectThread = (id: string) => {
     setComposingNew(false);
     ws.setActiveThreadId(id);
+    // Clicking a thread from any module lands in Chat.
+    selectModule("chat");
   };
 
   const handleDeleteProject = (id: string) => {
@@ -191,6 +295,129 @@ export function App() {
     }
   };
 
+  const renderNoProfiles = () => (
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-[var(--muted-foreground)]">
+      <div className="flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--foreground)]">
+        <BrandMark className="h-5 w-5 text-[var(--primary)]" />
+        <span>Noodlecup</span>
+      </div>
+      <p className="text-sm">Add a provider account or API key first to get started.</p>
+      <Button variant="default" size="lg" onClick={() => setView("providers")}>
+        <SlidersHorizontal className="h-3.5 w-3.5" />
+        <span>Providers &amp; Accounts</span>
+      </Button>
+    </div>
+  );
+
+  const renderStartPage = () =>
+    ws.profiles.length === 0 ? (
+      renderNoProfiles()
+    ) : (
+      <NewThreadView
+        projects={ws.projects}
+        profiles={ws.profiles}
+        discoveries={ws.discoveries}
+        discoverLoading={ws.discoverLoading}
+        draft={draft}
+        onDraftChange={handleDraftChange}
+        onOpenModelSelector={() => { void ws.ensureAllDiscovered(); }}
+        onBrowseFolder={() => setBrowseOpen(true)}
+        onSend={handleSendNewThread}
+      />
+    );
+
+  const renderChatSurface = () => {
+    if (composingNew || !ws.activeThread) return renderStartPage();
+    return (
+      <>
+        <Timeline
+          items={ws.timeline}
+          recordsLength={ws.recordsLength}
+          isRunning={ws.isRunning}
+          onPermission={async (reqId, decision) => {
+            if (ws.activeThreadId) await api.permission(ws.activeThreadId, reqId, decision);
+          }}
+        />
+        <Composer
+          value={composer}
+          onChange={setComposer}
+          onSend={() => void handleSend()}
+          onStop={() => {
+            if (ws.activeThreadId) void api.cancel(ws.activeThreadId).then(ws.refreshAll);
+          }}
+          isRunning={ws.isRunning}
+          model={ws.activeThread.model ?? ""}
+          profiles={ws.profiles}
+          activeProfileId={ws.activeThread.profileId}
+          discoveries={ws.discoveries}
+          discoverLoading={ws.discoverLoading}
+          effort={ws.activeThread.effort ?? null}
+          onOpenModelSelector={() => { void ws.ensureAllDiscovered(); }}
+          onSelectModel={({ profileId, model, effort }) => { void ws.patchActive({ profileId, model, effort }); }}
+          onEffortChange={(effort) => { void ws.patchActive({ effort }); }}
+          attachments={attachments}
+          onAttachmentsChange={setAttachments}
+        />
+        <ComposerStatusBar
+          thread={ws.activeThread}
+          project={ws.activeProject}
+          gitInfo={gitStatus ? { isGitRepo: gitStatus.isGitRepo, branch: gitStatus.branch, detached: gitStatus.detached } : null}
+          worktreeLabel={gitStatus?.isGitRepo ? gitStatus.worktreeLabel : null}
+          wsState={ws.wsState}
+          branchSlot={
+            <GitBranchSelector
+              projectId={activeProjectId}
+              status={gitStatus}
+              loading={gitLoading}
+              onStatusChange={setGitStatus}
+              onError={(m) => ws.setError(m)}
+            />
+          }
+          contextSlot={
+            <ContextMeter
+              threadId={ws.activeThread.id}
+              context={ws.threadContext}
+              capabilities={ws.activeCapabilities}
+              isRunning={ws.isRunning}
+              onRefresh={() => void ws.refreshThreadContext(ws.activeThread!.id)}
+              onError={(m) => ws.setError(m)}
+            />
+          }
+          onPatch={(patch) => void ws.patchActive(patch)}
+        />
+      </>
+    );
+  };
+
+  const seededThreadContexts = useMemo(
+    () =>
+      ws.activeThreadId && ws.threadContext
+        ? { [ws.activeThreadId]: ws.threadContext }
+        : {},
+    [ws.activeThreadId, ws.threadContext],
+  );
+
+  const moduleContext: ModuleContext = {
+    projects: ws.projects,
+    profiles: ws.profiles,
+    threads: ws.threads,
+    activeThreadId: ws.activeThreadId,
+    gitStatuses,
+    openThread: handleSelectThread,
+    startNewThread,
+    openProviders: () => setView("providers"),
+    refreshAll: ws.refreshAll,
+    threadContexts: seededThreadContexts,
+    onError: (m) => ws.setError(m),
+    onGitStatusChange: handleGitStatusChange,
+    renderHome: renderStartPage,
+    renderChat: renderChatSurface,
+  };
+
+  const moduleBadges = Object.fromEntries(
+    builtinModules.map((m) => [m.id, m.getBadge ? m.getBadge(moduleContext) : null]),
+  );
+
   if (view === "providers") {
     return (
       <ProvidersView
@@ -209,26 +436,44 @@ export function App() {
 
   return (
     <div className="flex h-full bg-[var(--canvas)] text-[var(--foreground)]">
-      <Sidebar
-        collapsed={collapsed}
-        onToggleCollapse={() => setCollapsed((v) => !v)}
-        projects={ws.projects}
-        profiles={ws.profiles}
-        threads={ws.threads}
-        activeThreadId={ws.activeThreadId}
-        onSelectThread={handleSelectThread}
-        onNewThread={() => startNewThread()}
-        onNewThreadForProject={(projectId) => startNewThread(projectId)}
-        onAddProject={() => setBrowseOpen(true)}
-        onManageProjects={() => setManageOpen(true)}
-        onDeleteProject={handleDeleteProject}
-        onOpenProviders={() => setView("providers")}
-        onPatchThread={(id, patch) => void ws.patchThread(id, patch)}
-        onDeleteThread={(id) => void ws.deleteThread(id)}
-        onRegenerateTitle={(id) => void ws.regenerateThreadTitle(id)}
+      <ActivityRail
+        modules={visibleModules}
+        hiddenModules={hiddenModules}
+        activeModuleId={activeModuleId}
+        onSelectModule={selectModule}
+        badges={moduleBadges}
+        showBadges={normalizedPrefs.showBadges}
+        sidebarOpen={sidebarOpen && !!activeModule?.hasThreadSidebar}
+        onToggleSidebar={handleToggleSidebar}
         theme={theme}
         onToggleTheme={toggleTheme}
+        onOpenProviders={() => setView("providers")}
+        onCustomizeRail={() => setCustomizeOpen(true)}
       />
+
+      {activeModule?.hasThreadSidebar && sidebarOpen ? (
+        <Sidebar
+          collapsed={false}
+          onToggleCollapse={handleToggleSidebar}
+          projects={ws.projects}
+          profiles={ws.profiles}
+          threads={ws.threads}
+          activeThreadId={ws.activeThreadId}
+          onSelectThread={handleSelectThread}
+          onNewThread={() => startNewThread()}
+          onNewThreadForProject={(projectId) => startNewThread(projectId)}
+          onAddProject={() => setBrowseOpen(true)}
+          onManageProjects={() => setManageOpen(true)}
+          onDeleteProject={handleDeleteProject}
+          onOpenProviders={() => setView("providers")}
+          onPatchThread={(id, patch) => void ws.patchThread(id, patch)}
+          onDeleteThread={(id) => void ws.deleteThread(id)}
+          onRegenerateTitle={(id) => void ws.regenerateThreadTitle(id)}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          hideFooter
+        />
+      ) : null}
 
       <FolderBrowserDialog
         open={browseOpen}
@@ -244,6 +489,14 @@ export function App() {
         onChanged={ws.refreshAll}
         onCreateProject={handleCreateProject}
       />
+      <CustomizeRailDialog
+        open={customizeOpen}
+        onClose={() => setCustomizeOpen(false)}
+        modules={builtinModules}
+        prefs={normalizedPrefs}
+        onChange={updateRailPrefs}
+        onReset={() => updateRailPrefs(defaultRailPrefs(builtinModules))}
+      />
 
       <main className="flex min-w-0 flex-1 flex-col bg-[var(--background)]">
         {ws.error ? (
@@ -256,89 +509,7 @@ export function App() {
           </div>
         ) : null}
 
-        {ws.activeThread && !composingNew ? (
-          <>
-            <Timeline
-              items={ws.timeline}
-              recordsLength={ws.recordsLength}
-              isRunning={ws.isRunning}
-              onPermission={async (reqId, decision) => {
-                if (ws.activeThreadId) await api.permission(ws.activeThreadId, reqId, decision);
-              }}
-            />
-            <Composer
-              value={composer}
-              onChange={setComposer}
-              onSend={() => void handleSend()}
-              onStop={() => {
-                if (ws.activeThreadId) void api.cancel(ws.activeThreadId).then(ws.refreshAll);
-              }}
-              isRunning={ws.isRunning}
-              model={ws.activeThread.model ?? ""}
-              profiles={ws.profiles}
-              activeProfileId={ws.activeThread.profileId}
-              discoveries={ws.discoveries}
-              discoverLoading={ws.discoverLoading}
-              effort={ws.activeThread.effort ?? null}
-              onOpenModelSelector={() => { void ws.ensureAllDiscovered(); }}
-              onSelectModel={({ profileId, model, effort }) => { void ws.patchActive({ profileId, model, effort }); }}
-              onEffortChange={(effort) => { void ws.patchActive({ effort }); }}
-              attachments={attachments}
-              onAttachmentsChange={setAttachments}
-            />
-            <ComposerStatusBar
-              thread={ws.activeThread}
-              project={ws.activeProject}
-              gitInfo={gitStatus ? { isGitRepo: gitStatus.isGitRepo, branch: gitStatus.branch, detached: gitStatus.detached } : null}
-              worktreeLabel={gitStatus?.isGitRepo ? gitStatus.worktreeLabel : null}
-              wsState={ws.wsState}
-              branchSlot={
-                <GitBranchSelector
-                  projectId={activeProjectId}
-                  status={gitStatus}
-                  loading={gitLoading}
-                  onStatusChange={setGitStatus}
-                  onError={(m) => ws.setError(m)}
-                />
-              }
-              contextSlot={
-                <ContextMeter
-                  threadId={ws.activeThread.id}
-                  context={ws.threadContext}
-                  capabilities={ws.activeCapabilities}
-                  isRunning={ws.isRunning}
-                  onRefresh={() => void ws.refreshThreadContext(ws.activeThread!.id)}
-                  onError={(m) => ws.setError(m)}
-                />
-              }
-              onPatch={(patch) => void ws.patchActive(patch)}
-            />
-          </>
-        ) : ws.profiles.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-[var(--muted-foreground)]">
-            <div className="flex items-center gap-2 text-lg font-semibold tracking-tight text-[var(--foreground)]">
-              <BrandMark className="h-5 w-5 text-[var(--primary)]" />
-              <span>Noodlecup</span>
-            </div>
-            <p className="text-sm">Add a provider account or API key first to get started.</p>
-            <Button variant="default" size="lg" onClick={() => setView("providers")}>
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span>Providers &amp; Accounts</span>
-            </Button>
-          </div>
-        ) : (
-          <NewThreadView
-            projects={ws.projects}
-            profiles={ws.profiles}
-            discoveries={ws.discoveries}
-            discoverLoading={ws.discoverLoading}
-            draft={draft}
-            onDraftChange={handleDraftChange}
-            onOpenModelSelector={() => { void ws.ensureAllDiscovered(); }}
-            onBrowseFolder={() => setBrowseOpen(true)}
-            onSend={handleSendNewThread}
-          />
-        )}
+        {activeModule ? activeModule.render(moduleContext) : renderStartPage()}
       </main>
     </div>
   );
