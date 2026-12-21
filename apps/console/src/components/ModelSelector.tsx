@@ -2,14 +2,9 @@ import { useMemo, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronDown,
-  Code2,
-  FlaskConical,
-  Globe,
   Layers,
   LoaderCircle,
   Search,
-  Sparkles,
-  Terminal,
 } from "lucide-react";
 import type { ProfileDiscovery, ProfileRecord } from "@noodlecup/domain";
 import { cn } from "../lib/cn.js";
@@ -24,23 +19,9 @@ import {
 } from "../lib/models.js";
 import { Badge } from "./ui/badge.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
+import { ProviderIcon } from "./ProviderIcon.js";
 
 const ALL_TAB = "all";
-
-function HarnessIcon({ harnessId, className }: { harnessId: string; className?: string }) {
-  switch (harnessId) {
-    case "antigravity":
-      return <Sparkles className={className} />;
-    case "pi":
-      return <Terminal className={className} />;
-    case "opencode":
-      return <Code2 className={className} />;
-    case "mock":
-      return <FlaskConical className={className} />;
-    default:
-      return <Globe className={className} />;
-  }
-}
 
 function ProfileTab({
   active,
@@ -195,7 +176,7 @@ export function ModelSelector({
               key={profile.id}
               active={tab === profile.id}
               label={profile.name}
-              icon={<HarnessIcon harnessId={profile.harnessId} className="h-3.5 w-3.5" />}
+              icon={<ProviderIcon harnessId={profile.harnessId} className="h-3.5 w-3.5" />}
               loading={discoverLoading.has(profile.id)}
               onClick={() => setTab(profile.id)}
             />

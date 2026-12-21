@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowLeft, Moon, Plus, RefreshCw, SlidersHorizontal, Sun
 import { api, ApiError, parseQuota, type HarnessInfo } from "../api.js";
 import type { ThemeMode } from "../lib/prefs.js";
 import { AddAccountWizard } from "./AddAccountWizard.js";
+import { ProviderIcon } from "./ProviderIcon.js";
 import { StatusDot } from "./StatusDot.js";
 import { Alert } from "./ui/alert.js";
 import { Button } from "./ui/button.js";
@@ -149,8 +150,11 @@ export function ProvidersView({
               <Card key={p.id} className="flex flex-wrap items-center gap-3 p-3.5">
                 <StatusDot status={p.status === "ready" ? "idle" : p.status === "error" ? "error" : "running"} />
                 <div className="min-w-[180px] flex-1">
-                  <div className="text-sm font-medium text-[var(--foreground)]">
-                    {p.name} <span className="text-xs font-normal text-[var(--subtle-foreground)]">({p.harnessId} · {p.authMethod})</span>
+                  <div className="flex items-center gap-1.5 text-sm font-medium text-[var(--foreground)]">
+                    <ProviderIcon harnessId={p.harnessId} className="h-4 w-4 text-[var(--muted-foreground)]" />
+                    <span>
+                      {p.name} <span className="text-xs font-normal text-[var(--subtle-foreground)]">({p.harnessId} · {p.authMethod})</span>
+                    </span>
                   </div>
                   <div className="text-xs text-[var(--muted-foreground)]">
                     {[p.accountLabel, p.planLabel, q ? `quota ${q.usedPct}% used` : null, p.defaultModel ? `model: ${p.defaultModel}` : null, `status: ${p.status}`]
