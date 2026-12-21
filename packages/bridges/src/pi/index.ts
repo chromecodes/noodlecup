@@ -1,11 +1,97 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginFlowHandle, NormalizedEvent, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
 import { childEnv, ensureDir, runCommand, spawnLogin } from "../util.js";
 
 export function piDirs(profile: ProfileRecord) {
   return { agentDir: profile.credentialDir, sessionDir: join(profile.credentialDir, "sessions") };
+}
+
+/** True when a JSON file is missing, blank, or an empty object (`"{}"`). */
+function isMissingOrEmptyJson(p: string): boolean {
+  if (!existsSync(p)) return true;
+  try {
+    const t = readFileSync(p, "utf8").trim();
+    return t === "" || t === "{}";
+  } catch { return true; }
+}
+
+/**
+ * True when a parsed models.json carries a literal (non-env-var) provider
+ * apiKey. Safe references look like `"$NVIDIA_API_KEY"`; anything else that
+ * is a non-empty string is treated as a secret and makes the file unsafe to
+ * copy into an isolated profile.
+ */
+function modelsJsonHasInlineSecret(parsed: unknown): boolean {
+  const candidates: unknown[] = [];
+  if (Array.isArray(parsed)) candidates.push(...parsed);
+  else if (parsed && typeof parsed === "object") {
+    const obj = parsed as Record<string, unknown>;
+    const providers = obj.providers;
+    if (providers && typeof providers === "object") candidates.push(...Object.values(providers as Record<string, unknown>));
+    else candidates.push(...Object.values(obj));
+  }
+  for (const p of candidates) {
+    if (!p || typeof p !== "object") continue;
+    const key = (p as Record<string, unknown>).apiKey;
+    if (typeof key === "string" && key.length > 0 && !key.startsWith("$")) return true;
+  }
+  return false;
+}
+
+/**
+ * Seeds a profile's isolated pi agent dir with the host's NON-SECRET model
+ * catalogs so `pi --list-models` reports the full catalog (e.g. the complete
+ * NVIDIA list incl. qwen/qwen4-35b-a3b) instead of pi's stale built-in list.
+ *
+ * Security rules (never violate):
+ * - Copies ONLY `models-store.json` and `models.json`.
+ * - `models-store.json`: only when the target is missing/blank/"{}" and the
+ *   source parses as a non-empty JSON object.
+ * - `models.json`: only when the target is missing and every provider apiKey
+ *   in the source is an env-var reference (`$VAR`) — never a literal secret.
+ * - NEVER copies `auth.json`, `mcp-auth.json`, `settings.json`, or any other
+ *   credential/config file. Copied files get mode 0o600.
+ */
+export function seedPiCatalogIfEmpty(agentDir: string, hostAgentDir?: string): void {
+  const srcDir = hostAgentDir ?? join(homedir(), ".pi", "agent");
+
+  const storeTarget = join(agentDir, "models-store.json");
+  if (isMissingOrEmptyJson(storeTarget)) {
+    const storeSrc = join(srcDir, "models-store.json");
+    if (existsSync(storeSrc)) {
+      let parsed: unknown = null;
+      try { parsed = JSON.parse(readFileSync(storeSrc, "utf8")); } catch { /* not JSON */ }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Object.keys(parsed as Record<string, unknown>).length > 0) {
+        copyFileSync(storeSrc, storeTarget);
+        chmodSync(storeTarget, 0o600);
+      }
+    }
+  }
+
+  const modelsTarget = join(agentDir, "models.json");
+  if (!existsSync(modelsTarget)) {
+    const modelsSrc = join(srcDir, "models.json");
+    if (existsSync(modelsSrc)) {
+      let parsed: unknown = null;
+      try { parsed = JSON.parse(readFileSync(modelsSrc, "utf8")); } catch { /* not JSON */ }
+      if (parsed && typeof parsed === "object" && !modelsJsonHasInlineSecret(parsed)) {
+        copyFileSync(modelsSrc, modelsTarget);
+        chmodSync(modelsTarget, 0o600);
+      }
+    }
+  }
+}
+
+/** Parses pi's human context column ("1.0M", "262.1K", "128K") into a token count. */
+function parseContextWindow(v: string | undefined): number | null {
+  if (!v) return null;
+  const m = /^(\d+(?:\.\d+)?)\s*([KMB]?)$/i.exec(v);
+  if (!m) return null;
+  const mult = m[2] ? { k: 1_000, m: 1_000_000, b: 1_000_000_000 }[m[2].toLowerCase() as "k" | "m" | "b"]! : 1;
+  return Math.round(parseFloat(m[1]!) * mult);
 }
 
 const ENV_TO_PROVIDER: Record<string, string> = {
@@ -213,15 +299,21 @@ export class PiBridge implements HarnessBridge {
   }
   async discover(profile: ProfileRecord, resolvedSecrets: Record<string, string>): Promise<ProfileDiscovery> {
     const { agentDir, sessionDir } = piDirs(profile);
+    // Best-effort: seed the non-secret model catalog so an isolated agent dir
+    // sees the host's full catalog. Never let seeding failures block discovery.
+    try { seedPiCatalogIfEmpty(agentDir); } catch { /* harmless */ }
     const env = childEnv(profile, resolvedSecrets);
     const res = await runCommand("pi", ["--agent-dir", agentDir, "--session-dir", sessionDir, "--list-models"], { env, timeoutMs: 60_000 });
-    const models: Array<{ id: string; label: string }> = [];
+    const models: Array<{ id: string; label: string; contextWindow?: number }> = [];
     for (const line of res.stdout.split(/\r?\n/)) {
       const t = line.trim();
       if (!t || t.startsWith("provider") || t.startsWith("-")) continue;
       const parts = t.split(/\s+/);
       const model = parts[1];
-      if (model) models.push({ id: model, label: model });
+      if (!model) continue;
+      // Optional context column (parts[2], e.g. "1.0M"); { id, label } stays backward compatible.
+      const contextWindow = parseContextWindow(parts[2]);
+      models.push({ id: model, label: model, ...(contextWindow !== null ? { contextWindow } : {}) });
     }
     let authenticated = Object.values(resolvedSecrets).some((v) => v.length > 0);
     if (!authenticated && profile.envVarName && process.env[profile.envVarName]) authenticated = true;
@@ -236,6 +328,8 @@ export class PiBridge implements HarnessBridge {
   async openSession(opts: SessionLaunchOptions): Promise<HarnessSession> {
     const { agentDir, sessionDir } = piDirs(opts.profile);
     await ensureDir(agentDir); await ensureDir(sessionDir);
+    // Seed non-secret catalogs before the RPC server starts resolving models.
+    try { seedPiCatalogIfEmpty(agentDir); } catch { /* harmless */ }
     const args = ["--mode", "rpc", "--agent-dir", agentDir, "--session-dir", sessionDir];
     if (opts.model) args.push("--model", opts.model);
     if (opts.effort) args.push("--thinking", opts.effort);

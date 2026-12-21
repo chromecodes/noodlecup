@@ -11,6 +11,32 @@ import { Button } from "./ui/button.js";
 import { Card } from "./ui/card.js";
 import { Select } from "./ui/input.js";
 
+const ENV_VAR_OPTIONS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "NVIDIA_API_KEY"];
+
+/** Compact editor for an api_key profile's env var (where its key is read from). */
+function EnvVarEditor({ profile, onChanged }: { profile: ProfileRecord; onChanged: () => Promise<void> }) {
+  if (profile.authMethod !== "api_key") return null;
+  const current = profile.envVarName ?? "";
+  return (
+    <Select
+      aria-label={`API key env var for ${profile.name}`}
+      title="Env var this profile's API key is read from"
+      value={current}
+      className="max-w-[170px]"
+      onChange={(e) => {
+        void api.patchProfile(profile.id, { envVarName: e.target.value || null })
+          .then(() => api.discover(profile.id)) // refresh discovery immediately
+          .catch(() => undefined)
+          .then(onChanged);
+      }}
+    >
+      <option value="">Env var…</option>
+      {ENV_VAR_OPTIONS.map((v) => <option key={v} value={v}>{v}</option>)}
+      {current && !ENV_VAR_OPTIONS.includes(current) ? <option value={current}>{current}</option> : null}
+    </Select>
+  );
+}
+
 function DefaultModelEditor({ profile, onChanged }: { profile: ProfileRecord; onChanged: () => Promise<void> }) {
   const [models, setModels] = useState<Array<{ id: string; label: string }>>([]);
 
@@ -157,7 +183,7 @@ export function ProvidersView({
                     </span>
                   </div>
                   <div className="text-xs text-[var(--muted-foreground)]">
-                    {[p.accountLabel, p.planLabel, q ? `quota ${q.usedPct}% used` : null, p.defaultModel ? `model: ${p.defaultModel}` : null, `status: ${p.status}`]
+                    {[p.authMethod === "api_key" && p.envVarName ? `api_key · ${p.envVarName}` : null, p.accountLabel, p.planLabel, q ? `quota ${q.usedPct}% used` : null, p.defaultModel ? `model: ${p.defaultModel}` : null, `status: ${p.status}`]
                       .filter(Boolean)
                       .join(" · ")}
                   </div>
@@ -185,6 +211,7 @@ export function ProvidersView({
                 >
                   Re-auth
                 </Button>
+                <EnvVarEditor profile={p} onChanged={onChanged} />
                 <DefaultModelEditor profile={p} onChanged={onChanged} />
                 <Button variant="destructive" size="sm" disabled={busy !== null} onClick={() => handleDelete(p)}>
                   <Trash2 className="h-3 w-3" />Delete
