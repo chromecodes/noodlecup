@@ -6,7 +6,9 @@ import {
   detectModelEffort,
   filterModels,
   flattenModels,
+  mergeModelsForDisplay,
   resolveModelForEffort,
+  uniqueHarnesses,
 } from "./models.js";
 
 function makeProfile(overrides: Partial<ProfileRecord> & Pick<ProfileRecord, "id" | "name" | "harnessId">): ProfileRecord {
@@ -252,5 +254,93 @@ describe("filterModels", () => {
     ]);
     // "xhigh" exists as a variant on both grouped rows.
     expect(filterModels(agyEntries, { query: "xhigh", profileId: "all" })).toHaveLength(2);
+  });
+
+  it("scopes to harnessId when profileId is all/unset and the query is empty", () => {
+    expect(filterModels(entries, { query: "", profileId: "all", harnessId: "antigravity" }).map((entry) => entry.profileId)).toEqual([
+      "p-uae",
+      "p-uae",
+      "p-782",
+    ]);
+    expect(filterModels(entries, { query: "", harnessId: "pi" }).map((entry) => entry.key)).toEqual(["p-work:gpt-5"]);
+    // profileId wins over harnessId when both are specific.
+    expect(filterModels(entries, { query: "", profileId: "p-782", harnessId: "pi" }).map((entry) => entry.key)).toEqual([
+      "p-782:claude-sonnet",
+    ]);
+    // "all" harnessId falls through to everything.
+    expect(filterModels(entries, { query: "", profileId: "all", harnessId: "all" })).toHaveLength(4);
+  });
+
+  it("still searches globally when the query is non-empty, ignoring harnessId scope", () => {
+    const crossScope = filterModels(entries, { query: "gpt", profileId: "all", harnessId: "antigravity" });
+    expect(crossScope.map((entry) => entry.key)).toEqual(["p-work:gpt-5"]);
+  });
+});
+
+describe("uniqueHarnesses", () => {
+  it("merges profiles sharing a harnessId into one group, preserving first-seen order", () => {
+    const groups = uniqueHarnesses(PROFILES);
+    expect(groups.map((group) => group.harnessId)).toEqual(["antigravity", "pi"]);
+    expect(groups[0]!.profiles.map((profile) => profile.id)).toEqual(["p-uae", "p-782"]);
+    expect(groups[1]!.profiles.map((profile) => profile.id)).toEqual(["p-work"]);
+  });
+
+  it("keeps profiles with no discovery visible in their harness group", () => {
+    // p-782 has a discovery here; simulate a zero-model profile instead.
+    const lonely = makeProfile({ id: "p-empty", name: "EmptyOne", harnessId: "mock" });
+    const groups = uniqueHarnesses([lonely]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ harnessId: "mock" });
+    expect(groups[0]!.profiles.map((profile) => profile.id)).toEqual(["p-empty"]);
+  });
+
+  it("returns an empty list for no profiles", () => {
+    expect(uniqueHarnesses([])).toEqual([]);
+  });
+});
+
+describe("mergeModelsForDisplay", () => {
+  const agyEntries = flattenModels(
+    [AGY_PROFILE, AGY_PROFILE_2],
+    { "p-agy": discovery(AGY_MODELS), "p-agy-2": discovery(AGY_MODELS) },
+  );
+
+  it("merges duplicate gemini-helium across two antigravity profiles into one row", () => {
+    const merged = mergeModelsForDisplay(agyEntries);
+    expect(merged).toHaveLength(2);
+    expect(merged.map((row) => row.key)).toEqual([
+      "antigravity:gemini-helium",
+      "antigravity:gemini-4-hydrogen",
+    ]);
+    const helium = merged[0]!;
+    expect(helium.label).toBe("Gemini Helium");
+    expect(helium.configs).toHaveLength(2);
+    expect(helium.configs.map((entry) => entry.key)).toEqual(["p-agy:gemini-helium", "p-agy-2:gemini-helium"]);
+    // Without a preference the first-seen entry is primary.
+    expect(helium.primary.key).toBe("p-agy:gemini-helium");
+  });
+
+  it("prefers preferredProfileId as primary when present", () => {
+    const merged = mergeModelsForDisplay(agyEntries, "p-agy-2");
+    expect(merged[0]!.primary.key).toBe("p-agy-2:gemini-helium");
+    expect(merged[0]!.primary.profileName).toBe("agy-alt");
+    expect(merged[0]!.configs).toHaveLength(2);
+    // Unknown preference falls back to first-seen.
+    expect(mergeModelsForDisplay(agyEntries, "nope")[0]!.primary.key).toBe("p-agy:gemini-helium");
+  });
+
+  it("yields single-config rows when filtered to one profile", () => {
+    const scoped = filterModels(agyEntries, { query: "", profileId: "p-agy-2" });
+    const merged = mergeModelsForDisplay(scoped, "p-agy-2");
+    expect(merged).toHaveLength(2);
+    for (const row of merged) {
+      expect(row.configs).toHaveLength(1);
+      expect(row.primary.key).toBe(row.configs[0]!.key);
+      expect(row.primary.profileName).toBe("agy-alt");
+    }
+  });
+
+  it("returns an empty list for no entries", () => {
+    expect(mergeModelsForDisplay([])).toEqual([]);
   });
 });
