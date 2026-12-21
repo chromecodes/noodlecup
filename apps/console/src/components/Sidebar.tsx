@@ -7,20 +7,15 @@ import {
   Check,
   ChevronRight,
   CirclePlus,
-  Cpu,
   FolderPlus,
   ListFilter,
-  MessageSquare,
   Moon,
   PanelLeft,
   Plus,
   Settings2,
   SlidersHorizontal,
-  Sparkles,
   Sun,
-  Terminal,
   Trash2,
-  type LucideIcon,
 } from "lucide-react";
 import {
   DEFAULT_SIDEBAR_FILTERS,
@@ -35,16 +30,9 @@ import {
 import type { ThemeMode } from "../lib/prefs.js";
 import { readCollapsedProjectsPref, writeCollapsedProjectsPref } from "../lib/prefs.js";
 import { cn } from "../lib/cn.js";
+import { ProviderIcon } from "./ProviderIcon.js";
 import { ThreadMenu } from "./ThreadMenu.js";
 import { Button } from "./ui/button.js";
-
-/** Tiny monochrome harness glyph shown in the row's fixed left slot when read/idle. */
-const HARNESS_ICON: Record<string, LucideIcon> = {
-  pi: Cpu,
-  antigravity: Sparkles,
-  opencode: Terminal,
-  mock: MessageSquare,
-};
 
 function ThreadRow({
   thread,
@@ -91,7 +79,6 @@ function ThreadRow({
   const isArchived = thread.archivedAt != null;
   const unread = isUnread(thread);
   const running = isRunning(thread);
-  const HarnessGlyph = profile ? HARNESS_ICON[profile.harnessId] : undefined;
 
   if (renaming) {
     return (
@@ -138,9 +125,12 @@ function ThreadRow({
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--attention)]" title="Running" aria-label="Running" />
         ) : unread ? (
           <span className="h-1.5 w-1.5 rounded-full bg-[var(--primary)]" title="Unread" aria-label="Unread" />
-        ) : HarnessGlyph ? (
-          <HarnessGlyph className="h-3.5 w-3.5 text-[var(--subtle-foreground)] opacity-75" aria-label={profile?.harnessId} />
-        ) : null}
+        ) : (
+          <ProviderIcon
+            harnessId={profile?.harnessId}
+            className="h-3.5 w-3.5 text-[var(--subtle-foreground)] opacity-85"
+          />
+        )}
       </span>
       <span
         className={cn(
