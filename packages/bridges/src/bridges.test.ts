@@ -3,9 +3,10 @@ import { mkdtempSync } from "node:fs";
 import { chmodSync, existsSync, lstatSync, writeFileSync, readFileSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import type { NormalizedEvent, ProfileRecord } from "@noodlecup/domain";
 import { createBridge, MockBridge, PiBridge, AntigravityBridge, OpencodeBridge, binaryExists, runCommand, seedPiCatalogIfEmpty, probeProviderModelsEndpoint } from "./index.js";
-import { opencodeEnv } from "./opencode/index.js";
+import { opencodeEnv, opencodeDbPath, seedOpencodeWebSearchIfUnset } from "./opencode/index.js";
 import { agyEnv, agySlotHome, antigravityDirs } from "./antigravity/index.js";
 import { childEnv } from "./util.js";
 import { AcpClient, openAcpSession } from "./acp/client.js";
@@ -361,6 +362,179 @@ describe("ACP compaction + session/load fallback (fake ACP server)", () => {
     expect(notice?.error).toContain("started fresh");
     expect(session.sessionId).toBe("fresh-1");
     await session.close();
+  });
+});
+
+describe("ACP ask/elicitation handling (fake ACP server)", () => {
+  const websearchChoiceForm = {
+    mode: "form",
+    sessionId: "fake-elicit",
+    toolCallId: "call-1",
+    message: "Web Search",
+    requestedSchema: {
+      type: "object",
+      properties: {
+        choice: {
+          type: "string",
+          description: "Allow OpenCode to search the web for up-to-date information?",
+          oneOf: [
+            { const: "allow", title: "Allow search via OpenCode" },
+            { const: "choose", title: "Choose another provider" },
+            { const: "disable", title: "Disable web search" },
+          ],
+        },
+      },
+      required: ["choice"],
+    },
+  };
+  const websearchProviderAsk = {
+    sessionId: "fake-elicit",
+    title: "Choose a web search provider",
+    metadata: { kind: "websearch.provider" },
+    fields: [
+      {
+        key: "provider",
+        description: "Choose a provider for web search.",
+        type: "string",
+        required: true,
+        custom: false,
+        options: [
+          { value: "brave", label: "Brave" },
+          { value: "exa", label: "Exa" },
+        ],
+      },
+    ],
+  };
+
+  function startFakeElicitServer(dir: string) {
+    const logPath = join(dir, "elicit.jsonl");
+    const script = join(dir, "fake-elicit.mjs");
+    writeFileSync(script, `
+      import { createInterface } from "node:readline";
+      import { appendFileSync } from "node:fs";
+      const log = process.env.FAKE_ELICIT_LOG;
+      const rl = createInterface({ input: process.stdin });
+      const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+      const firstParams = ${JSON.stringify(websearchChoiceForm)};
+      const secondParams = ${JSON.stringify(websearchProviderAsk)};
+      let nextId = 500;
+      const pending = new Map();
+      const logEntry = (entry) => { if (log) appendFileSync(log, JSON.stringify(entry) + "\\n"); };
+      function requestClient(method, params) {
+        const id = ++nextId;
+        return new Promise((resolve) => {
+          pending.set(id, resolve);
+          send({ jsonrpc: "2.0", id, method, params });
+        });
+      }
+      rl.on("line", (line) => {
+        let m; try { m = JSON.parse(line); } catch { return; }
+        if (m.id !== undefined && m.method === undefined) {
+          const resolve = pending.get(m.id);
+          if (resolve) { pending.delete(m.id); resolve(m); }
+          return;
+        }
+        if (m.method === "initialize") {
+          logEntry({ kind: "initialize", params: m.params });
+          send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1, clientCapabilities: { session: { compaction: {} } } } });
+        } else if (m.method === "session/new") {
+          send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "fake-elicit" } });
+        } else if (m.method === "session/prompt") {
+          const promptId = m.id;
+          (async () => {
+            try {
+              const first = await requestClient("elicitation/create", firstParams);
+              logEntry({ kind: "response", method: "elicitation/create", response: first });
+              if (first.result?.action === "accept") {
+                const second = await requestClient("ask", secondParams);
+                logEntry({ kind: "response", method: "ask", response: second });
+              }
+              send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fake-elicit", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "search finished" } } } });
+              send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+            } catch (e) {
+              send({ jsonrpc: "2.0", id: promptId, error: { code: -32000, message: String(e?.message ?? e) } });
+            }
+          })();
+        }
+      });
+      rl.on("close", () => process.exit(0));
+    `);
+    const client = AcpClient.spawn(process.execPath, [script], {
+      env: { ...process.env, FAKE_ELICIT_LOG: logPath },
+    });
+    return { client, logPath };
+  }
+
+  function readElicitLog(logPath: string): any[] {
+    return readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  }
+
+  it("advertises form elicitation and auto-answers websearch choice/provider with valid accept content", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-elicit-auto-"));
+    const { client, logPath } = startFakeElicitServer(dir);
+    try {
+      const session = await openAcpSession(client, {
+        profile: profile(dir), resolvedSecrets: {}, cwd: dir, permissionMode: "auto",
+      });
+      const events = collect(session);
+      await session.sendMessage("find current docs");
+
+      const log = readElicitLog(logPath);
+      const init = log.find((entry) => entry.kind === "initialize");
+      expect(init.params.clientCapabilities).toMatchObject({ session: { compaction: {} }, elicitation: { form: {} } });
+
+      const responses = log.filter((entry) => entry.kind === "response");
+      expect(responses).toHaveLength(2);
+      expect(responses[0]).toMatchObject({
+        method: "elicitation/create",
+        response: { result: { action: "accept", content: { choice: "allow" } } },
+      });
+      expect(Object.keys(responses[0].response.result.content)).toEqual(["choice"]);
+      expect(responses[1]).toMatchObject({
+        method: "ask",
+        response: { result: { action: "accept", content: { provider: "random" } } },
+      });
+      expect(Object.keys(responses[1].response.result.content)).toEqual(["provider"]);
+      expect(responses.some((entry) => "error" in entry.response)).toBe(false);
+
+      expect(events.some((event) => event.type === "error")).toBe(false);
+      expect(events.some((event) => event.type === "assistant_message" && event.text.includes("search finished"))).toBe(true);
+      expect(events.some((event) => event.type === "status" && event.status === "idle")).toBe(true);
+      await session.close();
+    } finally {
+      await client.close().catch(() => {});
+    }
+  });
+
+  it("cancels cleanly with a structured notice in prompt mode instead of crashing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-elicit-prompt-"));
+    const { client, logPath } = startFakeElicitServer(dir);
+    try {
+      const session = await openAcpSession(client, {
+        profile: profile(dir), resolvedSecrets: {}, cwd: dir, permissionMode: "prompt",
+      });
+      const events = collect(session);
+      await session.sendMessage("find current docs");
+
+      const log = readElicitLog(logPath);
+      const responses = log.filter((entry) => entry.kind === "response");
+      expect(responses).toHaveLength(1);
+      expect(responses[0]).toMatchObject({
+        method: "elicitation/create",
+        response: { result: { action: "cancel" } },
+      });
+      expect(responses[0].response.error).toBeUndefined();
+
+      const error = events.find((event) => event.type === "error") as any;
+      expect(error?.message).toMatch(/web search/i);
+      expect(error?.message).toMatch(/permission required/i);
+      expect(events.some((event) => event.type === "assistant_message" && event.text.includes("search finished"))).toBe(true);
+      expect(events.some((event) => event.type === "status" && event.status === "error")).toBe(false);
+      expect(events.some((event) => event.type === "status" && event.status === "idle")).toBe(true);
+      await session.close();
+    } finally {
+      await client.close().catch(() => {});
+    }
   });
 });
 
@@ -873,6 +1047,198 @@ exit 1
       expect(disc.accountLabel).toBeUndefined(); // never claim a rejected provider is connected
       expect(disc.authenticated).toBe(false); // no other working connection
       expect(disc.models.map((m) => m.id)).not.toContain("anthropic/claude-sonnet-4-5");
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+  });
+});
+
+describe("seedOpencodeWebSearchIfUnset (non-secret kv preference)", () => {
+  function createDb(
+    dir: string,
+    opts: { kv?: "full" | "no-times" | "none"; kvRows?: Array<[string, string]> } = {},
+  ) {
+    const dbPath = join(dir, "opencode.db");
+    const db = new DatabaseSync(dbPath);
+    const kvMode = opts.kv ?? "full";
+    if (kvMode === "full") {
+      db.exec("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)");
+    } else if (kvMode === "no-times") {
+      db.exec("CREATE TABLE kv (key TEXT, value TEXT)");
+    }
+    db.exec(`
+      CREATE TABLE credential (id TEXT PRIMARY KEY, label TEXT NOT NULL, value TEXT NOT NULL);
+      CREATE TABLE account (id TEXT PRIMARY KEY, email TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL);
+      CREATE TABLE control_account (email TEXT NOT NULL, url TEXT NOT NULL, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, PRIMARY KEY (email, url));
+    `);
+    db.prepare("INSERT INTO credential (id, label, value) VALUES (?, ?, ?)").run("cred-1", "Sentinel", "SECRET-CREDENTIAL");
+    db.prepare("INSERT INTO account (id, email, access_token, refresh_token) VALUES (?, ?, ?, ?)").run("acc-1", "user@example.test", "SECRET-ACCESS", "SECRET-REFRESH");
+    db.prepare("INSERT INTO control_account (email, url, access_token, refresh_token) VALUES (?, ?, ?, ?)").run(
+      "user@example.test", "https://control.example", "SECRET-CONTROL", "SECRET-CONTROL-REFRESH",
+    );
+    if (kvMode === "full") {
+      db.prepare("INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?)").run("theme", '"dark"', 111, 222);
+      for (const [key, value] of opts.kvRows ?? []) {
+        db.prepare("INSERT INTO kv (key, value, time_created, time_updated) VALUES (?, ?, ?, ?)").run(key, value, 333, 444);
+      }
+    } else if (kvMode === "no-times") {
+      for (const [key, value] of opts.kvRows ?? []) {
+        db.prepare("INSERT INTO kv (key, value) VALUES (?, ?)").run(key, value);
+      }
+    }
+    db.close();
+    return dbPath;
+  }
+
+  function snapshotSecrets(dbPath: string) {
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      return {
+        credential: db.prepare("SELECT * FROM credential ORDER BY id").all(),
+        account: db.prepare("SELECT * FROM account ORDER BY id").all(),
+        control: db.prepare("SELECT * FROM control_account ORDER BY email").all(),
+      };
+    } finally {
+      db.close();
+    }
+  }
+
+  it("seeds kv[websearch:provider] with JSON \"random\" when the table exists and key is missing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-oc-seed-"));
+    const dbPath = createDb(dir);
+    const secretsBefore = snapshotSecrets(dbPath);
+    const before = Date.now();
+    expect(seedOpencodeWebSearchIfUnset(dbPath)).toBe(true);
+    const after = Date.now();
+
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const rows = db.prepare("SELECT key, value, time_created, time_updated FROM kv ORDER BY key").all() as any[];
+      expect(rows.map((r) => [r.key, r.value])).toEqual([
+        ["theme", '"dark"'],
+        ["websearch:provider", '"random"'],
+      ]);
+      expect(JSON.parse(rows[1]!.value)).toBe("random");
+      expect(rows[1]!.time_created).toBeGreaterThanOrEqual(before);
+      expect(rows[1]!.time_created).toBeLessThanOrEqual(after);
+      expect(rows[1]!.time_updated).toBeGreaterThanOrEqual(rows[1]!.time_created);
+    } finally {
+      db.close();
+    }
+    expect(snapshotSecrets(dbPath)).toEqual(secretsBefore);
+    expect(JSON.stringify(secretsBefore)).not.toContain("websearch:provider");
+  });
+
+  it("uses the provided defaultValue and never overwrites an existing key", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-oc-seed-custom-"));
+    const dbPath = createDb(dir);
+    const before = snapshotSecrets(dbPath);
+    expect(seedOpencodeWebSearchIfUnset(dbPath, "brave")).toBe(true);
+    let db = new DatabaseSync(dbPath, { readOnly: true });
+    expect((db.prepare("SELECT value FROM kv WHERE key = ?").get("websearch:provider") as any).value).toBe('"brave"');
+    db.close();
+    expect(seedOpencodeWebSearchIfUnset(dbPath, "tavily")).toBe(false);
+    expect(snapshotSecrets(dbPath)).toEqual(before);
+
+    const existingDir = mkdtempSync(join(tmpdir(), "nc-oc-seed-existing-"));
+    const existingPath = createDb(existingDir, { kvRows: [["websearch:provider", '"exa"']] });
+    const existingBefore = snapshotSecrets(existingPath);
+    expect(seedOpencodeWebSearchIfUnset(existingPath)).toBe(false);
+    db = new DatabaseSync(existingPath, { readOnly: true });
+    expect((db.prepare("SELECT value FROM kv WHERE key = ?").get("websearch:provider") as any).value).toBe('"exa"');
+    db.close();
+    expect(snapshotSecrets(existingPath)).toEqual(existingBefore);
+  });
+
+  it("tolerates a kv table without timestamp columns", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-oc-seed-times-"));
+    const dbPath = createDb(dir, { kv: "no-times" });
+    expect(seedOpencodeWebSearchIfUnset(dbPath)).toBe(true);
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const cols = (db.prepare("PRAGMA table_info(kv)").all() as any[]).map((c) => c.name);
+      expect(cols).toEqual(["key", "value"]);
+      const row: any = db.prepare("SELECT key, value FROM kv WHERE key = ?").get("websearch:provider");
+      expect(row).toMatchObject({ key: "websearch:provider", value: '"random"' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("is a safe no-op when the kv table or database file is missing, or input is invalid", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-oc-seed-missing-"));
+    const noKvPath = createDb(dir, { kv: "none" });
+    const secretsBefore = snapshotSecrets(noKvPath);
+    expect(seedOpencodeWebSearchIfUnset(noKvPath)).toBe(false);
+    const db = new DatabaseSync(noKvPath, { readOnly: true });
+    try {
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv'").get()).toBeUndefined();
+    } finally {
+      db.close();
+    }
+    expect(snapshotSecrets(noKvPath)).toEqual(secretsBefore);
+
+    const missingPath = join(dir, "does-not-exist.db");
+    expect(seedOpencodeWebSearchIfUnset(missingPath)).toBe(false);
+    expect(existsSync(missingPath)).toBe(false);
+    expect(seedOpencodeWebSearchIfUnset("")).toBe(false);
+
+    const corruptPath = join(dir, "corrupt.db");
+    writeFileSync(corruptPath, "not sqlite");
+    expect(seedOpencodeWebSearchIfUnset(corruptPath)).toBe(false);
+  });
+
+  it("is wired best-effort into OpencodeBridge.discover and openSession", async () => {
+    const base = mkdtempSync(join(tmpdir(), "nc-oc-seed-wire-"));
+    const binDir = join(base, "bin");
+    mkdirSync(binDir);
+    const shim = join(binDir, "opencode");
+    writeFileSync(shim, `#!${process.execPath}
+const readline = require("node:readline");
+const args = process.argv.slice(2);
+if (args.includes("models")) { process.stdout.write("opencode/free-model\\n"); process.exit(0); }
+if (args.includes("auth")) { process.stdout.write("[]"); process.exit(0); }
+if (args.includes("acp")) {
+  const rl = readline.createInterface({ input: process.stdin });
+  const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+  rl.on("line", (line) => {
+    let m; try { m = JSON.parse(line); } catch { return; }
+    if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1 } });
+    else if (m.method === "session/new") send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "oc-fake" } });
+  });
+  rl.on("close", () => process.exit(0));
+}
+`);
+    chmodSync(shim, 0o755);
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const discoverProfile = profile(join(base, "discover-prof"), "opencode");
+      const discoverDb = opencodeDbPath(discoverProfile);
+      mkdirSync(join(base, "discover-prof", "xdg", "data", "opencode"), { recursive: true });
+      const ddb = new DatabaseSync(discoverDb);
+      ddb.exec("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)");
+      ddb.close();
+      const bridge = new OpencodeBridge(async () => null);
+      await bridge.discover(discoverProfile, {});
+      const checkDisc = new DatabaseSync(discoverDb, { readOnly: true });
+      expect((checkDisc.prepare("SELECT value FROM kv WHERE key = ?").get("websearch:provider") as any)?.value).toBe('"random"');
+      checkDisc.close();
+
+      const sessionProfile = profile(join(base, "session-prof"), "opencode");
+      const sessionDb = opencodeDbPath(sessionProfile);
+      mkdirSync(join(base, "session-prof", "xdg", "data", "opencode"), { recursive: true });
+      const sdb = new DatabaseSync(sessionDb);
+      sdb.exec("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)");
+      sdb.close();
+      const session = await bridge.openSession({
+        profile: sessionProfile, resolvedSecrets: {}, cwd: base, permissionMode: "auto",
+      });
+      expect(session.sessionId).toBe("oc-fake");
+      const checkSess = new DatabaseSync(sessionDb, { readOnly: true });
+      expect((checkSess.prepare("SELECT value FROM kv WHERE key = ?").get("websearch:provider") as any)?.value).toBe('"random"');
+      checkSess.close();
+      await session.close();
     } finally {
       if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
     }
