@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Noodlecup Bridge</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="panel">
+      <header class="header">
+        <div>
+          <h1>Noodlecup Bridge</h1>
+          <p class="subtitle">Localhost only · Explicit pairing</p>
+        </div>
+        <span id="statusDot" class="dot" aria-hidden="true"></span>
+      </header>
+
+      <section class="status-card" aria-live="polite">
+        <span class="label">Status</span>
+        <strong id="statusText">Disconnected</strong>
+        <p id="statusDetail" class="detail">Enter the server URL and pairing token to connect.</p>
+      </section>
+
+      <form id="connectForm" class="form">
+        <label class="field">
+          <span class="label">Server URL</span>
+          <input
+            id="serverUrl"
+            name="serverUrl"
+            type="url"
+            spellcheck="false"
+            autocomplete="off"
+            placeholder="ws://127.0.0.1:4317/ws/browser-bridge"
+          />
+        </label>
+        <label class="field">
+          <span class="label">Pairing token</span>
+          <input
+            id="token"
+            name="token"
+            type="password"
+            spellcheck="false"
+            autocomplete="off"
+            placeholder="Paste pairing token"
+          />
+        </label>
+        <div class="row">
+          <button id="connectButton" type="submit" class="btn primary">Connect</button>
+          <button id="disconnectButton" type="button" class="btn">Disconnect</button>
+        </div>
+      </form>
+
+      <label class="toggle-row" for="activeTabOnly">
+        <span class="toggle-copy">
+          <span class="label">Active tab only</span>
+          <span class="hint">Restrict agent actions to the active tab</span>
+        </span>
+        <input id="activeTabOnly" type="checkbox" />
+      </label>
+
+      <button id="pauseButton" type="button" class="btn danger">Pause bridge</button>
+
+      <p id="errorText" class="error" role="alert" hidden></p>
+
+      <footer class="footer">
+        No cookie export RPC · Pairing token stays in local extension storage
+      </footer>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
