@@ -111,12 +111,16 @@ Instead of running Electron **plus** a separate Playwright Chromium **plus** a 2
 - Safe `setWindowOpenHandler`, global shortcut forwarding (`before-input-event`), and graceful `before-quit` teardown (closes server, PTYs, SQLite WAL).
 - **Acceptance:** `pnpm --filter @noodlecup/desktop dev` opens native desktop window with live Vite HMR, real PTY terminal, Settings, Fonts, Select, and existing 652/652 tests green.
 
-### Phase D2 — Native `WebContentsView` Browser Host & Overlay Occlusion
-- `apps/desktop/src/browser-host.ts`: manages named `session.fromPartition("persist:...")` partitions, lazy per-tab `WebContentsView`s, LRU eviction (cap 6), `setBounds()` synced via `ResizeObserver`, DevTools toggle, external link policy, and `setVisible(false)` on modal/popover/tab-switch occlusion.
-- `apps/desktop/src/preload.ts`: minimal typed `window.noodlecupDesktop.browser` API.
-- `apps/console/src/components/panel/BrowserTab.tsx`: mounts native `WebContentsView` slot when inside Electron (60 fps zero latency!); adds **DevTools** button and **Login profile** switcher.
+### Phase D2 — Native `WebContentsView` Browser Host, Viewport Modes & Overlay Occlusion
+- `apps/desktop/src/browser-host.ts`: manages named `session.fromPartition("persist:...")` partitions, lazy per-tab `WebContentsView`s, LRU eviction (cap 6), `setBounds()` synced via `ResizeObserver`, DevTools toggle, external link policy, **viewport modes (`desktop`, `mobile`, `fullscreen`)**, and `setVisible(false)` on modal/popover/tab-switch occlusion.
+- **Viewport Switcher (required in BOTH native Electron & web screencast modes):**
+  - **Desktop:** fills the Right Panel slot cleanly (or `1280×800` scaled / desktop UA).
+  - **Mobile:** `390×844` responsive mobile frame centered on canvas (CDP `Emulation.setDeviceMetricsOverride({ width: 390, height: 844, deviceScaleFactor: 2, mobile: true })` + touch emulation in Electron/CDP; visually framed mobile viewport in web mode).
+  - **Fullscreen:** expands the Browser tab to fill the entire app viewport (`Escape` exits back to docked panel cleanly; updates `WebContentsView` bounds to full window content area).
+- `apps/desktop/src/preload.ts`: minimal typed `window.noodlecupDesktop.browser` API (incl. `setViewportMode`, `setFullscreen`).
+- `apps/console/src/components/panel/BrowserTab.tsx`: mounts native `WebContentsView` slot when inside Electron (60 fps zero latency!); adds **Viewport switcher** (`Desktop | Mobile | Fullscreen`), **DevTools** button, and **Login profile** switcher.
 - `useOverlayOcclusion()` hook prevents any Radix/Base UI modal, popover, select, or menu from getting hidden behind the native view.
-- **Acceptance:** opening `google.com`, `github.com`, YouTube, and `localhost:5173` inside desktop Noodlecup runs at full 60 fps native compositor speed with 0 ms input lag, persistent logins across restarts, and clean popover/dialog layering.
+- **Acceptance:** opening `google.com`, `github.com`, YouTube, and `localhost:5173` inside desktop Noodlecup runs at full 60 fps native compositor speed with 0 ms input lag, persistent logins across restarts, working Mobile / Desktop / Fullscreen viewport switching, and clean popover/dialog layering.
 
 ### Phase D3 — Unified CDP / Playwright / Headless / Zero-Latency UI Inspection
 - Enable loopback-only ephemeral CDP port in Electron main (`--remote-debugging-address=127.0.0.1`, `--remote-debugging-port=0` parsed from DevToolsActivePort).
