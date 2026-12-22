@@ -1,4 +1,6 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginFlowHandle, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
 import { AcpClient, openAcpSession } from "../acp/client.js";
 import { childEnv, ensureDir, runCommand, spawnLogin } from "../util.js";
@@ -18,6 +20,59 @@ export function opencodeEnv(profile: ProfileRecord, resolvedSecrets: Record<stri
 export async function ensureOpencodeDirs(profile: ProfileRecord): Promise<void> {
   const base = join(profile.credentialDir, "xdg");
   for (const d of ["data", "config", "state", "cache"]) await ensureDir(join(base, d));
+}
+
+/** Path to the isolated OpenCode SQLite database for a profile. */
+export function opencodeDbPath(profile: ProfileRecord): string {
+  return join(profile.credentialDir, "xdg", "data", "opencode", "opencode.db");
+}
+
+/**
+ * Seed OpenCode's non-secret `kv["websearch:provider"]` preference ("random")
+ * when the isolated DB already has a `kv` table and the key is missing.
+ * Only touches the `kv` table: never reads or copies `credential`, `account`,
+ * or `control_account`. Best-effort and never throws.
+ */
+export function seedOpencodeWebSearchIfUnset(dbPath: string, defaultValue = "random"): boolean {
+  if (typeof dbPath !== "string" || dbPath.trim().length === 0) return false;
+  if (!existsSync(dbPath)) return false;
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(dbPath);
+    const hasKv = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv'").get();
+    if (!hasKv) return false;
+    const existing = db.prepare("SELECT 1 AS present FROM kv WHERE key = ?").get("websearch:provider");
+    if (existing) return false;
+
+    const columns = new Set(
+      (db.prepare("PRAGMA table_info(kv)").all() as Array<{ name?: unknown }>).map((row) =>
+        String(row?.name ?? "").toLowerCase(),
+      ),
+    );
+    const value = JSON.stringify(defaultValue) ?? '"random"';
+    const now = Date.now();
+    const names = ["key", "value"];
+    const params: Array<string | number> = ["websearch:provider", value];
+    if (columns.has("time_created")) {
+      names.push("time_created");
+      params.push(now);
+    }
+    if (columns.has("time_updated")) {
+      names.push("time_updated");
+      params.push(now);
+    }
+    const placeholders = names.map(() => "?").join(", ");
+    const result = db.prepare(`INSERT OR IGNORE INTO kv (${names.join(", ")}) VALUES (${placeholders})`).run(...params);
+    return Number(result.changes) > 0;
+  } catch {
+    return false;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* best-effort close */
+    }
+  }
 }
 
 /** Probe outcome for a provider key: works / definitely rejected / inconclusive. */
@@ -127,6 +182,7 @@ export class OpencodeBridge implements HarnessBridge {
     const allModels = modelsRes.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("Error") && !l.startsWith("Usage"))
       .map((id) => ({ id, label: id }));
     const authRes = await runCommand("opencode", ["--standalone", "auth", "list", "--format", "json"], { env, timeoutMs: 30_000 });
+    try { seedOpencodeWebSearchIfUnset(opencodeDbPath(profile)); } catch { /* best-effort seeding */ }
 
     // Verify every resolvable provider key in parallel; keys are never logged.
     const probeEntries = Object.entries(resolvedSecrets).filter(([k, v]) => v.length > 0 && PROVIDER_PROBES[k]);
@@ -181,6 +237,7 @@ export class OpencodeBridge implements HarnessBridge {
   }
   async openSession(opts: SessionLaunchOptions): Promise<HarnessSession> {
     await ensureOpencodeDirs(opts.profile);
+    try { seedOpencodeWebSearchIfUnset(opencodeDbPath(opts.profile)); } catch { /* best-effort seeding */ }
     // NOTE: `opencode acp` (v2.6.4) rejects `--standalone` in any position
     // ("Unrecognized flag"), unlike models/auth where it is accepted. XDG
     // isolation still gives each profile its own opencode.db/auth state.

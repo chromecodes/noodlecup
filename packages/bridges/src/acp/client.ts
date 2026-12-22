@@ -140,6 +140,214 @@ export function mapContextUsage(meta: any): { usedTokens: number; limitTokens: n
   return { usedTokens: used, limitTokens: limit, usedPct: Math.round(usedPct * 10) / 10 };
 }
 
+function normalizeElicitationMethod(method: string): "elicitation" | "ask" | null {
+  const m = method.toLowerCase();
+  if (m === "elicitation/create" || m === "elicitation/request" || m === "elicitation/ask" || m === "elicitation") return "elicitation";
+  if (m === "ask" || m === "ask_user" || m === "askuser" || m.endsWith("/ask") || m.endsWith(".ask") || m.startsWith("ask/") || m.startsWith("ask.")) return "ask";
+  return null;
+}
+
+function elicitationMetadataKind(params: any): string {
+  const candidates = [
+    params?.metadata,
+    params?.meta,
+    params?._meta,
+    params?.form?.metadata,
+    params?.toolCall?.metadata,
+    params?.toolCall?._meta,
+  ];
+  for (const meta of candidates) {
+    if (meta && typeof meta === "object" && typeof meta.kind === "string" && meta.kind.trim()) {
+      return meta.kind.trim();
+    }
+  }
+  return "";
+}
+
+function elicitationSchemaOf(params: any): any {
+  if (params?.requestedSchema && typeof params.requestedSchema === "object") return params.requestedSchema;
+  if (params?.schema && typeof params.schema === "object") return params.schema;
+  if (params?.form?.requestedSchema && typeof params.form.requestedSchema === "object") return params.form.requestedSchema;
+  return undefined;
+}
+
+function elicitationFieldsOf(params: any): any[] {
+  if (Array.isArray(params?.fields)) return params.fields.filter((f: any) => f && typeof f === "object");
+  if (Array.isArray(params?.form?.fields)) return params.form.fields.filter((f: any) => f && typeof f === "object");
+  return [];
+}
+
+function elicitationSchemaProperties(schema: any): Record<string, any> {
+  const props = schema?.properties;
+  return props && typeof props === "object" && !Array.isArray(props) ? props : {};
+}
+
+function schemaOptionValues(prop: any): string[] {
+  const out: string[] = [];
+  if (!prop || typeof prop !== "object") return out;
+  const push = (value: unknown) => {
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") out.push(String(value));
+  };
+  if (Array.isArray(prop.enum)) for (const value of prop.enum) push(value);
+  for (const key of ["oneOf", "anyOf"] as const) {
+    if (!Array.isArray(prop[key])) continue;
+    for (const item of prop[key]) {
+      if (!item || typeof item !== "object") continue;
+      if ("const" in item) push(item.const);
+      if (Array.isArray(item.enum)) for (const value of item.enum) push(value);
+    }
+  }
+  return out;
+}
+
+function fieldOptionValues(field: any): string[] {
+  if (!Array.isArray(field?.options)) return [];
+  const out: string[] = [];
+  for (const option of field.options) {
+    if (option === null || option === undefined) continue;
+    if (typeof option === "object") {
+      const value = option.value ?? option.id ?? option.label;
+      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") out.push(String(value));
+    } else out.push(String(option));
+  }
+  return out;
+}
+
+function primitiveSchemaValue(prop: any): string | number | boolean | string[] | undefined {
+  if (!prop || typeof prop !== "object") return undefined;
+  if ("default" in prop && prop.default !== undefined && prop.default !== null) {
+    const d = prop.default;
+    if (typeof d === "string" || typeof d === "number" || typeof d === "boolean") return d;
+    if (Array.isArray(d) && d.every((item) => typeof item === "string")) return d as string[];
+  }
+  if ("const" in prop) {
+    const c = prop.const;
+    if (typeof c === "string" || typeof c === "number" || typeof c === "boolean") return c;
+  }
+  const options = schemaOptionValues(prop);
+  if (options.includes("allow")) return "allow";
+  if (options.includes("random")) return "random";
+  if (options.length > 0) return options[0]!;
+  const type = Array.isArray(prop.type) ? prop.type[0] : prop.type;
+  if (type === "boolean") return false;
+  if (type === "number" || type === "integer") return typeof prop.minimum === "number" ? prop.minimum : 0;
+  if (type === "array") return [];
+  return "";
+}
+
+function fieldAnswerValue(field: any): string | number | boolean | string[] | undefined {
+  const options = fieldOptionValues(field);
+  if (options.includes("allow")) return "allow";
+  if (options.includes("random")) return "random";
+  if (options.length > 0) return options[0]!;
+  if (field.default !== undefined && field.default !== null) {
+    const d = field.default;
+    if (typeof d === "string" || typeof d === "number" || typeof d === "boolean") return d;
+    if (Array.isArray(d) && d.every((item) => typeof item === "string")) return d as string[];
+  }
+  const type = String(field.type ?? "").toLowerCase();
+  if (type === "boolean") return false;
+  if (type === "number" || type === "integer") return 0;
+  if (type === "multiselect" || type === "array") return [];
+  return "";
+}
+
+function describeElicitation(method: string, params: any) {
+  const schema = elicitationSchemaOf(params);
+  const props = elicitationSchemaProperties(schema);
+  const fields = elicitationFieldsOf(params);
+  const metadataKind = elicitationMetadataKind(params);
+  const message = String(params?.message ?? params?.title ?? params?.form?.title ?? params?.toolCall?.title ?? "").trim();
+  const propKeys = Object.keys(props).map((key) => ({ raw: key, key: key.toLowerCase(), source: "schema" as const }));
+  const fieldKeys = fields.map((field) => ({ raw: String(field.key ?? ""), key: String(field.key ?? "").toLowerCase(), source: "field" as const }));
+  const allKeys = [...propKeys, ...fieldKeys].filter((entry) => entry.raw.length > 0);
+  const hasChoiceKey = allKeys.some((entry) => entry.key === "choice");
+  const hasProviderKey = allKeys.some((entry) => entry.key === "provider");
+  const lowercaseMessage = message.toLowerCase();
+  const choicePropKeys = propKeys.filter((entry) => entry.key === "choice").map((entry) => entry.raw);
+  const choiceFieldKeys = fieldKeys.filter((entry) => entry.key === "choice").map((entry) => entry.raw);
+  const choiceValues = [
+    ...choicePropKeys.flatMap((key) => schemaOptionValues(props[key])),
+    ...fields.filter((field) => String(field.key ?? "").toLowerCase() === "choice").flatMap((field) => fieldOptionValues(field)),
+  ];
+  const choiceLooksLikeWebsearch =
+    choiceValues.includes("allow") && (choiceValues.includes("choose") || choiceValues.includes("disable"));
+  const mentionsWebsearch = /web\s*search|websearch|search the web|search provider/.test(lowercaseMessage);
+  const websearch =
+    metadataKind === "websearch.provider" ||
+    metadataKind.toLowerCase().includes("websearch") ||
+    choiceLooksLikeWebsearch ||
+    (hasProviderKey && mentionsWebsearch) ||
+    ((hasChoiceKey || hasProviderKey) && mentionsWebsearch) ||
+    /^web search$/i.test(message) ||
+    /web\s*search/i.test(message);
+  return {
+    method,
+    params,
+    schema,
+    props,
+    fields,
+    message,
+    metadataKind,
+    websearch,
+    hasChoiceKey,
+    hasProviderKey,
+  };
+}
+
+type ElicitationContent = Record<string, string | number | boolean | string[]>;
+
+function buildWebsearchElicitationContent(info: ReturnType<typeof describeElicitation>): ElicitationContent {
+  const content: ElicitationContent = {};
+  const propKeys = Object.keys(info.props);
+  // ACP form elicitations carry requestedSchema.properties; keep the accept
+  // content strictly within those keys so schema validation never rejects it.
+  if (propKeys.length > 0) {
+    for (const key of propKeys) {
+      const lower = key.toLowerCase();
+      if (lower.includes("choice")) content[key] = "allow";
+      else if (lower.includes("provider")) content[key] = "random";
+      else {
+        const value = primitiveSchemaValue(info.props[key]);
+        if (value !== undefined) content[key] = value;
+      }
+    }
+    return content;
+  }
+  // Legacy/internal ask shape: fields[] instead of requestedSchema.
+  for (const field of info.fields) {
+    const key = String(field.key ?? "");
+    if (!key) continue;
+    const lower = key.toLowerCase();
+    if (lower.includes("choice")) content[key] = "allow";
+    else if (lower.includes("provider")) content[key] = "random";
+    else {
+      const value = fieldAnswerValue(field);
+      if (value !== undefined) content[key] = value;
+    }
+  }
+  return content;
+}
+
+function buildGenericElicitationContent(info: ReturnType<typeof describeElicitation>): ElicitationContent {
+  const content: ElicitationContent = {};
+  const propKeys = Object.keys(info.props);
+  if (propKeys.length > 0) {
+    for (const key of propKeys) {
+      const value = primitiveSchemaValue(info.props[key]);
+      if (value !== undefined) content[key] = value;
+    }
+    return content;
+  }
+  for (const field of info.fields) {
+    const key = String(field.key ?? "");
+    if (!key) continue;
+    const value = fieldAnswerValue(field);
+    if (value !== undefined) content[key] = value;
+  }
+  return content;
+}
+
 export class AcpSession implements HarnessSession {
   private listeners = new Set<(e: NormalizedEvent) => void>();
   private pendingPerms = new Map<string, PendingPermission>();
@@ -154,14 +362,18 @@ export class AcpSession implements HarnessSession {
   private idListeners = new Set<(id: string) => void>();
   /** Non-fatal notice queued before the first listener attached (session/load fallback). Internal seam for openAcpSession. */
   pendingNotice: NormalizedEvent | null = null;
+  /** Whether interactive ask/elicitation forms may be auto-answered safely. */
+  private readonly autoApproveElicitations: boolean;
 
   constructor(
     private client: AcpClient,
     sessionId: string | null,
     private permissionMode: "prompt" | "auto",
     supportsCompaction = false,
+    opts?: { autoApproveElicitations?: boolean },
   ) {
     this.supportsCompaction = supportsCompaction;
+    this.autoApproveElicitations = opts?.autoApproveElicitations ?? permissionMode === "auto";
     this.sessionId = sessionId;
     this.unsub = client.onNotification((method, params) => {
       if (method === "session/update") this.handleUpdate(params);
@@ -169,12 +381,44 @@ export class AcpSession implements HarnessSession {
     });
     client.requestHandler = async (method, params) => {
       if (method === "session/request_permission") return this.handlePermission(params);
+      // Interactive ACP ask / elicitation forms (e.g. OpenCode websearch.provider).
+      // Handle tolerantly instead of failing the whole turn with a cryptic
+      // "unsupported method"; auto mode picks safe defaults, prompt mode cancels cleanly.
+      const elicitationKind = normalizeElicitationMethod(method);
+      if (elicitationKind) return this.handleElicitation(elicitationKind, method, params);
       // Tolerate common agent->client requests we cannot service.
       if (method === "fs/read_text_file" || method === "fs/write_text_file" || method === "terminal/create") {
         throw new Error(`unsupported client capability: ${method}`);
       }
       throw new Error(`unsupported method: ${method}`);
     };
+  }
+
+  private async handleElicitation(
+    kind: "elicitation" | "ask",
+    method: string,
+    params: any,
+  ): Promise<any> {
+    const info = describeElicitation(method, params);
+    const autoAllowed = this.autoApproveElicitations || this.permissionMode === "auto";
+    if (autoAllowed) {
+      const content = info.websearch
+        ? buildWebsearchElicitationContent(info)
+        : buildGenericElicitationContent(info);
+      if (kind === "elicitation") return { action: "accept", content };
+      return { status: "answered", answer: content, action: "accept", content, ...content };
+    }
+    const label = info.websearch
+      ? "web search provider selection"
+      : info.message
+        ? `interactive prompt "${info.message}"`
+        : `interactive ${kind} request`;
+    const message = info.websearch && info.message
+      ? `${label} ("${info.message}"): permission required in prompt mode; cancelled. Switch to auto mode to allow web search, or choose a provider directly.`
+      : `Permission required for ${label} (${method}) in prompt mode; cancelled.`;
+    this.emit({ type: "error", message });
+    if (kind === "elicitation") return { action: "cancel" };
+    return { action: "cancel", status: "cancelled", message };
   }
 
   private emit(e: NormalizedEvent) { for (const l of this.listeners) { try { l(e); } catch { /* isolation */ } } }
@@ -401,8 +645,10 @@ export async function openAcpSession(client: AcpClient, opts: SessionLaunchOptio
     protocolVersion: 1,
     clientInfo: { name: "noodlecup", version: "0.1.0" },
     // Advertise compaction support so agents emit compaction_update
-    // lifecycle updates instead of silently auto-compacting.
-    clientCapabilities: { session: { compaction: {} } },
+    // lifecycle updates instead of silently auto-compacting, and form
+    // elicitation so interactive asks (e.g. OpenCode websearch.provider)
+    // arrive as structured requests instead of failing mid-turn.
+    clientCapabilities: { session: { compaction: {} }, elicitation: { form: {} } },
   });
   client.notify("initialized", {});
   const supportsCompaction = init?.clientCapabilities?.session?.compaction !== undefined && init?.clientCapabilities?.session?.compaction !== null;

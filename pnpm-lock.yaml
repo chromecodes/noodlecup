@@ -296,6 +296,12 @@ importers:
         specifier: workspace:*
         version: link:../domain
 
+  packages/browser:
+    dependencies:
+      playwright-core:
+        specifier: ^1.66.1
+        version: 1.66.1
+
   packages/db:
     dependencies:
       '@noodlecup/domain':
@@ -2001,6 +2007,11 @@ packages:
 
   pino@10.4.0:
     resolution: {integrity: sha512-bk1ZMTwG/Vymx+zPoa28MhNzucFvXJWp3csrSuxuHPSMeUettaCoQ5Jvg07mtC4JGNpcfTwz41oVCnNgBK9+vA==}
+    hasBin: true
+
+  playwright-core@1.66.1:
+    resolution: {integrity: sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg==}
+    engines: {node: '>=20'}
     hasBin: true
 
   postcss@8.5.35:
@@ -3997,6 +4008,8 @@ snapshots:
       safe-stable-stringify: 2.5.0
       sonic-boom: 4.2.1
       thread-stream: 4.2.1
+
+  playwright-core@1.66.1: {}
 
   postcss@8.5.35:
     dependencies:
