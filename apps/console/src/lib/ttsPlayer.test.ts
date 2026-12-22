@@ -1,0 +1,238 @@
+import { describe, expect, it } from "vitest";
+import {
+  BASE_WPM,
+  MAX_CHUNK_WORDS,
+  TTS_PREFS_CHANGED_EVENT,
+  TTS_PREFS_KEY,
+  TTS_SPEEDS,
+  chunkIndexForTime,
+  defaultTtsPrefs,
+  estimateDurationSec,
+  formatPlayerTime,
+  parseTtsPrefs,
+  readTtsPrefs,
+  splitSpeechChunks,
+  writeTtsPrefs,
+  type TtsPrefs,
+} from "./ttsPlayer.js";
+
+describe("TtsPrefs defaults, validation & persistence", () => {
+  it("defaults match the blueprint", () => {
+    expect(defaultTtsPrefs()).toEqual({
+      version: 1,
+      autoStart: false,
+      voiceUri: null,
+      defaultRate: 1,
+      position: "bottom-center",
+      uiMode: "classic",
+    });
+  });
+
+  it("round-trips valid prefs through serialization", () => {
+    const prefs: TtsPrefs = {
+      version: 1,
+      autoStart: true,
+      voiceUri: "voice-1",
+      defaultRate: 1.5,
+      position: "top-right",
+      uiMode: "compact",
+    };
+    expect(parseTtsPrefs(JSON.stringify(prefs))).toEqual(prefs);
+  });
+
+  it("falls back to defaults on malformed JSON or a wrong schema version", () => {
+    expect(parseTtsPrefs("not json")).toEqual(defaultTtsPrefs());
+    expect(parseTtsPrefs("[1,2,3]")).toEqual(defaultTtsPrefs());
+    expect(parseTtsPrefs(JSON.stringify({ ...defaultTtsPrefs(), version: 2 }))).toEqual(defaultTtsPrefs());
+  });
+
+  it("falls back per-field when every field is invalid", () => {
+    const parsed = parseTtsPrefs(
+      JSON.stringify({ version: 1, autoStart: "yes", voiceUri: "", defaultRate: 0, position: "middle", uiMode: "fancy" }),
+    );
+    expect(parsed).toEqual({
+      version: 1,
+      autoStart: false,
+      voiceUri: null,
+      defaultRate: 1,
+      position: "bottom-center",
+      uiMode: "classic",
+    });
+  });
+
+  it("keeps valid fields when others are invalid", () => {
+    const parsed = parseTtsPrefs(JSON.stringify({ version: 1, autoStart: true, position: "bottom-left" }));
+    expect(parsed.autoStart).toBe(true);
+    expect(parsed.position).toBe("bottom-left");
+    expect(parsed.voiceUri).toBeNull();
+    expect(parsed.defaultRate).toBe(1);
+    expect(parsed.uiMode).toBe("classic");
+  });
+
+  it("readTtsPrefs is safe without localStorage and returns defaults", () => {
+    // Node test env has no localStorage: must not throw, must fall back.
+    expect(readTtsPrefs()).toEqual(defaultTtsPrefs());
+  });
+
+  it("writeTtsPrefs normalizes invalid values and never throws without a DOM", () => {
+    const written = writeTtsPrefs({
+      ...defaultTtsPrefs(),
+      defaultRate: -5,
+      position: "nowhere" as TtsPrefs["position"],
+      uiMode: "holographic" as TtsPrefs["uiMode"],
+    });
+    expect(written.defaultRate).toBe(1);
+    expect(written.position).toBe("bottom-center");
+    expect(written.uiMode).toBe("classic");
+  });
+
+  it("exposes the documented storage key, event name and speed ladder", () => {
+    expect(TTS_PREFS_KEY).toBe("noodlecup:tts-prefs");
+    expect(TTS_PREFS_CHANGED_EVENT).toBe("noodlecup:tts-prefs-changed");
+    expect([...TTS_SPEEDS]).toEqual([0.75, 1, 1.25, 1.5, 1.75, 2]);
+  });
+});
+
+describe("splitSpeechChunks", () => {
+  it("returns no chunks for empty or whitespace-only text", () => {
+    expect(splitSpeechChunks("")).toEqual([]);
+    expect(splitSpeechChunks("   ")).toEqual([]);
+  });
+
+  it("chunks at sentence boundaries and accumulates base-rate timings", () => {
+    const chunks = splitSpeechChunks("One two. Three four five.");
+    expect(chunks).toHaveLength(2);
+    expect(chunks.map((c) => c.index)).toEqual([0, 1]);
+    expect(chunks[0]?.text).toBe("One two.");
+    expect(chunks[0]?.startSec).toBeCloseTo(0);
+    expect(chunks[0]?.durationSec).toBeCloseTo((2 * 60) / BASE_WPM); // 0.8s
+    expect(chunks[1]?.text).toBe("Three four five.");
+    expect(chunks[1]?.startSec).toBeCloseTo((2 * 60) / BASE_WPM);
+    expect(chunks[1]?.durationSec).toBeCloseTo((3 * 60) / BASE_WPM); // 1.2s
+  });
+
+  it("treats ! and ? as sentence boundaries", () => {
+    const chunks = splitSpeechChunks("Really? Yes! OK.");
+    expect(chunks.map((c) => c.text)).toEqual(["Really?", "Yes!", "OK."]);
+  });
+
+  it("splits an over-long sentence at clause boundaries", () => {
+    const a = Array.from({ length: 20 }, (_, i) => `a${i}`).join(" ");
+    const b = Array.from({ length: 20 }, (_, i) => `b${i}`).join(" ");
+    const c = Array.from({ length: 20 }, (_, i) => `c${i}`).join(" ");
+    const chunks = splitSpeechChunks(`${a}, ${b}, ${c}.`);
+    expect(chunks).toHaveLength(3);
+    expect(chunks[0]?.text).toBe(a);
+    expect(chunks[1]?.text).toBe(b);
+    expect(chunks[2]?.text).toBe(`${c}.`);
+  });
+
+  it("keeps every chunk within the max word budget (hard-splitting run-ons)", () => {
+    const words = Array.from({ length: 100 }, (_, i) => `w${i}`);
+    const chunks = splitSpeechChunks(`${words.join(" ")}.`);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(chunk.text.split(" ").length).toBeLessThanOrEqual(MAX_CHUNK_WORDS);
+    }
+  });
+
+  it("collapses whitespace before chunking", () => {
+    const chunks = splitSpeechChunks("Hello   world.\n\nNext  line.");
+    expect(chunks.map((c) => c.text)).toEqual(["Hello world.", "Next line."]);
+  });
+});
+
+describe("estimateDurationSec", () => {
+  // 4 + 4 words at 150 wpm -> 1.6s + 1.6s = 3.2s base.
+  const chunks = splitSpeechChunks("One two three four. Five six seven eight.");
+
+  it("scales linearly with rate", () => {
+    expect(estimateDurationSec(chunks, 1)).toBeCloseTo(3.2);
+    expect(estimateDurationSec(chunks, 2)).toBeCloseTo(1.6);
+    expect(estimateDurationSec(chunks, 0.75)).toBeCloseTo(3.2 / 0.75);
+  });
+
+  it("falls back to 1x for invalid rates", () => {
+    expect(estimateDurationSec(chunks, 0)).toBeCloseTo(3.2);
+    expect(estimateDurationSec(chunks, -1)).toBeCloseTo(3.2);
+    expect(estimateDurationSec(chunks, Number.NaN)).toBeCloseTo(3.2);
+  });
+
+  it("returns zero for no chunks", () => {
+    expect(estimateDurationSec([], 1)).toBe(0);
+  });
+});
+
+describe("chunkIndexForTime & ±15s seek targeting", () => {
+  // 5 sentences of 10 words each -> 4s per chunk at 1x, 20s total.
+  const text = Array.from({ length: 5 }, (_, s) =>
+    Array.from({ length: 10 }, (_, w) => `word${s}_${w}`).join(" "),
+  )
+    .map((sentence) => `${sentence}.`)
+    .join(" ");
+  const chunks = splitSpeechChunks(text);
+
+  it("builds the expected 5×4s base-rate timeline", () => {
+    expect(chunks).toHaveLength(5);
+    expect(estimateDurationSec(chunks, 1)).toBeCloseTo(20);
+  });
+
+  it("finds the chunk containing a mid-chunk target", () => {
+    expect(chunkIndexForTime(chunks, 0)).toBe(0);
+    expect(chunkIndexForTime(chunks, 3.9)).toBe(0);
+    expect(chunkIndexForTime(chunks, 4)).toBe(1); // exact boundary starts the next chunk
+    expect(chunkIndexForTime(chunks, 12)).toBe(3);
+    expect(chunkIndexForTime(chunks, 19.9)).toBe(4);
+  });
+
+  it("clamps targets to the first and last chunk", () => {
+    expect(chunkIndexForTime(chunks, -30)).toBe(0);
+    expect(chunkIndexForTime(chunks, 999)).toBe(4);
+  });
+
+  it("maps ±15s seeks at 1x onto chunk indices (clamped to [0, total])", () => {
+    const rate = 1;
+    const total = estimateDurationSec(chunks, rate);
+    // start at 10s, seek -15 -> clamps to 0 -> chunk 0
+    expect(chunkIndexForTime(chunks, Math.max(0, 10 - 15) * rate)).toBe(0);
+    // start at 10s, seek +15 -> 25 clamps to total 20 -> last chunk 4
+    expect(chunkIndexForTime(chunks, Math.min(total, 10 + 15) * rate)).toBe(4);
+    // start at 2s, seek +15 -> 17 -> chunk 4
+    expect(chunkIndexForTime(chunks, 17 * rate)).toBe(4);
+  });
+
+  it("scales real-time seek targets by rate before mapping to base time", () => {
+    const rate = 2; // whole text plays in 10s real time
+    const total = estimateDurationSec(chunks, rate);
+    // +15s from 4s real clamps to 10s real = 20s base -> last chunk
+    expect(chunkIndexForTime(chunks, Math.min(total, 4 + 15) * rate)).toBe(4);
+    // 2s real at 2x = 4s base -> chunk 1
+    expect(chunkIndexForTime(chunks, 2 * rate)).toBe(1);
+  });
+
+  it("returns -1 for an empty chunk list", () => {
+    expect(chunkIndexForTime([], 5)).toBe(-1);
+  });
+});
+
+describe("formatPlayerTime", () => {
+  it("formats minutes:seconds", () => {
+    expect(formatPlayerTime(0)).toBe("0:00");
+    expect(formatPlayerTime(5.9)).toBe("0:05");
+    expect(formatPlayerTime(83)).toBe("1:23");
+    expect(formatPlayerTime(599)).toBe("9:59");
+    expect(formatPlayerTime(600)).toBe("10:00");
+  });
+
+  it("formats hours when needed", () => {
+    expect(formatPlayerTime(3600)).toBe("1:00:00");
+    expect(formatPlayerTime(3661)).toBe("1:01:01");
+    expect(formatPlayerTime(3725)).toBe("1:02:05");
+  });
+
+  it("clamps negatives and non-finite values to zero", () => {
+    expect(formatPlayerTime(-3)).toBe("0:00");
+    expect(formatPlayerTime(Number.NaN)).toBe("0:00");
+    expect(formatPlayerTime(Number.POSITIVE_INFINITY)).toBe("0:00");
+  });
+});
