@@ -11,10 +11,82 @@ import {
   evaluateUrl,
   isDomainAllowed,
   isIpAddress,
+  isLocalHost,
   matchDomain,
   normalizeHost,
+  normalizeNavigationUrl,
 } from "./policy.js";
 import { TOOL_NAMES } from "./mcp-server.js";
+
+describe("normalizeNavigationUrl — bare hosts get a safe scheme", () => {
+  it("prepends https for bare domains and paths", () => {
+    expect(normalizeNavigationUrl("google.com")).toBe("https://google.com");
+    expect(normalizeNavigationUrl("  google.com  ")).toBe("https://google.com");
+    expect(normalizeNavigationUrl("github.com/foo")).toBe("https://github.com/foo");
+    expect(normalizeNavigationUrl("example.com:8080/path")).toBe("https://example.com:8080/path");
+    expect(normalizeNavigationUrl("sub.domain.co.uk/a?b=1#c")).toBe("https://sub.domain.co.uk/a?b=1#c");
+  });
+
+  it("prepends http for loopback and LAN hosts", () => {
+    expect(normalizeNavigationUrl("localhost")).toBe("http://localhost");
+    expect(normalizeNavigationUrl("localhost:3000")).toBe("http://localhost:3000");
+    expect(normalizeNavigationUrl("127.0.0.1:4317")).toBe("http://127.0.0.1:4317");
+    expect(normalizeNavigationUrl("[::1]:8080")).toBe("http://[::1]:8080");
+    expect(normalizeNavigationUrl("192.168.1.10:5173")).toBe("http://192.168.1.10:5173");
+  });
+
+  it("passes http(s) through untouched (case-insensitive scheme)", () => {
+    expect(normalizeNavigationUrl("https://example.com/x")).toBe("https://example.com/x");
+    expect(normalizeNavigationUrl("http://example.com")).toBe("http://example.com");
+    expect(normalizeNavigationUrl("HTTPS://Example.COM")).toBe("HTTPS://Example.COM");
+  });
+
+  it("leaves dangerous/non-http schemes untouched so evaluateUrl blocks them", () => {
+    for (const raw of [
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "data:text/html,<script>alert(1)</script>",
+      "chrome://settings",
+      "about:blank",
+      "mailto:someone@example.com",
+      "ws://127.0.0.1:4317/ws",
+    ]) {
+      expect(normalizeNavigationUrl(raw)).toBe(raw);
+      const decision = evaluateUrl(normalizeNavigationUrl(raw));
+      expect(decision.allowed).toBe(false);
+    }
+    // `javascript:123` must not be mistaken for a host:port pair.
+    expect(normalizeNavigationUrl("javascript:123")).toBe("javascript:123");
+  });
+
+  it("is idempotent and never throws on junk", () => {
+    expect(normalizeNavigationUrl(normalizeNavigationUrl("google.com"))).toBe("https://google.com");
+    expect(normalizeNavigationUrl("")).toBe("");
+    expect(() => normalizeNavigationUrl("not a url at all")).not.toThrow();
+    expect(() => normalizeNavigationUrl("\u0000java\u0007script:x")).not.toThrow();
+    expect(evaluateUrl(normalizeNavigationUrl("not a url at all")).allowed).toBe(false);
+  });
+
+  it("isLocalHost matches loopback/LAN/ULA only", () => {
+    expect(isLocalHost("localhost")).toBe(true);
+    expect(isLocalHost("127.5.5.5")).toBe(true);
+    expect(isLocalHost("::1")).toBe(true);
+    expect(isLocalHost("10.1.2.3")).toBe(true);
+    expect(isLocalHost("172.16.0.1")).toBe(true);
+    expect(isLocalHost("172.32.0.1")).toBe(false);
+    expect(isLocalHost("8.8.8.8")).toBe(false);
+    expect(isLocalHost("example.com")).toBe(false);
+  });
+
+  it("normalized bare URLs satisfy evaluateUrl for public + allowed-loopback policies", () => {
+    expect(evaluateUrl(normalizeNavigationUrl("google.com")).allowed).toBe(true);
+    const loopback = evaluateUrl(normalizeNavigationUrl("localhost:3000"), { allowLoopback: true });
+    expect(loopback.allowed).toBe(true);
+    const denied = evaluateUrl(normalizeNavigationUrl("localhost:3000"), {});
+    expect(denied.allowed).toBe(false);
+    if (!denied.allowed) expect(denied.code).toBe("blocked_loopback");
+  });
+});
 
 describe("policy URL and SSRF guard", () => {
   it("allows public http(s) URLs", () => {

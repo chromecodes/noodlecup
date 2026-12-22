@@ -1,5 +1,5 @@
 /**
- * Chrome/Edge MV3 action executor for the 16 BrowserDriver RPC methods.
+ * Chrome/Edge MV3 action executor for the BrowserDriver RPC methods.
  * Uses chrome.tabs, chrome.scripting and chrome.debugger. There is intentionally
  * no cookie/credential-reading RPC in this module or in the protocol.
  */
@@ -90,6 +90,12 @@ function optionalNumber(record: Record<string, unknown>, key: string): number | 
   const value = record[key];
   if (value === undefined) return undefined;
   if (typeof value !== "number" || !Number.isFinite(value)) throw invalidParams(`${key} must be a finite number`);
+  return value;
+}
+
+function requiredNumber(record: Record<string, unknown>, key: string): number {
+  const value = optionalNumber(record, key);
+  if (value === undefined) throw invalidParams(`${key} is required`);
   return value;
 }
 
@@ -588,12 +594,20 @@ export class CdpActions {
     };
   }
 
-  async screenshot(opts: { tabId?: string; fullPage?: boolean } = {}): Promise<ScreenshotResult> {
+  async screenshot(opts: { tabId?: string; fullPage?: boolean; format?: "png" | "jpeg"; quality?: number } = {}): Promise<ScreenshotResult> {
     const tab = await this.resolveTab(opts.tabId);
     const tabId = tab.id;
     if (tabId === undefined) throw new BridgeRpcError(BRIDGE_ERROR_CODES.internalError, "Tab has no id");
     return this.withDebugger(tabId, async () => {
-      const params: Record<string, unknown> = { format: "png" };
+      const jpeg = opts.format === "jpeg";
+      const params: Record<string, unknown> = { format: jpeg ? "jpeg" : "png" };
+      if (jpeg) {
+        const quality =
+          typeof opts.quality === "number" && Number.isFinite(opts.quality)
+            ? Math.min(100, Math.max(1, Math.round(opts.quality)))
+            : 70;
+        params.quality = quality;
+      }
       if (opts.fullPage === true) {
         const metrics = await this.sendDebuggerCommand<any>(tabId, "Page.getLayoutMetrics", {});
         const size = metrics?.cssContentSize ?? metrics?.contentSize;
@@ -612,7 +626,7 @@ export class CdpActions {
       if (typeof shot?.data !== "string" || shot.data.length === 0) {
         throw new BridgeRpcError(BRIDGE_ERROR_CODES.internalError, "Screenshot capture returned no data");
       }
-      return { data: shot.data, mimeType: "image/png" as const };
+      return { data: shot.data, mimeType: jpeg ? ("image/jpeg" as const) : ("image/png" as const) };
     });
   }
 
@@ -640,6 +654,72 @@ export class CdpActions {
     const tab = await this.resolveTab(opts.tabId);
     if (tab.id === undefined) throw new BridgeRpcError(BRIDGE_ERROR_CODES.internalError, "Tab has no id");
     await this.runInTab(tab.id, clickInPage, [refToSelector(refOrSelector)]);
+  }
+
+  async clickAt(x: number, y: number, opts: { tabId?: string } = {}): Promise<void> {
+    const tab = await this.resolveTab(opts.tabId);
+    const tabId = tab.id;
+    if (tabId === undefined) throw new BridgeRpcError(BRIDGE_ERROR_CODES.internalError, "Tab has no id");
+    const cx = Math.max(0, Number.isFinite(x) ? x : 0);
+    const cy = Math.max(0, Number.isFinite(y) ? y : 0);
+    await this.withDebugger(tabId, async () => {
+      await this.sendDebuggerCommand(tabId, "Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: cx,
+        y: cy,
+      });
+      await this.sendDebuggerCommand(tabId, "Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: cx,
+        y: cy,
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+      });
+      await this.sendDebuggerCommand(tabId, "Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: cx,
+        y: cy,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+      });
+    });
+  }
+
+  async wheelAt(
+    x: number,
+    y: number,
+    deltaX: number,
+    deltaY: number,
+    opts: { tabId?: string } = {},
+  ): Promise<void> {
+    const tab = await this.resolveTab(opts.tabId);
+    const tabId = tab.id;
+    if (tabId === undefined) throw new BridgeRpcError(BRIDGE_ERROR_CODES.internalError, "Tab has no id");
+    const cx = Math.max(0, Number.isFinite(x) ? x : 0);
+    const cy = Math.max(0, Number.isFinite(y) ? y : 0);
+    const dx = Number.isFinite(deltaX) ? deltaX : 0;
+    const dy = Number.isFinite(deltaY) ? deltaY : 0;
+    await this.withDebugger(tabId, async () => {
+      await this.sendDebuggerCommand(tabId, "Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: cx,
+        y: cy,
+        deltaX: dx,
+        deltaY: dy,
+      });
+    });
+  }
+
+  async typeText(text: string, opts: { tabId?: string } = {}): Promise<void> {
+    const tab = await this.resolveTab(opts.tabId);
+    const tabId = tab.id;
+    if (tabId === undefined) throw new BridgeRpcError(BRIDGE_ERROR_CODES.internalError, "Tab has no id");
+    await this.withDebugger(tabId, async () => {
+      // Insert into the focused element (keyboard capture typing).
+      await this.sendDebuggerCommand(tabId, "Input.insertText", { text });
+    });
   }
 
   async type(
@@ -849,6 +929,12 @@ export class CdpActions {
         const tabId = optionalString(record, "tabId");
         return this.click(refOrSelector, tabId !== undefined ? { tabId } : {});
       }
+      case "browser/clickAt": {
+        const x = requiredNumber(record, "x");
+        const y = requiredNumber(record, "y");
+        const tabId = optionalString(record, "tabId");
+        return this.clickAt(x, y, tabId !== undefined ? { tabId } : {});
+      }
       case "browser/type": {
         const refOrSelector = requiredString(record, "refOrSelector");
         const text = requiredString(record, "text");
@@ -858,6 +944,19 @@ export class CdpActions {
           ...(tabId !== undefined ? { tabId } : {}),
           ...(submit !== undefined ? { submit } : {}),
         });
+      }
+      case "browser/typeText": {
+        const text = requiredString(record, "text");
+        const tabId = optionalString(record, "tabId");
+        return this.typeText(text, tabId !== undefined ? { tabId } : {});
+      }
+      case "browser/wheelAt": {
+        const x = requiredNumber(record, "x");
+        const y = requiredNumber(record, "y");
+        const deltaX = optionalNumber(record, "deltaX");
+        const deltaY = optionalNumber(record, "deltaY");
+        const tabId = optionalString(record, "tabId");
+        return this.wheelAt(x, y, deltaX ?? 0, deltaY ?? 0, tabId !== undefined ? { tabId } : {});
       }
       case "browser/select": {
         const refOrSelector = requiredString(record, "refOrSelector");

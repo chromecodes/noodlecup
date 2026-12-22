@@ -98,3 +98,19 @@ export const threadEvents = sqliteTable(
   },
   (t) => [uniqueIndex("uq_thread_events_thread_seq").on(t.threadId, t.seq)],
 );
+
+/**
+ * Saved browser agent recipes (Phase 4): reusable prompt templates, scoped to
+ * a project or global (`project_id` NULL). Contains no credentials or cookies.
+ */
+export const browserRecipes = sqliteTable("browser_recipes", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  projectId: text("project_id").references(() => projects.id),
+  name: text("name").notNull(),
+  description: text("description"),
+  prompt: text("prompt").notNull(),
+  stepsJson: text("steps_json"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});

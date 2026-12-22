@@ -23,13 +23,19 @@ import {
 } from "./extension-protocol.js";
 
 describe("extension protocol constants", () => {
-  it("maps all 16 BrowserDriver methods one-to-one with MCP tool names", () => {
-    expect(BRIDGE_RPC_METHODS).toHaveLength(16);
-    expect(new Set(BRIDGE_RPC_METHODS).size).toBe(16);
+  it("maps all 19 BrowserDriver methods one-to-one with MCP tool names", () => {
+    expect(BRIDGE_RPC_METHODS).toHaveLength(19);
+    expect(new Set(BRIDGE_RPC_METHODS).size).toBe(19);
     expect(Object.keys(BRIDGE_METHOD_TOOL_NAMES).sort()).toEqual([...BRIDGE_RPC_METHODS].sort());
     expect(BRIDGE_RPC_METHODS).toContain("browser/tabs");
     expect(BRIDGE_RPC_METHODS).toContain("browser/evalJs");
     expect(BRIDGE_RPC_METHODS).toContain("browser/requestTakeover");
+    expect(BRIDGE_RPC_METHODS).toContain("browser/clickAt");
+    expect(BRIDGE_METHOD_TOOL_NAMES["browser/clickAt"]).toBe("browser_click_at");
+    expect(BRIDGE_RPC_METHODS).toContain("browser/wheelAt");
+    expect(BRIDGE_METHOD_TOOL_NAMES["browser/wheelAt"]).toBe("browser_wheel_at");
+    expect(BRIDGE_RPC_METHODS).toContain("browser/typeText");
+    expect(BRIDGE_METHOD_TOOL_NAMES["browser/typeText"]).toBe("browser_type_text");
     expect(BRIDGE_PROTOCOL_VERSION).toBe(1);
     expect(BRIDGE_DEFAULT_RPC_TIMEOUT_MS).toBe(15_000);
     expect(BRIDGE_DEFAULT_SERVER_URL).toBe("ws://127.0.0.1:4317/ws/browser-bridge");

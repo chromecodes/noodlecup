@@ -29,11 +29,16 @@ import {
   BrowserInputError,
   BrowserService,
   DEFAULT_BROWSER_SESSION,
+  detectImageSize,
   normalizeSessionKey,
   readBrowserPolicy,
   writeBrowserPolicy,
   type BrowserServiceMessage,
 } from "./browser-service.js";
+
+/** Real 1×1 PNG payload — exercises detectImageSize frame dimensions. */
+const TINY_PNG_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 import { DEFAULT_BROWSER_POLICY } from "@noodlecup/domain";
 
 /** In-memory driver: records every call so tests assert real forwarding. */
@@ -44,7 +49,10 @@ class FakeBrowserDriver implements BrowserDriver {
   navigated: NavigateOptions[] = [];
   closedTabs: Array<string | undefined> = [];
   clicks: string[] = [];
+  clicksAt: Array<{ x: number; y: number }> = [];
+  wheeled: Array<{ x: number; y: number; deltaX: number; deltaY: number }> = [];
   typed: Array<{ selector: string; text: string; submit?: boolean }> = [];
+  typedText: string[] = [];
   scrolled: ScrollOptions[] = [];
   keys: string[] = [];
   screenshotCount = 0;
@@ -100,6 +108,15 @@ class FakeBrowserDriver implements BrowserDriver {
   }
   async click(refOrSelector: string): Promise<void> {
     this.clicks.push(refOrSelector);
+  }
+  async clickAt(x: number, y: number): Promise<void> {
+    this.clicksAt.push({ x, y });
+  }
+  async wheelAt(x: number, y: number, deltaX: number, deltaY: number): Promise<void> {
+    this.wheeled.push({ x, y, deltaX, deltaY });
+  }
+  async typeText(text: string): Promise<void> {
+    this.typedText.push(text);
   }
   async type(refOrSelector: string, text: string, opts?: TypeOptions): Promise<void> {
     this.typed.push({ selector: refOrSelector, text, ...(opts?.submit ? { submit: true } : {}) });
@@ -267,16 +284,91 @@ describe("browser-service", () => {
     await service.applyInput("default", { kind: "scroll", deltaX: 5, deltaY: 120 });
     await service.applyInput("default", { kind: "key", key: "Tab" });
     await service.applyInput("default", { kind: "click", refOrSelector: "e3" });
+    await service.applyInput("default", { kind: "click", x: 10, y: 20 });
+    await service.applyInput("default", { kind: "click", x: -5, y: 30 });
     await service.applyInput("default", { kind: "type", refOrSelector: "input[name=q]", text: "hi", submit: true });
-    expect(last().scrolled).toEqual([{ deltaX: 5, deltaY: 120 }]);
+    await service.applyInput("default", { kind: "type", text: "focused" });
+    await service.applyInput("default", { kind: "wheel", x: 30, y: 40, deltaX: 0, deltaY: 120 });
+    await service.applyInput("default", { kind: "wheel", deltaY: 80 });
+    expect(last().scrolled).toEqual([{ deltaX: 5, deltaY: 120 }, { deltaX: 0, deltaY: 80 }]);
     expect(last().keys).toEqual(["Tab"]);
     expect(last().clicks).toEqual(["e3"]);
+    expect(last().clicksAt).toEqual([{ x: 10, y: 20 }, { x: 0, y: 30 }]);
+    expect(last().wheeled).toEqual([{ x: 30, y: 40, deltaX: 0, deltaY: 120 }]);
     expect(last().typed).toEqual([{ selector: "input[name=q]", text: "hi", submit: true }]);
+    expect(last().typedText).toEqual(["focused"]);
 
-    // Coordinate-only clicks and selector-less typing are honest errors.
-    await expect(service.applyInput("default", { kind: "click", x: 10, y: 20 })).rejects.toThrow(/coordinate clicks/);
+    // Selector-less clicks are honest errors; selector-less typing falls back
+    // to typeText, and only errors when the driver lacks it too.
     await expect(service.applyInput("default", { kind: "click" })).rejects.toThrow(/target element/);
+    (last() as { typeText?: unknown }).typeText = undefined;
     await expect(service.applyInput("default", { kind: "type", text: "x" })).rejects.toThrow(/target element/);
+  });
+
+  it("normalizes bare URLs before policy evaluation (google.com, localhost:3000)", async () => {
+    const { service, last } = makeService();
+    await service.open("default", "  google.com  ");
+    expect(last().opened[0]?.url).toBe("https://google.com");
+
+    await service.putPolicy("default", { allowLoopback: true });
+    await service.open("default", "localhost:3000");
+    expect(last().opened.at(-1)?.url).toBe("http://localhost:3000");
+
+    await service.navigate("default", { url: "github.com/noodlecup" });
+    expect(last().navigated.at(-1)).toEqual({ url: "https://github.com/noodlecup" });
+
+    // Dangerous schemes survive normalization and stay blocked.
+    await expect(service.open("default", "javascript:alert(1)")).rejects.toMatchObject({ code: "blocked_scheme" });
+  });
+
+  it("detectImageSize reads PNG IHDR and JPEG SOF dimensions, rejecting junk", () => {
+    expect(detectImageSize("image/png", TINY_PNG_B64)).toEqual({ width: 1, height: 1 });
+    const jpegHeader = Buffer.concat([
+      Buffer.from([0xff, 0xd8]), // SOI
+      Buffer.from([0xff, 0xc0]), // SOF0
+      Buffer.from([0x00, 0x11, 0x08]), // segment length, precision
+      Buffer.from([0x01, 0x90]), // height 400
+      Buffer.from([0x02, 0xd0]), // width 720
+      Buffer.alloc(9),
+    ]);
+    expect(detectImageSize("image/jpeg", jpegHeader.toString("base64"))).toEqual({ width: 720, height: 400 });
+    expect(detectImageSize("image/png", Buffer.from("fake-png").toString("base64"))).toBeNull();
+    expect(detectImageSize("image/png", "")).toBeNull();
+    expect(detectImageSize("image/gif", TINY_PNG_B64)).toBeNull();
+  });
+
+  it("browser_frame carries source frame dimensions and usage counts honestly", async () => {
+    const { service, last } = makeService();
+    const messages: BrowserServiceMessage[] = [];
+    const unsub = service.addWatcher("default", (m) => messages.push(m));
+    await service.open("default", "https://example.com/");
+    // Swap in a driver whose screenshots are a real 1×1 PNG.
+    last().screenshot = async () => ({ data: TINY_PNG_B64, mimeType: "image/png" as const });
+    await waitFor(() =>
+      messages.some((m) => m.type === "browser_frame" && (m as { width?: number }).width === 1),
+    );
+    const frame = messages.find((m) => m.type === "browser_frame") as Extract<
+      BrowserServiceMessage,
+      { type: "browser_frame" }
+    >;
+    expect(frame.width).toBe(1);
+    expect(frame.height).toBe(1);
+
+    const usage = service.getUsage();
+    expect(usage.scope).toBe("since-server-start");
+    expect(usage.toolCalls).toBeGreaterThanOrEqual(1);
+    expect(usage.frames).toBeGreaterThanOrEqual(1);
+    expect(usage.screenshots).toBeGreaterThanOrEqual(1);
+    expect(usage.openSessions).toBe(1);
+    expect(usage.bytesTransferred).toBeGreaterThan(0);
+    unsub();
+  });
+
+  it("reports coordinate clicks as unsupported when the driver lacks clickAt", async () => {
+    const { service, last } = makeService();
+    await service.open("default", "https://example.com/");
+    (last() as { clickAt?: unknown }).clickAt = undefined;
+    await expect(service.applyInput("default", { kind: "click", x: 10, y: 20 })).rejects.toThrow(/coordinate clicks/);
   });
 
   it("watchers get an initial state, frames, and stop after unsubscribe", async () => {

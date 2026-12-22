@@ -200,6 +200,9 @@ importers:
       '@base-ui/react':
         specifier: 1.10.0
         version: 1.10.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@noodlecup/browser':
+        specifier: workspace:*
+        version: link:../../packages/browser
       '@noodlecup/domain':
         specifier: workspace:*
         version: link:../../packages/domain
@@ -316,6 +319,9 @@ importers:
 
   packages/browser:
     dependencies:
+      '@noodlecup/domain':
+        specifier: workspace:*
+        version: link:../domain
       playwright-core:
         specifier: ^1.66.1
         version: 1.66.1

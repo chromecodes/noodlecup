@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, SlidersHorizontal, X } from "lucide-react";
 import type { GitStatus, OpenInAppInput } from "@noodlecup/domain";
 import { api, ApiError } from "./api.js";
@@ -24,9 +24,14 @@ import { readThemePref, writeThemePref, type ThemeMode } from "./lib/prefs.js";
 import { readSelectedProjectPref, writeSelectedProjectPref } from "./lib/projects.js";
 import {
   addPanelTab,
+  deletePerThreadRightPanelState,
   newTabId,
+  readPerThreadRightPanelStates,
   readRightPanelState,
+  resolveThreadPanelState,
+  writePerThreadRightPanelState,
   writeRightPanelState,
+  type PerThreadRightPanelStates,
   type RightPanelState,
 } from "./lib/rightPanelPrefs.js";
 import {
@@ -36,6 +41,7 @@ import {
   readRailPrefs,
   recordActiveModule,
   resolveStartupModule,
+  subscribeRailPrefs,
   writeRailPrefs,
   type RailPrefs,
 } from "./lib/railPrefs.js";
@@ -74,20 +80,60 @@ export function App() {
   const [composingNew, setComposingNew] = useState(false);
   const [draft, setDraft] = useState<NewThreadDraft>(initialDraft);
 
-  // Docked right panel (blueprint): persisted tabs/width/open under
-  // `noodlecup:right-panel`; every mutation goes through updateRightPanel.
-  const [rightPanel, setRightPanel] = useState<RightPanelState>(() => readRightPanelState());
-  const updateRightPanel = useCallback((next: RightPanelState) => {
+  // Docked right panel (blueprint + per-thread persistence): the GLOBAL record
+  // (`noodlecup:right-panel`) keeps the shared layout defaults (`open` +
+  // `width`); every thread preserves its own tabs/activeTabId under
+  // `noodlecup:right-panel:threads`. Switching threads immediately swaps the
+  // panel contents (RightPanel is keyed by threadId), and returning to an
+  // earlier thread restores exactly that thread's layout. A thread opened for
+  // the first time gets a sensible default layout (Info + Browser).
+  const [globalPanel, setGlobalPanel] = useState<RightPanelState>(() => readRightPanelState());
+  const [perThreadPanels, setPerThreadPanels] = useState<PerThreadRightPanelStates>(() => readPerThreadRightPanelStates());
+  const [rightPanel, setRightPanel] = useState<RightPanelState>(() =>
+    resolveThreadPanelState(null, globalPanel, perThreadPanels),
+  );
+  const globalPanelRef = useRef(globalPanel);
+  globalPanelRef.current = globalPanel;
+  const perThreadPanelsRef = useRef(perThreadPanels);
+  perThreadPanelsRef.current = perThreadPanels;
+  const rightPanelRef = useRef(rightPanel);
+  rightPanelRef.current = rightPanel;
+  const activeThreadIdRef = useRef<string | null>(null);
+  activeThreadIdRef.current = ws.activeThreadId;
+
+  /** Persist + render one panel state: open/width are global, tabs per-thread. */
+  const applyRightPanel = useCallback((next: RightPanelState) => {
     setRightPanel(next);
-    writeRightPanelState(next);
-  }, []);
-  const toggleRightPanel = useCallback(() => {
-    setRightPanel((cur) => {
-      const next = { ...cur, open: !cur.open };
-      writeRightPanelState(next);
-      return next;
+    const threadId = activeThreadIdRef.current;
+    setGlobalPanel((cur) => {
+      const globalNext = threadId === null ? next : { ...cur, open: next.open, width: next.width };
+      writeRightPanelState(globalNext);
+      return globalNext;
     });
+    if (threadId !== null) {
+      const entry = { tabs: next.tabs, activeTabId: next.activeTabId };
+      setPerThreadPanels((cur) => ({ ...cur, [threadId]: entry }));
+      writePerThreadRightPanelState(threadId, entry);
+    }
   }, []);
+
+  const updateRightPanel = useCallback((next: RightPanelState) => applyRightPanel(next), [applyRightPanel]);
+  const toggleRightPanel = useCallback(() => {
+    const cur = rightPanelRef.current;
+    applyRightPanel({ ...cur, open: !cur.open });
+  }, [applyRightPanel]);
+
+  // Thread switch: immediately resolve that thread's preserved panel layout
+  // (or the default on first open). The <RightPanel key={threadId}> remount
+  // swaps all tab contents with it.
+  useEffect(() => {
+    setRightPanel(resolveThreadPanelState(ws.activeThreadId, globalPanelRef.current, perThreadPanelsRef.current));
+  }, [ws.activeThreadId]);
+
+  // Live Settings → rail sync: any writeRailPrefs (settings sections, the
+  // customize dialog) fires `noodlecup:rail-prefs-changed`; apply showBadges /
+  // startupModule changes immediately — no reload.
+  useEffect(() => subscribeRailPrefs((prefs) => setRailPrefs(prefs)), []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -286,6 +332,18 @@ export function App() {
     selectModule("chat");
   };
 
+  /** Delete a thread and drop its preserved right-panel layout (no orphans). */
+  const handleDeleteThread = (id: string) => {
+    deletePerThreadRightPanelState(id);
+    setPerThreadPanels((cur) => {
+      if (!(id in cur)) return cur;
+      const next = { ...cur };
+      delete next[id];
+      return next;
+    });
+    void ws.deleteThread(id);
+  };
+
   const handleDeleteProject = (id: string) => {
     if (id === draft.projectId) {
       setDraft((cur) => ({ ...cur, projectId: null, branchName: null }));
@@ -349,11 +407,9 @@ export function App() {
         ...(ws.activeThread?.model ? { model: ws.activeThread.model } : {}),
       });
       void ws.refreshAll();
-      setRightPanel((cur) => {
-        const next = addPanelTab(cur, { id: newTabId(), kind: "chat", title: created.title, threadId: created.id });
-        writeRightPanelState(next);
-        return next;
-      });
+      applyRightPanel(
+        addPanelTab(rightPanelRef.current, { id: newTabId(), kind: "chat", title: created.title, threadId: created.id }),
+      );
       return created.id;
     } catch (e: unknown) {
       reportApiError(e);
@@ -525,6 +581,10 @@ export function App() {
     createParallelThread,
     activeModuleId,
     onError: (message) => ws.setError(message),
+    // Browser recipes "Run in chat": append the prompt to the composer draft.
+    onInsertComposerText: (text: string) => {
+      setComposer((cur) => (cur.trim().length > 0 ? `${cur}\n\n${text}` : text));
+    },
   };
 
   if (view === "providers") {
@@ -576,7 +636,7 @@ export function App() {
           onDeleteProject={handleDeleteProject}
           onOpenProviders={() => setView("providers")}
           onPatchThread={(id, patch) => void ws.patchThread(id, patch)}
-          onDeleteThread={(id) => void ws.deleteThread(id)}
+          onDeleteThread={handleDeleteThread}
           onRegenerateTitle={(id) => void ws.regenerateThreadTitle(id)}
           theme={theme}
           onToggleTheme={toggleTheme}
@@ -641,6 +701,7 @@ export function App() {
           </div>
           {rightPanel.open ? (
             <RightPanel
+              key={ws.activeThreadId ?? "__global__"}
               state={rightPanel}
               onChange={updateRightPanel}
               moduleContext={moduleContext}

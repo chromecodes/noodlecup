@@ -34,6 +34,9 @@ export interface RightPanelStorage {
 }
 
 export const RIGHT_PANEL_STORAGE_KEY = "noodlecup:right-panel";
+/** Per-thread tab layouts: `{ [threadId]: ThreadPanelState }` (bugfix: threads
+ * used to share one panel, so switching threads leaked the previous setup). */
+export const RIGHT_PANEL_THREADS_STORAGE_KEY = "noodlecup:right-panel:threads";
 export const RIGHT_PANEL_MIN_WIDTH = 320;
 export const RIGHT_PANEL_MAX_WIDTH = 760;
 export const RIGHT_PANEL_DEFAULT_WIDTH = 440;
@@ -172,4 +175,135 @@ export function writeRightPanelState(state: RightPanelState, storage?: RightPane
   } catch {
     /* ignore storage errors */
   }
+}
+
+// ---------------------------------------------------------------------------
+// Per-thread right-panel layouts
+// ---------------------------------------------------------------------------
+//
+// The GLOBAL record (`noodlecup:right-panel`) keeps the layout defaults every
+// thread shares: panel `open` + `width`. Each THREAD gets its own preserved
+// tab setup (`tabs` + `activeTabId`) under `noodlecup:right-panel:threads`, so
+// switching threads immediately swaps the panel contents and returning to an
+// earlier thread restores exactly that thread's layout. A thread opened for
+// the first time gets a sensible default layout (Info + Browser).
+
+/** Per-thread preserved panel state: tabs + which one is active. */
+export interface ThreadPanelState {
+  tabs: RightPanelTab[];
+  activeTabId: string | null;
+}
+
+/**
+ * Per-thread map: `{ [threadId]: { tabs, activeTabId } }`. Garbage entries
+ * degrade to nothing (the thread simply gets the default layout).
+ */
+export type PerThreadRightPanelStates = Record<string, ThreadPanelState>;
+
+/** Sensible first-open layout: a fresh Info tab and a Browser tab. */
+export function defaultThreadPanelTabs(): RightPanelTab[] {
+  return [
+    { id: newTabId(), kind: "info", title: "Info" },
+    { id: newTabId(), kind: "browser", title: "Browser" },
+  ];
+}
+
+/** Pick the active tab id: the remembered one when valid, else the last tab. */
+export function resolveActiveTabId(tabs: readonly RightPanelTab[], activeTabId: string | null): string | null {
+  if (activeTabId !== null && tabs.some((t) => t.id === activeTabId)) return activeTabId;
+  return tabs.length > 0 ? (tabs[tabs.length - 1]?.id ?? null) : null;
+}
+
+function isThreadPanelState(value: unknown): value is ThreadPanelState {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.tabs)) return false;
+  const seen = new Set<string>();
+  for (const entry of record.tabs) {
+    if (!isTab(entry) || seen.has(entry.id)) return false;
+    seen.add(entry.id);
+  }
+  if (record.activeTabId !== null && typeof record.activeTabId !== "string") return false;
+  return true;
+}
+
+/** Parse the persisted per-thread map defensively; garbage → empty map. */
+export function parsePerThreadRightPanelStates(raw: string | null): PerThreadRightPanelStates {
+  if (raw === null) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+  const out: PerThreadRightPanelStates = {};
+  for (const [threadId, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (threadId.length === 0 || !isThreadPanelState(value)) continue;
+    out[threadId] = { tabs: value.tabs, activeTabId: value.activeTabId };
+  }
+  return out;
+}
+
+/** Read + validate the per-thread map; storage errors degrade to empty. */
+export function readPerThreadRightPanelStates(storage?: RightPanelStorage): PerThreadRightPanelStates {
+  try {
+    const store = storage ?? globalThis.localStorage;
+    return parsePerThreadRightPanelStates(store.getItem(RIGHT_PANEL_THREADS_STORAGE_KEY));
+  } catch {
+    return {};
+  }
+}
+
+/** Persist one thread's panel state (merges into the stored map). */
+export function writePerThreadRightPanelState(
+  threadId: string,
+  state: ThreadPanelState,
+  storage?: RightPanelStorage,
+): void {
+  if (threadId.length === 0) return;
+  try {
+    const store = storage ?? globalThis.localStorage;
+    const map = parsePerThreadRightPanelStates(store.getItem(RIGHT_PANEL_THREADS_STORAGE_KEY));
+    map[threadId] = { tabs: state.tabs, activeTabId: state.activeTabId };
+    store.setItem(RIGHT_PANEL_THREADS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+/** Drop one thread's preserved layout (thread deletion). */
+export function deletePerThreadRightPanelState(threadId: string, storage?: RightPanelStorage): void {
+  try {
+    const store = storage ?? globalThis.localStorage;
+    const map = parsePerThreadRightPanelStates(store.getItem(RIGHT_PANEL_THREADS_STORAGE_KEY));
+    if (!(threadId in map)) return;
+    delete map[threadId];
+    store.setItem(RIGHT_PANEL_THREADS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+/**
+ * Resolve the panel state to render for `threadId`:
+ * - `null` (no active thread) → the global layout as-is.
+ * - a thread → global `open`/`width` plus that thread's preserved tabs (or
+ *   the sensible default layout on first open). Dangling active ids fall back
+ *   to the last tab.
+ */
+export function resolveThreadPanelState(
+  threadId: string | null,
+  globalState: RightPanelState,
+  perThread: PerThreadRightPanelStates,
+): RightPanelState {
+  if (threadId === null) return globalState;
+  const preserved = perThread[threadId];
+  const tabs = preserved ? preserved.tabs : defaultThreadPanelTabs();
+  return {
+    open: globalState.open,
+    width: globalState.width,
+    tabs,
+    activeTabId: resolveActiveTabId(tabs, preserved ? preserved.activeTabId : null),
+  };
 }

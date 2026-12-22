@@ -420,6 +420,30 @@ export class ExtensionBridgeDriver implements BrowserDriver {
     await this.rpc("browser/click", params);
   }
 
+  async clickAt(x: number, y: number, opts: { tabId?: string } = {}): Promise<void> {
+    const params = compact({ x, y, tabId: opts.tabId });
+    this.assertPolicyAllowed("browser/clickAt", { x, y });
+    await this.rpc("browser/clickAt", params);
+  }
+
+  async wheelAt(
+    x: number,
+    y: number,
+    deltaX: number,
+    deltaY: number,
+    opts: { tabId?: string } = {},
+  ): Promise<void> {
+    const params = compact({ x, y, deltaX, deltaY, tabId: opts.tabId });
+    this.assertPolicyAllowed("browser/wheelAt", { x, y });
+    await this.rpc("browser/wheelAt", params);
+  }
+
+  async typeText(text: string, opts: { tabId?: string } = {}): Promise<void> {
+    const params = compact({ text, tabId: opts.tabId });
+    this.assertPolicyAllowed("browser/typeText", { text });
+    await this.rpc("browser/typeText", params);
+  }
+
   async type(refOrSelector: string, text: string, opts: TypeOptions = {}): Promise<void> {
     const params = compact({
       refOrSelector,

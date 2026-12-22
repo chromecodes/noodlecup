@@ -42,6 +42,8 @@ export interface RightPanelDeps {
   /** Currently active rail module — excluded from the Modules tab menu. */
   activeModuleId: string;
   onError: (message: string) => void;
+  /** Browser recipes "Run in chat": insert text into the main composer. */
+  onInsertComposerText: (text: string) => void;
 }
 
 const TAB_ICON: Record<RightPanelTabKind, typeof Info> = {
@@ -143,6 +145,8 @@ export function RightPanel({
             onUrlChange={(url) => {
               if (tab.url !== url) onChange(updatePanelTab(state, tab.id, { url }));
             }}
+            projectId={deps.project?.id ?? null}
+            onInsertComposerText={deps.onInsertComposerText}
           />
         );
       case "chat":

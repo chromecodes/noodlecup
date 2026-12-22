@@ -190,6 +190,73 @@ describe("CdpActions", () => {
     expect(fake.sendCommand).not.toHaveBeenCalled();
   });
 
+  it("dispatches coordinate clicks through Input.dispatchMouseEvent and always detaches", async () => {
+    fake = createFakeChrome();
+    (globalThis as { chrome?: unknown }).chrome = fake.chrome;
+    const actions = new CdpActions();
+    actions.setActiveTabOnly(false);
+
+    await actions.clickAt(120.5, -4, { tabId: "2" });
+    expect(fake.attach).toHaveBeenCalledWith({ tabId: 2 }, "1.3");
+    expect(fake.sendCommand).toHaveBeenCalledWith(
+      { tabId: 2 },
+      "Input.dispatchMouseEvent",
+      { type: "mouseMoved", x: 120.5, y: 0 },
+    );
+    expect(fake.sendCommand).toHaveBeenCalledWith(
+      { tabId: 2 },
+      "Input.dispatchMouseEvent",
+      { type: "mousePressed", x: 120.5, y: 0, button: "left", buttons: 1, clickCount: 1 },
+    );
+    expect(fake.sendCommand).toHaveBeenCalledWith(
+      { tabId: 2 },
+      "Input.dispatchMouseEvent",
+      { type: "mouseReleased", x: 120.5, y: 0, button: "left", buttons: 0, clickCount: 1 },
+    );
+    expect(fake.detach).toHaveBeenCalledWith({ tabId: 2 });
+    expect(fake.detach).toHaveBeenCalledTimes(1);
+
+    await expect(actions.handleRpc("browser/clickAt", { x: 1 })).rejects.toMatchObject({
+      code: BRIDGE_ERROR_CODES.invalidParams,
+    });
+    await expect(actions.handleRpc("browser/clickAt", { x: "1", y: 2 })).rejects.toMatchObject({
+      code: BRIDGE_ERROR_CODES.invalidParams,
+    });
+  });
+
+  it("dispatches coordinate wheel scrolls and focused typing through chrome.debugger", async () => {
+    fake = createFakeChrome();
+    (globalThis as { chrome?: unknown }).chrome = fake.chrome;
+    const actions = new CdpActions();
+    actions.setActiveTabOnly(false);
+
+    await actions.wheelAt(30, 40, 0, 120, { tabId: "2" });
+    expect(fake.sendCommand).toHaveBeenCalledWith(
+      { tabId: 2 },
+      "Input.dispatchMouseEvent",
+      { type: "mouseWheel", x: 30, y: 40, deltaX: 0, deltaY: 120 },
+    );
+    expect(fake.detach).toHaveBeenCalledWith({ tabId: 2 });
+
+    fake.sendCommand.mockClear?.();
+    await actions.typeText("hello world", { tabId: "2" });
+    expect(fake.sendCommand).toHaveBeenCalledWith(
+      { tabId: 2 },
+      "Input.insertText",
+      { text: "hello world" },
+    );
+
+    // RPC validation: wheelAt needs numeric x/y; typeText needs text.
+    await expect(actions.handleRpc("browser/wheelAt", { y: 1 })).rejects.toMatchObject({
+      code: BRIDGE_ERROR_CODES.invalidParams,
+    });
+    await expect(actions.handleRpc("browser/typeText", {})).rejects.toMatchObject({
+      code: BRIDGE_ERROR_CODES.invalidParams,
+    });
+    await actions.handleRpc("browser/wheelAt", { x: 1, y: 2, deltaX: 0, deltaY: 60, tabId: "2" });
+    await actions.handleRpc("browser/typeText", { text: "ok", tabId: "2" });
+  });
+
   it("runs evalJs and screenshots through chrome.debugger and always detaches", async () => {
     fake = createFakeChrome();
     (globalThis as { chrome?: unknown }).chrome = fake.chrome;

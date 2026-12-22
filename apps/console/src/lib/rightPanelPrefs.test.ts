@@ -4,14 +4,22 @@ import {
   clampPanelWidth,
   closePanelTab,
   defaultRightPanelState,
+  defaultThreadPanelTabs,
+  deletePerThreadRightPanelState,
   newTabId,
+  parsePerThreadRightPanelStates,
   parseRightPanelState,
+  readPerThreadRightPanelStates,
   readRightPanelState,
+  resolveActiveTabId,
+  resolveThreadPanelState,
   RIGHT_PANEL_DEFAULT_WIDTH,
   RIGHT_PANEL_MAX_WIDTH,
   RIGHT_PANEL_MIN_WIDTH,
   RIGHT_PANEL_STORAGE_KEY,
+  RIGHT_PANEL_THREADS_STORAGE_KEY,
   updatePanelTab,
+  writePerThreadRightPanelState,
   writeRightPanelState,
   type RightPanelState,
   type RightPanelStorage,
@@ -189,5 +197,115 @@ describe("newTabId", () => {
     const ids = new Set(Array.from({ length: 200 }, () => newTabId()));
     expect(ids.size).toBe(200);
     for (const id of ids) expect(id.length).toBeGreaterThan(0);
+  });
+});
+
+describe("per-thread right-panel layouts", () => {
+  it("defaultThreadPanelTabs seeds a fresh Info + Browser layout", () => {
+    const tabs = defaultThreadPanelTabs();
+    expect(tabs.map((t) => t.kind)).toEqual(["info", "browser"]);
+    expect(new Set(tabs.map((t) => t.id)).size).toBe(2);
+    // Every call produces fresh ids (no shared state between threads).
+    expect(defaultThreadPanelTabs()[0]!.id).not.toBe(tabs[0]!.id);
+  });
+
+  it("resolveActiveTabId keeps valid ids and falls back to the last tab", () => {
+    const tabs = [tab("a"), tab("b")];
+    expect(resolveActiveTabId(tabs, "b")).toBe("b");
+    expect(resolveActiveTabId(tabs, "missing")).toBe("b");
+    expect(resolveActiveTabId(tabs, null)).toBe("b");
+    expect(resolveActiveTabId([], null)).toBeNull();
+  });
+
+  it("parsePerThreadRightPanelStates is defensive about garbage", () => {
+    expect(parsePerThreadRightPanelStates(null)).toEqual({});
+    expect(parsePerThreadRightPanelStates("{not json")).toEqual({});
+    expect(parsePerThreadRightPanelStates("[]")).toEqual({});
+    const raw = JSON.stringify({
+      "thr_a": { tabs: [tab("t1", "terminal")], activeTabId: "t1" },
+      "thr_b": { tabs: "nope" },
+      "": { tabs: [] },
+      42: { tabs: [] },
+    });
+    const parsed = parsePerThreadRightPanelStates(raw);
+    expect(Object.keys(parsed)).toEqual(["thr_a"]);
+    expect(parsed.thr_a!.tabs).toHaveLength(1);
+  });
+
+  it("read/write/delete round-trip through the storage seam and merge", () => {
+    const storage = memoryStorage();
+    expect(readPerThreadRightPanelStates(storage)).toEqual({});
+
+    writePerThreadRightPanelState("thr_a", { tabs: [tab("a1", "info")], activeTabId: "a1" }, storage);
+    writePerThreadRightPanelState("thr_b", { tabs: [tab("b1", "browser"), tab("b2", "chat")], activeTabId: "b2" }, storage);
+    expect(storage.data.has(RIGHT_PANEL_THREADS_STORAGE_KEY)).toBe(true);
+
+    const all = readPerThreadRightPanelStates(storage);
+    expect(Object.keys(all).sort()).toEqual(["thr_a", "thr_b"]);
+    expect(all.thr_b!.activeTabId).toBe("b2");
+
+    // Updating one thread preserves the other.
+    writePerThreadRightPanelState("thr_a", { tabs: [tab("a2", "diff")], activeTabId: null }, storage);
+    const after = readPerThreadRightPanelStates(storage);
+    expect(after.thr_a!.tabs.map((t) => t.id)).toEqual(["a2"]);
+    expect(after.thr_b!.activeTabId).toBe("b2");
+
+    deletePerThreadRightPanelState("thr_a", storage);
+    expect(readPerThreadRightPanelStates(storage)).toEqual({ thr_b: all.thr_b });
+    // Deleting an unknown thread is a harmless no-op.
+    expect(() => deletePerThreadRightPanelState("thr_gone", storage)).not.toThrow();
+  });
+
+  it("degrades to an empty map when storage throws", () => {
+    const hostile: RightPanelStorage = {
+      getItem: () => { throw new Error("denied"); },
+      setItem: () => { throw new Error("denied"); },
+    };
+    expect(readPerThreadRightPanelStates(hostile)).toEqual({});
+    expect(() => writePerThreadRightPanelState("t", { tabs: [], activeTabId: null }, hostile)).not.toThrow();
+    expect(() => deletePerThreadRightPanelState("t", hostile)).not.toThrow();
+  });
+
+  it("resolveThreadPanelState swaps state per thread and restores it", () => {
+    const globalState: RightPanelState = { open: true, width: 620, activeTabId: "g", tabs: [tab("g")] };
+    const terminalTab = tab("thr_x_t1", "terminal");
+    const perThread = {
+      thr_x: { tabs: [tab("thr_x_a", "info"), terminalTab], activeTabId: terminalTab.id },
+    };
+
+    // No active thread → the global layout as-is.
+    expect(resolveThreadPanelState(null, globalState, perThread)).toEqual(globalState);
+
+    // Thread with preserved state → global open/width + that thread's tabs.
+    const x = resolveThreadPanelState("thr_x", globalState, perThread);
+    expect(x).toMatchObject({ open: true, width: 620, activeTabId: terminalTab.id });
+    expect(x.tabs.map((t) => t.id)).toEqual(["thr_x_a", terminalTab.id]);
+
+    // Brand-new thread → sensible default layout, still global open/width.
+    const fresh = resolveThreadPanelState("thr_new", globalState, perThread);
+    expect(fresh).toMatchObject({ open: true, width: 620 });
+    expect(fresh.tabs.map((t) => t.kind)).toEqual(["info", "browser"]);
+    expect(fresh.activeTabId).toBe(fresh.tabs[1]!.id);
+
+    // Switching away and back restores the preserved layout exactly.
+    const away = resolveThreadPanelState("thr_other", globalState, perThread);
+    expect(away.tabs.map((t) => t.kind)).toEqual(["info", "browser"]);
+    const back = resolveThreadPanelState("thr_x", globalState, perThread);
+    expect(back.tabs).toEqual(x.tabs);
+    expect(back.activeTabId).toBe(terminalTab.id);
+  });
+
+  it("resolveThreadPanelState repairs dangling active ids", () => {
+    const globalState = defaultRightPanelState();
+    const perThread = { thr_x: { tabs: [tab("only")], activeTabId: "deleted-tab" } };
+    const resolved = resolveThreadPanelState("thr_x", globalState, perThread);
+    expect(resolved.activeTabId).toBe("only");
+  });
+
+  it("global width stays the shared layout default across threads", () => {
+    const wide: RightPanelState = { open: true, width: 700, activeTabId: null, tabs: [] };
+    const perThread = { thr_x: { tabs: [tab("x1")], activeTabId: "x1" } };
+    expect(resolveThreadPanelState("thr_x", wide, perThread).width).toBe(700);
+    expect(resolveThreadPanelState("thr_y", wide, perThread).width).toBe(700);
   });
 });

@@ -27,7 +27,7 @@ import type {
   WaitOptions,
   WaitResult,
 } from "./types.js";
-import { assertUrlAllowed } from "./policy.js";
+import { assertUrlAllowed, normalizeNavigationUrl } from "./policy.js";
 import { detectChromePath, describeChromeSearch, isExecutableFile } from "./chrome-detect.js";
 import { detectTakeoverGate } from "./policy.js";
 import { htmlToMarkdown } from "./html.js";
@@ -73,6 +73,12 @@ export function resolveProfileDir(options: Pick<ManagedDriverOptions, "profileKe
 function clampInt(value: unknown, fallback: number, min: number, max: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
+/** Clamp a pointer coordinate to a finite non-negative number (0 for invalid). */
+function clampCoord(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  return Math.max(0, value);
 }
 
 /** Convert a snapshot ref (`e1` or `[e1]`) to a CSS selector; other values pass through. */
@@ -425,7 +431,9 @@ export class ManagedCdpDriver implements BrowserDriver {
   }
 
   async open(url: string, opts: OpenOptions = {}): Promise<BrowserTabInfo> {
-    const target = assertUrlAllowed(url, this.policy);
+    // Bare hosts (`google.com`, `localhost:3000`) get a scheme before the
+    // policy check; dangerous schemes survive normalization and are blocked.
+    const target = assertUrlAllowed(normalizeNavigationUrl(url), this.policy);
     const context = await this.ensureContext();
     let page: Page;
     if (!opts.newTab && this.activePage && !this.activePage.isClosed()) {
@@ -445,7 +453,7 @@ export class ManagedCdpDriver implements BrowserDriver {
   async navigate(opts: NavigateOptions): Promise<BrowserTabInfo> {
     const page = await this.requirePage(opts.tabId);
     if (opts.url !== undefined) {
-      const target = assertUrlAllowed(opts.url, this.policy);
+      const target = assertUrlAllowed(normalizeNavigationUrl(opts.url), this.policy);
       await page.goto(target.toString(), {
         waitUntil: "domcontentloaded",
         timeout: this.options.navigationTimeoutMs ?? 30_000,
@@ -492,20 +500,31 @@ export class ManagedCdpDriver implements BrowserDriver {
 
   async screenshot(opts: ScreenshotOptions = {}): Promise<ScreenshotResult> {
     const page = await this.requirePage(opts.tabId);
-    const buffer = await page.screenshot({ fullPage: opts.fullPage === true, type: "png" });
+    const jpeg = opts.format === "jpeg";
+    const quality =
+      typeof opts.quality === "number" && Number.isFinite(opts.quality)
+        ? Math.min(100, Math.max(1, Math.round(opts.quality)))
+        : 70;
+    const buffer = await page.screenshot({
+      fullPage: opts.fullPage === true,
+      type: jpeg ? "jpeg" : "png",
+      ...(jpeg ? { quality } : {}),
+    });
     const data = buffer.toString("base64");
     let savedPath: string | undefined;
-    try {
-      const dir = join(this.profileDir, "screenshots");
-      await mkdir(dir, { recursive: true, mode: 0o700 });
-      savedPath = join(dir, `screenshot-${Date.now()}.png`);
-      await writeFile(savedPath, buffer, { mode: 0o600 });
-    } catch {
-      savedPath = undefined;
+    if (opts.save !== false) {
+      try {
+        const dir = join(this.profileDir, "screenshots");
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        savedPath = join(dir, `screenshot-${Date.now()}.${jpeg ? "jpg" : "png"}`);
+        await writeFile(savedPath, buffer, { mode: 0o600 });
+      } catch {
+        savedPath = undefined;
+      }
     }
     return {
       data,
-      mimeType: "image/png",
+      mimeType: jpeg ? "image/jpeg" : "image/png",
       ...(savedPath ? { path: savedPath } : {}),
     };
   }
@@ -554,6 +573,31 @@ export class ManagedCdpDriver implements BrowserDriver {
   async click(refOrSelector: string, opts: { tabId?: string } = {}): Promise<void> {
     const page = await this.requirePage(opts.tabId);
     await page.locator(refToSelector(refOrSelector)).first().click({ timeout: 10_000 });
+  }
+
+  async clickAt(x: number, y: number, opts: { tabId?: string } = {}): Promise<void> {
+    const page = await this.requirePage(opts.tabId);
+    await page.mouse.click(clampCoord(x), clampCoord(y));
+  }
+
+  async wheelAt(
+    x: number,
+    y: number,
+    deltaX: number,
+    deltaY: number,
+    opts: { tabId?: string } = {},
+  ): Promise<void> {
+    const page = await this.requirePage(opts.tabId);
+    await page.mouse.move(clampCoord(x), clampCoord(y));
+    const dx = typeof deltaX === "number" && Number.isFinite(deltaX) ? deltaX : 0;
+    const dy = typeof deltaY === "number" && Number.isFinite(deltaY) ? deltaY : 0;
+    await page.mouse.wheel(dx, dy);
+  }
+
+  async typeText(text: string, opts: { tabId?: string } = {}): Promise<void> {
+    const page = await this.requirePage(opts.tabId);
+    // Real key events into the focused element (keyboard capture typing).
+    await page.keyboard.type(text);
   }
 
   async type(refOrSelector: string, text: string, opts: TypeOptions = {}): Promise<void> {

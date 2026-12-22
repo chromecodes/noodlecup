@@ -413,9 +413,8 @@ export type BrowserTakeoverResumeInput = z.infer<typeof BrowserTakeoverResumeInp
 
 /**
  * WS `browser_input` payloads — user input forwarding during Take Over
- * (blueprint §4). `click`/`type` accept an element target (snapshot ref or CSS
- * selector); coordinate-only clicks are reported honestly by the server until
- * a driver exposes mouse control.
+ * (blueprint §4). `click` accepts an element target (snapshot ref or CSS
+ * selector) or viewport coordinates; `type`/`scroll`/`key` forward as before.
  */
 export const BrowserInputSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -436,6 +435,13 @@ export const BrowserInputSchema = z.discriminatedUnion("kind", [
     deltaY: z.number().optional(),
     refOrSelector: z.string().min(1).optional(),
   }),
+  z.object({
+    kind: z.literal("wheel"),
+    x: z.number().optional(),
+    y: z.number().optional(),
+    deltaX: z.number().optional(),
+    deltaY: z.number().optional(),
+  }),
   z.object({ kind: z.literal("key"), key: z.string().min(1).max(64) }),
   z.object({
     kind: z.literal("takeover"),
@@ -444,3 +450,77 @@ export const BrowserInputSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 export type BrowserInput = z.infer<typeof BrowserInputSchema>;
+
+// ---- Browser Agent Phase 4: saved recipes + usage ----
+// Clean-room schema: no cookie/credential data, only user-authored prompts.
+
+export const BrowserRecipeSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  projectId: z.string().nullable(),
+  name: z.string(),
+  description: z.string().nullable(),
+  prompt: z.string(),
+  stepsJson: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type BrowserRecipe = z.infer<typeof BrowserRecipeSchema>;
+
+export const CreateBrowserRecipeSchema = z.object({
+  projectId: z.string().min(1).nullable().optional(),
+  name: z.string().min(1).max(120),
+  description: z.string().max(500).optional(),
+  prompt: z.string().min(1).max(8000),
+  stepsJson: z.string().max(20_000).optional(),
+});
+export type CreateBrowserRecipeInput = z.infer<typeof CreateBrowserRecipeSchema>;
+
+export const UpdateBrowserRecipeSchema = z.object({
+  projectId: z.string().min(1).nullable().optional(),
+  name: z.string().min(1).max(120).optional(),
+  description: z.string().max(500).nullable().optional(),
+  prompt: z.string().min(1).max(8000).optional(),
+  stepsJson: z.string().max(20_000).nullable().optional(),
+});
+export type UpdateBrowserRecipeInput = z.infer<typeof UpdateBrowserRecipeSchema>;
+
+export const BrowserUsageSummarySchema = z.object({
+  /** Counters reset on server restart — explicitly current-process scope. */
+  scope: z.literal("since-server-start"),
+  startedAt: z.number(),
+  toolCalls: z.number().int().nonnegative(),
+  frames: z.number().int().nonnegative(),
+  screenshots: z.number().int().nonnegative(),
+  openSessions: z.number().int().nonnegative(),
+  bytesTransferred: z.number().int().nonnegative(),
+});
+export type BrowserUsageSummary = z.infer<typeof BrowserUsageSummarySchema>;
+
+// ---- Optional MV3 Chrome extension bridge (/ws/browser-bridge) ----
+
+export const BrowserDriverSourceSchema = z.enum(["managed", "extension"]);
+export type BrowserDriverSource = z.infer<typeof BrowserDriverSourceSchema>;
+
+export const BrowserExtensionDriverSourceInputSchema = z.object({
+  source: BrowserDriverSourceSchema,
+});
+export type BrowserExtensionDriverSourceInput = z.infer<typeof BrowserExtensionDriverSourceInputSchema>;
+
+export const BrowserExtensionStatusSchema = z.object({
+  connected: z.boolean(),
+  paused: z.boolean(),
+  extensionVersion: z.string().nullable(),
+  connectedAt: z.number().nullable(),
+  activeTabCount: z.number().int().nonnegative(),
+  hasPendingToken: z.boolean(),
+  driverSource: BrowserDriverSourceSchema,
+});
+export type BrowserExtensionStatus = z.infer<typeof BrowserExtensionStatusSchema>;
+
+export const BrowserExtensionPairResultSchema = z.object({
+  token: z.string(),
+  wsUrl: z.string(),
+  expiresInSec: z.number().int().nonnegative(),
+});
+export type BrowserExtensionPairResult = z.infer<typeof BrowserExtensionPairResultSchema>;

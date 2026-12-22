@@ -1,9 +1,15 @@
 import type {
+  BrowserDriverSource,
+  BrowserExtensionPairResult,
+  BrowserExtensionStatus,
   BrowserNavigateInput,
   BrowserPolicy,
+  BrowserRecipe,
   BrowserSessionState,
   BrowserTabInfo,
   BrowserTakeoverEvent,
+  BrowserUsageSummary,
+  CreateBrowserRecipeInput,
   CreateProfileInput,
   CreateProjectInput,
   CreateThreadInput,
@@ -24,6 +30,7 @@ import type {
   ThreadEventRecord,
   ThreadRecord,
   ThreadStats,
+  UpdateBrowserRecipeInput,
 } from "@noodlecup/domain";
 
 export interface HarnessCapabilities {
@@ -156,12 +163,47 @@ export const api = {
     req<BrowserPolicy>("GET", `/api/projects/${encodeURIComponent(projectId)}/browser-policy`),
   setBrowserPolicy: (projectId: string, policy: BrowserPolicy) =>
     req<BrowserPolicy>("PUT", `/api/projects/${encodeURIComponent(projectId)}/browser-policy`, policy),
+
+  // ---- Browser Agent Phase 4: usage, saved recipes, extension bridge ----
+  /** Current-process browser-agent counters (reset on server restart). */
+  browserUsage: () => req<BrowserUsageSummary>("GET", "/api/browser/usage"),
+  /** Saved recipes for a project (project-scoped first, then global). */
+  browserRecipes: (projectId?: string | null) =>
+    req<BrowserRecipe[]>(
+      "GET",
+      projectId ? `/api/browser/recipes?projectId=${encodeURIComponent(projectId)}` : "/api/browser/recipes",
+    ),
+  createBrowserRecipe: (b: CreateBrowserRecipeInput) =>
+    req<BrowserRecipe>("POST", "/api/browser/recipes", b),
+  patchBrowserRecipe: (id: string, b: UpdateBrowserRecipeInput) =>
+    req<BrowserRecipe>("PATCH", `/api/browser/recipes/${encodeURIComponent(id)}`, b),
+  deleteBrowserRecipe: (id: string) =>
+    req<void>("DELETE", `/api/browser/recipes/${encodeURIComponent(id)}`),
+  /** Extension bridge status — never includes the pairing token itself. */
+  extensionStatus: () => req<BrowserExtensionStatus>("GET", "/api/browser/extension/status"),
+  /** One-time loopback pairing token for the MV3 extension (5-minute TTL). */
+  extensionPair: () => req<BrowserExtensionPairResult>("POST", "/api/browser/extension/pair", {}),
+  /** Revoke the pending token and disconnect any active extension. */
+  extensionDisconnect: () =>
+    req<BrowserExtensionStatus & { ok: true }>("POST", "/api/browser/extension/disconnect", {}),
+  /** Switch the browser driver source (managed Chromium vs connected extension). */
+  extensionSetDriver: (source: BrowserDriverSource) =>
+    req<BrowserExtensionStatus>("POST", "/api/browser/extension/driver", { source }),
 };
 
 /** Server → client messages streamed on `/ws` for a subscribed browser session. */
 export type BrowserWsMessage =
   | { type: "browser_state"; session: string; state: BrowserSessionState }
-  | { type: "browser_frame"; session: string; seq: number; mimeType: string; data: string }
+  | {
+      type: "browser_frame";
+      session: string;
+      seq: number;
+      mimeType: string;
+      data: string;
+      /** Source viewport pixels when the server could decode them. */
+      width?: number;
+      height?: number;
+    }
   | { type: "browser_takeover"; session: string; paused: boolean; request?: BrowserTakeoverEvent }
   | { type: "browser_error"; session: string; error: string };
 

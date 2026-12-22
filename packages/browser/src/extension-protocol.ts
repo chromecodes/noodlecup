@@ -36,9 +36,12 @@ export const BRIDGE_RPC_METHODS = [
   "browser/readMarkdown",
   "browser/extractTable",
   "browser/click",
+  "browser/clickAt",
   "browser/type",
+  "browser/typeText",
   "browser/select",
   "browser/scroll",
+  "browser/wheelAt",
   "browser/pressKey",
   "browser/wait",
   "browser/evalJs",
@@ -58,9 +61,12 @@ export const BRIDGE_METHOD_TOOL_NAMES: Readonly<Record<BridgeRpcMethod, string>>
   "browser/readMarkdown": "browser_read_markdown",
   "browser/extractTable": "browser_extract_table",
   "browser/click": "browser_click",
+  "browser/clickAt": "browser_click_at",
   "browser/type": "browser_type",
+  "browser/typeText": "browser_type_text",
   "browser/select": "browser_select",
   "browser/scroll": "browser_scroll",
+  "browser/wheelAt": "browser_wheel_at",
   "browser/pressKey": "browser_press_key",
   "browser/wait": "browser_wait",
   "browser/evalJs": "browser_eval_js",
@@ -82,9 +88,25 @@ export interface BridgeRefParams {
   refOrSelector: string;
   tabId?: string;
 }
+export interface BridgeClickAtParams {
+  x: number;
+  y: number;
+  tabId?: string;
+}
 export interface BridgeTypeParams extends BridgeRefParams {
   text: string;
   submit?: boolean;
+}
+export interface BridgeTypeTextParams {
+  text: string;
+  tabId?: string;
+}
+export interface BridgeWheelAtParams {
+  x: number;
+  y: number;
+  deltaX?: number;
+  deltaY?: number;
+  tabId?: string;
 }
 export interface BridgeSelectParams extends BridgeRefParams {
   value: string;
@@ -108,9 +130,12 @@ export interface BridgeMethodParamsMap {
   "browser/readMarkdown": MarkdownOptions;
   "browser/extractTable": ExtractOptions;
   "browser/click": BridgeRefParams;
+  "browser/clickAt": BridgeClickAtParams;
   "browser/type": BridgeTypeParams;
+  "browser/typeText": BridgeTypeTextParams;
   "browser/select": BridgeSelectParams;
   "browser/scroll": ScrollOptions;
+  "browser/wheelAt": BridgeWheelAtParams;
   "browser/pressKey": BridgePressKeyParams;
   "browser/wait": WaitOptions;
   "browser/evalJs": BridgeEvalJsParams;

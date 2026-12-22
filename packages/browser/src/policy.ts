@@ -8,6 +8,11 @@ import type {
   ToolAssessment,
 } from "./types.js";
 
+// Single source of truth for bare-URL normalization lives in the shared
+// domain package (zero-dependency); re-exported here so server + driver code
+// can import it from `@noodlecup/browser` too.
+export { isLocalHost, normalizeNavigationUrl } from "@noodlecup/domain";
+
 export class BrowserPolicyError extends Error {
   constructor(
     public readonly code: PolicyErrorCode,
@@ -42,9 +47,12 @@ const TOOL_RISKS: Readonly<Record<string, ActionRisk>> = {
   browser_read_markdown: "read",
   browser_extract_table: "read",
   browser_click: "interact",
+  browser_click_at: "interact",
   browser_type: "interact",
+  browser_type_text: "interact",
   browser_select: "interact",
   browser_scroll: "read",
+  browser_wheel_at: "interact",
   browser_press_key: "interact",
   browser_wait: "read",
   browser_eval_js: "eval",
