@@ -168,11 +168,17 @@ export interface SnapshotResult {
 export interface ScreenshotOptions {
   tabId?: string;
   fullPage?: boolean;
+  /** Stream frames prefer JPEG (smaller); agent screenshots stay PNG. */
+  format?: "png" | "jpeg";
+  /** JPEG quality 0–100 (ignored for PNG). Defaults to 70 when streaming. */
+  quality?: number;
+  /** Persist to the screenshots directory (default true). Screencast polling passes false. */
+  save?: boolean;
 }
 
 export interface ScreenshotResult {
   data: string;
-  mimeType: "image/png";
+  mimeType: "image/png" | "image/jpeg";
   path?: string;
 }
 
@@ -240,6 +246,12 @@ export interface BrowserDriver {
   readMarkdown(opts?: MarkdownOptions): Promise<MarkdownResult>;
   extractTable(opts?: ExtractOptions): Promise<ExtractResult>;
   click(refOrSelector: string, opts?: { tabId?: string }): Promise<void>;
+  /** Click at viewport coordinates (CSS pixels). Optional so fakes stay valid. */
+  clickAt?(x: number, y: number, opts?: { tabId?: string }): Promise<void>;
+  /** Move to coordinates and dispatch a wheel scroll. Optional so fakes stay valid. */
+  wheelAt?(x: number, y: number, deltaX: number, deltaY: number, opts?: { tabId?: string }): Promise<void>;
+  /** Type text into the focused element (keyboard capture). Optional so fakes stay valid. */
+  typeText?(text: string, opts?: { tabId?: string }): Promise<void>;
   type(refOrSelector: string, text: string, opts?: TypeOptions): Promise<void>;
   select(refOrSelector: string, value: string, opts?: SelectOptions): Promise<void>;
   scroll(opts: ScrollOptions): Promise<void>;

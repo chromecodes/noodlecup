@@ -437,14 +437,53 @@ export function readRailPrefs(
 export const loadRailPrefs = readRailPrefs;
 
 /**
+ * CustomEvent fired on `window` whenever rail prefs are successfully
+ * persisted, so the shell (App.tsx) can apply `showBadges` / `startupModule`
+ * changes immediately — no reload required.
+ */
+export const RAIL_PREFS_CHANGED_EVENT = "noodlecup:rail-prefs-changed";
+
+function dispatchRailPrefsChanged(prefs: RailPrefs): void {
+  try {
+    if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+    window.dispatchEvent(new CustomEvent<RailPrefs>(RAIL_PREFS_CHANGED_EVENT, { detail: prefs }));
+  } catch {
+    /* non-browser or restricted environment: persistence still succeeded */
+  }
+}
+
+/**
+ * Subscribe to live rail-prefs changes (fired by `writeRailPrefs`). Returns
+ * an unsubscribe function. No-ops (returns a noop unsubscribe) outside a
+ * browser environment.
+ */
+export function subscribeRailPrefs(callback: (prefs: RailPrefs) => void): () => void {
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return () => {};
+  const handler = (event: Event) => {
+    const detail = (event as CustomEvent<unknown>).detail;
+    if (detail !== null && typeof detail === "object") callback(detail as RailPrefs);
+  };
+  window.addEventListener(RAIL_PREFS_CHANGED_EVENT, handler);
+  return () => {
+    try {
+      window.removeEventListener(RAIL_PREFS_CHANGED_EVENT, handler);
+    } catch {
+      /* already gone */
+    }
+  };
+}
+
+/**
  * Persist prefs (normalized first). Silently no-ops when storage is
- * unavailable/throwing; resolves `true` when the write landed.
+ * unavailable/throwing; resolves `true` when the write landed. A successful
+ * write also fires `noodlecup:rail-prefs-changed` for live shell sync.
  */
 export function writeRailPrefs(prefs: RailPrefs, storage?: RailPrefsStorage): boolean {
   const store = storage ?? defaultStorage();
   if (!store) return false;
   try {
     store.setItem(RAIL_CONFIG_KEY, serializeRailPrefs(prefs));
+    dispatchRailPrefsChanged(prefs);
     return true;
   } catch {
     return false;

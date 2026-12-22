@@ -39,6 +39,14 @@ describe("normalizePreviewUrl — bare hosts get a safe scheme", () => {
     expect(normalizePreviewUrl("example.com:8443/deep/path")).toMatchObject({ ok: true, url: "https://example.com:8443/deep/path" });
   });
 
+  it("handles the reported bare-URL bug cases (shared with the server)", () => {
+    expect(normalizePreviewUrl("google.com")).toMatchObject({ ok: true, url: "https://google.com/" });
+    expect(normalizePreviewUrl("github.com/foo")).toMatchObject({ ok: true, url: "https://github.com/foo" });
+    expect(normalizePreviewUrl("localhost:3000")).toMatchObject({ ok: true, url: "http://localhost:3000/" });
+    const js = normalizePreviewUrl("javascript:alert(1)");
+    expect(js.ok).toBe(false);
+  });
+
   it("keeps IPv6 literals intact", () => {
     expect(normalizePreviewUrl("[::1]:3000")).toMatchObject({ ok: true, url: "http://[::1]:3000/" });
   });

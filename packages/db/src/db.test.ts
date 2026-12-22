@@ -446,4 +446,49 @@ describe("db repositories", () => {
     expect(repos.threadEvents.listByThread(thr.id)).toEqual([]);
     db.close();
   });
+
+  it("browser_recipes CRUD with project/global scoping", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "RecProj", rootPath: "/tmp/rec-proj" });
+
+    const global = repos.browserRecipes.create({ name: "Global recipe", prompt: "Summarize {{url}}" });
+    expect(global.id).toBeTruthy();
+    expect(global.projectId).toBeNull();
+    expect(global.actorId).toBeTruthy();
+    expect(global.createdAt).toBeGreaterThan(0);
+    expect(global.updatedAt).toBe(global.createdAt);
+
+    const scoped = repos.browserRecipes.create({
+      projectId: proj.id,
+      name: "Scoped recipe",
+      description: "only for this project",
+      prompt: "Extract the table from {{url}}",
+      stepsJson: JSON.stringify([{ step: 1 }]),
+    });
+    expect(scoped.projectId).toBe(proj.id);
+    expect(scoped.description).toBe("only for this project");
+    expect(scoped.stepsJson).toBe(JSON.stringify([{ step: 1 }]));
+
+    // list(): undefined → everything; null → global only; project id → scoped first + global.
+    expect(repos.browserRecipes.list()).toHaveLength(2);
+    expect(repos.browserRecipes.list(null).map((r) => r.id)).toEqual([global.id]);
+    const scopedList = repos.browserRecipes.list(proj.id);
+    expect(scopedList.map((r) => r.id)).toEqual([scoped.id, global.id]);
+    expect(repos.browserRecipes.list("other-project").map((r) => r.id)).toEqual([global.id]);
+
+    // update patches only provided fields and bumps updatedAt.
+    const updated = repos.browserRecipes.update(scoped.id, { name: "Renamed" });
+    expect(updated?.name).toBe("Renamed");
+    expect(updated?.prompt).toBe("Extract the table from {{url}}");
+    expect(updated?.description).toBe("only for this project");
+    expect(updated!.updatedAt).toBeGreaterThanOrEqual(scoped.updatedAt);
+    expect(repos.browserRecipes.update("missing-id", { name: "X" })).toBeNull();
+
+    // delete is honest about missing ids.
+    expect(repos.browserRecipes.delete(scoped.id)).toBe(true);
+    expect(repos.browserRecipes.delete(scoped.id)).toBe(false);
+    expect(repos.browserRecipes.get(scoped.id)).toBeNull();
+    expect(repos.browserRecipes.list()).toHaveLength(1);
+    db.close();
+  });
 });

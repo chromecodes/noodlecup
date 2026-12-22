@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,7 @@ import {
   BrowserPolicyError,
   ManagedCdpDriver,
   evaluateUrl,
+  normalizeNavigationUrl,
   sanitizeProfileKey,
   type BrowserDriver,
   type ManagedDriverOptions,
@@ -15,17 +17,77 @@ import {
 import {
   BrowserPolicySchema,
   DEFAULT_BROWSER_POLICY,
+  type BrowserDriverSource,
   type BrowserInput,
   type BrowserPolicy,
   type BrowserSessionState,
   type BrowserTabInfo,
   type BrowserTakeoverEvent,
+  type BrowserUsageSummary,
 } from "@noodlecup/domain";
 
 /** Shared live-session key used by the right panel and unscoped API calls. */
 export const DEFAULT_BROWSER_SESSION = "default";
-/** Screencast poll cadence: ~2 frames/s keeps the panel fluid without CPU churn. */
-export const DEFAULT_FRAME_INTERVAL_MS = 450;
+/**
+ * Screencast poll cadence: ~5 frames/s (JPEG, in-flight guarded) keeps typing,
+ * hovering and scrolling feel responsive like a real browser without CPU churn.
+ */
+export const DEFAULT_FRAME_INTERVAL_MS = 200;
+
+/**
+ * Best-effort image dimensions from a base64 PNG/JPEG payload, so the console
+ * can map screencast click coordinates 1:1 to Chromium viewport pixels at any
+ * panel width. Pure + driver-agnostic; null when the payload is not decodable.
+ */
+export function detectImageSize(mimeType: string, base64: string): { width: number; height: number } | null {
+  let buf: Buffer;
+  try {
+    buf = Buffer.from(base64, "base64");
+  } catch {
+    return null;
+  }
+  if (buf.length < 4) return null;
+  if (mimeType === "image/png") {
+    // IHDR chunk: bytes 12..16 signature, 16..20 width, 20..24 height (big endian).
+    if (buf.length < 24 || buf.readUInt32BE(12) !== 0x49484452) return null;
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    return width > 0 && height > 0 ? { width, height } : null;
+  }
+  if (mimeType === "image/jpeg") {
+    // Walk markers from SOI; SOF0–SOF15 (minus DHT etc.) carry dimensions.
+    let i = 2;
+    while (i + 9 < buf.length) {
+      if (buf[i] !== 0xff) {
+        i += 1;
+        continue;
+      }
+      const marker = buf[i + 1]!;
+      if (marker === 0xff) {
+        i += 1;
+        continue;
+      }
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        i += 2;
+        continue;
+      }
+      const len = buf.readUInt16BE(i + 2);
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && len >= 7) {
+        const height = buf.readUInt16BE(i + 5);
+        const width = buf.readUInt16BE(i + 7);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+      if (len < 2) return null;
+      i += 2 + len;
+    }
+  }
+  return null;
+}
 
 /** User-input forwarding failures that map to a `browser_error` WS message. */
 export class BrowserInputError extends Error {
@@ -55,7 +117,16 @@ export interface BrowserServiceOptions {
 /** Server → client messages pushed to every watcher of a browser session. */
 export type BrowserServiceMessage =
   | { type: "browser_state"; session: string; state: BrowserSessionState }
-  | { type: "browser_frame"; session: string; seq: number; mimeType: string; data: string }
+  | {
+      type: "browser_frame";
+      session: string;
+      seq: number;
+      mimeType: string;
+      data: string;
+      /** Source viewport pixels (decoded from the frame payload when possible). */
+      width?: number;
+      height?: number;
+    }
   | { type: "browser_takeover"; session: string; paused: boolean; request?: BrowserTakeoverEvent }
   | { type: "browser_error"; session: string; error: string };
 
@@ -115,6 +186,17 @@ export class BrowserService {
   private readonly takeovers = new Map<string, BrowserTakeoverEvent>();
   private readonly lastErrors = new Map<string, string | null>();
   private readonly lastStateJson = new Map<string, string>();
+  /** Optional connected MV3 extension driver (owned by ExtensionBridgeHub). */
+  private extensionDriver: BrowserDriver | null = null;
+  private driverSource: BrowserDriverSource = "managed";
+  /** Lightweight in-memory usage counters; reset on process restart. */
+  private readonly usage = {
+    startedAt: Date.now(),
+    toolCalls: 0,
+    frames: 0,
+    screenshots: 0,
+    bytesTransferred: 0,
+  };
 
   constructor(opts: BrowserServiceOptions = {}) {
     this.home = opts.home ?? process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
@@ -133,6 +215,63 @@ export class BrowserService {
             ...(opts.driverOptions ?? {}),
           })),
     });
+  }
+
+  // ---- Driver source (Managed Chromium vs connected MV3 extension) ----
+
+  /** Hub-owned extension driver; `null` when the extension disconnects. */
+  setExtensionDriver(driver: BrowserDriver | null): void {
+    this.extensionDriver = driver;
+    if (!driver && this.driverSource === "extension") {
+      // Fall back to Managed Chromium when the extension goes away.
+      this.driverSource = "managed";
+    }
+  }
+
+  hasExtensionDriver(): boolean {
+    return this.extensionDriver !== null;
+  }
+
+  /** Switch driver source; returns false when extension is requested but absent. */
+  setDriverSource(source: BrowserDriverSource): boolean {
+    if (source === "extension" && !this.extensionDriver) return false;
+    this.driverSource = source;
+    return true;
+  }
+
+  getDriverSource(): BrowserDriverSource {
+    return this.driverSource;
+  }
+
+  private extensionForUse(): BrowserDriver | null {
+    return this.driverSource === "extension" && this.extensionDriver ? this.extensionDriver : null;
+  }
+
+  private currentDriver(sessionKey: string): BrowserDriver | undefined {
+    return this.extensionForUse() ?? this.registry.get(sessionKey);
+  }
+
+  private async withActiveDriver<T>(
+    sessionKey: string,
+    fn: (driver: BrowserDriver) => Promise<T> | T,
+  ): Promise<T> {
+    const extension = this.extensionForUse();
+    if (extension) return await fn(extension);
+    return await this.registry.withDriver(sessionKey, fn);
+  }
+
+  /** Browser-agent usage counters (current server process only). */
+  getUsage(): BrowserUsageSummary {
+    const extensionSession = this.extensionForUse() ? 1 : 0;
+    return {
+      scope: "since-server-start",
+      startedAt: this.usage.startedAt,
+      toolCalls: this.usage.toolCalls,
+      frames: this.usage.frames,
+      screenshots: this.usage.screenshots,
+      openSessions: this.registry.size + extensionSession,
+      bytesTransferred: this.usage.bytesTransferred,
+    };
   }
 
   // ---- Policy store ----
@@ -156,7 +295,7 @@ export class BrowserService {
 
   /** Open tabs without creating a driver — an empty list means "no browser yet". */
   async listTabs(sessionKey: string): Promise<BrowserTabInfo[]> {
-    const driver = this.registry.get(sessionKey);
+    const driver = this.currentDriver(sessionKey);
     if (!driver) return [];
     try {
       return await driver.tabs();
@@ -166,7 +305,7 @@ export class BrowserService {
   }
 
   hasSession(sessionKey: string): boolean {
-    return this.registry.has(sessionKey);
+    return this.extensionForUse() !== null || this.registry.has(sessionKey);
   }
 
   async getState(sessionKey: string): Promise<BrowserSessionState> {
@@ -187,25 +326,34 @@ export class BrowserService {
   }
 
   async open(sessionKey: string, rawUrl: string, opts: OpenOptions = {}): Promise<BrowserTabInfo> {
-    this.assertUrlAllowed(rawUrl, sessionKey);
-    const tab = await this.registry.withDriver(sessionKey, (driver) => driver.open(rawUrl, opts));
+    // Bare hosts (`google.com`, `localhost:3000`) get a scheme here — single
+    // source of truth in @noodlecup/domain; dangerous schemes survive and are
+    // rejected by the policy check below.
+    const url = normalizeNavigationUrl(rawUrl);
+    this.assertUrlAllowed(url, sessionKey);
+    const tab = await this.withActiveDriver(sessionKey, (driver) => driver.open(url, opts));
+    this.usage.toolCalls += 1;
     await this.emitState(sessionKey, true);
     return tab;
   }
 
-  async navigate(sessionKey: string, opts: NavigateOptions): Promise<BrowserTabInfo> {
+  async navigate(sessionKey: string, input: NavigateOptions): Promise<BrowserTabInfo> {
+    const opts: NavigateOptions =
+      input.url !== undefined ? { ...input, url: normalizeNavigationUrl(input.url) } : input;
     if (opts.url === undefined && !opts.back && !opts.forward && !opts.reload) {
       throw new BrowserInputError("navigate requires url, back, forward, or reload");
     }
     if (opts.url !== undefined) this.assertUrlAllowed(opts.url, sessionKey);
-    const tab = await this.registry.withDriver(sessionKey, (driver) => driver.navigate(opts));
+    const tab = await this.withActiveDriver(sessionKey, (driver) => driver.navigate(opts));
+    this.usage.toolCalls += 1;
     await this.emitState(sessionKey, true);
     return tab;
   }
 
   async closeTab(sessionKey: string, tabId?: string): Promise<void> {
-    if (!this.registry.has(sessionKey)) return; // nothing open: honest no-op
-    await this.registry.withDriver(sessionKey, (driver) => driver.closeTab(tabId));
+    if (!this.hasSession(sessionKey)) return; // nothing open: honest no-op
+    await this.withActiveDriver(sessionKey, (driver) => driver.closeTab(tabId));
+    this.usage.toolCalls += 1;
     await this.emitState(sessionKey, true);
   }
 
@@ -228,10 +376,13 @@ export class BrowserService {
       else await this.resumeTakeover(sessionKey);
       return;
     }
-    if (!this.registry.has(sessionKey)) {
+    if (!this.hasSession(sessionKey)) {
       throw new BrowserInputError("no open browser session — open a URL first");
     }
-    await this.registry.withDriver(sessionKey, (driver) => this.dispatchInput(driver, input));
+    await this.withActiveDriver(sessionKey, async (driver) => {
+      await this.dispatchInput(driver, input);
+      this.usage.toolCalls += 1;
+    });
   }
 
   private async dispatchInput(driver: BrowserDriver, input: BrowserInput): Promise<void> {
@@ -242,14 +393,25 @@ export class BrowserService {
           return;
         }
         if (input.x !== undefined && input.y !== undefined) {
-          throw new BrowserInputError(
-            "coordinate clicks are not supported by the current browser driver — target an element (ref/selector) or use keyboard capture (Tab/Enter)",
-          );
+          if (typeof driver.clickAt !== "function") {
+            throw new BrowserInputError(
+              "coordinate clicks are not supported by the current browser driver — target an element (ref/selector) or use keyboard capture (Tab/Enter)",
+            );
+          }
+          const x = Number.isFinite(input.x) ? Math.max(0, input.x) : 0;
+          const y = Number.isFinite(input.y) ? Math.max(0, input.y) : 0;
+          await driver.clickAt(x, y);
+          return;
         }
         throw new BrowserInputError("click needs a target element (ref or CSS selector)");
       }
       case "type": {
         if (!input.refOrSelector) {
+          // Keyboard capture: type into the focused element when supported.
+          if (typeof driver.typeText === "function") {
+            await driver.typeText(input.text);
+            return;
+          }
           throw new BrowserInputError(
             "typing needs a target element (ref or CSS selector) — or enable keyboard capture to type into the focused element",
           );
@@ -263,6 +425,17 @@ export class BrowserService {
           ...(input.deltaX !== undefined ? { deltaX: input.deltaX } : {}),
           ...(input.deltaY !== undefined ? { deltaY: input.deltaY } : {}),
         });
+        return;
+      }
+      case "wheel": {
+        const deltaX = typeof input.deltaX === "number" && Number.isFinite(input.deltaX) ? input.deltaX : 0;
+        const deltaY = typeof input.deltaY === "number" && Number.isFinite(input.deltaY) ? input.deltaY : 0;
+        if (input.x !== undefined && input.y !== undefined && typeof driver.wheelAt === "function") {
+          await driver.wheelAt(Math.max(0, input.x), Math.max(0, input.y), deltaX, deltaY);
+          return;
+        }
+        // No coordinates (or a driver without wheelAt): whole-page scroll fallback.
+        await driver.scroll({ deltaX, deltaY });
         return;
       }
       case "key": {
@@ -282,7 +455,7 @@ export class BrowserService {
     sessionKey: string,
     req: { reason?: BrowserTakeoverEvent["reason"]; message?: string; tabId?: string } = {},
   ): Promise<BrowserTakeoverEvent> {
-    const driver = this.registry.get(sessionKey);
+    const driver = this.currentDriver(sessionKey);
     let event: BrowserTakeoverEvent;
     if (driver) {
       const core = await driver.requestTakeover(req);
@@ -387,21 +560,27 @@ export class BrowserService {
 
   private async tick(sessionKey: string): Promise<void> {
     if (this.inFlight.has(sessionKey)) return;
-    const driver = this.registry.get(sessionKey);
+    const driver = this.currentDriver(sessionKey);
     if (!driver) return; // browser not open yet: never launch silently
     this.inFlight.add(sessionKey);
     try {
       const tabs = await driver.tabs();
       if (tabs.length > 0) {
-        const shot = await driver.screenshot();
+        // Streaming frames: JPEG q70, never persisted to the screenshots dir.
+        const shot = await driver.screenshot({ format: "jpeg", quality: 70, save: false });
+        this.usage.screenshots += 1;
+        this.usage.bytesTransferred += Math.floor(shot.data.length * 0.75);
         const seq = (this.frameSeq.get(sessionKey) ?? 0) + 1;
         this.frameSeq.set(sessionKey, seq);
+        this.usage.frames += 1;
+        const size = detectImageSize(shot.mimeType, shot.data);
         this.broadcast(sessionKey, {
           type: "browser_frame",
           session: sessionKey,
           seq,
           mimeType: shot.mimeType,
           data: shot.data,
+          ...(size ? { width: size.width, height: size.height } : {}),
         });
       }
       if (this.lastErrors.get(sessionKey)) this.lastErrors.set(sessionKey, null);
@@ -425,6 +604,8 @@ export class BrowserService {
     this.takeovers.clear();
     this.lastErrors.clear();
     this.lastStateJson.clear();
+    this.extensionDriver = null;
+    this.driverSource = "managed";
     await this.registry.closeAll();
   }
 }

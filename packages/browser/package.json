@@ -15,6 +15,7 @@
     "noodlecup-browser": "./dist/cli.js"
   },
   "dependencies": {
+    "@noodlecup/domain": "workspace:*",
     "playwright-core": "^1.66.1"
   },
   "scripts": {

@@ -4,14 +4,16 @@ import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { WebSocketServer, type WebSocket } from "ws";
-import { BrowserPolicyError } from "@noodlecup/browser";
+import { BRIDGE_DEFAULT_SERVER_URL, BRIDGE_WS_PATH, BrowserPolicyError } from "@noodlecup/browser";
 import {
   BrowserCloseInputSchema,
+  BrowserExtensionDriverSourceInputSchema,
   BrowserInputSchema,
   BrowserNavigateInputSchema,
   BrowserOpenInputSchema,
   BrowserPolicySchema,
   BrowserTakeoverResumeInputSchema,
+  CreateBrowserRecipeSchema,
   CreateProfileSchema,
   CreateProjectSchema,
   CreateThreadSchema,
@@ -27,6 +29,7 @@ import {
   PermissionResponseSchema,
   SecretInputSchema,
   SendMessageSchema,
+  UpdateBrowserRecipeSchema,
   type HarnessBridge,
   type HarnessId,
   type ProfileRecord,
@@ -38,6 +41,12 @@ import { type Repositories } from "@noodlecup/db";
 import { createSecretStore, type SecretStore } from "./secrets/store.js";
 import { ConflictError, SessionManager, UnsupportedError } from "./runtime/session-manager.js";
 import { BrowserService, DEFAULT_BROWSER_SESSION, normalizeSessionKey } from "./runtime/browser-service.js";
+import {
+  EXTENSION_PAIRING_TTL_SEC,
+  ExtensionBridgeHub,
+  isLoopbackRemoteAddress,
+  type HubSocket,
+} from "./runtime/extension-bridge-hub.js";
 import { LoginRunner } from "./runtime/login-runner.js";
 import { createDirectory, FsBrowserError, listDirectories } from "./runtime/fs-browser.js";
 import {
@@ -77,6 +86,8 @@ export interface BuildAppOptions {
    * browser.
    */
   browserMcp?: { enabled?: boolean; cliPath?: string };
+  /** Optional MV3 extension bridge limits (loopback-only by default). */
+  extensionBridge?: { allowNonLoopback?: boolean };
 }
 
 export interface BuiltApp {
@@ -86,6 +97,7 @@ export interface BuiltApp {
   secretStore: SecretStore;
   bridges: Record<string, HarnessBridge>;
   browserService: BrowserService;
+  extensionBridgeHub: ExtensionBridgeHub;
   close: () => Promise<void>;
 }
 
@@ -146,6 +158,11 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   // Live browser agent (blueprint §4): one registry-backed service; drivers
   // launch only on explicit operations, and closeAll() runs on shutdown.
   const browserService = opts.browserService ?? new BrowserService({ home });
+  const extensionBridgeHub = new ExtensionBridgeHub({
+    allowNonLoopback: opts.extensionBridge?.allowNonLoopback === true,
+    getPolicy: () => browserService.getPolicy(DEFAULT_BROWSER_SESSION),
+    onDriverChange: (driver) => browserService.setExtensionDriver(driver),
+  });
 
   const browserMcpEnabled = opts.browserMcp?.enabled ?? process.env.NOODLECUP_BROWSER_MCP === "1";
   const sessionManager = new SessionManager(opts.repos, (harnessId) => {
@@ -401,6 +418,79 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     } catch (e) {
       return browserErrorReply(reply, e);
     }
+  });
+
+  // ---- Browser Agent Phase 4: usage, recipes, optional extension bridge ----
+
+  const extensionStatus = () => ({
+    ...extensionBridgeHub.getStatus(),
+    driverSource: browserService.getDriverSource(),
+  });
+
+  app.get("/api/browser/usage", async () => browserService.getUsage());
+
+  app.get("/api/browser/recipes", async (req) => {
+    const q = req.query as { projectId?: string };
+    return repos.browserRecipes.list(q.projectId && q.projectId.length > 0 ? q.projectId : undefined);
+  });
+  app.post("/api/browser/recipes", async (req, reply) => {
+    const p = parse(CreateBrowserRecipeSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid browser recipe payload"));
+    if (p.data!.projectId && !repos.projects.get(p.data!.projectId)) {
+      return reply.code(404).send(bad(404, "project not found"));
+    }
+    try {
+      return reply.code(201).send(repos.browserRecipes.create(p.data!));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return reply.code(400).send(bad(400, msg));
+    }
+  });
+  app.patch("/api/browser/recipes/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(UpdateBrowserRecipeSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid browser recipe payload"));
+    if (p.data!.projectId && !repos.projects.get(p.data!.projectId)) {
+      return reply.code(404).send(bad(404, "project not found"));
+    }
+    try {
+      const updated = repos.browserRecipes.update(id, p.data!);
+      return updated ? updated : reply.code(404).send(bad(404, "browser recipe not found"));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return reply.code(400).send(bad(400, msg));
+    }
+  });
+  app.delete("/api/browser/recipes/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return repos.browserRecipes.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "browser recipe not found"));
+  });
+
+  // One-time pairing token for the optional MV3 extension (loopback-only).
+  app.post("/api/browser/extension/pair", async (req, reply) => {
+    const remote = req.socket?.remoteAddress;
+    if (remote !== undefined && !isLoopbackRemoteAddress(remote) && !isLoopbackRemoteAddress(req.ip)) {
+      return reply.code(403).send(bad(403, "extension pairing is loopback-only"));
+    }
+    const token = extensionBridgeHub.createPairingToken();
+    return reply.code(200).send({
+      token,
+      wsUrl: BRIDGE_DEFAULT_SERVER_URL,
+      expiresInSec: EXTENSION_PAIRING_TTL_SEC,
+    });
+  });
+  app.get("/api/browser/extension/status", async () => extensionStatus());
+  app.post("/api/browser/extension/disconnect", async (_req, reply) => {
+    await extensionBridgeHub.disconnect();
+    return reply.code(200).send({ ok: true as const, ...extensionStatus() });
+  });
+  app.post("/api/browser/extension/driver", async (req, reply) => {
+    const p = parse(BrowserExtensionDriverSourceInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid browser driver source payload"));
+    if (!browserService.setDriverSource(p.data!.source)) {
+      return reply.code(409).send(bad(409, "extension is not connected"));
+    }
+    return reply.code(200).send(extensionStatus());
   });
 
   // Profiles
@@ -688,8 +778,56 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     }
   });
 
-  // WebSocket
-  const wss = new WebSocketServer({ server: app.server, path: "/ws" });
+  // WebSocket: one HTTP upgrade router for the app socket (`/ws`) and the
+  // optional MV3 extension bridge (`/ws/browser-bridge`).
+  const wss = new WebSocketServer({ noServer: true });
+  const bridgeWss = new WebSocketServer({ noServer: true });
+  app.server.on("upgrade", (req, socket, head) => {
+    const rawUrl = req.url ?? "/";
+    const qIndex = rawUrl.indexOf("?");
+    const pathname = qIndex >= 0 ? rawUrl.slice(0, qIndex) : rawUrl;
+    if (pathname === "/ws") {
+      wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+    } else if (pathname === BRIDGE_WS_PATH) {
+      bridgeWss.handleUpgrade(req, socket, head, (ws) => bridgeWss.emit("connection", ws, req));
+    } else {
+      socket.destroy();
+    }
+  });
+  bridgeWss.on("connection", (ws, req) => {
+    const socketAdapter: HubSocket = {
+      send: (data) => {
+        if (ws.readyState !== ws.OPEN) throw new Error("Extension bridge socket is not open");
+        ws.send(data);
+      },
+      close: (code, reason) => {
+        try {
+          if (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING) ws.close(code, reason);
+        } catch {
+          /* already closing */
+        }
+      },
+      onMessage: (handler) => {
+        const listener = (raw: unknown) => {
+          handler(typeof raw === "string" ? raw : Buffer.isBuffer(raw) ? raw.toString("utf8") : String(raw));
+        };
+        ws.on("message", listener);
+        return () => {
+          ws.off("message", listener);
+        };
+      },
+      onClose: (handler) => {
+        const listener = (code: number, reason: Buffer) => {
+          handler(reason && reason.length > 0 ? reason.toString("utf8") : `socket_closed:${code}`);
+        };
+        ws.on("close", listener);
+        return () => {
+          ws.off("close", listener);
+        };
+      },
+    };
+    extensionBridgeHub.attachSocket(socketAdapter, { remoteAddress: req.socket?.remoteAddress });
+  });
   const loginSubs = new Map<string, Set<WebSocket>>();
   function broadcastLogin(loginId: string, event: unknown) {
     const subs = loginSubs.get(loginId);
@@ -872,15 +1010,21 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     terminals.closeAll();
     await loginRunner.cancelAll().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
+    await extensionBridgeHub.close().catch(() => {});
     await browserService.closeAll().catch(() => {});
     for (const client of wss.clients) { try { client.close(); } catch { /* noop */ } }
-    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    for (const client of bridgeWss.clients) { try { client.close(); } catch { /* noop */ } }
+    await Promise.all([
+      new Promise<void>((resolve) => wss.close(() => resolve())),
+      new Promise<void>((resolve) => bridgeWss.close(() => resolve())),
+    ]);
     await app.close().catch(() => {});
   };
   app.addHook("onClose", async () => {
     await sessionManager.closeAll().catch(() => {});
+    await extensionBridgeHub.close().catch(() => {});
     await browserService.closeAll().catch(() => {});
   });
 
-  return { app, sessionManager, loginRunner, secretStore, bridges, browserService, close };
+  return { app, sessionManager, loginRunner, secretStore, bridges, browserService, extensionBridgeHub, close };
 }

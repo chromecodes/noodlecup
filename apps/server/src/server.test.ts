@@ -1185,6 +1185,9 @@ class FakeBrowserDriver implements BrowserDriver {
   navigated: NavigateOptions[] = [];
   closedTabs: Array<string | undefined> = [];
   scrolled: ScrollOptions[] = [];
+  coordinates: Array<{ x: number; y: number }> = [];
+  wheeled: Array<{ x: number; y: number; deltaX: number; deltaY: number }> = [];
+  typedText: string[] = [];
   keys: string[] = [];
   private seq = 0;
 
@@ -1233,7 +1236,16 @@ class FakeBrowserDriver implements BrowserDriver {
     throw new Error("unused");
   }
   async click(): Promise<void> {}
+  async clickAt(x: number, y: number): Promise<void> {
+    this.coordinates.push({ x, y });
+  }
+  async wheelAt(x: number, y: number, deltaX: number, deltaY: number): Promise<void> {
+    this.wheeled.push({ x, y, deltaX, deltaY });
+  }
   async type(_refOrSelector: string, _text: string, _opts?: TypeOptions): Promise<void> {}
+  async typeText(text: string): Promise<void> {
+    this.typedText.push(text);
+  }
   async select(_refOrSelector: string, _value: string, _opts?: SelectOptions): Promise<void> {}
   async scroll(opts: ScrollOptions): Promise<void> {
     this.scrolled.push(opts);
@@ -1404,9 +1416,17 @@ describe("browser agent routes + policy guard (fake driver)", () => {
     ws.send(JSON.stringify({ type: "browser_input", session: "default", input: { kind: "key", key: "Tab" } }));
     await waitFor(() => fake.scrolled.length > 0 && fake.keys.includes("Tab"));
 
-    // Coordinate-only clicks fail honestly instead of pretending to work.
+    // Coordinate clicks forward to the driver (screencast click-to-click).
     ws.send(JSON.stringify({ type: "browser_input", session: "default", input: { kind: "click", x: 5, y: 5 } }));
-    await waitFor(() => msgs.some((m) => m.type === "browser_error" && /coordinate clicks/.test(m.error)));
+    await waitFor(() => fake.coordinates.length > 0);
+    expect(fake.coordinates).toEqual([{ x: 5, y: 5 }]);
+
+    // Coordinate wheel scrolls + focused typing reach the driver too.
+    ws.send(JSON.stringify({ type: "browser_input", session: "default", input: { kind: "wheel", x: 8, y: 9, deltaX: 0, deltaY: 120 } }));
+    ws.send(JSON.stringify({ type: "browser_input", session: "default", input: { kind: "type", text: "focused" } }));
+    await waitFor(() => fake.wheeled.length > 0 && fake.typedText.includes("focused"));
+    expect(fake.wheeled).toEqual([{ x: 8, y: 9, deltaX: 0, deltaY: 120 }]);
+    expect(fake.typedText).toEqual(["focused"]);
 
     // Malformed payloads are rejected without crashing the socket.
     ws.send(JSON.stringify({ type: "browser_input", session: "default", input: { kind: "nope" } }));
@@ -1434,6 +1454,101 @@ describe("browser agent routes + policy guard (fake driver)", () => {
     expect(built.browserService.hasSession(proj.id)).toBe(true);
     expect((await j("DELETE", `/api/projects/${proj.id}`)).status).toBe(204);
     expect(built.browserService.hasSession(proj.id)).toBe(false);
+  });
+
+  it("normalizes bare URLs at the API edge (google.com, localhost:3000) and blocks javascript:", async () => {
+    const bare = await j("POST", "/api/browser/open", { url: "  google.com  " });
+    expect(bare.status).toBe(201);
+    expect(bare.json.tab.url).toBe("https://google.com");
+
+    const js = await j("POST", "/api/browser/open", { url: "javascript:alert(1)" });
+    expect(js.status).toBe(400);
+    expect(js.json.code).toBe("blocked_scheme");
+
+    // Bare loopback gets http:// once the policy allows loopback.
+    expect((await j("PUT", "/api/projects/default/browser-policy", { allowLoopback: true })).status).toBe(200);
+    const local = await j("POST", "/api/browser/open", { url: "localhost:3000" });
+    expect(local.status).toBe(201);
+    expect(local.json.tab.url).toBe("http://localhost:3000");
+
+    // navigate normalizes too.
+    const nav = await j("POST", "/api/browser/navigate", { url: "example.com/next" });
+    expect(nav.status).toBe(200);
+    expect(nav.json.tab.url).toBe("https://example.com/next");
+  });
+
+  it("browser recipes CRUD via the API", async () => {
+    const created = await j("POST", "/api/browser/recipes", {
+      name: "Research",
+      prompt: "Research {{topic}} with sources",
+      description: "starter",
+    });
+    expect(created.status).toBe(201);
+    expect(created.json).toMatchObject({ name: "Research", prompt: "Research {{topic}} with sources", projectId: null });
+    const id: string = created.json.id;
+
+    const list = await j("GET", "/api/browser/recipes");
+    expect(list.status).toBe(200);
+    expect(list.json.map((r: { id: string }) => r.id)).toContain(id);
+
+    const patched = await j("PATCH", `/api/browser/recipes/${id}`, { name: "Renamed" });
+    expect(patched.status).toBe(200);
+    expect(patched.json.name).toBe("Renamed");
+    expect(patched.json.prompt).toBe("Research {{topic}} with sources");
+
+    expect((await j("DELETE", `/api/browser/recipes/${id}`)).status).toBe(204);
+    expect((await j("DELETE", `/api/browser/recipes/${id}`)).status).toBe(404);
+    expect((await j("PATCH", `/api/browser/recipes/${id}`, { name: "X" })).status).toBe(404);
+    expect((await j("POST", "/api/browser/recipes", { name: "" })).status).toBe(400);
+
+    // Project scoping: project recipes list project + global, unknown project 404s.
+    const proj = (await j("POST", "/api/projects", { name: "RecipeProj", rootPath: join(dir, "recipeproj") })).json;
+    expect((await j("POST", "/api/browser/recipes", { projectId: "nope", name: "X", prompt: "p" })).status).toBe(404);
+    const scoped = await j("POST", "/api/browser/recipes", { projectId: proj.id, name: "Scoped", prompt: "p" });
+    expect(scoped.status).toBe(201);
+    const scopedList = await j("GET", `/api/browser/recipes?projectId=${proj.id}`);
+    expect(scopedList.json.map((r: { id: string }) => r.id)).toContain(scoped.json.id);
+    expect(scopedList.json[0].id).toBe(scoped.json.id); // project-scoped first
+    expect((await j("DELETE", `/api/browser/recipes/${scoped.json.id}`)).status).toBe(204);
+  });
+
+  it("extension pairing: one-time token, honest status, loopback-guarded disconnect", async () => {
+    const status0 = await j("GET", "/api/browser/extension/status");
+    expect(status0.status).toBe(200);
+    expect(status0.json).toMatchObject({ connected: false, hasPendingToken: false, driverSource: "managed" });
+    // Status never leaks the pairing token itself.
+    expect(status0.json.token).toBeUndefined();
+
+    const pair = await j("POST", "/api/browser/extension/pair", {});
+    expect(pair.status).toBe(200);
+    expect(typeof pair.json.token).toBe("string");
+    expect(pair.json.token.length).toBeGreaterThanOrEqual(24);
+    expect(pair.json.wsUrl).toBe("ws://127.0.0.1:4317/ws/browser-bridge");
+    expect(pair.json.expiresInSec).toBe(300);
+
+    const status1 = await j("GET", "/api/browser/extension/status");
+    expect(status1.json.hasPendingToken).toBe(true);
+    expect(status1.json.token).toBeUndefined();
+
+    // Driver switching requires a connected extension.
+    expect((await j("POST", "/api/browser/extension/driver", { source: "extension" })).status).toBe(409);
+    expect((await j("POST", "/api/browser/extension/driver", { source: "managed" })).status).toBe(200);
+
+    const disc = await j("POST", "/api/browser/extension/disconnect", {});
+    expect(disc.status).toBe(200);
+    expect(disc.json).toMatchObject({ ok: true, connected: false, hasPendingToken: false });
+    // Token consumed by disconnect: a new pair is required.
+    expect((await j("GET", "/api/browser/extension/status")).json.hasPendingToken).toBe(false);
+  });
+
+  it("GET /api/browser/usage reports honest current-session counters", async () => {
+    const usage = await j("GET", "/api/browser/usage");
+    expect(usage.status).toBe(200);
+    expect(usage.json).toMatchObject({ scope: "since-server-start" });
+    for (const field of ["startedAt", "toolCalls", "frames", "screenshots", "openSessions", "bytesTransferred"]) {
+      expect(usage.json[field]).toBeTypeOf("number");
+    }
+    expect(usage.json.toolCalls).toBeGreaterThan(0); // earlier tests opened/navigated
   });
 
   it("auto-attaches the noodlecup-browser MCP config only when enabled", async () => {

@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@base-ui/react": "1.10.0",
+    "@noodlecup/browser": "workspace:*",
     "@noodlecup/domain": "workspace:*",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",

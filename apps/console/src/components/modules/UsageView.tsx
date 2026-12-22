@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import type { ProfileRecord, ThreadRecord } from "@noodlecup/domain";
+import type { BrowserUsageSummary, ProfileRecord, ThreadRecord } from "@noodlecup/domain";
 import { api, parseQuota, type ThreadContext } from "../../api.js";
 import { formatTokens } from "../../lib/format.js";
 import { cn } from "../../lib/cn.js";
@@ -18,6 +18,28 @@ export interface UsageViewProps {
   onOpenThread?: (threadId: string) => void;
   refreshAll?: () => Promise<void> | void;
   onError?: (message: string) => void;
+}
+
+/** Compact byte formatter for the browser-agent transfer stat. */
+function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let value = n;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+}
+
+function BrowserStat({ label, value, title }: { label: string; value: string; title?: string }) {
+  return (
+    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-3 py-2.5" title={title}>
+      <div className="text-[11px] text-[var(--subtle-foreground)]">{label}</div>
+      <div className="mt-0.5 font-mono text-sm tabular-nums text-[var(--foreground)]">{value}</div>
+    </div>
+  );
 }
 
 function QuotaBar({ usedPct }: { usedPct: number }) {
@@ -52,6 +74,21 @@ export function UsageView({
   const open = onOpenThread ?? openThread;
   const [contexts, setContexts] = useState<Record<string, ThreadContext>>(() => ({ ...seededContexts }));
   const [loading, setLoading] = useState(false);
+  const [browserUsage, setBrowserUsage] = useState<BrowserUsageSummary | null>(null);
+
+  // Lightweight browser-agent counters (current server process only).
+  const loadBrowserUsage = useCallback(() => {
+    api
+      .browserUsage()
+      .then(setBrowserUsage)
+      .catch(() => {
+        /* browser agent unavailable: the strip simply stays hidden */
+      });
+  }, []);
+
+  useEffect(() => {
+    void loadBrowserUsage();
+  }, [loadBrowserUsage]);
 
   // Merge any newly seeded contexts (shell cache updates) without refetching.
   useEffect(() => {
@@ -98,6 +135,7 @@ export function UsageView({
 
   const handleRefresh = () => {
     void loadContexts();
+    void loadBrowserUsage();
     void refreshAll?.();
   };
 
@@ -132,6 +170,32 @@ export function UsageView({
             <span>Refresh</span>
           </Button>
         </div>
+
+        <section aria-label="Browser agent usage" className="mb-6">
+          <h2 className="mb-2 px-1 text-[12px] font-medium text-[var(--subtle-foreground)]">
+            Browser Agent (this session)
+            <span className="ml-2 font-normal text-[var(--subtle-foreground)]">
+              lightweight counters — reset when the server restarts
+            </span>
+          </h2>
+          {browserUsage === null ? (
+            <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-4 text-center text-xs text-[var(--muted-foreground)]">
+              Browser agent stats unavailable.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+              <BrowserStat label="Tool calls" value={browserUsage.toolCalls.toLocaleString("en")} title="Browser tool calls + forwarded UI input this session" />
+              <BrowserStat label="Screencast frames" value={browserUsage.frames.toLocaleString("en")} title="Frames streamed to open browser panels" />
+              <BrowserStat label="Screenshots" value={browserUsage.screenshots.toLocaleString("en")} title="Frame captures (including screencast frames)" />
+              <BrowserStat label="Open sessions" value={String(browserUsage.openSessions)} title="Currently registered browser sessions" />
+              <BrowserStat
+                label="Transferred"
+                value={formatBytes(browserUsage.bytesTransferred)}
+                title="Estimated screencast bytes sent this session"
+              />
+            </div>
+          )}
+        </section>
 
         <section aria-label="Provider accounts and quotas" className="mb-6">
           <h2 className="mb-2 px-1 text-[12px] font-medium text-[var(--subtle-foreground)]">

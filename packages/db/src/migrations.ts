@@ -82,3 +82,22 @@ CREATE TABLE IF NOT EXISTS thread_sessions (
   PRIMARY KEY (thread_id, profile_id)
 );
 `;
+
+/**
+ * Phase 4 saved browser recipes. Idempotent CREATE TABLE IF NOT EXISTS so it
+ * stays merge-safe with parallel migration entries.
+ */
+export const MIGRATION_003_SQL = `
+CREATE TABLE IF NOT EXISTS browser_recipes (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  project_id TEXT NULL REFERENCES projects(id),
+  name TEXT NOT NULL,
+  description TEXT,
+  prompt TEXT NOT NULL,
+  steps_json TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_browser_recipes_project ON browser_recipes(project_id);
+`;

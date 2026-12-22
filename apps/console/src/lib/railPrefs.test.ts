@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   RAIL_CONFIG_KEY,
+  RAIL_PREFS_CHANGED_EVENT,
   defaultRailPrefs,
   hideModule,
   moveModule,
@@ -14,6 +15,7 @@ import {
   serializeRailPrefs,
   setModuleHidden,
   showModule,
+  subscribeRailPrefs,
   toggleModuleVisibility,
   visibleModuleIds,
   writeRailPrefs,
@@ -34,6 +36,78 @@ function memoryStorage(initial: Record<string, string> = {}): RailPrefsStorage &
     },
   };
 }
+
+describe("rail prefs change events (live sync)", () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+
+  function stubWindow() {
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+    const dispatched: Event[] = [];
+    const fakeWindow = {
+      dispatchEvent: (ev: Event) => {
+        dispatched.push(ev);
+        // Real windows also invoke registered listeners for the event type.
+        for (const fn of [...(listeners.get(ev.type) ?? [])]) fn(ev);
+        return true;
+      },
+      addEventListener: (name: string, fn: (ev: Event) => void) => {
+        if (!listeners.has(name)) listeners.set(name, new Set());
+        listeners.get(name)!.add(fn);
+      },
+      removeEventListener: (name: string, fn: (ev: Event) => void) => {
+        listeners.get(name)?.delete(fn);
+      },
+      emit: (name: string, ev: Event) => {
+        for (const fn of [...(listeners.get(name) ?? [])]) fn(ev);
+      },
+    };
+    (globalThis as { window?: unknown }).window = fakeWindow;
+    return { dispatched, fakeWindow };
+  }
+
+  afterEach(() => {
+    (globalThis as { window?: unknown }).window = originalWindow;
+  });
+
+  it("writeRailPrefs fires noodlecup:rail-prefs-changed with the new prefs", () => {
+    const { dispatched } = stubWindow();
+    const storage = memoryStorage();
+    const prefs: RailPrefs = { ...defaultRailPrefs(), showBadges: false };
+    expect(writeRailPrefs(prefs, storage)).toBe(true);
+    expect(dispatched).toHaveLength(1);
+    const ev = dispatched[0] as CustomEvent<RailPrefs>;
+    expect(ev.type).toBe(RAIL_PREFS_CHANGED_EVENT);
+    expect(ev.detail.showBadges).toBe(false);
+  });
+
+  it("subscribeRailPrefs receives writes and unsubscribes cleanly", () => {
+    const { fakeWindow } = stubWindow();
+    const storage = memoryStorage();
+    const seen: RailPrefs[] = [];
+    const unsub = subscribeRailPrefs((p) => seen.push(p));
+    writeRailPrefs({ ...defaultRailPrefs(), showBadges: false }, storage);
+    // Another writer (a settings section) fires the event through the window.
+    fakeWindow.emit(
+      RAIL_PREFS_CHANGED_EVENT,
+      new CustomEvent(RAIL_PREFS_CHANGED_EVENT, { detail: { ...defaultRailPrefs(), startupModule: "git" } }),
+    );
+    expect(seen).toHaveLength(2);
+    expect(seen[1]!.startupModule).toBe("git");
+    unsub();
+    writeRailPrefs(defaultRailPrefs(), storage);
+    expect(seen).toHaveLength(2); // no events after unsubscribe
+  });
+
+  it("degrades gracefully without a window (node tests)", () => {
+    (globalThis as { window?: unknown }).window = undefined;
+    const storage = memoryStorage();
+    expect(writeRailPrefs(defaultRailPrefs(), storage)).toBe(true);
+    const unsub = subscribeRailPrefs(() => {
+      throw new Error("should never fire");
+    });
+    expect(() => unsub()).not.toThrow();
+  });
+});
 
 describe("defaultRailPrefs", () => {
   it("uses the locked order, version 1, startup=last, badges on", () => {

@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
+  BrowserRecipe,
+  CreateBrowserRecipeInput,
   CreateProfileInput,
   CreateProjectInput,
   CreateThreadInput,
@@ -12,6 +14,7 @@ import type {
   ThreadEventRecord,
   ThreadRecord,
   ThreadSessionRecord,
+  UpdateBrowserRecipeInput,
 } from "@noodlecup/domain";
 import type { SqliteDb } from "./client.js";
 
@@ -46,6 +49,13 @@ function toThread(r: any): ThreadRecord {
 }
 function toEvent(r: any): ThreadEventRecord {
   return { id: r.id, threadId: r.thread_id, seq: r.seq, actorId: r.actor_id, type: r.type, payloadJson: r.payload_json, createdAt: r.created_at };
+}
+function toBrowserRecipe(r: any): BrowserRecipe {
+  return {
+    id: r.id, actorId: r.actor_id, projectId: r.project_id ?? null, name: r.name,
+    description: r.description ?? null, prompt: r.prompt, stepsJson: r.steps_json ?? null,
+    createdAt: r.created_at, updatedAt: r.updated_at,
+  };
 }
 function toThreadSession(r: any): ThreadSessionRecord {
   return {
@@ -297,12 +307,72 @@ export class ThreadSessionsRepository {
   }
 }
 
+/**
+ * Saved browser agent recipes (Phase 4): reusable prompt templates scoped to a
+ * project or global (`project_id IS NULL`).
+ */
+export class BrowserRecipesRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: CreateBrowserRecipeInput): BrowserRecipe {
+    const ts = now();
+    const rec: BrowserRecipe = {
+      id: uid(), actorId: DEFAULT_ACTOR, projectId: input.projectId ?? null, name: input.name,
+      description: input.description ?? null, prompt: input.prompt,
+      stepsJson: input.stepsJson ?? null, createdAt: ts, updatedAt: ts,
+    };
+    this.db.prepare(
+      `INSERT INTO browser_recipes (id,actor_id,project_id,name,description,prompt,steps_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+    ).run(rec.id, rec.actorId, rec.projectId, rec.name, rec.description, rec.prompt, rec.stepsJson, rec.createdAt, rec.updatedAt);
+    return rec;
+  }
+  /**
+   * `undefined` → every recipe, `null` → global recipes only, project id →
+   * that project's recipes plus global recipes (project-scoped first).
+   */
+  list(projectId?: string | null): BrowserRecipe[] {
+    const rows = (projectId === undefined
+      ? this.db.prepare(`SELECT * FROM browser_recipes ORDER BY updated_at DESC`).all()
+      : projectId === null
+        ? this.db.prepare(`SELECT * FROM browser_recipes WHERE project_id IS NULL ORDER BY updated_at DESC`).all()
+        : this.db.prepare(
+            `SELECT * FROM browser_recipes WHERE project_id=? OR project_id IS NULL ORDER BY project_id IS NULL, updated_at DESC`,
+          ).all(projectId)) as any[];
+    return rows.map(toBrowserRecipe);
+  }
+  get(id: string): BrowserRecipe | null {
+    const r = this.db.prepare(`SELECT * FROM browser_recipes WHERE id=?`).get(id) as any;
+    return r ? toBrowserRecipe(r) : null;
+  }
+  update(id: string, input: UpdateBrowserRecipeInput): BrowserRecipe | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    const next: BrowserRecipe = {
+      ...cur,
+      projectId: input.projectId !== undefined ? input.projectId : cur.projectId,
+      name: input.name !== undefined ? input.name : cur.name,
+      description: input.description !== undefined ? input.description : cur.description,
+      prompt: input.prompt !== undefined ? input.prompt : cur.prompt,
+      stepsJson: input.stepsJson !== undefined ? input.stepsJson : cur.stepsJson,
+      updatedAt: now(),
+    };
+    this.db.prepare(
+      `UPDATE browser_recipes SET project_id=?,name=?,description=?,prompt=?,steps_json=?,updated_at=? WHERE id=?`,
+    ).run(next.projectId, next.name, next.description, next.prompt, next.stepsJson, next.updatedAt, id);
+    return this.get(id);
+  }
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM browser_recipes WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
 export interface Repositories {
   projects: ProjectsRepository;
   profiles: ProfilesRepository;
   threads: ThreadsRepository;
   threadEvents: ThreadEventsRepository;
   threadSessions: ThreadSessionsRepository;
+  browserRecipes: BrowserRecipesRepository;
 }
 export function createRepositories(db: SqliteDb): Repositories {
   return {
@@ -311,5 +381,6 @@ export function createRepositories(db: SqliteDb): Repositories {
     threads: new ThreadsRepository(db),
     threadEvents: new ThreadEventsRepository(db),
     threadSessions: new ThreadSessionsRepository(db),
+    browserRecipes: new BrowserRecipesRepository(db),
   };
 }

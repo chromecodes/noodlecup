@@ -86,7 +86,7 @@ function makeDriver(
 }
 
 describe("ExtensionBridgeDriver RPC mapping", () => {
-  it("dispatches all 16 BrowserDriver methods 1:1 over JSON-RPC", async () => {
+  it("dispatches all 19 BrowserDriver methods 1:1 over JSON-RPC", async () => {
     const transport = new FakeTransport();
     transport.autoRespond = (request) => {
       switch (request.method) {
@@ -130,9 +130,12 @@ describe("ExtensionBridgeDriver RPC mapping", () => {
     expect((await driver.readMarkdown({ tabId: "tab-1" })).markdown).toBe("# Hi");
     expect((await driver.extractTable({ selector: "table" })).csv).toBe("");
     await driver.click("e1", { tabId: "tab-1" });
+    await driver.clickAt(120.5, 240.25, { tabId: "tab-1" });
     await driver.type("e2", "hello", { submit: true, tabId: "tab-1" });
+    await driver.typeText("focused text", { tabId: "tab-1" });
     await driver.select("e3", "blue", { tabId: "tab-1" });
     await driver.scroll({ deltaY: 400, refOrSelector: undefined });
+    await driver.wheelAt(10.5, 20.25, 0, 120, { tabId: "tab-1" });
     await driver.pressKey("Enter", { tabId: "tab-1" });
     expect(await driver.wait({ selector: ".done", timeoutMs: 100 })).toEqual({ matched: true });
     expect(await driver.evalJs("1 + 41", { tabId: "tab-1" })).toBe(42);
@@ -153,15 +156,30 @@ describe("ExtensionBridgeDriver RPC mapping", () => {
       "browser/readMarkdown",
       "browser/extractTable",
       "browser/click",
+      "browser/clickAt",
       "browser/type",
+      "browser/typeText",
       "browser/select",
       "browser/scroll",
+      "browser/wheelAt",
       "browser/pressKey",
       "browser/wait",
       "browser/evalJs",
       "browser/requestTakeover",
     ]);
     expect(transport.sent[0]).toEqual({ jsonrpc: "2.0", id: "id-1", method: "browser/tabs", params: {} });
+    expect(transport.sent[9]).toMatchObject({
+      method: "browser/clickAt",
+      params: { x: 120.5, y: 240.25, tabId: "tab-1" },
+    });
+    expect(transport.sent[11]).toMatchObject({
+      method: "browser/typeText",
+      params: { text: "focused text", tabId: "tab-1" },
+    });
+    expect(transport.sent[14]).toMatchObject({
+      method: "browser/wheelAt",
+      params: { x: 10.5, y: 20.25, deltaX: 0, deltaY: 120, tabId: "tab-1" },
+    });
     expect(transport.lastRequest().params).toEqual({ reason: "captcha", message: "finish it" });
     expect(driver.pendingCount).toBe(0);
     await driver.close();
