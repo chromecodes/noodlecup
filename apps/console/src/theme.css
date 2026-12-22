@@ -114,3 +114,18 @@
   --attention: #f59e0b;
   --success: #22c55e;
 }
+
+/* Font management tokens (Settings → General → Fonts).
+   Defaults stay pure theme refs — zero hex: family falls back to the theme
+   sans stack, sizes to the blueprint defaults, and ink to --foreground so
+   .dark/.light switching (applied on this same <html> element) keeps working
+   automatically. applyFontPrefsToRoot() only overrides these inline when a
+   scope is customized, and removes the overrides again on reset. */
+:root {
+  --nc-app-font-family: var(--font-sans);
+  --nc-app-font-size: 13px;
+  --nc-app-font-color: var(--foreground);
+  --nc-workbench-font-family: var(--font-sans);
+  --nc-workbench-font-size: 14px;
+  --nc-workbench-font-color: var(--foreground);
+}

@@ -248,7 +248,7 @@ export function Timeline({
   return (
     <>
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6">
-        <div className="mx-auto max-w-3xl space-y-3.5">
+        <div className="mx-auto max-w-3xl space-y-3.5 nc-workbench-font">
           {items.length === 0 ? (
             <div className="py-12 text-center text-sm text-[var(--subtle-foreground)]">
               No messages yet. Send the first prompt below.
