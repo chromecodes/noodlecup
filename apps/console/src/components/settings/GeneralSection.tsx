@@ -5,6 +5,7 @@ import { useSpeechVoices, useTtsPrefs } from "../../state/useSpeechSynthesis.js"
 import { TtsSettingsSection } from "../TtsSettingsSection.js";
 import { Card } from "../ui/card.js";
 import { Select } from "../ui/input.js";
+import { FontSettingsSection } from "./FontSettingsSection.js";
 
 /** Startup module choices — rail module ids plus the “last active” rule. */
 const STARTUP_OPTIONS = [
@@ -59,6 +60,8 @@ export function GeneralSection({ secretBackend }: { secretBackend: string }) {
         voices={voices}
         onChange={updateTtsPrefs}
       />
+
+      <FontSettingsSection />
 
       <Card className="p-4">
         <div className="flex items-start gap-2.5">
