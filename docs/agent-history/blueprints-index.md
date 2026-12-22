@@ -16,7 +16,7 @@ not yet started · `Living` = continuously updated reference doc.
 
 | File | Purpose | Thread(s) | Commits | Status |
 |---|---|---|---|---|
-| `agent-history-and-handover-docs-blueprint.md` | Specs this `docs/agent-history/` archive (thread catalog, handover manual, blueprint index, decisions digest). | `thr_kbx6dhez3w` (pi, active) | `3622464` (blueprint) | In Progress — produces this archive |
+| `agent-history-and-handover-docs-blueprint.md` | Specs this `docs/agent-history/` archive (thread catalog, handover manual, blueprint index, decisions digest). | `thr_kbx6dhez3w` (pi) | `3622464` (blueprint), `627927a` (archive); merged `0ccf741` | Shipped |
 
 ## Foundation & roadmap
 
@@ -76,7 +76,9 @@ not yet started · `Living` = continuously updated reference doc.
 | File | Purpose | Thread(s) | Commits | Status |
 |---|---|---|---|---|
 | `smooth-letter-streaming-blueprint.md` | RAF-paced adaptive letter-by-letter reveal replacing 250ms chunk pops; instant history replay; `prefers-reduced-motion`. | `thr_hsysg2gvua` (pi) | `d44e410` (docs), `c407fed` (impl); merged `bc55553` | Shipped |
-| `enhanced-response-rendering-plan.md` | Rich markdown renderers, CopyButton, TTS speaker, chat fork, per-loop analysis; lazy-loaded heavy renderers; prerequisite: streaming merge first. | `thr_2kuyqj687g` (acp-opencode) | `5286a46` + `d6f8d2c` (docs), `b0380c0` (impl, merged `b8721ec`), `36aadb3` (wiring) | Shipped (5 polish commits unmerged on branch: `8badeeb`…`d4426c8`) |
+| `enhanced-response-rendering-plan.md` | Rich markdown renderers, CopyButton, TTS speaker, chat fork, per-loop analysis; lazy-loaded heavy renderers; prerequisite: streaming merge first. | `thr_2kuyqj687g` (acp-opencode) | `5286a46` + `d6f8d2c` (docs), `b0380c0` (impl, merged `b8721ec`), `36aadb3` (wiring + polish) | Shipped (5 polish commits verified identical in `main`) |
+| `copy-button-and-user-action-blueprint.md` | HTTP LAN clipboard fallback (`execCommand` fallback) and user message Copy button placed below bubble. | — (orchestrator) | `51a8273` | Shipped |
+| `tts-floating-player-blueprint.md` | Classic + Compact floating TTS player, chunked playback with ±15s seek, shared `TtsSettingsSection`. | `thr_hd4bpe29qd` (acp-opencode) | `304e5bc` (docs), `2522f76` (impl); merged `63ce1ca` | Shipped |
 | `activity-rail-and-modules-plan.md` | Mini activity rail + customizable modules, 3-pane shell, strict zinc alignment. | `thr_t7mfx6mxku` (acp-opencode) | `0c85bea` (docs), `ed91a3e` (impl); merged `f7af49a` | Shipped |
 
 ## Workspace surfaces (latest)
@@ -84,6 +86,7 @@ not yet started · `Living` = continuously updated reference doc.
 | File | Purpose | Thread(s) | Commits | Status |
 |---|---|---|---|---|
 | `workspace-topbar-and-right-panel-blueprint.md` | Minimal workspace top bar (thread title + existing `ThreadMenu` reuse) and docked right panel reusing shared components. | `thr_3kr82p5psn` (acp-grok, **active**) | `0c17c24` (blueprint); implementation in progress | In Progress |
+| `settings-page-blueprint.md` | Cleaner 2-pane settings page (`w-[260px]` sidebar, 6 sections) wrapping `ProvidersView`. | `thr_z2pqar2g53` (pi, **active**) | `1a0818f` (blueprint); implementation in progress | In Progress |
 
 ## Held (mobile branch only — not in `main`'s `docs/`)
 

@@ -131,7 +131,13 @@ unmerged. The v3 mobile blueprint files exist only on that branch, not in
 
 | Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
 |---|---|---|---|---|---|
-| `thr_2kuyqj687g` | Build Enhanced Response Rendering, TTS, Fork & Loop Analysis | acp-opencode | idle | `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` @ `d4426c8` | Rich markdown renderers, CopyButton, TTS, chat fork & per-loop analysis (`b0380c0`, merged via `b8721ec`) + App.tsx wiring/fullscreen Mermaid/collapsible headings (`36aadb3`). **5 follow-up mermaid/chart polish commits remain unmerged on the worktree branch** (`8badeeb`…`d4426c8`). |
+| `thr_2kuyqj687g` | Build Enhanced Response Rendering, TTS, Fork & Loop Analysis | acp-opencode | idle | `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` @ `d4426c8` | Rich markdown renderers, CopyButton, TTS, chat fork & per-loop analysis (`b0380c0`, merged via `b8721ec`) + App.tsx wiring/fullscreen Mermaid/collapsible headings (`36aadb3`). Follow-up mermaid/chart polish commits (`8badeeb`…`d4426c8`) verified byte-for-byte identical in `main` (empty `git diff` across touched files). |
+
+## Milestone: Floating TTS Player & Settings (2026-12-22)
+
+| Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
+|---|---|---|---|---|---|
+| `thr_hd4bpe29qd` | Build Floating TTS Player & Settings | acp-opencode | idle | `bb/build-floating-tts-player-settings-thr_hd4bpe29qd` @ `2522f76` | Pure `ttsPlayer.ts` (+26 tests), upgraded chunked `useSpeechSynthesis.ts` (±15s seek, live prefs sync), Classic + Compact floating `TtsPlayer.tsx`, shared `TtsSettingsSection.tsx` in popover & `ProvidersView`, auto-start on completed streaming replies. Merged into `main` via `63ce1ca`. |
 
 ## Milestone: Workspace Top Bar & Docked Right Panel (2026-12-22, ACTIVE)
 
@@ -139,11 +145,17 @@ unmerged. The v3 mobile blueprint files exist only on that branch, not in
 |---|---|---|---|---|---|
 | `thr_3kr82p5psn` | Build Workspace Top Bar & Docked Right Panel | acp-grok | **active** | `bb/build-workspace-top-bar-docked-right-panel-thr_3kr82p5psn` @ `0c17c24` | Blueprint committed (`0c17c24`); implementation in progress by a parallel agent. Do not touch its files from other threads. |
 
-## Milestone: Agent History Archive (2026-12-22, ACTIVE — this archive)
+## Milestone: Cleaner 2-Pane Settings Page (2026-12-22, ACTIVE)
 
 | Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
 |---|---|---|---|---|---|
-| `thr_kbx6dhez3w` | Archive BB Agent History & Handover Docs | pi | **active** | `bb/archive-bb-agent-history-handover-docs-thr_kbx6dhez3w` | This thread. Blueprint `3622464`; produces `docs/agent-history/` (docs-only, no code changes). |
+| `thr_z2pqar2g53` | Build Cleaner 2-Pane Settings Page | pi | **active** | `bb/build-cleaner-2-pane-settings-page-thr_z2pqar2g53` @ `1a0818f` | Blueprint committed (`1a0818f`); 2-pane settings (`w-[260px]` sidebar, 6 sections) implementation in progress. |
+
+## Milestone: Agent History Archive (2026-12-22)
+
+| Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
+|---|---|---|---|---|---|
+| `thr_kbx6dhez3w` | Archive BB Agent History & Handover Docs | pi | idle | `bb/archive-bb-agent-history-handover-docs-thr_kbx6dhez3w` @ `627927a` | Blueprint `3622464`; produced `docs/agent-history/` (docs-only, no code changes). Merged into `main` via `0ccf741`. |
 
 ---
 
@@ -153,7 +165,7 @@ unmerged. The v3 mobile blueprint files exist only on that branch, not in
 |---|---|---|
 | `mobile` | `c2cf985` | **HELD** — v3 blueprints/roadmap docs + onboarding sync; unmerged. |
 | `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` | `e4d1c47` | **HELD** — v3 Mobile Connect phases 0–4 on top of `mobile`; unmerged. |
-| `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` | `d4426c8` | 5 unmerged mermaid/chart polish commits on top of the already-merged rendering work. |
+| `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` | `d4426c8` | Code verified identical in `main` (`36aadb3`); branch ancestry only differs from copy-commit. |
 
 ## Merged feature branches (for reference)
 
