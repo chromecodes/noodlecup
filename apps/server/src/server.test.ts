@@ -1123,6 +1123,56 @@ describe("server API + WS (mock bridge)", () => {
     await sleep(100);
     ws.close();
   });
+
+  it("terminal WS real PTY round-trip: ANSI output and terminal_resize bounds", async () => {
+    const repo = join(dir, "term-pty");
+    mkdirSync(repo, { recursive: true });
+    const proj = (await j("POST", "/api/projects", { name: "TermPty", rootPath: repo })).json;
+
+    const openSocket = async () => {
+      const ws = new WebSocket(base.replace("http", "ws") + "/ws");
+      await new Promise<void>((res) => ws.on("open", () => res()));
+      return ws;
+    };
+    const ws = await openSocket();
+    const outputs: any[] = [];
+    const exits: any[] = [];
+    ws.on("message", (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === "terminal_output") outputs.push(m);
+      else if (m.type === "terminal_exit") exits.push(m);
+    });
+    const outputText = () =>
+      outputs.filter((o) => o.termId === "t-pty").map((o) => o.data).join("");
+    const sizes = () => outputText().match(/SZ=\d+ \d+/g) ?? [];
+
+    ws.send(JSON.stringify({ type: "terminal_open", termId: "t-pty", projectId: proj.id, cols: 80, rows: 24 }));
+    ws.send(JSON.stringify({ type: "terminal_input", termId: "t-pty", data: "printf 'SZ=%s\\n' \"$(stty size)\"\n" }));
+    await waitFor(() => outputText().includes("SZ=24 80"));
+
+    ws.send(JSON.stringify({ type: "terminal_input", termId: "t-pty", data: "printf '\\033[32mNC_GREEN\\033[0m\\n'\n" }));
+    await waitFor(() => outputText().includes("\x1b[32mNC_GREEN\x1b[0m"));
+
+    ws.send(JSON.stringify({ type: "terminal_resize", termId: "t-pty", cols: 120, rows: 40 }));
+    ws.send(JSON.stringify({ type: "terminal_input", termId: "t-pty", data: "printf 'SZ=%s\\n' \"$(stty size)\"\n" }));
+    await waitFor(() => outputText().includes("SZ=40 120"));
+
+    // Out-of-bounds/non-numeric resizes and resizes from a non-owner are ignored.
+    const other = await openSocket();
+    other.send(JSON.stringify({ type: "terminal_resize", termId: "t-pty", cols: 60, rows: 20 }));
+    other.close();
+    await sleep(50);
+    ws.send(JSON.stringify({ type: "terminal_resize", termId: "t-pty", cols: 1, rows: 40 }));
+    ws.send(JSON.stringify({ type: "terminal_resize", termId: "t-pty", cols: 120, rows: 999 }));
+    ws.send(JSON.stringify({ type: "terminal_resize", termId: "t-pty", cols: "120", rows: 40 }));
+    ws.send(JSON.stringify({ type: "terminal_input", termId: "t-pty", data: "printf 'SZ=%s\\n' \"$(stty size)\"\n" }));
+    await waitFor(() => sizes().length >= 3);
+    expect(sizes()).toEqual(["SZ=24 80", "SZ=40 120", "SZ=40 120"]);
+
+    ws.send(JSON.stringify({ type: "terminal_close", termId: "t-pty" }));
+    await waitFor(() => exits.some((e) => e.termId === "t-pty"));
+    ws.close();
+  });
 });
 
 // ---- Browser agent routes (blueprint §4): always driven by an injected fake ----

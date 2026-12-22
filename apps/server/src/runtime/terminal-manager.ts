@@ -1,6 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
 import { platform, tmpdir } from "node:os";
+import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
 
 export type TerminalStream = "stdout" | "stderr";
 
@@ -10,16 +12,38 @@ export type TerminalExitListener = (termId: string, code: number | null) => void
 /** Per-session scrollback cap (128 KB) so chatty sessions never grow unbounded. */
 export const TERMINAL_SCROLLBACK_BYTES = 128 * 1024;
 
+/** Bounds for terminal dimensions (shared with the `/ws` message handler). */
+export const TERMINAL_MIN_COLS = 2;
+export const TERMINAL_MAX_COLS = 500;
+export const TERMINAL_MIN_ROWS = 1;
+export const TERMINAL_MAX_ROWS = 200;
+
+const DEFAULT_COLS = 80;
+const DEFAULT_ROWS = 24;
+
+/** pty-bridge.py stdout frames: 4-byte BE body length, 1-byte type, payload. */
+const FRAME_OUTPUT = 1;
+const FRAME_EXIT = 2;
+const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+
 interface TerminalSession {
   child: ChildProcessWithoutNullStreams;
   scrollback: string;
   exited: boolean;
+  decoder: StringDecoder;
+  frameBuffer: Buffer;
+}
+
+function clampInt(value: number | undefined, min: number, max: number, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(value)));
 }
 
 /**
  * Default shell for a session: `$SHELL` when it exists, otherwise `sh` on
- * POSIX / `powershell` on Windows. The path is passed as argv[0] to `spawn`
- * (never through a shell), so arbitrary `$SHELL` content can't be injected.
+ * POSIX / `powershell` on Windows. The path is passed as argv[1] to the PTY
+ * bridge (never through a shell), so arbitrary `$SHELL` content can't be
+ * injected.
  */
 export function resolveShell(explicit?: string | null): string {
   const candidate = explicit ?? process.env.SHELL;
@@ -28,11 +52,24 @@ export function resolveShell(explicit?: string | null): string {
 }
 
 /**
- * Lightweight per-tab interactive shell sessions (terminal blueprint §3).
- * Zero native addons: every session is a plain `node:child_process` spawn of
- * the user's shell with a pty-less pipe stdio. Output is appended to a
- * bounded in-memory scrollback ring buffer per session; listeners receive
- * every chunk live. `closeAll()` kills every child cleanly on server shutdown.
+ * Locate `pty-bridge.py` from both the TypeScript source tree (`src/runtime/`)
+ * and the compiled output tree (`dist/runtime/`). tsc does not copy the Python
+ * file, so dist resolves back to `../../src/runtime/pty-bridge.py`.
+ */
+export function resolvePtyBridgePath(): string {
+  const local = fileURLToPath(new URL("./pty-bridge.py", import.meta.url));
+  if (existsSync(local)) return local;
+  const source = fileURLToPath(new URL("../../src/runtime/pty-bridge.py", import.meta.url));
+  if (existsSync(source)) return source;
+  return local;
+}
+
+/**
+ * Real PTY terminal sessions backed by a tiny single-process Python stdlib
+ * bridge (`pty-bridge.py`): interactive shell prompts, ANSI/truecolor, raw
+ * keystrokes (Ctrl+C, arrows, Tab), and live resize via `TIOCSWINSZ`.
+ * Output is appended to a bounded 128 KB scrollback ring buffer per session;
+ * listeners receive every chunk live. `closeAll()` tears down every shell.
  */
 export class TerminalManager {
   private sessions = new Map<string, TerminalSession>();
@@ -66,57 +103,128 @@ export class TerminalManager {
     if (this.sessions.has(termId)) return false;
     const shell = resolveShell(opts.shell);
     const workingDir = cwd && existsSync(cwd) ? cwd : tmpdir();
-    const child = spawn(shell, [], {
+    const cols = clampInt(opts.cols, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS, DEFAULT_COLS);
+    const rows = clampInt(opts.rows, TERMINAL_MIN_ROWS, TERMINAL_MAX_ROWS, DEFAULT_ROWS);
+    const child = spawn(platform() === "win32" ? "python" : "python3", [
+      resolvePtyBridgePath(),
+      shell,
+      String(cols),
+      String(rows),
+    ], {
       cwd: workingDir,
       env: {
         ...process.env,
         TERM: "xterm-256color",
-        COLUMNS: String(opts.cols ?? 80),
-        LINES: String(opts.rows ?? 24),
+        COLUMNS: String(cols),
+        LINES: String(rows),
       },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
 
-    const session: TerminalSession = { child, scrollback: "", exited: false };
+    const session: TerminalSession = {
+      child,
+      scrollback: "",
+      exited: false,
+      decoder: new StringDecoder("utf8"),
+      frameBuffer: Buffer.alloc(0),
+    };
     this.sessions.set(termId, session);
 
-    const append = (chunk: Buffer, stream: TerminalStream) => {
-      const text = chunk.toString("utf8");
-      session.scrollback = appendCapped(session.scrollback, text, TERMINAL_SCROLLBACK_BYTES);
-      for (const l of this.outputListeners) { try { l(termId, text, stream); } catch { /* isolation */ } }
-    };
-    child.stdout.on("data", (chunk: Buffer) => append(chunk, "stdout"));
-    child.stderr.on("data", (chunk: Buffer) => append(chunk, "stderr"));
+    child.stdin.on("error", () => { /* child exited; close event drives state */ });
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      session.frameBuffer = session.frameBuffer.length === 0
+        ? chunk
+        : Buffer.concat([session.frameBuffer, chunk]);
+      while (session.frameBuffer.length >= 4) {
+        const bodyLen = session.frameBuffer.readUInt32BE(0);
+        if (bodyLen < 1 || bodyLen > MAX_FRAME_BYTES) {
+          try { child.kill("SIGKILL"); } catch { /* already gone */ }
+          this.finish(termId, session, null);
+          return;
+        }
+        if (session.frameBuffer.length < 4 + bodyLen) break;
+        const type = session.frameBuffer[4]!;
+        const payload = session.frameBuffer.subarray(5, 4 + bodyLen);
+        session.frameBuffer = session.frameBuffer.subarray(4 + bodyLen);
+        if (type === FRAME_OUTPUT) {
+          this.append(termId, session, session.decoder.write(payload), "stdout");
+        } else if (type === FRAME_EXIT) {
+          let code: number | null = null;
+          try {
+            const parsed = JSON.parse(payload.toString("utf8")) as { code?: unknown };
+            if (typeof parsed.code === "number") code = parsed.code;
+          } catch { /* malformed exit frame */ }
+          this.finish(termId, session, code);
+        }
+      }
+    });
+
+    // Python tracebacks / spawn diagnostics (the shell's own stderr is on the PTY).
+    child.stderr.on("data", (chunk: Buffer) => {
+      this.append(termId, session, chunk.toString("utf8"), "stderr");
+    });
 
     child.on("error", () => {
-      // Spawn failure (bad shell path etc.): surface as an immediate exit.
+      // Spawn failure (missing python3, etc.): surface as an immediate exit.
       this.finish(termId, session, null);
     });
     child.on("close", (code) => this.finish(termId, session, code));
     return true;
   }
 
+  private append(termId: string, session: TerminalSession, text: string, stream: TerminalStream): void {
+    if (!text) return;
+    session.scrollback = appendCapped(session.scrollback, text, TERMINAL_SCROLLBACK_BYTES);
+    for (const l of this.outputListeners) { try { l(termId, text, stream); } catch { /* isolation */ } }
+  }
+
   private finish(termId: string, session: TerminalSession, code: number | null): void {
     if (session.exited) return;
     session.exited = true;
+    const tail = session.decoder.end();
+    if (tail) this.append(termId, session, tail, "stdout");
     if (this.sessions.get(termId) === session) this.sessions.delete(termId);
     for (const l of this.exitListeners) { try { l(termId, code); } catch { /* isolation */ } }
   }
 
-  /** Write raw input bytes to a session's stdin. False when the session is gone. */
+  /** Write raw input bytes to a session's PTY. False when the session is gone. */
   write(termId: string, data: string): boolean {
     const session = this.sessions.get(termId);
     if (!session || session.exited || !session.child.stdin.writable) return false;
-    session.child.stdin.write(data);
-    return true;
+    try {
+      session.child.stdin.write(`${JSON.stringify({ type: "input", data })}\n`);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  /** SIGTERM a session; the close event drives the `onExit` fan-out. */
+  /** Resize a session's PTY (`TIOCSWINSZ`). False when the session is gone. */
+  resize(termId: string, cols: number, rows: number): boolean {
+    const session = this.sessions.get(termId);
+    if (!session || session.exited || !session.child.stdin.writable) return false;
+    if (!Number.isInteger(cols) || !Number.isInteger(rows)) return false;
+    if (cols < TERMINAL_MIN_COLS || cols > TERMINAL_MAX_COLS) return false;
+    if (rows < TERMINAL_MIN_ROWS || rows > TERMINAL_MAX_ROWS) return false;
+    try {
+      session.child.stdin.write(`${JSON.stringify({ type: "resize", cols, rows })}\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** SIGTERM the bridge, which hangs up the shell and SIGKILLs it if needed. */
   kill(termId: string): void {
     const session = this.sessions.get(termId);
     if (!session || session.exited) return;
-    try { session.child.kill(); } catch { /* already gone */ }
+    try { session.child.kill("SIGTERM"); } catch { /* already gone */ }
+    const timer = setTimeout(() => {
+      if (!session.exited) { try { session.child.kill("SIGKILL"); } catch { /* already gone */ } }
+    }, 2000);
+    timer.unref();
   }
 
   /** Kill every live session (server shutdown). */
@@ -127,15 +235,13 @@ export class TerminalManager {
 
 /** Append to a string buffer, keeping only the trailing `maxBytes` UTF-8 bytes. */
 export function appendCapped(current: string, chunk: string, maxBytes: number): string {
-  let next = current + chunk;
-  let bytes = Buffer.byteLength(next, "utf8");
-  if (bytes <= maxBytes) return next;
-  // Drop leading whole characters until the remainder fits the cap.
-  let cut = next.length - 1;
-  while (cut > 0 && Buffer.byteLength(next.slice(cut), "utf8") < maxBytes) cut -= 1;
-  next = next.slice(cut);
-  bytes = Buffer.byteLength(next, "utf8");
-  // Final safety: a single oversized character still over budget gets sliced.
-  if (bytes > maxBytes) next = next.slice(next.length - maxBytes);
-  return next;
+  const next = current + chunk;
+  if (Buffer.byteLength(next, "utf8") <= maxBytes) return next;
+  // Slice bytes once, then drop any leading UTF-8 continuation bytes so a
+  // multibyte character is never split.
+  let buf = Buffer.from(next, "utf8");
+  if (buf.length > maxBytes) buf = buf.subarray(buf.length - maxBytes);
+  let start = 0;
+  while (start < buf.length && (buf[start]! & 0xc0) === 0x80) start += 1;
+  return buf.subarray(start).toString("utf8");
 }
