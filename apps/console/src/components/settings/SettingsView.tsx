@@ -1,0 +1,131 @@
+import { useState } from "react";
+import type { ReactNode } from "react";
+import type { ProfileRecord } from "@noodlecup/domain";
+import { ArrowLeft } from "lucide-react";
+import type { HarnessInfo } from "../../api.js";
+import { cn } from "../../lib/cn.js";
+import { SIDEBAR_WIDTH_CLASS } from "../../lib/layout.js";
+import type { ThemeMode } from "../../lib/prefs.js";
+import { Button } from "../ui/button.js";
+import { AppearanceSection } from "./AppearanceSection.js";
+import { GeneralSection } from "./GeneralSection.js";
+import { HelpSection } from "./HelpSection.js";
+import { KeyboardSection } from "./KeyboardSection.js";
+import { ProvidersSection } from "./ProvidersSection.js";
+import { UpdatesSection } from "./UpdatesSection.js";
+import { DEFAULT_SETTINGS_SECTION, SETTINGS_SECTIONS } from "./sections.js";
+import type { SettingsSectionId } from "./sections.js";
+
+export interface SettingsViewProps {
+  harnesses: HarnessInfo[];
+  profiles: ProfileRecord[];
+  secretBackend: string;
+  notice?: string | null;
+  onDismissNotice?: () => void;
+  onBack: () => void;
+  onChanged: () => Promise<void>;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
+  /** Optional deep link target; defaults to the General section. */
+  initialSection?: SettingsSectionId;
+}
+
+/**
+ * Calm BB-style 2-pane settings page: a left navigation panel whose width is
+ * the shared `SIDEBAR_WIDTH_CLASS` (exactly matching the thread sidebar) and
+ * a scrollable content pane. Navigation is fully data-driven from
+ * `SETTINGS_SECTIONS` — only the active section is mounted.
+ */
+export function SettingsView(props: SettingsViewProps) {
+  const { initialSection, onBack } = props;
+  const [active, setActive] = useState<SettingsSectionId>(initialSection ?? DEFAULT_SETTINGS_SECTION);
+  const activeMeta = SETTINGS_SECTIONS.find((s) => s.id === active) ?? SETTINGS_SECTIONS[0];
+
+  const renderActiveSection = (): ReactNode => {
+    switch (active) {
+      case "general":
+        return <GeneralSection secretBackend={props.secretBackend} />;
+      case "providers":
+        return (
+          <ProvidersSection
+            harnesses={props.harnesses}
+            profiles={props.profiles}
+            notice={props.notice}
+            onDismissNotice={props.onDismissNotice}
+            onChanged={props.onChanged}
+          />
+        );
+      case "appearance":
+        return <AppearanceSection theme={props.theme} onToggleTheme={props.onToggleTheme} />;
+      case "keyboard":
+        return <KeyboardSection />;
+      case "updates":
+        return <UpdatesSection />;
+      case "help":
+        return <HelpSection />;
+    }
+  };
+
+  return (
+    <div className="flex h-full bg-[var(--canvas)] text-[var(--foreground)]">
+      {/* Left navigation pane — same width & chrome tone as the thread sidebar. */}
+      <aside
+        className={cn(
+          SIDEBAR_WIDTH_CLASS,
+          "flex shrink-0 flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar)]",
+        )}
+      >
+        <div className="px-3 pt-3">
+          <Button variant="ghost" size="sm" onClick={onBack} className="w-full justify-start">
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Back to workspace</span>
+          </Button>
+        </div>
+        <div className="px-5 pt-5 pb-2 text-[11px] font-semibold tracking-wider text-[var(--subtle-foreground)] uppercase">
+          Settings
+        </div>
+        <nav aria-label="Settings sections" className="flex-1 space-y-0.5 overflow-y-auto px-2.5 pb-4">
+          {SETTINGS_SECTIONS.map((section) => {
+            const Icon = section.icon;
+            const selected = section.id === active;
+            return (
+              <button
+                key={section.id}
+                type="button"
+                aria-current={selected ? "page" : undefined}
+                onClick={() => setActive(section.id)}
+                className={cn(
+                  "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                  selected
+                    ? "bg-[var(--surface-selected)] text-[var(--foreground)]"
+                    : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+                )}
+              >
+                <Icon
+                  className={cn("h-4 w-4 shrink-0", selected ? "text-[var(--primary)]" : "text-[var(--subtle-foreground)]")}
+                  aria-hidden="true"
+                />
+                <span className="truncate">{section.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </aside>
+
+      {/* Content pane — zinc workspace tone, centered column. */}
+      <main className="min-w-0 flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-3xl p-6">
+          <header className="mb-5">
+            <h1 className="text-lg font-semibold tracking-tight text-[var(--foreground)]">
+              {activeMeta?.label ?? "Settings"}
+            </h1>
+            {activeMeta ? (
+              <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">{activeMeta.description}</p>
+            ) : null}
+          </header>
+          {renderActiveSection()}
+        </div>
+      </main>
+    </div>
+  );
+}
