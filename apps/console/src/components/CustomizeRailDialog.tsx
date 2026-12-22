@@ -14,7 +14,7 @@ import type { ThemeMode } from "../lib/prefs.js";
 import { cn } from "../lib/cn.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogDescription } from "./ui/dialog.js";
-import { Select } from "./ui/input.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "./ui/select.js";
 
 export interface CustomizeRailDialogProps {
   open: boolean;
@@ -196,18 +196,23 @@ export function CustomizeRailDialog({
             Startup module
           </label>
           <Select
-            id="rail-startup-module"
-            aria-label="Startup module"
             value={normalized.startupModule}
-            className="max-w-[200px]"
-            onChange={(e) => onChange(setStartupModule(normalized, e.target.value, modules))}
+            onValueChange={(value) => onChange(setStartupModule(normalized, value || "last", modules))}
+            items={toSelectItems([
+              { value: "last", label: "Last active" },
+              ...modules.map((m) => ({ value: m.id, label: m.label })),
+            ])}
           >
-            <option value="last">Last active</option>
-            {modules.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
+            <SelectTrigger id="rail-startup-module" aria-label="Startup module" className="max-w-[200px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {modules.map((m) => (
+                <SelectItem key={m.id} value={m.id}>
+                  {m.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
           </Select>
         </div>
 
