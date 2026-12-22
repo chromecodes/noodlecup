@@ -3,9 +3,11 @@ import type { ProfileRecord } from "@noodlecup/domain";
 import { AlertTriangle, ArrowLeft, Moon, Plus, RefreshCw, SlidersHorizontal, Sun, Trash2 } from "lucide-react";
 import { api, ApiError, parseQuota, type HarnessInfo } from "../api.js";
 import type { ThemeMode } from "../lib/prefs.js";
+import { useSpeechVoices, useTtsPrefs } from "../state/useSpeechSynthesis.js";
 import { AddAccountWizard } from "./AddAccountWizard.js";
 import { ProviderIcon } from "./ProviderIcon.js";
 import { StatusDot } from "./StatusDot.js";
+import { TtsSettingsSection } from "./TtsSettingsSection.js";
 import { Alert } from "./ui/alert.js";
 import { Button } from "./ui/button.js";
 import { Card } from "./ui/card.js";
@@ -84,6 +86,8 @@ export function ProvidersView({
   const [wizard, setWizard] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [ttsPrefs, updateTtsPrefs] = useTtsPrefs();
+  const ttsVoices = useSpeechVoices();
 
   const act = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -220,6 +224,15 @@ export function ProvidersView({
             );
           })}
           {profiles.length === 0 ? <div className="text-sm text-[var(--subtle-foreground)]">No profiles yet.</div> : null}
+        </div>
+
+        <div className="mt-8">
+          <TtsSettingsSection
+            title="Text-to-Speech"
+            prefs={ttsPrefs}
+            voices={ttsVoices}
+            onChange={updateTtsPrefs}
+          />
         </div>
 
         <AddAccountWizard
