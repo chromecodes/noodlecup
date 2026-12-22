@@ -235,11 +235,15 @@ export function Timeline({
             }
             case "user":
               return (
-                <div key={item.key} className="group flex items-start justify-end gap-1.5">
-                  <CopyButton text={item.text} label="Copy message" className="mt-1.5 shrink-0 opacity-0 transition group-hover:opacity-100" />
+                <div key={item.key} className="group flex flex-col items-end gap-1">
                   <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl border border-[var(--border-hairline)] bg-[var(--secondary)] px-4 py-2 text-[14px] leading-relaxed text-[var(--foreground)]">
                     {item.text}
                   </div>
+                  <CopyButton
+                    text={item.text}
+                    label="Copy message"
+                    className="shrink-0 opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100"
+                  />
                 </div>
               );
             case "assistant": {
