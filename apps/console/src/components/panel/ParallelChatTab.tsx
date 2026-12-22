@@ -1,0 +1,171 @@
+import { useMemo, useState } from "react";
+import { MessagesSquare, Plus } from "lucide-react";
+import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
+import { formatMessageWithAttachments, type DraftAttachment } from "../../lib/attachments.js";
+import { useThreadSession } from "../../state/useThreadSession.js";
+import { Composer } from "../Composer.js";
+import { ComposerStatusBar } from "../ComposerStatusBar.js";
+import { Timeline } from "../Timeline.js";
+import { Button } from "../ui/button.js";
+import { Select } from "../ui/input.js";
+
+/**
+ * Side-by-side thread workbench (blueprint §4.2): pick any existing thread or
+ * start a new parallel one, then run a *second* full conversation without
+ * touching the main workspace thread. Zero duplicated chat UI — it mounts the
+ * exact same `<Timeline>`, `<Composer>`, and `<ComposerStatusBar>` through the
+ * lightweight `useThreadSession` controller.
+ */
+export function ParallelChatTab({
+  threadId,
+  threads,
+  projects,
+  profiles,
+  discoveries,
+  discoverLoading,
+  gitStatuses,
+  onSelectThread,
+  onCreateParallel,
+  onEnsureDiscovered,
+  onError,
+}: {
+  threadId: string | null;
+  threads: ThreadRecord[];
+  projects: ProjectRecord[];
+  profiles: ProfileRecord[];
+  discoveries: Record<string, ProfileDiscovery>;
+  discoverLoading: ReadonlySet<string>;
+  gitStatuses: Record<string, GitStatus>;
+  /** Point this tab at another existing thread. */
+  onSelectThread: (threadId: string) => void;
+  /** Shell creates a fresh thread and opens it in a new panel tab. */
+  onCreateParallel: () => void;
+  onEnsureDiscovered: () => void;
+  onError: (message: string) => void;
+}) {
+  const session = useThreadSession(threadId, onError);
+  const [composer, setComposer] = useState("");
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+
+  const project = useMemo(
+    () => (session.thread?.projectId ? projects.find((p) => p.id === session.thread?.projectId) ?? null : null),
+    [projects, session.thread],
+  );
+  const gitStatus = session.thread?.projectId ? gitStatuses[session.thread.projectId] ?? null : null;
+  const activeProfile = profiles.find((p) => p.id === session.thread?.profileId) ?? null;
+
+  const handleSend = async () => {
+    const payload = formatMessageWithAttachments(composer, attachments);
+    if (!payload) return;
+    const prevComposer = composer;
+    const prevAttachments = attachments;
+    setComposer("");
+    setAttachments([]);
+    try {
+      await session.send(payload);
+      for (const att of prevAttachments) {
+        if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
+      }
+    } catch (e: unknown) {
+      onError(e instanceof Error ? e.message : String(e));
+      setComposer(prevComposer);
+      setAttachments(prevAttachments);
+    }
+  };
+
+  if (!threadId) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+        <MessagesSquare className="h-5 w-5 text-[var(--subtle-foreground)]" />
+        <p className="text-xs text-[var(--muted-foreground)]">Run a second conversation side-by-side.</p>
+        <Select
+          value=""
+          onChange={(e) => { if (e.target.value) onSelectThread(e.target.value); }}
+          aria-label="Choose a thread to mirror"
+          className="w-full max-w-[260px]"
+        >
+          <option value="" disabled>
+            Choose a thread…
+          </option>
+          {threads.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.title}
+            </option>
+          ))}
+        </Select>
+        <Button variant="secondary" size="sm" onClick={onCreateParallel}>
+          <Plus className="h-3.5 w-3.5" />
+          <span>New parallel thread</span>
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {/* Thread switcher strip */}
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--border-hairline)] px-2 py-1">
+        <Select
+          value={threadId}
+          onChange={(e) => { if (e.target.value) onSelectThread(e.target.value); }}
+          aria-label="Parallel thread"
+          className="h-6 min-w-0 flex-1 text-[11px]"
+        >
+          {threads.some((t) => t.id === threadId) ? null : <option value={threadId}>{session.thread?.title ?? "…"}</option>}
+          {threads.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.title}
+            </option>
+          ))}
+        </Select>
+        <Button variant="ghost" size="icon-sm" onClick={onCreateParallel} aria-label="New parallel thread" title="New parallel thread">
+          <Plus className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col">
+        <Timeline
+          items={session.timeline}
+          recordsLength={session.recordsLength}
+          isRunning={session.isRunning}
+          onPermission={async (reqId, decision) => { await session.respondPermission(reqId, decision); }}
+          onAskAI={(prompt) => setComposer(prompt)}
+        />
+        {session.thread ? (
+          <>
+            <Composer
+              value={composer}
+              onChange={setComposer}
+              onSend={() => void handleSend()}
+              onStop={() => void session.cancel().catch((e: unknown) => onError(e instanceof Error ? e.message : String(e)))}
+              isRunning={session.isRunning}
+              model={session.thread.model ?? ""}
+              profiles={profiles}
+              activeProfileId={session.thread.profileId}
+              discoveries={discoveries}
+              discoverLoading={discoverLoading}
+              effort={session.thread.effort ?? null}
+              onOpenModelSelector={onEnsureDiscovered}
+              onSelectModel={({ profileId, model, effort }) => void session.patch({ profileId, model, effort })}
+              onEffortChange={(effort) => void session.patch({ effort })}
+              attachments={attachments}
+              onAttachmentsChange={setAttachments}
+            />
+            <ComposerStatusBar
+              thread={session.thread}
+              project={project}
+              gitInfo={gitStatus ? { isGitRepo: gitStatus.isGitRepo, branch: gitStatus.branch, detached: gitStatus.detached } : null}
+              worktreeLabel={gitStatus?.isGitRepo ? gitStatus.worktreeLabel : null}
+              wsState={session.wsState}
+              onPatch={(patch) => void session.patch(patch)}
+            />
+          </>
+        ) : (
+          <div className="flex items-center justify-center px-4 py-6 text-xs text-[var(--muted-foreground)]">
+            Loading thread…
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

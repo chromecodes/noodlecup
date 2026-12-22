@@ -1,6 +1,13 @@
 import { spawn } from "node:child_process";
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
-import type { GitStatus, ProjectGitBranches, ProjectGitInfo } from "@noodlecup/domain";
+import type {
+  GitDiffFile,
+  GitStatus,
+  ProjectGitBranches,
+  ProjectGitDiff,
+  ProjectGitInfo,
+} from "@noodlecup/domain";
 
 const GIT_TIMEOUT_MS = 5000;
 const NOT_A_REPO: ProjectGitInfo = { isGitRepo: false, branch: null, detached: false };
@@ -19,10 +26,17 @@ const NOT_A_REPO_STATUS: GitStatus = {
 };
 
 /**
- * Run `git` with args, resolving trimmed stdout on success or `null` on failure.
- * Never uses a shell.
+ * Run `git` with args, resolving stdout on success or a failure record. Never
+ * uses a shell. By default stdout is trimmed (single-line callers); multi-line
+ * output whose first column is whitespace-significant — porcelain, numstat,
+ * patches — passes `{ leadingWhitespace: true }` so the exact bytes survive
+ * (only the trailing newline is stripped).
  */
-function runGit(args: string[], cwd: string): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+function runGit(
+  args: string[],
+  cwd: string,
+  opts: { leadingWhitespace?: boolean } = {},
+): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
@@ -47,7 +61,12 @@ function runGit(args: string[], cwd: string): Promise<{ ok: boolean; stdout: str
     child.stdout?.on("data", (chunk: Buffer) => { out += chunk.toString(); });
     child.stderr?.on("data", (chunk: Buffer) => { err += chunk.toString(); });
     child.on("error", (e) => done({ ok: false, stdout: "", stderr: String(e) }));
-    child.on("close", (code) => done({ ok: code === 0, stdout: out.trim(), stderr: err.trim() }));
+    child.on("close", (code) =>
+      done({
+        ok: code === 0,
+        stdout: opts.leadingWhitespace ? out.replace(/\r?\n$/, "") : out.trim(),
+        stderr: err.trim(),
+      }));
   });
 }
 
@@ -90,7 +109,7 @@ export async function listProjectGitBranches(rootPath: string): Promise<ProjectG
 
 /** True when `git status --porcelain` reports no uncommitted changes. */
 export async function isCleanWorkingTree(rootPath: string): Promise<boolean> {
-  const res = await runGit(["-C", rootPath, "status", "--porcelain"], rootPath);
+  const res = await runGit(["-C", rootPath, "status", "--porcelain"], rootPath, { leadingWhitespace: true });
   return res.ok && res.stdout.trim().length === 0;
 }
 
@@ -187,7 +206,7 @@ export async function getGitStatus(rootPath: string): Promise<GitStatus> {
     .map((line) => line.trim().replace(/^\*\s+/, ""))
     .filter((line) => line.length > 0);
 
-  const statusRes = await runGit(["-C", rootPath, "status", "--porcelain"], rootPath);
+  const statusRes = await runGit(["-C", rootPath, "status", "--porcelain"], rootPath, { leadingWhitespace: true });
   const changed = porcelainLines(statusRes.stdout);
 
   // No upstream (or an unreadable one) degrades to a 0/0 delta, not an error.
@@ -237,4 +256,262 @@ export async function createBranch(rootPath: string, name: string, checkout = tr
     return { ok: false, error: detail };
   }
   return { ok: true };
+}
+
+// ---- Working-tree diff (git-diff blueprint §2) ----
+
+/** Hard cap on the total patch payload; exceeding it sets `truncated: true`. */
+export const GIT_DIFF_MAX_PATCH_BYTES = 200 * 1024;
+/** Per-untracked-file preview cap so huge/binary files never blow up memory. */
+export const GIT_DIFF_UNTRACKED_PREVIEW_BYTES = 8 * 1024;
+
+const EMPTY_DIFF: ProjectGitDiff = {
+  isGitRepo: false,
+  branch: null,
+  files: [],
+  totalAdditions: 0,
+  totalDeletions: 0,
+  truncated: false,
+};
+
+/** One file's slice of a unified diff, as produced by `parseUnifiedDiff`. */
+export interface ParsedDiffFile {
+  path: string;
+  additions: number;
+  deletions: number;
+  /** Full raw patch text for this file, header lines included. */
+  patch: string;
+}
+
+/** Strip the `a/`/`b/` prefix (and any trailing tab metadata) from a diff header path. */
+function diffPathFromHeaderLine(raw: string): string | null {
+  let p = raw.trim();
+  const tab = p.indexOf("\t");
+  if (tab >= 0) p = p.slice(0, tab);
+  if (p.length === 0) return null;
+  return p.replace(/^a\//, "").replace(/^b\//, "");
+}
+
+/** Destination path from a `diff --git a/x b/y` header line; null when unparseable. */
+function headerPath(header: string[]): string | null {
+  const first = header[0] ?? "";
+  const match = /^diff --git a\/(.+) b\/(.+)$/.exec(first);
+  return match ? (match[2] as string) : null;
+}
+
+/**
+ * Split raw unified-diff text (`git diff` output) into per-file patches with
+ * honest `+`/`-` line counts. Pure: no I/O, no git, never throws on garbage.
+ */
+export function parseUnifiedDiff(raw: string): ParsedDiffFile[] {
+  const files: ParsedDiffFile[] = [];
+  let current: { header: string[]; path: string | null; additions: number; deletions: number } | null = null;
+
+  const flush = () => {
+    if (!current) return;
+    const path = current.path ?? headerPath(current.header);
+    if (path !== null) {
+      files.push({
+        path,
+        additions: current.additions,
+        deletions: current.deletions,
+        patch: current.header.join("\n"),
+      });
+    }
+    current = null;
+  };
+
+  for (const line of raw.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      flush();
+      current = { header: [line], path: null, additions: 0, deletions: 0 };
+      continue;
+    }
+    if (!current) continue; // preamble before the first `diff --git` carries no file
+    current.header.push(line);
+    if (line.startsWith("+++ ")) {
+      const p = diffPathFromHeaderLine(line.slice(4));
+      if (p !== null && p !== "/dev/null") current.path = p;
+    } else if (line.startsWith("--- ")) {
+      if (current.path === null) {
+        const p = diffPathFromHeaderLine(line.slice(4));
+        if (p !== null && p !== "/dev/null") current.path = p;
+      }
+    } else if (line.startsWith("+")) {
+      current.additions += 1;
+    } else if (line.startsWith("-")) {
+      current.deletions += 1;
+    }
+  }
+  flush();
+  return files;
+}
+
+/** Map one `git status --porcelain` XY pair onto the domain diff status. */
+function classifyPorcelain(x: string, y: string): { status: GitDiffFile["status"]; staged: boolean } {
+  if (x === "?" && y === "?") return { status: "untracked", staged: false };
+  const worktreeCode = y !== " " && y !== "?" ? y : x;
+  const staged = x !== " " && x !== "?";
+  switch (worktreeCode) {
+    case "D": return { status: "deleted", staged };
+    case "A": return { status: "added", staged: true };
+    case "R": return { status: "renamed", staged: true };
+    case "C": return { status: "added", staged: true };
+    default: return { status: "modified", staged };
+  }
+}
+
+/**
+ * Rename-aware path extraction: porcelain reports `R  old -> new`, numstat
+ * reports `old => new`. Both keep the destination path only.
+ */
+function porcelainPath(rawPath: string): string {
+  for (const sep of [" -> ", " => "]) {
+    const arrow = rawPath.indexOf(sep);
+    if (arrow >= 0) return rawPath.slice(arrow + sep.length);
+  }
+  return rawPath;
+}
+
+/**
+ * Bounded preview of an untracked file rendered as a synthetic "new file"
+ * patch. Binary content reports no patch; oversized content is capped and
+ * `truncated` reports whether the preview itself was cut. `additions` is the
+ * previewed line count — untracked files have no numstat entry, so this is
+ * the honest "+N" for a brand-new file.
+ */
+function untrackedPreview(relPath: string, absPath: string): { patch: string; truncated: boolean; additions: number } {
+  let fd: number | null = null;
+  let buffer: Buffer;
+  let sizeExceeded = false;
+  try {
+    fd = openSync(absPath, "r");
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return { patch: "", truncated: false, additions: 0 };
+    sizeExceeded = stat.size > GIT_DIFF_UNTRACKED_PREVIEW_BYTES;
+    buffer = Buffer.alloc(Math.min(stat.size, GIT_DIFF_UNTRACKED_PREVIEW_BYTES));
+    const read = readSync(fd, buffer, 0, buffer.length, 0);
+    buffer = buffer.subarray(0, read);
+  } catch {
+    return { patch: "", truncated: false, additions: 0 };
+  } finally {
+    if (fd !== null) { try { closeSync(fd); } catch { /* already closed */ } }
+  }
+
+  if (buffer.includes(0)) {
+    return { patch: `diff --git a/${relPath} b/${relPath}\nnew file mode 100644\nBinary file ${relPath} not shown\n`, truncated: false, additions: 0 };
+  }
+
+  const text = buffer.toString("utf8");
+  const lines = text.split("\n");
+  if (lines[lines.length - 1] === "") lines.pop();
+  const previewLines = lines.slice(0, 200);
+  // A byte-capped read always truncates: content past the 8 KB window never
+  // made it into the patch — even when the window holds a single giant line
+  // (or fewer than 200 lines), where `previewLines.length < lines.length`
+  // alone would wrongly report a complete preview.
+  const cut = sizeExceeded || previewLines.length < lines.length;
+  const body = previewLines.map((l) => `+${l}`);
+  const out = [
+    `diff --git a/${relPath} b/${relPath}`,
+    "new file mode 100644",
+    "--- /dev/null",
+    `+++ b/${relPath}`,
+    `@@ -0,0 +1,${body.length} @@`,
+    ...body,
+  ];
+  if (cut) out.push(`... (preview truncated at ${GIT_DIFF_UNTRACKED_PREVIEW_BYTES} bytes)`);
+  return { patch: out.join("\n"), truncated: cut, additions: body.length };
+}
+
+/**
+ * Full working-tree diff for a project root: porcelain status + `numstat`
+ * counts + `git diff HEAD` patches, with bounded untracked previews. Huge
+ * diffs never blow up memory: once the 200 KB patch budget is exhausted the
+ * remaining files keep their counts but drop their patch, and `truncated`
+ * flips true. Non-git or missing paths return a clean `isGitRepo: false`.
+ */
+export async function getProjectGitDiff(rootPath: string): Promise<ProjectGitDiff> {
+  if (!rootPath) return EMPTY_DIFF;
+  const info = await getProjectGitInfo(rootPath);
+  if (!info.isGitRepo) return EMPTY_DIFF;
+
+  const statusRes = await runGit(["-C", rootPath, "status", "--porcelain"], rootPath, { leadingWhitespace: true });
+  if (!statusRes.ok) return EMPTY_DIFF;
+
+  // Combined (staged + unstaged vs HEAD) counts; binary/renames degrade to 0.
+  const numstat = new Map<string, { additions: number; deletions: number }>();
+  const numstatRes = await runGit(["-C", rootPath, "diff", "HEAD", "--numstat"], rootPath, { leadingWhitespace: true });
+  if (numstatRes.ok) {
+    for (const line of porcelainLines(numstatRes.stdout)) {
+      const tab1 = line.indexOf("\t");
+      if (tab1 < 0) continue;
+      const tab2 = line.indexOf("\t", tab1 + 1);
+      if (tab2 < 0) continue;
+      const addRaw = line.slice(0, tab1);
+      const delRaw = line.slice(tab1 + 1, tab2);
+      const path = porcelainPath(line.slice(tab2 + 1));
+      numstat.set(path, {
+        additions: /^\d+$/.test(addRaw) ? Number(addRaw) : 0,
+        deletions: /^\d+$/.test(delRaw) ? Number(delRaw) : 0,
+      });
+    }
+  }
+
+  const patches = new Map<string, ParsedDiffFile>();
+  const patchRes = await runGit(["-C", rootPath, "diff", "HEAD"], rootPath, { leadingWhitespace: true });
+  if (patchRes.ok) {
+    for (const file of parseUnifiedDiff(patchRes.stdout)) {
+      if (!patches.has(file.path)) patches.set(file.path, file);
+    }
+  }
+
+  const files: GitDiffFile[] = [];
+  let totalAdditions = 0;
+  let totalDeletions = 0;
+  let budget = GIT_DIFF_MAX_PATCH_BYTES;
+  let truncated = false;
+
+  for (const rawLine of porcelainLines(statusRes.stdout)) {
+    // Porcelain is exactly `XY PATH`: two status chars, one space, then the
+    // path. Trim the single leading space (never the path's own whitespace).
+    if (rawLine.length < 4 || rawLine[2] !== " ") continue;
+    const x = rawLine[0] as string;
+    const y = rawLine[1] as string;
+    const path = porcelainPath(rawLine.slice(3));
+    if (path.length === 0) continue;
+    const { status, staged } = classifyPorcelain(x, y);
+
+    let patch = "";
+    let previewCut = false;
+    let previewAdditions = 0;
+    if (status === "untracked") {
+      const preview = untrackedPreview(path, resolve(rootPath, path));
+      patch = preview.patch;
+      previewCut = preview.truncated;
+      previewAdditions = preview.additions;
+    } else {
+      patch = patches.get(path)?.patch ?? "";
+    }
+
+    // Untracked files have no numstat entry; the previewed line count is the
+    // honest "+N" for a brand-new file.
+    const counts = numstat.get(path) ?? { additions: previewAdditions, deletions: 0 };
+    totalAdditions += counts.additions;
+    totalDeletions += counts.deletions;
+
+    if (patch.length > 0) {
+      if (patch.length <= budget) {
+        budget -= patch.length;
+      } else {
+        patch = "";
+        truncated = true;
+      }
+    }
+    if (previewCut) truncated = true;
+
+    files.push({ path, status, staged, additions: counts.additions, deletions: counts.deletions, patch });
+  }
+
+  return { isGitRepo: true, branch: info.branch, files, totalAdditions, totalDeletions, truncated };
 }

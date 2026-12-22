@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertTriangle, SlidersHorizontal, X } from "lucide-react";
-import type { GitStatus } from "@noodlecup/domain";
-import { api } from "./api.js";
+import type { GitStatus, OpenInAppInput } from "@noodlecup/domain";
+import { api, ApiError } from "./api.js";
 import { ActivityRail } from "./components/ActivityRail.js";
 import { BrandMark } from "./components/BrandMark.js";
 import { Composer } from "./components/Composer.js";
@@ -13,13 +13,22 @@ import { GitBranchSelector } from "./components/GitBranchSelector.js";
 import { ManageProjectsDialog } from "./components/ManageProjectsDialog.js";
 import { NewThreadView, type NewThreadDraft } from "./components/NewThreadView.js";
 import { ProvidersView } from "./components/ProvidersView.js";
+import { RightPanel, type RightPanelDeps } from "./components/RightPanel.js";
 import { Sidebar } from "./components/Sidebar.js";
 import { Timeline } from "./components/Timeline.js";
+import { WorkspaceTopBar } from "./components/WorkspaceTopBar.js";
 import { Button } from "./components/ui/button.js";
 import { formatMessageWithAttachments, type DraftAttachment } from "./lib/attachments.js";
 import { deriveThreadTitle } from "./lib/format.js";
 import { readThemePref, writeThemePref, type ThemeMode } from "./lib/prefs.js";
 import { readSelectedProjectPref, writeSelectedProjectPref } from "./lib/projects.js";
+import {
+  addPanelTab,
+  newTabId,
+  readRightPanelState,
+  writeRightPanelState,
+  type RightPanelState,
+} from "./lib/rightPanelPrefs.js";
 import {
   defaultRailPrefs,
   normalizeRailPrefs,
@@ -64,6 +73,21 @@ export function App() {
   // no thread row is created until the user hits Send.
   const [composingNew, setComposingNew] = useState(false);
   const [draft, setDraft] = useState<NewThreadDraft>(initialDraft);
+
+  // Docked right panel (blueprint): persisted tabs/width/open under
+  // `noodlecup:right-panel`; every mutation goes through updateRightPanel.
+  const [rightPanel, setRightPanel] = useState<RightPanelState>(() => readRightPanelState());
+  const updateRightPanel = useCallback((next: RightPanelState) => {
+    setRightPanel(next);
+    writeRightPanelState(next);
+  }, []);
+  const toggleRightPanel = useCallback(() => {
+    setRightPanel((cur) => {
+      const next = { ...cur, open: !cur.open };
+      writeRightPanelState(next);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -156,7 +180,8 @@ export function App() {
     return () => { cancelled = true; };
   }, [ws.projects, handleGitStatusChange]);
 
-  // Ctrl/Cmd+1..5 → Nth visible rail module; Ctrl/Cmd+B → thread sidebar.
+  // Ctrl/Cmd+1..5 → Nth visible rail module; Ctrl/Cmd+B → thread sidebar;
+  // Ctrl/Cmd+J → docked right panel (IDE muscle memory).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (view === "providers") return;
@@ -166,6 +191,11 @@ export function App() {
       if (e.key.toLowerCase() === "b") {
         e.preventDefault();
         handleToggleSidebar();
+        return;
+      }
+      if (e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        toggleRightPanel();
         return;
       }
       if (/^[1-5]$/.test(e.key)) {
@@ -179,7 +209,7 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, visibleModules, activeModuleId]);
+  }, [view, visibleModules, activeModuleId, toggleRightPanel]);
 
   /** Opens the fresh start page (optionally pre-selected to a project). */
   const startNewThread = (projectId?: string | null) => {
@@ -272,6 +302,62 @@ export function App() {
     if (composingNew) {
       setDraft((cur) => ({ ...cur, projectId: created.id, branchName: null }));
       writeSelectedProjectPref(created.id);
+    }
+  };
+
+  /** Surface a server error's own message (never the raw fetch wrapper). */
+  const reportApiError = (e: unknown) => {
+    ws.setError(
+      e instanceof ApiError && typeof e.json?.error === "string" && e.json.error.length > 0
+        ? e.json.error
+        : e instanceof Error
+          ? e.message
+          : String(e),
+    );
+  };
+
+  /** Safe server-backed launcher: VS Code / Cursor / Zed / OS file manager. */
+  const handleOpenInApp = async (app: OpenInAppInput["app"]) => {
+    const projectId = ws.activeThread?.projectId;
+    if (!projectId) {
+      ws.setError("This thread has no project to open.");
+      return;
+    }
+    try {
+      await api.openProjectInApp(projectId, app);
+    } catch (e: unknown) {
+      reportApiError(e);
+    }
+  };
+
+  /**
+   * Right-panel Parallel Chat: create a fresh thread (same project/profile as
+   * the active one when possible) and open it in a new panel tab — the main
+   * workspace thread stays untouched.
+   */
+  const createParallelThread = async (): Promise<string | null> => {
+    const profile = ws.profiles.find((p) => p.status === "ready") ?? ws.profiles[0];
+    if (!profile) {
+      ws.setError("Add a provider profile first to start a thread.");
+      return null;
+    }
+    try {
+      const created = await api.createThread({
+        projectId: ws.activeThread?.projectId ?? null,
+        profileId: profile.id,
+        title: "Parallel Thread",
+        ...(ws.activeThread?.model ? { model: ws.activeThread.model } : {}),
+      });
+      void ws.refreshAll();
+      setRightPanel((cur) => {
+        const next = addPanelTab(cur, { id: newTabId(), kind: "chat", title: created.title, threadId: created.id });
+        writeRightPanelState(next);
+        return next;
+      });
+      return created.id;
+    } catch (e: unknown) {
+      reportApiError(e);
+      return null;
     }
   };
 
@@ -422,6 +508,25 @@ export function App() {
     builtinModules.map((m) => [m.id, m.getBadge ? m.getBadge(moduleContext) : null]),
   );
 
+  // Everything the docked right panel's tabs need from the shell.
+  const rightPanelDeps: RightPanelDeps = {
+    thread: ws.activeThread,
+    project: ws.activeProject,
+    profile: ws.activeProfile,
+    gitStatus,
+    threadContext: ws.threadContext,
+    threads: ws.threads,
+    projects: ws.projects,
+    profiles: ws.profiles,
+    discoveries: ws.discoveries,
+    discoverLoading: ws.discoverLoading,
+    gitStatuses,
+    ensureAllDiscovered: () => { void ws.ensureAllDiscovered(); },
+    createParallelThread,
+    activeModuleId,
+    onError: (message) => ws.setError(message),
+  };
+
   if (view === "providers") {
     return (
       <ProvidersView
@@ -513,7 +618,36 @@ export function App() {
           </div>
         ) : null}
 
-        {activeModule ? activeModule.render(moduleContext) : renderStartPage()}
+        {/* Workspace top bar: only in Chat with a live thread — Home/Dashboard/
+            Usage/Git stay clean (blueprint §5). */}
+        {activeModuleId === "chat" && ws.activeThread && !composingNew ? (
+          <WorkspaceTopBar
+            thread={ws.activeThread}
+            project={ws.activeProject}
+            rightPanelOpen={rightPanel.open}
+            onToggleRightPanel={toggleRightPanel}
+            onPatch={(patch) => void ws.patchActive(patch)}
+            onRegenerate={() => void ws.regenerateThreadTitle(ws.activeThread!.id)}
+            onDelete={() => void ws.deleteThread(ws.activeThread!.id)}
+            onRenameCommit={(title) => void ws.patchActive({ title })}
+            onOpenInApp={(app) => void handleOpenInApp(app)}
+          />
+        ) : null}
+
+        {/* Active module view beside the docked right panel (when open). */}
+        <div className="flex min-h-0 flex-1">
+          <div className="flex min-w-0 flex-1 flex-col">
+            {activeModule ? activeModule.render(moduleContext) : renderStartPage()}
+          </div>
+          {rightPanel.open ? (
+            <RightPanel
+              state={rightPanel}
+              onChange={updateRightPanel}
+              moduleContext={moduleContext}
+              deps={rightPanelDeps}
+            />
+          ) : null}
+        </div>
       </main>
     </div>
   );
