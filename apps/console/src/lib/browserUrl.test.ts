@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+import { normalizePreviewUrl } from "./browserUrl.js";
+
+describe("normalizePreviewUrl — allowed schemes", () => {
+  it("passes http and https URLs through", () => {
+    expect(normalizePreviewUrl("https://example.com")).toMatchObject({ ok: true, url: "https://example.com/" });
+    expect(normalizePreviewUrl("http://example.com/docs?a=1#b")).toMatchObject({ ok: true, url: "http://example.com/docs?a=1#b" });
+  });
+
+  it("is case-insensitive about the scheme", () => {
+    expect(normalizePreviewUrl("HTTP://Example.COM")).toMatchObject({ ok: true });
+  });
+
+  it("is idempotent for already-normalized URLs", () => {
+    const first = normalizePreviewUrl("https://x.dev");
+    if (first.ok) expect(normalizePreviewUrl(first.url)).toMatchObject({ ok: true, url: first.url });
+  });
+
+  it("trims surrounding whitespace", () => {
+    expect(normalizePreviewUrl("  https://example.com  ")).toMatchObject({ ok: true, url: "https://example.com/" });
+  });
+});
+
+describe("normalizePreviewUrl — bare hosts get a safe scheme", () => {
+  it("uses http for localhost and loopback", () => {
+    expect(normalizePreviewUrl("localhost:3000")).toMatchObject({ ok: true, url: "http://localhost:3000/" });
+    expect(normalizePreviewUrl("localhost:3000/app/x")).toMatchObject({ ok: true, url: "http://localhost:3000/app/x" });
+    expect(normalizePreviewUrl("127.0.0.1:8080")).toMatchObject({ ok: true, url: "http://127.0.0.1:8080/" });
+  });
+
+  it("uses http for LAN IPv4 ranges", () => {
+    expect(normalizePreviewUrl("192.168.1.50:5173")).toMatchObject({ ok: true, url: "http://192.168.1.50:5173/" });
+    expect(normalizePreviewUrl("10.0.0.7")).toMatchObject({ ok: true, url: "http://10.0.0.7/" });
+    expect(normalizePreviewUrl("172.16.4.4:9000")).toMatchObject({ ok: true, url: "http://172.16.4.4:9000/" });
+  });
+
+  it("uses https for everything else", () => {
+    expect(normalizePreviewUrl("example.com")).toMatchObject({ ok: true, url: "https://example.com/" });
+    expect(normalizePreviewUrl("example.com:8443/deep/path")).toMatchObject({ ok: true, url: "https://example.com:8443/deep/path" });
+  });
+
+  it("keeps IPv6 literals intact", () => {
+    expect(normalizePreviewUrl("[::1]:3000")).toMatchObject({ ok: true, url: "http://[::1]:3000/" });
+  });
+});
+
+describe("normalizePreviewUrl — rejections", () => {
+  it("rejects dangerous and non-preview schemes", () => {
+    for (const raw of [
+      "javascript:alert(document.cookie)",
+      "javascript:void(0)",
+      "data:text/html,<script>alert(1)</script>",
+      "file:///etc/passwd",
+      "ws://localhost:3000",
+      "ftp://example.com",
+      "chrome://settings",
+    ]) {
+      const res = normalizePreviewUrl(raw);
+      expect(res.ok, raw).toBe(false);
+      if (!res.ok) expect(res.error.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("rejects empty and control-character input", () => {
+    expect(normalizePreviewUrl("").ok).toBe(false);
+    expect(normalizePreviewUrl("   ").ok).toBe(false);
+    expect(normalizePreviewUrl("https://exa\u0000mple.com").ok).toBe(false);
+    expect(normalizePreviewUrl("https://exa\nmple.com").ok).toBe(false);
+  });
+
+  it("rejects malformed URLs", () => {
+    expect(normalizePreviewUrl("https://")).toMatchObject({ ok: false });
+    expect(normalizePreviewUrl("http://[")).toMatchObject({ ok: false });
+    expect(normalizePreviewUrl("https://host:port/x")).toMatchObject({ ok: false });
+  });
+});

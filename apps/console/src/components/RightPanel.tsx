@@ -1,0 +1,290 @@
+import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { GitPullRequest, Globe, Info, MessagesSquare, Plus, Terminal, X } from "lucide-react";
+import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
+import type { ThreadContext } from "../api.js";
+import type { ModuleContext } from "../modules/types.js";
+import { getModules } from "../modules/registry.js";
+import { cn } from "../lib/cn.js";
+import {
+  addPanelTab,
+  clampPanelWidth,
+  closePanelTab,
+  newTabId,
+  updatePanelTab,
+  type RightPanelState,
+  type RightPanelTab,
+  type RightPanelTabKind,
+} from "../lib/rightPanelPrefs.js";
+import { BrowserTab } from "./panel/BrowserTab.js";
+import { GitDiffTab } from "./panel/GitDiffTab.js";
+import { InfoTab } from "./panel/InfoTab.js";
+import { ModuleTab } from "./panel/ModuleTab.js";
+import { ParallelChatTab } from "./panel/ParallelChatTab.js";
+import { TerminalTab } from "./panel/TerminalTab.js";
+import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "./ui/menu.js";
+
+/** Everything the panel tabs need from the shell (no prop drilling through App). */
+export interface RightPanelDeps {
+  thread: ThreadRecord | null;
+  project: ProjectRecord | null;
+  profile: ProfileRecord | null;
+  gitStatus: GitStatus | null;
+  threadContext: ThreadContext | null;
+  threads: ThreadRecord[];
+  projects: ProjectRecord[];
+  profiles: ProfileRecord[];
+  discoveries: Record<string, ProfileDiscovery>;
+  discoverLoading: ReadonlySet<string>;
+  gitStatuses: Record<string, GitStatus>;
+  ensureAllDiscovered: () => void;
+  /** Shell creates a fresh thread and opens it in a new chat tab; resolves its id. */
+  createParallelThread: () => Promise<string | null>;
+  /** Currently active rail module — excluded from the Modules tab menu. */
+  activeModuleId: string;
+  onError: (message: string) => void;
+}
+
+const TAB_ICON: Record<RightPanelTabKind, typeof Info> = {
+  info: Info,
+  diff: GitPullRequest,
+  terminal: Terminal,
+  browser: Globe,
+  chat: MessagesSquare,
+  module: Info,
+};
+
+const KIND_LABEL: Record<Exclude<RightPanelTabKind, "module">, string> = {
+  info: "Info",
+  diff: "Git Diff",
+  terminal: "Terminal",
+  browser: "Browser",
+  chat: "Parallel Chat",
+};
+
+/**
+ * Docked resizable right panel (blueprint §4.1): left-edge drag handle
+ * (320–760px, persisted on pointerup), compact scrollable tab bar with a
+ * `+ New Tab` menu (built-in kinds + every registered rail module), and the
+ * active tab rendered in `flex-1 min-h-0 overflow-hidden`. All tabs stay
+ * mounted (inactive ones `hidden`) so terminal shells, browser frames, and
+ * parallel chat sessions survive tab switches.
+ */
+export function RightPanel({
+  state,
+  onChange,
+  moduleContext,
+  deps,
+}: {
+  state: RightPanelState;
+  onChange: (next: RightPanelState) => void;
+  moduleContext: ModuleContext;
+  deps: RightPanelDeps;
+}) {
+  // Live width during a drag; committed (and persisted) on pointerup.
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const dragState = useRef<{ startX: number; startWidth: number } | null>(null);
+  const width = dragWidth ?? state.width;
+
+  const onHandlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    dragState.current = { startX: e.clientX, startWidth: state.width };
+    setDragWidth(state.width);
+    (e.currentTarget as HTMLDivElement).setPointerCapture(e.pointerId);
+  };
+  const onHandlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragState.current;
+    if (!drag) return;
+    // Panel sits on the right: dragging left grows it.
+    setDragWidth(clampPanelWidth(drag.startWidth + (drag.startX - e.clientX)));
+  };
+  const onHandlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragState.current;
+    dragState.current = null;
+    (e.currentTarget as HTMLDivElement).releasePointerCapture(e.pointerId);
+    if (drag && dragWidth !== null && dragWidth !== state.width) {
+      onChange({ ...state, width: dragWidth });
+    }
+    setDragWidth(null);
+  };
+
+  const addTab = useCallback(
+    (kind: RightPanelTabKind, extra: Partial<RightPanelTab> = {}) => {
+      const id = newTabId();
+      const title =
+        kind === "module" ? (extra.title ?? "Module") : KIND_LABEL[kind as Exclude<RightPanelTabKind, "module">];
+      onChange(addPanelTab(state, { id, kind, title, ...extra }));
+    },
+    [state, onChange],
+  );
+
+  const closeTab = (tabId: string) => onChange(closePanelTab(state, tabId));
+  const activateTab = (tabId: string) => onChange({ ...state, activeTabId: tabId });
+
+  const renderTab = (tab: RightPanelTab) => {
+    switch (tab.kind) {
+      case "info":
+        return (
+          <InfoTab
+            thread={deps.thread}
+            project={deps.project}
+            profile={deps.profile}
+            gitStatus={deps.gitStatus}
+            context={deps.threadContext}
+          />
+        );
+      case "diff":
+        return <GitDiffTab projectId={deps.project?.id ?? null} onError={deps.onError} />;
+      case "terminal":
+        return <TerminalTab projectId={deps.project?.id ?? null} threadId={deps.thread?.id ?? null} onError={deps.onError} />;
+      case "browser":
+        return (
+          <BrowserTab
+            initialUrl={tab.url}
+            onUrlChange={(url) => {
+              if (tab.url !== url) onChange(updatePanelTab(state, tab.id, { url }));
+            }}
+          />
+        );
+      case "chat":
+        return (
+          <ParallelChatTab
+            threadId={tab.threadId ?? null}
+            threads={deps.threads}
+            projects={deps.projects}
+            profiles={deps.profiles}
+            discoveries={deps.discoveries}
+            discoverLoading={deps.discoverLoading}
+            gitStatuses={deps.gitStatuses}
+            onSelectThread={(threadId) => onChange(updatePanelTab(state, tab.id, { threadId }))}
+            onCreateParallel={() => { void deps.createParallelThread(); }}
+            onEnsureDiscovered={deps.ensureAllDiscovered}
+            onError={deps.onError}
+          />
+        );
+      case "module":
+        return tab.moduleId ? <ModuleTab moduleId={tab.moduleId} moduleContext={moduleContext} /> : null;
+      default:
+        return null;
+    }
+  };
+
+  // Module tabs: every registered module except the main-pane chat surface
+  // (Parallel Chat tabs cover side-by-side threads) and the currently active
+  // rail module (that view already fills the main pane).
+  const moduleTabs = getModules().filter((m) => m.id !== "chat" && m.id !== deps.activeModuleId);
+
+  return (
+    <div
+      className="relative flex h-full shrink-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--background)]"
+      style={{ width }}
+    >
+      {/* Drag-resize handle (left edge) */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize right panel"
+        onPointerDown={onHandlePointerDown}
+        onPointerMove={onHandlePointerMove}
+        onPointerUp={onHandlePointerUp}
+        onPointerCancel={onHandlePointerUp}
+        className="absolute inset-y-0 left-0 z-10 w-1 cursor-col-resize transition hover:bg-[var(--state-active)]"
+      />
+
+      {/* Tab bar */}
+      <div className="flex h-10 shrink-0 items-center gap-0.5 border-b border-[var(--border-hairline)] px-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
+          {state.tabs.map((tab) => {
+            const Icon = tab.kind === "module" && tab.moduleId ? (getModules().find((m) => m.id === tab.moduleId)?.icon ?? TAB_ICON.module) : TAB_ICON[tab.kind];
+            const active = tab.id === state.activeTabId;
+            return (
+              <div
+                key={tab.id}
+                className={cn(
+                  "group flex h-7 max-w-[160px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition",
+                  active
+                    ? "bg-[var(--state-active)] text-[var(--foreground)]"
+                    : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)]",
+                )}
+                onClick={() => activateTab(tab.id)}
+                title={tab.title}
+              >
+                <Icon className="h-3 w-3 shrink-0" />
+                <span className="min-w-0 truncate">{tab.title}</span>
+                <button
+                  type="button"
+                  aria-label={`Close ${tab.title}`}
+                  onClick={(e) => { e.stopPropagation(); closeTab(tab.id); }}
+                  className="ml-0.5 shrink-0 rounded p-0.5 opacity-0 transition hover:bg-[var(--state-hover)] group-hover:opacity-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* New tab menu */}
+        <Menu>
+          <MenuTrigger
+            aria-label="New panel tab"
+            title="New tab"
+            className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </MenuTrigger>
+          <MenuContent side="bottom" align="end" className="min-w-[180px]">
+            <MenuItem onClick={() => addTab("info")}>
+              <Info className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Info</span>
+            </MenuItem>
+            <MenuItem onClick={() => addTab("diff")}>
+              <GitPullRequest className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Git Diff</span>
+            </MenuItem>
+            <MenuItem onClick={() => addTab("terminal")}>
+              <Terminal className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Terminal</span>
+            </MenuItem>
+            <MenuItem onClick={() => addTab("browser")}>
+              <Globe className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Browser</span>
+            </MenuItem>
+            <MenuItem onClick={() => addTab("chat")}>
+              <MessagesSquare className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Parallel Chat</span>
+            </MenuItem>
+            <MenuSeparator />
+            <div className="px-2.5 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">
+              Modules
+            </div>
+            {moduleTabs.length === 0 ? (
+              <div className="px-2.5 py-1.5 text-[11px] text-[var(--subtle-foreground)]">No other modules available.</div>
+            ) : (
+              moduleTabs.map((mod) => (
+                <MenuItem key={mod.id} onClick={() => addTab("module", { moduleId: mod.id, title: mod.label })}>
+                  <mod.icon className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                  <span>{mod.label}</span>
+                </MenuItem>
+              ))
+            )}
+          </MenuContent>
+        </Menu>
+      </div>
+
+      {/* Tab bodies: all mounted, inactive ones hidden (terminals/frames stay warm) */}
+      <div className="flex min-h-0 flex-1 flex-col">
+        {state.tabs.length === 0 ? (
+          <div className="flex h-full items-center justify-center px-4 text-center text-xs text-[var(--muted-foreground)]">
+            No tabs open — press <span className="mx-1 font-mono">+</span> to add one.
+          </div>
+        ) : (
+          state.tabs.map((tab) => (
+            <div key={tab.id} className={cn("min-h-0 flex-1 overflow-hidden", tab.id !== state.activeTabId && "hidden")}>
+              {renderTab(tab)}
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}

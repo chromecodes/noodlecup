@@ -1,0 +1,169 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PatchThreadInput, ThreadEventRecord, ThreadRecord } from "@noodlecup/domain";
+import { api, wsUrl } from "../api.js";
+import { foldTimeline, type TimelineItem } from "../lib/timeline.js";
+import type { WsState } from "./useWorkspace.js";
+
+export interface ThreadSession {
+  thread: ThreadRecord | null;
+  timeline: TimelineItem[];
+  recordsLength: number;
+  isRunning: boolean;
+  wsState: WsState;
+  /** Post a message; stream events arrive via the session WebSocket. */
+  send: (text: string) => Promise<void>;
+  cancel: () => Promise<void>;
+  respondPermission: (reqId: string, decision: "allow" | "deny") => Promise<void>;
+  /** Patch the thread record (model/effort/permission mode) from the panel. */
+  patch: (patch: PatchThreadInput) => Promise<void>;
+  /** Re-fetch the thread record + events (after reconnects or external edits). */
+  refresh: () => Promise<void>;
+  onError: (message: string) => void;
+}
+
+/**
+ * Self-contained controller for ONE thread, extracted for the docked right
+ * panel's Parallel Chat tab (blueprint §4.3). Mirrors `useWorkspace`'s event
+ * plumbing (REST replay + WebSocket subscribe + `foldTimeline`) but scoped to
+ * a single arbitrary thread id — the main workspace thread is untouched.
+ */
+export function useThreadSession(threadId: string | null, onError?: (message: string) => void): ThreadSession {
+  const [thread, setThread] = useState<ThreadRecord | null>(null);
+  const [records, setRecords] = useState<ThreadEventRecord[]>([]);
+  const [wsState, setWsState] = useState<WsState>("connecting");
+  const wsRef = useRef<WebSocket | null>(null);
+  const lastSeqRef = useRef(0);
+
+  const reportError = useCallback(
+    (message: string) => {
+      if (onError) onError(message);
+    },
+    [onError],
+  );
+
+  const isRunning = thread?.status === "running";
+  const timeline = useMemo(() => foldTimeline(records, isRunning), [records, isRunning]);
+
+  const refreshThreadRecord = useCallback(async () => {
+    if (!threadId) return;
+    try {
+      setThread(await api.thread(threadId));
+    } catch {
+      /* thread may have been deleted; the panel shows an empty state */
+    }
+  }, [threadId]);
+
+  // Initial replay load whenever the panel switches threads.
+  useEffect(() => {
+    if (!threadId) {
+      setThread(null);
+      setRecords([]);
+      lastSeqRef.current = 0;
+      return;
+    }
+    let cancelled = false;
+    setThread(null);
+    setRecords([]);
+    lastSeqRef.current = 0;
+    void refreshThreadRecord();
+    void api
+      .events(threadId, 0)
+      .then((evs) => {
+        if (cancelled) return;
+        setRecords(evs);
+        lastSeqRef.current = evs[evs.length - 1]?.seq ?? 0;
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) reportError(e instanceof Error ? e.message : String(e));
+      });
+    return () => { cancelled = true; };
+  }, [threadId, refreshThreadRecord, reportError]);
+
+  // WebSocket subscribe with reconnect; the server replays from afterSeq.
+  useEffect(() => {
+    if (!threadId) return;
+    let closed = false;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    const connect = () => {
+      const ws = new WebSocket(wsUrl());
+      wsRef.current = ws;
+      setWsState("connecting");
+      ws.onopen = () => {
+        setWsState("open");
+        ws.send(JSON.stringify({ type: "subscribe", threadId, afterSeq: lastSeqRef.current }));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as { type: string; record?: ThreadEventRecord };
+          if (msg.type === "event" && msg.record) {
+            const rec = msg.record;
+            if (rec.seq > lastSeqRef.current) {
+              lastSeqRef.current = rec.seq;
+              setRecords((cur) => (cur.some((r) => r.seq === rec.seq) ? cur : [...cur, rec]));
+            }
+            // Lifecycle events change thread status/context: refetch the record.
+            if (rec.type === "status" || rec.type === "error") void refreshThreadRecord();
+          }
+        } catch { /* ignore malformed frame */ }
+      };
+      ws.onclose = () => {
+        setWsState("closed");
+        if (!closed) retry = setTimeout(connect, 1000);
+      };
+      ws.onerror = () => {
+        try { ws.close(); } catch { /* noop */ }
+      };
+    };
+    connect();
+    return () => {
+      closed = true;
+      if (retry) clearTimeout(retry);
+      try { wsRef.current?.close(); } catch { /* noop */ }
+    };
+  }, [threadId, refreshThreadRecord]);
+
+  const send = useCallback(async (text: string) => {
+    if (!threadId) return;
+    await api.sendMessage(threadId, text);
+    void refreshThreadRecord();
+  }, [threadId, refreshThreadRecord]);
+
+  const cancel = useCallback(async () => {
+    if (!threadId) return;
+    await api.cancel(threadId);
+    void refreshThreadRecord();
+  }, [threadId, refreshThreadRecord]);
+
+  const respondPermission = useCallback(async (reqId: string, decision: "allow" | "deny") => {
+    if (!threadId) return;
+    await api.permission(threadId, reqId, decision);
+  }, [threadId]);
+
+  const patch = useCallback(async (p: PatchThreadInput) => {
+    if (!threadId) return;
+    try {
+      const updated = await api.patchThread(threadId, p);
+      setThread(updated);
+    } catch (e: unknown) {
+      reportError(e instanceof Error ? e.message : String(e));
+    }
+  }, [threadId, reportError]);
+
+  const refresh = useCallback(async () => {
+    await refreshThreadRecord();
+    if (!threadId) return;
+    try {
+      const evs = await api.events(threadId, lastSeqRef.current);
+      if (evs.length > 0) {
+        setRecords((cur) => {
+          const known = new Set(cur.map((r) => r.seq));
+          const merged = [...cur, ...evs.filter((r) => !known.has(r.seq))];
+          lastSeqRef.current = merged[merged.length - 1]?.seq ?? lastSeqRef.current;
+          return merged;
+        });
+      }
+    } catch { /* best-effort */ }
+  }, [threadId, refreshThreadRecord]);
+
+  return { thread, timeline, recordsLength: records.length, isRunning, wsState, send, cancel, respondPermission, patch, refresh, onError: reportError };
+}

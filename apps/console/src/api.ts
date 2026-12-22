@@ -6,11 +6,13 @@ import type {
   FsListResponse,
   FsMkdirInput,
   GitStatus,
+  OpenInAppInput,
   PatchProfileInput,
   PatchProjectInput,
   PatchThreadInput,
   ProfileDiscovery,
   ProfileRecord,
+  ProjectGitDiff,
   ProjectGitInfo,
   ProjectGitBranches,
   ProjectRecord,
@@ -81,6 +83,12 @@ export const api = {
   patchProject: (id: string, b: PatchProjectInput) => req<ProjectRecord>("PATCH", `/api/projects/${id}`, b),
   deleteProject: (id: string) => req<void>("DELETE", `/api/projects/${id}`),
   projectGit: (id: string) => req<ProjectGitInfo>("GET", `/api/projects/${id}/git`),
+  /** Working-tree diff: per-file counts + bounded patches (huge diffs truncate). */
+  projectGitDiff: (projectId: string) =>
+    req<ProjectGitDiff>("GET", `/api/projects/${encodeURIComponent(projectId)}/git/diff`),
+  /** Launch VS Code / Cursor / Zed / the OS file manager on the project root. */
+  openProjectInApp: (projectId: string, app: OpenInAppInput["app"]) =>
+    req<{ ok: true; app: OpenInAppInput["app"] }>("POST", `/api/projects/${encodeURIComponent(projectId)}/open-in`, { app }),
   /** Local git branches + current HEAD for a project root (non-git roots are fine). */
   projectBranches: (projectId: string) =>
     req<ProjectGitBranches>("GET", `/api/projects/${encodeURIComponent(projectId)}/git/branches`),
@@ -105,6 +113,7 @@ export const api = {
   startLogin: (id: string, noBrowser?: boolean) => req<{ loginId: string }>("POST", `/api/profiles/${id}/login`, { noBrowser }),
   discover: (id: string) => req<ProfileDiscovery>("POST", `/api/profiles/${id}/discover`, {}),
   threads: (projectId?: string) => req<ThreadRecord[]>("GET", projectId ? `/api/threads?projectId=${encodeURIComponent(projectId)}` : "/api/threads"),
+  thread: (id: string) => req<ThreadRecord>("GET", `/api/threads/${encodeURIComponent(id)}`),
   /** `projectId: null` (or omitted) creates a projectless thread; `branchName` is optional. */
   createThread: (b: CreateThreadInput) => req<ThreadRecord>("POST", "/api/threads", b),
   patchThread: (id: string, b: PatchThreadInput) => req<ThreadRecord>("PATCH", `/api/threads/${id}`, b),
