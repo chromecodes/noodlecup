@@ -1,0 +1,92 @@
+# Noodlecup — Blueprints Index
+
+Every `docs/*.md` blueprint/plan mapped to purpose, implementing thread(s),
+commit SHA(s), and status. Sources: the blueprint files themselves,
+`git log`, `git branch -vv`, and `bb thread list` (see [README.md](README.md)).
+
+**Status legend:** `Shipped` = merged into `main` · `In Progress` = active
+worker thread · `Held` = complete but deliberately unmerged · `Plan` = written,
+not yet started · `Living` = continuously updated reference doc.
+
+> Note: several blueprint headers still say "Plan only / ready for execution"
+> because they were written before implementation started; the merge commits
+> below are the source of truth for shipped status.
+
+## Master blueprint
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `agent-history-and-handover-docs-blueprint.md` | Specs this `docs/agent-history/` archive (thread catalog, handover manual, blueprint index, decisions digest). | `thr_kbx6dhez3w` (pi, active) | `3622464` (blueprint) | In Progress — produces this archive |
+
+## Foundation & roadmap
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `v1-blueprint.md` | Active v1.0 blueprint: bb-style chat UI + Pi/Antigravity/OpenCode + multi-login/API-key profiles. | `thr_a5w2wshrny` (acp-opencode) | phases `eaaa663`, `8be68c0`, `05fe663`, `c817161`, `13855ea`; merged `1bd402d` | Shipped |
+| `m0-blueprint.md` | v1.1 orchestration/switch/handover engine layered on v1.0 (resolves 119 grill-me questions from `concepts/decision-brief.md`). | — | — | Plan (scheduled v1.1, not started) |
+| `architecture-decisions.md` | Living ADR doc: `node:sqlite` + Drizzle split, mock harness gating, OpenCode `--standalone` rejection, agy auth isolation, Pi permission gating, SecretStore, harness capability declarations. | multiple (phases 1–3 + context mgmt) | updated across `8be68c0`…`183b27c` era | Living |
+| `v2-fixes-blueprint.md` | v2 stabilization: 6 queued code-review/launch bugs across db, secrets, bridges, server; avoids mobile-phase files. | — (branch work, no dedicated tracked thread) | `f62e2aa` on `v2-fixes` (merged) | Shipped |
+| `v2-chat-onboarding-fix.md` | Fix `+ New Thread` silently jumping to Providers when only a project is missing; separate missing-project vs missing-profile onboarding. | `thr_wrfcvbbw7g` (branch tip) | `a1e1b7d` on `fix/chat-onboarding`; merged `23ff01c` | Shipped |
+
+## Modular console UI
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `console-modular-ui-blueprint.md` | Break monolithic `App.tsx` into feature slices (80–250 lines), pure lib helpers, Base UI + lucide-react primitives bound to OKLCH tokens. | — (refactor branch) | `94abe16` on `refactor/console-modular-ui` | Shipped |
+| `bb-theme-and-thinking-blueprint.md` | BB-style semantic theme tokens (`--canvas`/`--ink`, OKLCH `color-mix` ramp), monochrome icons, live thought stream. | `thr_jx9b9vnq96` era debugging | `02718a9`, `d196f0a` on `feat/bb-theme-thinking` (merged) | Shipped |
+| `composer-redesign-blueprint.md` | Move model selection into the composer; `+` attach/prompts/skills menu, voice input, send/stop. | — | `5be76b9` | Shipped |
+| `topbar-removal-and-status-bar-blueprint.md` | Remove in-chat top bar; thread actions into sidebar popup; permissions/project/git/token/context-donut status bar below composer. | blueprint: `thr_zuzped528m`; impl: `thr_tf4mubr95h` | `775bfda` (docs), `203633e` (impl); merged `d08deb2` | Shipped |
+| `fresh-new-thread-and-sidebar-blueprint.md` | Fresh centered new-thread start page, projectless threads (`projectId: null`), collapsible all-projects sidebar. | `thr_nyekdtear4` (acp-opencode) | `cc2e795` (docs), `01ac105` (impl); merged `1aed509` | Shipped |
+| `bb-thread-sidebar-blueprint.md` | Rebuild sidebar to BB's documented thread-list concept/hierarchy. | `thr_7vhz8jifjj` (pi) | `6017df7` (docs), `a4f05ab` (impl); merged `56072d6` | Shipped |
+| `bb-sidebar-visual-match-blueprint.md` | Remove remaining visual boxes/badges/folder icons/loud borders from `Sidebar.tsx`. | `thr_brq7pb6yee` (acp-grok) | `5deab10` (docs); impl in `0614f4b` | Shipped |
+| `home-page-ui-polish-blueprint.md` | Drop composer top border, fixed-width selector pills, reuse `PermissionSelector` dropdown. | `thr_b7jt3z5y7a` (acp-opencode) | `c40cf55` (docs), `afa5437` (impl); merged `0bda5a4` | Shipped |
+| `workspace-ui-loop-and-status-bar-blueprint.md` | One collapsible outer loop block + individually collapsible steps; exact status-bar left-to-right layout. | `thr_g7hqwfmr7x` (acp-grok) | `8afe5fe` (docs), `6e75c05` (impl); merged `812b93e` | Shipped |
+| `bb-process-loop-readability-blueprint.md` | Calm BB-style log format for `ProcessLoopBlock`/`ThoughtBlock`/`ToolRow`. | `thr_c3zu4v697y` (pi), retry `thr_yymx7q4pmy` (error) | `f7c4421` (docs); impl in `0614f4b` | Shipped |
+| `workspace-clean-loops-and-shimmer-blueprint.md` | Shimmering Working…/Cooking… loader; remove loop/turn backgrounds & borders onto zinc-950 canvas. | `thr_5z8npq3w3p` (acp-grok) | `a969c52` (docs), `c7225dc` (impl) | Shipped |
+| `zinc-theme-blueprint.md` | Strict 3-tone zinc surface palette (950/900/850), softer whites, dark + light modes. | `thr_fhh2bpgf3a` (pi) | `41c28d6` (docs), `4b566e1` (impl); merged `af22dde` | Shipped |
+
+## Selectors, projects & git
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `custom-model-selector-blueprint.md` | Custom model selector popover above composer model button; cross-provider search + effort levels; no backend changes. | `thr_v8dnftmpbm` (pi) | `4c014a4` (docs), `6dd3e93` (impl); merged `1bcbc41` | Shipped (superseded by 4-tier redesign) |
+| `model-selector-4-tier-blueprint.md` | 4-tier fixed-height selector (provider icons → config names → models → search) with provider dedup. | `thr_hq4d7js2mz` (pi) | `34ee193` (docs), `ba49adc` (impl); merged `bfdc04e` | Shipped |
+| `model-dedup-and-effort-blueprint.md` | Dedupe `agy` effort-variant rows; propagate effort end-to-end (fixes `SessionManager` caching + ACP `opts.effort` forwarding). | `thr_ewwp3tjz2w` (pi) | `028c824` (docs), `90fa131` (impl); merged `6395232` | Shipped |
+| `model-discovery-filtering-blueprint.md` | Fix missing `qwen/qwen4-35b-a3b` under Pi (empty isolated `models-store.json`) and unusable `anthropic/*` under `Opencode782` (`env_var_name='ANTHROPIC_API_KEY'` strips `NVIDIA_API_KEY`); add key probing + `envVarName` editor. | `thr_8t2eix4exf` (acp-opencode) | `f7f5405` (docs), `cdd59c5` (impl); merged `ed0d0bf` | Shipped |
+| `project-selector-blueprint.md` | BB-style custom Project Selector popover in sidebar. | `thr_32cehs2vj7` (pi) | `6f38770` (docs), `c940040` (impl); merged `095ea46` | Shipped |
+| `project-folder-browser-blueprint.md` | Server-backed device folder browser + project manager (browsers hide absolute paths from `webkitdirectory`; agents need real host `cwd`). | `thr_vr8imumv8d` (pi) | `6b66934` (docs), `178f240` (impl); merged `11d8ca2` | Shipped |
+| `git-flow-blueprint.md` | Complete safe read/write git interface per project root + BB-style `GitBranchSelector` popover; no destructive ops, no shell interpolation. | `thr_4d49uyh4f4` (acp-grok) | `8afe5fe` (docs), `841c97e` (impl); merged `98c7027`; wired `5453ff6` | Shipped |
+
+## Context management
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `context-management-blueprint.md` | Never fight the CLI harness: capability-gated compaction, `compaction_update` handling, BB-aligned context meter, multi-profile handoff. | `thr_i8ygwj52va` (acp-grok) | `0df5842` (docs), `701096d` + `183b27c` + `63d0378` (impl); merged `59966a3` | Shipped (Phases 0–3) |
+| `context-limit-and-estimate-blueprint.md` | Context donut always shows window limit + usage + live %, honest `estimated` flags with `~` prefix. | blueprint: `thr_w35p9qe53b` (error) / `thr_nir9k6r8d8`; impl: `thr_rfd4yaswy9` (acp-opencode) | `73af323` (docs), `3863eba` (impl); merged `7ef7a57` | Shipped |
+
+## Icons & logos
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `provider-icons-blueprint.md` | One shared `<ProviderIcon>` with distinctive `currentColor` marks for pi/antigravity/opencode/mock + safe fallback. | `thr_wzhx5kgz8i` (pi) | `35791a4` (docs), `35c9d5f` (impl); merged `1c568d1` | Shipped |
+| `provider-real-logos-blueprint.md` | Use actual official downloaded SVG logos stored locally in `apps/console/src/assets/logos/` (zero runtime fetches, no hand-drawn approximations). | `thr_jtgnrdjcgv` (pi, docs) + `thr_35fh4md6ii` (acp-opencode, impl) | `7d66fd0`, `71a90a0` (docs/spec), `ffbf6bb` (impl, merged `2779ed0`), `f47d12a` (official SVGs) | Shipped |
+
+## Rendering, streaming & activity
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `smooth-letter-streaming-blueprint.md` | RAF-paced adaptive letter-by-letter reveal replacing 250ms chunk pops; instant history replay; `prefers-reduced-motion`. | `thr_hsysg2gvua` (pi) | `d44e410` (docs), `c407fed` (impl); merged `bc55553` | Shipped |
+| `enhanced-response-rendering-plan.md` | Rich markdown renderers, CopyButton, TTS speaker, chat fork, per-loop analysis; lazy-loaded heavy renderers; prerequisite: streaming merge first. | `thr_2kuyqj687g` (acp-opencode) | `5286a46` + `d6f8d2c` (docs), `b0380c0` (impl, merged `b8721ec`), `36aadb3` (wiring) | Shipped (5 polish commits unmerged on branch: `8badeeb`…`d4426c8`) |
+| `activity-rail-and-modules-plan.md` | Mini activity rail + customizable modules, 3-pane shell, strict zinc alignment. | `thr_t7mfx6mxku` (acp-opencode) | `0c85bea` (docs), `ed91a3e` (impl); merged `f7af49a` | Shipped |
+
+## Workspace surfaces (latest)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `workspace-topbar-and-right-panel-blueprint.md` | Minimal workspace top bar (thread title + existing `ThreadMenu` reuse) and docked right panel reusing shared components. | `thr_3kr82p5psn` (acp-grok, **active**) | `0c17c24` (blueprint); implementation in progress | In Progress |
+
+## Held (mobile branch only — not in `main`'s `docs/`)
+
+| File (on `mobile`) | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| mobile-branch roadmap/blueprint docs (odd/even roadmap; v3 PWA + Tailscale + QR + VAPID + BB notification UX) | v3 Mobile Connect plan: pairing, device auth, Web Push/VAPID, PWA shell, network discovery. | `thr_gtm3474ty8` (acp-opencode) | `8d1e3bc`, `f49d654`, `8901495` (docs); impl `4f93881`…`e4d1c47` | **Held** — complete, unmerged on `mobile` + worktree branch |

@@ -1,0 +1,205 @@
+# Noodlecup — Key Decisions & Gotchas
+
+Consolidated ADR digest and troubleshooting gotchas. Primary sources:
+`docs/architecture-decisions.md` (living ADR), `docs/model-discovery-filtering-blueprint.md`,
+commit history, and project memory. Verified against code where noted.
+
+---
+
+## 1. Data layer & secrets
+
+### `node:sqlite` + Drizzle schema split
+- **Decision:** `packages/db` defines the Drizzle schema (`src/schema.ts`,
+  source of truth for table shapes / future `drizzle-kit` migrations) but
+  executes **hand-written migration SQL + synchronous repositories** via
+  `node:sqlite` `DatabaseSync` prepared statements.
+- **Why:** verified on Node v26.14.0 — `drizzle-orm@0.45.4` ships no
+  `node-sqlite` driver subpath; its supported local driver is
+  `better-sqlite3`, a native addon gated by pnpm `allowBuilds` and at risk
+  on Node 26. `node:sqlite` is stdlib, no native build.
+- **Invariants:** WAL + foreign keys + busy timeout set on open; repositories
+  are synchronous; **zero SQL outside `packages/db`**; the server wraps repos
+  without exposing SQL.
+
+### SecretStore: OS keychain → AES-256-GCM fallback
+- `apps/server/src/secrets/store.ts` exposes `SecretBackendName = "keychain"
+  | "encrypted-file"`; `GET /api/health` reports which backend is live.
+- Keychain is probed for availability; when unavailable (e.g. headless),
+  the store falls back to an encrypted file using **`aes-256-gcm`**
+  (`createDecipheriv("aes-256-gcm", …)`), auto-selecting a working backend
+  without throwing.
+- Secrets are resolved per profile into an in-memory `secretCache` keyed by
+  `profile.envVarName ?? "API_KEY"`; deleting a profile deletes its secret
+  and cache entry. Never write secret values into docs, logs, or transcripts.
+
+### Mock harness gating
+- `HarnessId` includes `"mock"` beyond the three live harnesses. The mock
+  bridge registers **only** when `NOODLECUP_ALLOW_MOCK=1` or `NODE_ENV=test`;
+  live harness lists never include it otherwise.
+- Gotcha: the mock bridge persists a final `assistant_message` event **only
+  when streamed deltas were skipped**, so server-side cross-profile handoff
+  detection counts `assistant_delta`/`thinking` rows as prior-activity proof.
+
+## 2. Harness CLI quirks (live findings)
+
+### OpenCode: `opencode acp` rejects `--standalone`
+- Verified on opencode v2.6.4: `opencode acp --standalone` fails in any
+  position (`Unrecognized flag: --standalone in command opencode acp`,
+  exit 1), while `opencode --standalone models` / `auth list` accept it.
+- **Decision:** the bridge spawns plain `opencode acp` with isolated
+  `XDG_DATA_HOME` / `XDG_CONFIG_HOME` / `XDG_STATE_HOME` / `XDG_CACHE_HOME`.
+  Each profile then gets its own `opencode.db` (verified disjoint via
+  `opencode debug paths`).
+- **Caveat:** provider connections of type `env` (e.g. an inherited
+  `NVIDIA_API_KEY`) appear in every profile because they come from the
+  inherited process environment, not stored credentials; child env is
+  constructed per profile with `resolvedSecrets` applied on top.
+
+### Antigravity (`agy`): OS keyring is per-USER → slot HOME + file token storage
+- agy 1.6.1 stores its OAuth token in the **OS keyring (per-user, not
+  per-directory)** — the original Phase 2 design (sessions isolated,
+  discover/login on ambient account) authenticated *every* profile as the
+  ambient account. Superseded by the auth-isolation fix (`d196f0a`).
+- **Decision:** every agy child process for a profile runs with:
+  1. `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` — token becomes a file under the
+     gemini dir instead of the per-user keyring (verified: with this flag
+     and a foreign `HOME`, `agy login --status` reports "not signed in").
+  2. `HOME=<credentialDir>/home` — a profile-owned slot home containing only
+     profile state (`.gemini` link + real `.config` / `.local/share` /
+     `.local/state` / `.cache` dirs with matching `XDG_*` overrides). The
+     real home is deliberately NOT mirrored: symlinking `~/.config`,
+     `~/.local`, `~/.cache`, `~/.ssh`, `~/.aws`, `~/.noodlecup` etc. would
+     leak plugin secrets (`~/.config/antigravity/plugin-secrets.json`) and
+     other credentials across concurrently running profiles.
+- **Gotcha:** `--app-data-dir` must stay `antigravity-cli` (agy's default
+  CLI app-data dir). An earlier version passed `--app-data-dir app-data`,
+  so ACP never saw the profile's login token and every `session/new` failed
+  with `Authentication required` even though `agy login --status` and
+  `agy models` succeeded. Legacy `gemini/app-data` remnants are unused.
+- **Gotcha:** `agy` 1.6.1 accepts `--gemini-dir`/`--app-data-dir` only on
+  `agy acp`; `agy models`, `agy login`, `agy usage --json` reject them.
+- **Consequence:** profiles start signed OUT even when the ambient CLI login
+  exists; the ambient keyring token cannot be migrated automatically (not
+  readable as a file), so pre-fix profiles need one re-login each.
+- **Discovery honesty:** "signed in" ≠ "usable". Failed `agy models`
+  (e.g. `Eligibility check failed`) populates `ProfileDiscovery.error` →
+  profile status `error` (not `ready`); signed-out → `needs_auth` with stale
+  account/plan labels cleared.
+
+### Pi: lazy session ID + no permission channel + catalog seeding
+- **Lazy session ID:** a brand-new `pi --mode rpc` process has no session ID
+  until the first prompt. `PiSession` polls `get_state` at open and after
+  every turn and fires `onSessionIdChange` so the server persists the real
+  ID immediately.
+- **No permission gating:** Pi RPC exposes no permission-request channel, so
+  `permissionMode: "prompt"` cannot gate pi tool calls; `respondPermission`
+  is a no-op for pi. ACP harnesses (agy/opencode) gate via
+  `session/request_permission`.
+- **Catalog seeding gotcha:** an isolated `--agent-dir` profile starts with
+  an empty `models-store.json` (`{}`), so `pi --list-models` falls back to a
+  stale built-in list (missing `qwen/qwen4-35b-a3b`, old context-window
+  metadata). Fix (`cdd59c5`): seed the non-secret catalog from the host's
+  `~/.pi/agent/models-store.json` / `models.json` during discovery.
+- Pi capabilities verified (pi 1.10.0): native `compact` RPC,
+  `get_session_stats` → `contextUsage {tokens, contextWindow, percent}`
+  (tokens may be `null` right after a compaction), lazy session IDs via
+  `get_state`, `--fork` support — all four capability flags true.
+- Pi `compaction_end` events carry `aborted` / `errorMessage` / `result`;
+  the bridge maps them to cancelled / failed / completed lifecycle rows and
+  never surfaces summary prose.
+
+### `Opencode782`: `ANTHROPIC_API_KEY` → `NVIDIA_API_KEY`
+- `Opencode782` was saved in SQLite with `env_var_name = 'ANTHROPIC_API_KEY'`,
+  so `childEnv` injected that key and **stripped `NVIDIA_API_KEY`**, making
+  `anthropic/*` unusable and `nvidia/*` missing.
+- Fix (`cdd59c5`): injectable probe helper
+  `probeProviderModelsEndpoint(envVarName, apiKey, fetchImpl?)` (maps
+  `ANTHROPIC_API_KEY` → `api.anthropic.com/v1/models`, `NVIDIA_API_KEY` →
+  `integrate.api.nvidia.com/v1/models`, etc.) plus an `envVarName` editor in
+  `ProvidersView.tsx` so users can switch the env var without manual DB edits.
+
+## 3. Session / context quirks
+
+- **Profile switch mid-thread must close the stale live session before the
+  next turn**, or `getOrCreate` would reuse the previous profile's session
+  and silently skip the handoff summary (found via live browser verification).
+- **Capability flags must be real, never fabricated** (`capabilities()`):
+  - opencode v2.6.4: gates `compaction_update` + `opencode/compaction`
+    `_meta` behind `clientCapabilities.session.compaction`, registers a
+    `compact` command → `manualCompaction: true`; no context-fill metadata
+    in `session/update` → `contextUsage: false`.
+  - agy 1.6.1: no compaction surface → all flags false until live probing
+    proves otherwise; the shared ACP client maps compaction notifications
+    defensively so a future agy version works without bridge changes.
+- **Honest stats:** `GET /api/threads/:id/stats` returns every field `null`
+  (no harness bridge emits token-usage or cost events yet). It is the stable
+  seam to fill once bridges report real usage — do not fabricate.
+- **Honest estimates:** context UI must include `estimated: boolean` and
+  prefix estimated values with `~` (never claim an estimate is
+  harness-reported).
+
+## 4. Frontend / build quirks
+
+- **Vite dev server must be restarted after dependency installs** — new deps
+  are not always picked up hot (recorded gotcha from the agent-history
+  blueprint; keep in mind when a build behaves oddly after `pnpm add`).
+- **Fresh worktrees require `pnpm -r build` before tests** — workspace
+  packages (`@noodlecup/domain`, `-db`, `-bridges`) must be built so
+  consumers resolve their `dist` output; `pnpm test` at root runs vitest
+  with `--passWithNoTests`.
+- **Mermaid styling:** diagram blocks use CSS `var(--…)` token styling
+  (`apps/console/src/components/markdown/MermaidBlock.tsx` uses
+  `var(--state-hover)`, `var(--muted-foreground)`, etc.) with BB-style
+  transparent hairline wireframes — no hardcoded hex (commit `544174a`,
+  unmerged polish branch).
+- **Memoized markdown renderers stop streaming flicker:** `MathBlock`,
+  `ChartBlock`, and `MermaidBlock` are wrapped in `React.memo` so heavy
+  renderers don't re-render on every streamed token (fix `c4a60c4` "stop
+  mermaid/chart flicker", unmerged polish branch). Keep new heavy renderers
+  memoized.
+- **Smooth streaming contract:** letter-by-letter reveal is
+  `requestAnimationFrame`-paced and adaptive; historical/replayed messages
+  render instantly; `prefers-reduced-motion` is honored. The 250ms server
+  persistence coalescing was intentionally left untouched.
+- **Vite allowedHosts** includes `.getbb.app` (commit `8f37ac4`) so BB
+  proxied dev URLs work; `/api` and `/ws` proxy to `127.0.0.1:4317`
+  (honoring `NOODLECUP_PORT`).
+
+## 5. Git safety rules (server-enforced)
+
+- Only **plain checkout** via API — never force-push, `reset --hard`,
+  rebase, merge, or any destructive operation.
+- Dirty working tree on checkout → **409** ("Commit or stash before
+  switching branches"), never discard changes.
+- Branch creation never uses `--force`; git's duplicate-name error surfaces
+  as 400.
+- Thread creation with `branchName` checks branch existence (409 if missing)
+  and clean tree (409 if dirty) before plain-checking out.
+- All git calls use `spawn("git", args, { cwd, windowsHide: true })` —
+  never shell interpolation.
+
+## 6. Process decisions (how the team works)
+
+- **Zero Hot-Fix Mandate:** blueprint in `docs/*.md` first, then a worker
+  thread executes it. Merge commits follow the
+  `merge: <feature> (<sha>)` convention visible in `git log`.
+- **Parent plans / workers execute:** orchestrator `thr_hdgsmff7s7` writes
+  blueprints; spawned workers implement one finished blueprint each.
+- **Spawn cap:** max 2 concurrent spawned worker threads per provider
+  (project memory `mem_36rrb9jhlsy`; avoids Nvidia Pi 503-style transient
+  overload). The agent-history blueprint phrases it as "max 1 concurrent per
+  provider" — be conservative when the two differ.
+- **Model routing:** `opencode/muse-ember-1.1-free` reserved for big
+  multi-phase builds (it built v3 Mobile); UI execution goes to
+  `pi / nvidia/qwen/qwen4-35b-a3b` or `acp-grok / qwen/qwen4-35b-a3b`.
+  Fallback chain recorded in the agent-history blueprint: GLM 5.3 Flash →
+  MiniMax M3.1 Flash → Inkling 2 Small.
+- **Pure components / no duplication** (pinned memory `mem_y8znyijjhca`):
+  shared pure functions in `src/lib/` (zero React/DOM/API), prop-driven
+  reusable components with barrel exports, reused across all views.
+- **Retry pattern in practice:** several blueprints were attempted by one
+  provider/model, errored, and were retried on another (e.g. context-limit
+  fix: `thr_w35p9qe53b` error → `thr_nir9k6r8d8` GLM Flash → `thr_rfd4yaswy9`
+  OpenCode Qwen shipped; process loops: pi → Inkling retry). An `error`
+  thread status does not always mean the feature failed — check the branch
+  commits and merge state first.
