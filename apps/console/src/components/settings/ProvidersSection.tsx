@@ -8,7 +8,7 @@ import { StatusDot } from "../StatusDot.js";
 import { Alert } from "../ui/alert.js";
 import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
-import { Select } from "../ui/input.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "../ui/select.js";
 
 const ENV_VAR_OPTIONS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "NVIDIA_API_KEY"];
 
@@ -16,22 +16,30 @@ const ENV_VAR_OPTIONS = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"
 function EnvVarEditor({ profile, onChanged }: { profile: ProfileRecord; onChanged: () => Promise<void> }) {
   if (profile.authMethod !== "api_key") return null;
   const current = profile.envVarName ?? "";
+  const options = [
+    { value: "", label: "Env var…" },
+    ...ENV_VAR_OPTIONS.map((v) => ({ value: v, label: v })),
+    ...(current && !ENV_VAR_OPTIONS.includes(current) ? [{ value: current, label: current }] : []),
+  ];
   return (
     <Select
-      aria-label={`API key env var for ${profile.name}`}
-      title="Env var this profile's API key is read from"
       value={current}
-      className="max-w-[170px]"
-      onChange={(e) => {
-        void api.patchProfile(profile.id, { envVarName: e.target.value || null })
+      onValueChange={(value) => {
+        void api.patchProfile(profile.id, { envVarName: value || null })
           .then(() => api.discover(profile.id)) // refresh discovery immediately
           .catch(() => undefined)
           .then(onChanged);
       }}
+      items={toSelectItems(options)}
     >
-      <option value="">Env var…</option>
-      {ENV_VAR_OPTIONS.map((v) => <option key={v} value={v}>{v}</option>)}
-      {current && !ENV_VAR_OPTIONS.includes(current) ? <option value={current}>{current}</option> : null}
+      <SelectTrigger aria-label={`API key env var for ${profile.name}`} title="Env var this profile's API key is read from" className="max-w-[170px]">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.slice(1).map((o) => (
+          <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+        ))}
+      </SelectContent>
     </Select>
   );
 }
@@ -43,18 +51,27 @@ function DefaultModelEditor({ profile, onChanged }: { profile: ProfileRecord; on
     void api.discover(profile.id).then((d) => setModels(d.models)).catch(() => {});
   }, [profile.id]);
 
+  const options = [
+    { value: "", label: "Default model…" },
+    ...models.map((m) => ({ value: m.id, label: m.label })),
+    ...(profile.defaultModel && !models.some((m) => m.id === profile.defaultModel)
+      ? [{ value: profile.defaultModel, label: profile.defaultModel }]
+      : []),
+  ];
   return (
     <Select
-      aria-label={`Default model for ${profile.name}`}
       value={profile.defaultModel ?? ""}
-      onChange={(e) => { void api.patchProfile(profile.id, { defaultModel: e.target.value || null }).then(onChanged); }}
-      className="max-w-[180px]"
+      onValueChange={(value) => { void api.patchProfile(profile.id, { defaultModel: value || null }).then(onChanged); }}
+      items={toSelectItems(options)}
     >
-      <option value="">Default model…</option>
-      {models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-      {profile.defaultModel && !models.some((m) => m.id === profile.defaultModel) ? (
-        <option value={profile.defaultModel}>{profile.defaultModel}</option>
-      ) : null}
+      <SelectTrigger aria-label={`Default model for ${profile.name}`} className="max-w-[180px]">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.slice(1).map((o) => (
+          <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+        ))}
+      </SelectContent>
     </Select>
   );
 }

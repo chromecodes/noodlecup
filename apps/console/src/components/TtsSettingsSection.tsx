@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { TTS_POSITIONS, TTS_SPEEDS, TTS_UI_MODES, type TtsPrefs, type TtsPosition, type TtsUiMode } from "../lib/ttsPlayer.js";
 import { cn } from "../lib/cn.js";
 import { Card } from "./ui/card.js";
-import { Select } from "./ui/input.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "./ui/select.js";
 
 export interface TtsSettingsSectionProps {
   prefs: TtsPrefs;
@@ -93,19 +93,27 @@ export function TtsSettingsSection({ prefs, voices = [], onChange, title, classN
           hint={voices.length === 0 ? "No browser voices detected — using system default" : undefined}
           control={
             <Select
-              aria-label="Voice"
-              title="Voice used by the floating player"
-              className="max-w-[180px]"
               value={prefs.voiceUri ?? ""}
-              onChange={(e) => onChange({ voiceUri: e.target.value || null })}
+              onValueChange={(value) => onChange({ voiceUri: value || null })}
+              items={toSelectItems([
+                { value: "", label: "System default" },
+                ...voices.map((v) => ({ value: v.voiceURI, label: `${v.name} · ${v.lang}` })),
+                ...(voiceUnavailable && prefs.voiceUri ? [{ value: prefs.voiceUri, label: "Unavailable voice" }] : []),
+              ])}
             >
-              <option value="">System default</option>
-              {voices.map((v) => (
-                <option key={v.voiceURI} value={v.voiceURI}>
-                  {v.name} · {v.lang}
-                </option>
-              ))}
-              {voiceUnavailable && prefs.voiceUri ? <option value={prefs.voiceUri}>Unavailable voice</option> : null}
+              <SelectTrigger aria-label="Voice" title="Voice used by the floating player" className="max-w-[180px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {voices.map((v) => (
+                  <SelectItem key={v.voiceURI} value={v.voiceURI}>
+                    {v.name} · {v.lang}
+                  </SelectItem>
+                ))}
+                {voiceUnavailable && prefs.voiceUri ? (
+                  <SelectItem value={prefs.voiceUri}>Unavailable voice</SelectItem>
+                ) : null}
+              </SelectContent>
             </Select>
           }
         />
@@ -113,17 +121,26 @@ export function TtsSettingsSection({ prefs, voices = [], onChange, title, classN
           label="Default playback speed"
           control={
             <Select
-              aria-label="Default playback speed"
-              title="Playback speed for new readings"
               value={String(prefs.defaultRate)}
-              onChange={(e) => onChange({ defaultRate: Number(e.target.value) })}
+              onValueChange={(value) => onChange({ defaultRate: Number(value) })}
+              items={toSelectItems([
+                ...TTS_SPEEDS.map((s) => ({ value: String(s), label: formatRate(s) })),
+                ...(rateNotInLadder ? [{ value: String(prefs.defaultRate), label: formatRate(prefs.defaultRate) }] : []),
+              ])}
             >
-              {TTS_SPEEDS.map((s) => (
-                <option key={s} value={String(s)}>
-                  {formatRate(s)}
-                </option>
-              ))}
-              {rateNotInLadder ? <option value={String(prefs.defaultRate)}>{formatRate(prefs.defaultRate)}</option> : null}
+              <SelectTrigger aria-label="Default playback speed" title="Playback speed for new readings">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {TTS_SPEEDS.map((s) => (
+                  <SelectItem key={s} value={String(s)}>
+                    {formatRate(s)}
+                  </SelectItem>
+                ))}
+                {rateNotInLadder ? (
+                  <SelectItem value={String(prefs.defaultRate)}>{formatRate(prefs.defaultRate)}</SelectItem>
+                ) : null}
+              </SelectContent>
             </Select>
           }
         />
@@ -131,16 +148,20 @@ export function TtsSettingsSection({ prefs, voices = [], onChange, title, classN
           label="Position on screen"
           control={
             <Select
-              aria-label="Position on screen"
-              title="Where the floating player sits"
               value={prefs.position}
-              onChange={(e) => onChange({ position: e.target.value as TtsPosition })}
+              onValueChange={(value) => onChange({ position: value as TtsPosition })}
+              items={toSelectItems(TTS_POSITIONS.map((p) => ({ value: p, label: POSITION_LABELS[p] })))}
             >
-              {TTS_POSITIONS.map((p) => (
-                <option key={p} value={p}>
-                  {POSITION_LABELS[p]}
-                </option>
-              ))}
+              <SelectTrigger aria-label="Position on screen" title="Where the floating player sits">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {TTS_POSITIONS.map((p) => (
+                  <SelectItem key={p} value={p}>
+                    {POSITION_LABELS[p]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
             </Select>
           }
         />
@@ -148,16 +169,20 @@ export function TtsSettingsSection({ prefs, voices = [], onChange, title, classN
           label="Player UI mode"
           control={
             <Select
-              aria-label="Player UI mode"
-              title="Classic shows title, timer and settings; compact is minimal"
               value={prefs.uiMode}
-              onChange={(e) => onChange({ uiMode: e.target.value as TtsUiMode })}
+              onValueChange={(value) => onChange({ uiMode: value as TtsUiMode })}
+              items={toSelectItems(TTS_UI_MODES.map((m) => ({ value: m, label: UI_MODE_LABELS[m] })))}
             >
-              {TTS_UI_MODES.map((m) => (
-                <option key={m} value={m}>
-                  {UI_MODE_LABELS[m]}
-                </option>
-              ))}
+              <SelectTrigger aria-label="Player UI mode" title="Classic shows title, timer and settings; compact is minimal">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {TTS_UI_MODES.map((m) => (
+                  <SelectItem key={m} value={m}>
+                    {UI_MODE_LABELS[m]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
             </Select>
           }
         />

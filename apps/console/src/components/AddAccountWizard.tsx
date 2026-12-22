@@ -6,7 +6,8 @@ import { cn } from "../lib/cn.js";
 import { Alert } from "./ui/alert.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent } from "./ui/dialog.js";
-import { Input, Select } from "./ui/input.js";
+import { Input } from "./ui/input.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "./ui/select.js";
 
 export function AddAccountWizard({
   open,
@@ -195,9 +196,24 @@ export function AddAccountWizard({
             <label className="text-sm text-[var(--muted-foreground)]">4 · {authMethod.kind === "api_key" ? "Enter API key" : "Sign in interactively"}</label>
             {authMethod.kind === "api_key" ? (
               <>
-                <Select aria-label="Env var" className="w-full py-2 text-sm" value={envVarName} onChange={(e) => setEnvVarName(e.target.value)}>
-                  <option value="">Environment variable for this key…</option>
-                  {(authMethod.envVarOptions ?? []).map((v) => <option key={v} value={v}>{v}</option>)}
+                <Select
+                  value={envVarName}
+                  onValueChange={(value) => setEnvVarName(value ?? "")}
+                  items={toSelectItems([
+                    { value: "", label: "Environment variable for this key…" },
+                    ...(authMethod.envVarOptions ?? []).map((v) => ({ value: v, label: v })),
+                  ])}
+                >
+                  <SelectTrigger aria-label="Env var" className="w-full py-2 text-sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(authMethod.envVarOptions ?? []).map((v) => (
+                      <SelectItem key={v} value={v}>
+                        {v}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
                 </Select>
                 <Input type="password" className="w-full" placeholder="API key (stored in SecretStore only)" value={secret} onChange={(e) => setSecret(e.target.value)} autoComplete="off" />
                 <div className="flex gap-2">

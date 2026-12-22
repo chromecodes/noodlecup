@@ -4,7 +4,7 @@ import { readRailPrefs, setStartupModule, writeRailPrefs } from "../../lib/railP
 import { useSpeechVoices, useTtsPrefs } from "../../state/useSpeechSynthesis.js";
 import { TtsSettingsSection } from "../TtsSettingsSection.js";
 import { Card } from "../ui/card.js";
-import { Select } from "../ui/input.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "../ui/select.js";
 import { FontSettingsSection } from "./FontSettingsSection.js";
 
 /** Startup module choices — rail module ids plus the “last active” rule. */
@@ -41,14 +41,18 @@ export function GeneralSection({ secretBackend }: { secretBackend: string }) {
         </p>
         <div className="mt-3">
           <Select
-            aria-label="Startup module"
             value={railPrefs.startupModule}
-            className="max-w-[220px]"
-            onChange={(e) => changeStartupModule(e.target.value)}
+            onValueChange={(value) => changeStartupModule(value || "last")}
+            items={toSelectItems(STARTUP_OPTIONS.map((o) => ({ value: o.value, label: o.label })))}
           >
-            {STARTUP_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>{o.label}</option>
-            ))}
+            <SelectTrigger aria-label="Startup module" className="max-w-[220px]">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {STARTUP_OPTIONS.map((o) => (
+                <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+              ))}
+            </SelectContent>
           </Select>
         </div>
         <p className="mt-2 text-[11px] text-[var(--subtle-foreground)]">Applies the next time Noodlecup loads.</p>

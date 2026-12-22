@@ -7,7 +7,7 @@ import { Composer } from "../Composer.js";
 import { ComposerStatusBar } from "../ComposerStatusBar.js";
 import { Timeline } from "../Timeline.js";
 import { Button } from "../ui/button.js";
-import { Select } from "../ui/input.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "../ui/select.js";
 
 /**
  * Side-by-side thread workbench (blueprint §4.2): pick any existing thread or
@@ -80,18 +80,22 @@ export function ParallelChatTab({
         <p className="text-xs text-[var(--muted-foreground)]">Run a second conversation side-by-side.</p>
         <Select
           value=""
-          onChange={(e) => { if (e.target.value) onSelectThread(e.target.value); }}
-          aria-label="Choose a thread to mirror"
-          className="w-full max-w-[260px]"
+          onValueChange={(value) => { if (value) onSelectThread(value); }}
+          items={toSelectItems([
+            { value: "", label: "Choose a thread…" },
+            ...threads.map((t) => ({ value: t.id, label: t.title })),
+          ])}
         >
-          <option value="" disabled>
-            Choose a thread…
-          </option>
-          {threads.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.title}
-            </option>
-          ))}
+          <SelectTrigger aria-label="Choose a thread to mirror" className="w-full max-w-[260px]">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {threads.map((t) => (
+              <SelectItem key={t.id} value={t.id}>
+                {t.title}
+              </SelectItem>
+            ))}
+          </SelectContent>
         </Select>
         <Button variant="secondary" size="sm" onClick={onCreateParallel}>
           <Plus className="h-3.5 w-3.5" />
@@ -107,16 +111,24 @@ export function ParallelChatTab({
       <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--border-hairline)] px-2 py-1">
         <Select
           value={threadId}
-          onChange={(e) => { if (e.target.value) onSelectThread(e.target.value); }}
-          aria-label="Parallel thread"
-          className="h-6 min-w-0 flex-1 text-[11px]"
+          onValueChange={(value) => { if (value) onSelectThread(value); }}
+          items={toSelectItems([
+            ...(threads.some((t) => t.id === threadId)
+              ? []
+              : [{ value: threadId, label: session.thread?.title ?? "…" }]),
+            ...threads.map((t) => ({ value: t.id, label: t.title })),
+          ])}
         >
-          {threads.some((t) => t.id === threadId) ? null : <option value={threadId}>{session.thread?.title ?? "…"}</option>}
-          {threads.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.title}
-            </option>
-          ))}
+          <SelectTrigger aria-label="Parallel thread" className="h-6 min-w-0 flex-1 px-2 py-0 text-[11px]">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {threads.map((t) => (
+              <SelectItem key={t.id} value={t.id}>
+                {t.title}
+              </SelectItem>
+            ))}
+          </SelectContent>
         </Select>
         <Button variant="ghost" size="icon-sm" onClick={onCreateParallel} aria-label="New parallel thread" title="New parallel thread">
           <Plus className="h-3.5 w-3.5" />
