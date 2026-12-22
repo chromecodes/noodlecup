@@ -1008,4 +1008,95 @@ describe("server API + WS (mock bridge)", () => {
     expect((await j("POST", `/api/projects/${proj.id}/git/checkout`, { branch: "" })).status).toBe(400);
     expect((await j("POST", "/api/projects/nope/git/checkout", { branch: "other" })).status).toBe(404);
   });
+
+  it("GET /api/projects/:id/git/diff reports changes with counts and patches", async () => {
+    const repo = join(dir, "diffroute");
+    makeGitRepo(repo); // commits file.txt as "x" (no trailing newline)
+    writeFileSync(join(repo, "file.txt"), "modified\n"); // unstaged modification (1+/1-)
+    writeFileSync(join(repo, "untracked.txt"), "fresh content\n");
+    const proj = (await j("POST", "/api/projects", { name: "DiffRoute", rootPath: repo })).json;
+
+    const diff = await j("GET", `/api/projects/${proj.id}/git/diff`);
+    expect(diff.status).toBe(200);
+    expect(diff.json).toMatchObject({ isGitRepo: true, branch: "main", truncated: false });
+    const byPath = Object.fromEntries(diff.json.files.map((f: any) => [f.path, f]));
+    expect(byPath["file.txt"]).toMatchObject({ status: "modified", staged: false, additions: 1, deletions: 1 });
+    expect(byPath["file.txt"].patch).toContain("diff --git a/file.txt");
+    expect(byPath["untracked.txt"]).toMatchObject({ status: "untracked", staged: false });
+    expect(byPath["untracked.txt"].patch).toContain("+fresh content");
+    expect(diff.json.totalAdditions).toBeGreaterThanOrEqual(2);
+    expect(diff.json.totalDeletions).toBeGreaterThanOrEqual(1);
+
+    // Non-git root: honest negative, not an error.
+    const plainRoot = join(dir, "diffplain");
+    mkdirSync(plainRoot, { recursive: true });
+    const plainProj = (await j("POST", "/api/projects", { name: "DiffPlain", rootPath: plainRoot })).json;
+    const plain = await j("GET", `/api/projects/${plainProj.id}/git/diff`);
+    expect(plain.status).toBe(200);
+    expect(plain.json).toMatchObject({ isGitRepo: false, files: [], totalAdditions: 0, totalDeletions: 0, truncated: false });
+
+    expect((await j("GET", "/api/projects/nope/git/diff")).status).toBe(404);
+  });
+
+  it("POST /api/projects/:id/open-in validates payload and reports launch outcomes honestly", async () => {
+    // Missing project → 404 (before anything is launched).
+    expect((await j("POST", "/api/projects/nope/open-in", { app: "vscode" })).status).toBe(404);
+    // Unknown app id → 400 via the schema enum.
+    expect((await j("POST", `/api/projects/${projectId}/open-in`, { app: "notepad" })).status).toBe(400);
+    expect((await j("POST", `/api/projects/${projectId}/open-in`, { app: 42 })).status).toBe(400);
+
+    // The "Demo" project's root was never created → the launcher 404s.
+    const missingRoot = await j("POST", `/api/projects/${projectId}/open-in`, {});
+    expect(missingRoot.status).toBe(404);
+
+    // Existing root: 200 when the binary is present, 501 when not — never a crash.
+    const repo = join(dir, "openinrepo");
+    makeGitRepo(repo);
+    const proj = (await j("POST", "/api/projects", { name: "OpenInProj", rootPath: repo })).json;
+    const res = await j("POST", `/api/projects/${proj.id}/open-in`, { app: "zed" });
+    expect([200, 501]).toContain(res.status);
+    if (res.status === 200) {
+      expect(res.json).toEqual({ ok: true, app: "zed" });
+    } else {
+      expect(res.json.error).toMatch(/zed/);
+    }
+  });
+
+  it("terminal WS flow: open, stream output, accept input, refuse duplicates, and exit", async () => {
+    const repo = join(dir, "termroute");
+    mkdirSync(repo, { recursive: true });
+    const proj = (await j("POST", "/api/projects", { name: "TermRoute", rootPath: repo })).json;
+
+    const ws = new WebSocket(base.replace("http", "ws") + "/ws");
+    const outputs: any[] = [];
+    const exits: any[] = [];
+    const errors: any[] = [];
+    ws.on("message", (raw) => {
+      const m = JSON.parse(raw.toString());
+      if (m.type === "terminal_output") outputs.push(m);
+      else if (m.type === "terminal_exit") exits.push(m);
+      else if (m.type === "terminal_error") errors.push(m);
+    });
+    await new Promise<void>((res) => ws.on("open", () => res()));
+
+    ws.send(JSON.stringify({ type: "terminal_open", termId: "t-route", projectId: proj.id }));
+    // Pipe-buffered input survives shell startup; output must stream back.
+    ws.send(JSON.stringify({ type: "terminal_input", termId: "t-route", data: "echo nc-ws-term\n" }));
+    await waitFor(() => outputs.some((o) => o.termId === "t-route" && o.data.includes("nc-ws-term")));
+    expect(outputs.some((o) => o.termId === "t-route" && o.stream === "stdout")).toBe(true);
+
+    // Re-opening a live session is refused honestly, without killing it.
+    ws.send(JSON.stringify({ type: "terminal_open", termId: "t-route", projectId: proj.id }));
+    await waitFor(() => errors.some((e) => e.termId === "t-route"));
+    expect(exits.some((e) => e.termId === "t-route")).toBe(false);
+
+    ws.send(JSON.stringify({ type: "terminal_close", termId: "t-route" }));
+    await waitFor(() => exits.some((e) => e.termId === "t-route"));
+
+    // Malformed ids are ignored, never crash the socket.
+    ws.send(JSON.stringify({ type: "terminal_open", termId: "" }));
+    ws.send(JSON.stringify({ type: "terminal_input", termId: 42, data: "x" }));
+    await sleep(100);
+    ws.close();
+  });
 });

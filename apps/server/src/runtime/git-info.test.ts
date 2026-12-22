@@ -7,9 +7,11 @@ import {
   checkoutBranch,
   createBranch,
   getGitStatus,
+  getProjectGitDiff,
   getProjectGitInfo,
   isCleanWorkingTree,
   listProjectGitBranches,
+  parseUnifiedDiff,
   validateBranchName,
 } from "./git-info.js";
 
@@ -23,7 +25,9 @@ function makeRepo(withCommit: boolean): string {
   git(dir, "config", "user.email", "test@test.local");
   git(dir, "config", "user.name", "Test");
   if (withCommit) {
-    writeFileSync(join(dir, "file.txt"), "hello");
+    // Trailing newline matters: without it git treats the last line as
+    // changed on any edit, inflating numstat additions by one.
+    writeFileSync(join(dir, "file.txt"), "hello\n");
     git(dir, "add", ".");
     git(dir, "commit", "--quiet", "-m", "init");
   }
@@ -354,5 +358,152 @@ describe("createBranch", () => {
   it("rejects names in a non-git directory", async () => {
     const plain = mkdtempSync(join(tmpdir(), "nc-create-plain-")); dirs.push(plain);
     expect((await createBranch(plain, "feature/x")).ok).toBe(false);
+  });
+});
+
+describe("parseUnifiedDiff", () => {
+  it("splits a two-file diff with honest counts and full patches", () => {
+    const raw = [
+      "diff --git a/a.txt b/a.txt",
+      "index 1234567..89abcde 100644",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "@@ -1,2 +1,3 @@",
+      " context",
+      "-removed line",
+      "+added line",
+      "+another added",
+      "diff --git a/b.txt b/b.txt",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/b.txt",
+      "@@ -0,0 +1,1 @@",
+      "+fresh content",
+    ].join("\n");
+
+    const files = parseUnifiedDiff(raw);
+    expect(files).toHaveLength(2);
+    expect(files[0]).toMatchObject({ path: "a.txt", additions: 2, deletions: 1 });
+    expect(files[1]).toMatchObject({ path: "b.txt", additions: 1, deletions: 0 });
+    expect(files[0]!.patch).toContain("index 1234567");
+    expect(files[1]!.patch).toContain("new file mode 100644");
+  });
+
+  it("handles deleted files (path from the b/ header fallback)", () => {
+    const raw = [
+      "diff --git a/gone.txt b/gone.txt",
+      "deleted file mode 100644",
+      "--- a/gone.txt",
+      "+++ /dev/null",
+      "@@ -1,1 +0,0 @@",
+      "-bye",
+    ].join("\n");
+    const files = parseUnifiedDiff(raw);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ path: "gone.txt", additions: 0, deletions: 1 });
+  });
+
+  it("returns empty for empty or preamble-only input and never throws", () => {
+    expect(parseUnifiedDiff("")).toEqual([]);
+    expect(parseUnifiedDiff("warning: bogus line\n")).toEqual([]);
+    expect(parseUnifiedDiff("\n\n")).toEqual([]);
+  });
+
+  it("ignores +++/-- markers inside hunk bodies when counting", () => {
+    const raw = [
+      "diff --git a/c.txt b/c.txt",
+      "--- a/c.txt",
+      "+++ b/c.txt",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+    ].join("\n");
+    const files = parseUnifiedDiff(raw);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ path: "c.txt", additions: 1, deletions: 1 });
+  });
+});
+
+describe("getProjectGitDiff", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  it("reports staged, unstaged, and untracked changes with counts and patches", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    // Unstaged modification: replaces the single committed line, so git
+    // honestly reports 1 addition + 1 deletion.
+    writeFileSync(join(repo, "file.txt"), "modified world\n");
+    // Staged addition.
+    writeFileSync(join(repo, "staged.txt"), "staged content\n");
+    git(repo, "add", "staged.txt");
+    // Untracked file with a small text preview.
+    writeFileSync(join(repo, "fresh.txt"), "brand new\n");
+
+    const diff = await getProjectGitDiff(repo);
+    expect(diff.isGitRepo).toBe(true);
+    expect(diff.branch).toBe("main");
+    expect(diff.truncated).toBe(false);
+
+    const byPath = Object.fromEntries(diff.files.map((f) => [f.path, f]));
+    expect(byPath["file.txt"]).toMatchObject({ status: "modified", staged: false });
+    expect(byPath["file.txt"]!.additions).toBe(1);
+    expect(byPath["file.txt"]!.deletions).toBe(1);
+    expect(byPath["file.txt"]!.patch).toContain("diff --git a/file.txt");
+    expect(byPath["staged.txt"]).toMatchObject({ status: "added", staged: true });
+    expect(byPath["fresh.txt"]).toMatchObject({ status: "untracked", staged: false });
+    expect(byPath["fresh.txt"]!.patch).toContain("+brand new");
+    expect(diff.totalAdditions).toBeGreaterThanOrEqual(3);
+    expect(diff.totalDeletions).toBeGreaterThanOrEqual(1);
+  });
+
+  it("reports a clean repo with zero files", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    expect(await getProjectGitDiff(repo)).toEqual({
+      isGitRepo: true,
+      branch: "main",
+      files: [],
+      totalAdditions: 0,
+      totalDeletions: 0,
+      truncated: false,
+    });
+  });
+
+  it("detects deleted and renamed files", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    writeFileSync(join(repo, "rename-me.txt"), "content\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "second");
+    rmSync(join(repo, "file.txt"));
+    git(repo, "mv", "rename-me.txt", "renamed.txt");
+
+    const diff = await getProjectGitDiff(repo);
+    const byPath = Object.fromEntries(diff.files.map((f) => [f.path, f]));
+    expect(byPath["file.txt"]!.status).toBe("deleted");
+    expect(byPath["renamed.txt"]).toMatchObject({ status: "renamed", staged: true });
+  });
+
+  it("caps untracked previews safely (binary + oversized) and marks truncation", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    writeFileSync(join(repo, "blob.bin"), Buffer.from([0, 1, 2, 0, 3]));
+    writeFileSync(join(repo, "big.txt"), "x".repeat(200_000));
+
+    const diff = await getProjectGitDiff(repo);
+    const byPath = Object.fromEntries(diff.files.map((f) => [f.path, f]));
+    expect(byPath["blob.bin"]!.patch).toContain("Binary file");
+    expect(byPath["big.txt"]!.patch).toContain("preview truncated");
+    expect(diff.truncated).toBe(true);
+  });
+
+  it("returns a clean non-repo result for plain, missing, and empty paths", async () => {
+    const expected = { isGitRepo: false, branch: null, files: [], totalAdditions: 0, totalDeletions: 0, truncated: false };
+    const plain = mkdtempSync(join(tmpdir(), "nc-diff-plain-")); dirs.push(plain);
+    expect(await getProjectGitDiff(plain)).toEqual(expected);
+    expect(await getProjectGitDiff(join(plain, "does-not-exist"))).toEqual(expected);
+    expect(await getProjectGitDiff("")).toEqual(expected);
+
+    const empty = makeRepo(false); dirs.push(empty);
+    expect(await getProjectGitDiff(empty)).toEqual(expected);
   });
 });

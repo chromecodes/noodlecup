@@ -126,6 +126,39 @@ export const GitStatusSchema = z.object({
 });
 export type GitStatus = z.infer<typeof GitStatusSchema>;
 
+// ---- Project git diff (GET /api/projects/:id/git/diff) ----
+/** One changed path with its unified patch text (empty for untracked previews). */
+export const GitDiffFileSchema = z.object({
+  path: z.string(),
+  status: z.enum(["modified", "added", "deleted", "renamed", "untracked"]),
+  staged: z.boolean(),
+  additions: z.number(),
+  deletions: z.number(),
+  patch: z.string(),
+});
+export type GitDiffFile = z.infer<typeof GitDiffFileSchema>;
+
+/**
+ * Full working-tree diff for a project root. Non-git or missing paths report
+ * `isGitRepo: false` with otherwise-empty fields; huge diffs set
+ * `truncated: true` once the total patch exceeds the server-side cap.
+ */
+export const ProjectGitDiffSchema = z.object({
+  isGitRepo: z.boolean(),
+  branch: z.string().nullable(),
+  files: z.array(GitDiffFileSchema),
+  totalAdditions: z.number(),
+  totalDeletions: z.number(),
+  truncated: z.boolean(),
+});
+export type ProjectGitDiff = z.infer<typeof ProjectGitDiffSchema>;
+
+// ---- Open a project in an external app (POST /api/projects/:id/open-in) ----
+export const OpenInAppInputSchema = z.object({
+  app: z.enum(["vscode", "cursor", "zed", "files"]).default("vscode"),
+});
+export type OpenInAppInput = z.infer<typeof OpenInAppInputSchema>;
+
 // ---- Git branch mutations (POST /api/projects/:id/git/{checkout,branches}) ----
 export const GitCheckoutInputSchema = z.object({ branch: z.string().min(1) });
 export type GitCheckoutInput = z.infer<typeof GitCheckoutInputSchema>;

@@ -12,6 +12,7 @@ import {
   GitCheckoutInputSchema,
   GitCreateBranchInputSchema,
   LoginStartSchema,
+  OpenInAppInputSchema,
   PatchProfileSchema,
   PatchProjectSchema,
   PatchThreadSchema,
@@ -34,10 +35,13 @@ import {
   checkoutBranch,
   createBranch,
   getGitStatus,
+  getProjectGitDiff,
   getProjectGitInfo,
   isCleanWorkingTree,
   listProjectGitBranches,
 } from "./runtime/git-info.js";
+import { openProjectInApp } from "./runtime/open-in-app.js";
+import { TerminalManager } from "./runtime/terminal-manager.js";
 import { deriveThreadTitle } from "./runtime/title-gen.js";
 
 export interface BuildAppOptions {
@@ -202,6 +206,29 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const project = repos.projects.get(id);
     if (!project) return reply.code(404).send(bad(404, "project not found"));
     return getProjectGitInfo(project.rootPath);
+  });
+
+  // Working-tree diff for a project root: porcelain status + numstat counts +
+  // bounded patches. Huge diffs degrade to `truncated: true`, never blow up.
+  app.get("/api/projects/:id/git/diff", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    return getProjectGitDiff(project.rootPath);
+  });
+
+  // Launch an external app (VS Code / Cursor / Zed / OS file manager) on the
+  // project root. Data-driven table, never a shell; 404 when the project or
+  // its root is missing, 501 when the launcher binary is not on PATH.
+  app.post("/api/projects/:id/open-in", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const p = parse(OpenInAppInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid open-in payload"));
+    const result = openProjectInApp(project.rootPath, p.data!.app);
+    if (!result.ok) return reply.code(result.statusCode).send(bad(result.statusCode, result.error));
+    return reply.code(200).send({ ok: true as const, app: result.app });
   });
 
   // Device folder browser — directories only, never file contents.
@@ -521,7 +548,58 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const payload = JSON.stringify({ type: "login_event", loginId, event });
     for (const ws of subs) { try { if (ws.readyState === ws.OPEN) ws.send(payload); } catch { /* dropped */ } }
   }
+
+  // --- Interactive terminals over /ws (blueprint §2.3) ---
+  // Client → server: `terminal_open { termId, projectId?, threadId? }`,
+  // `terminal_input { termId, data }`, `terminal_close { termId }`.
+  // Server → client: `terminal_output { termId, data, stream }`,
+  // `terminal_exit { termId, code }`, plus `terminal_error { termId, error }`
+  // for refused opens. Sessions are owned by the socket that opened them and
+  // are killed when that socket closes or the server shuts down.
+  const terminals = new TerminalManager();
+  const termOwners = new Map<string, Set<WebSocket>>();
+  const validTermId = (v: unknown): v is string =>
+    typeof v === "string" && v.length > 0 && v.length <= 128 && !/[\u0000-\u001f\u007f]/.test(v);
+
+  terminals.onOutput((termId, data, stream) => {
+    const owners = termOwners.get(termId);
+    if (!owners) return;
+    const payload = JSON.stringify({ type: "terminal_output", termId, data, stream });
+    for (const ws of owners) { try { if (ws.readyState === ws.OPEN) ws.send(payload); } catch { /* dropped */ } }
+  });
+  terminals.onExit((termId, code) => {
+    const owners = termOwners.get(termId);
+    if (!owners) return;
+    termOwners.delete(termId);
+    const payload = JSON.stringify({ type: "terminal_exit", termId, code });
+    for (const ws of owners) { try { if (ws.readyState === ws.OPEN) ws.send(payload); } catch { /* dropped */ } }
+  });
+
+  /**
+   * Terminal cwd from a `terminal_open` message: the given project's or the
+   * thread's project root. `null` when neither resolves (caller falls back to
+   * the shared scratch dir). Synchronous on purpose — a project root never
+   * needs I/O, and a synchronous open means `terminal_input` frames sent
+   * right behind `terminal_open` always find the live session.
+   */
+  const resolveTerminalCwd = (msg: { projectId?: unknown; threadId?: unknown }): string | null => {
+    if (typeof msg.projectId === "string") {
+      const project = repos.projects.get(msg.projectId);
+      if (project) return project.rootPath;
+    }
+    if (typeof msg.threadId === "string") {
+      const thread = repos.threads.get(msg.threadId);
+      if (thread?.projectId) {
+        const project = repos.projects.get(thread.projectId);
+        if (project) return project.rootPath;
+      }
+    }
+    return null;
+  };
+
   wss.on("connection", (ws: WebSocket) => {
+    // Terminals opened by *this* socket; killed on close.
+    const socketTerms = new Set<string>();
     ws.on("message", (raw: Buffer) => {
       let msg: any;
       try { msg = JSON.parse(raw.toString()); } catch { return; }
@@ -545,6 +623,36 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         }
       } else if (msg.type === "login_input" && typeof msg.loginId === "string") {
         loginRunner.writeInput(msg.loginId, String(msg.text ?? ""));
+      } else if (msg.type === "terminal_open" && validTermId(msg.termId)) {
+        const termId: string = msg.termId;
+        const openSession = (cwd: string) => {
+          if (ws.readyState !== ws.OPEN) return;
+          if (terminals.open(termId, cwd)) {
+            socketTerms.add(termId);
+            let owners = termOwners.get(termId);
+            if (!owners) { owners = new Set(); termOwners.set(termId, owners); }
+            owners.add(ws);
+          } else {
+            ws.send(JSON.stringify({ type: "terminal_error", termId, error: "terminal already open" }));
+          }
+        };
+        const known = resolveTerminalCwd(msg);
+        if (known !== null) {
+          openSession(known);
+        } else {
+          // Projectless/threadless: the shared scratch dir (created once,
+          // best-effort — the manager degrades to the OS temp dir if missing).
+          void (async () => {
+            const scratch = join(home, "scratch");
+            await mkdir(scratch, { recursive: true }).catch(() => { /* fallback */ });
+            openSession(scratch);
+          })();
+        }
+      } else if (msg.type === "terminal_input" && validTermId(msg.termId)) {
+        terminals.write(msg.termId, typeof msg.data === "string" ? msg.data : "");
+      } else if (msg.type === "terminal_close" && validTermId(msg.termId)) {
+        terminals.kill(msg.termId);
+        socketTerms.delete(msg.termId);
       }
     });
     ws.on("close", () => {
@@ -556,10 +664,14 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         subs.delete(ws);
         if (subs.size === 0) loginSubs.delete(lid);
       }
+      // Every terminal this socket opened dies with it (no orphaned shells).
+      for (const termId of socketTerms) terminals.kill(termId);
+      socketTerms.clear();
     });
   });
 
   const close = async () => {
+    terminals.closeAll();
     await loginRunner.cancelAll().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
     for (const client of wss.clients) { try { client.close(); } catch { /* noop */ } }
