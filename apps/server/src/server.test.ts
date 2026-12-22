@@ -1,11 +1,35 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import WebSocket from "ws";
 import { openDb, createRepositories } from "@noodlecup/db";
+import type {
+  BrowserDriver,
+  BrowserTabInfo,
+  EvalOptions,
+  ExtractOptions,
+  ExtractResult,
+  MarkdownOptions,
+  MarkdownResult,
+  NavigateOptions,
+  OpenOptions,
+  PressKeyOptions,
+  ScreenshotOptions,
+  ScreenshotResult,
+  ScrollOptions,
+  SelectOptions,
+  SnapshotOptions,
+  SnapshotResult,
+  TakeoverEvent,
+  TakeoverRequest,
+  TypeOptions,
+  WaitOptions,
+  WaitResult,
+} from "@noodlecup/browser";
 import { buildApp, type BuiltApp } from "./app.js";
+import { BrowserService } from "./runtime/browser-service.js";
 import { createSecretStore } from "./secrets/store.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -1098,5 +1122,333 @@ describe("server API + WS (mock bridge)", () => {
     ws.send(JSON.stringify({ type: "terminal_input", termId: 42, data: "x" }));
     await sleep(100);
     ws.close();
+  });
+});
+
+// ---- Browser agent routes (blueprint §4): always driven by an injected fake ----
+
+/** In-memory driver standing in for ManagedCdpDriver — never real Chrome. */
+class FakeBrowserDriver implements BrowserDriver {
+  closed = false;
+  tabsList: BrowserTabInfo[] = [];
+  opened: string[] = [];
+  navigated: NavigateOptions[] = [];
+  closedTabs: Array<string | undefined> = [];
+  scrolled: ScrollOptions[] = [];
+  keys: string[] = [];
+  private seq = 0;
+
+  async tabs(): Promise<BrowserTabInfo[]> {
+    return [...this.tabsList];
+  }
+  async open(url: string, opts: OpenOptions = {}): Promise<BrowserTabInfo> {
+    this.opened.push(url);
+    const tab: BrowserTabInfo = { id: `tab-${++this.seq}`, url, title: `Page ${this.seq}`, active: true };
+    this.tabsList = opts.newTab ? [...this.tabsList, tab] : [tab];
+    return tab;
+  }
+  async navigate(opts: NavigateOptions): Promise<BrowserTabInfo> {
+    this.navigated.push(opts);
+    if (opts.url !== undefined) {
+      const target = this.tabsList.find((t) => t.id === opts.tabId || t.active);
+      if (target) {
+        target.url = opts.url;
+        target.title = `Page ${opts.url}`;
+      }
+    }
+    if (opts.tabId) this.tabsList = this.tabsList.map((t) => ({ ...t, active: t.id === opts.tabId }));
+    const tab = this.tabsList.find((t) => t.active) ?? this.tabsList[0];
+    if (!tab) throw new Error("no tab");
+    return { ...tab };
+  }
+  async closeTab(tabId?: string): Promise<void> {
+    this.closedTabs.push(tabId);
+    if (tabId) {
+      if (!this.tabsList.some((t) => t.id === tabId)) throw new Error(`Unknown browser tab: ${tabId}`);
+      this.tabsList = this.tabsList.filter((t) => t.id !== tabId);
+    } else {
+      this.tabsList = this.tabsList.slice(0, -1);
+    }
+  }
+  async snapshot(_opts?: SnapshotOptions): Promise<SnapshotResult> {
+    throw new Error("unused");
+  }
+  async screenshot(_opts?: ScreenshotOptions): Promise<ScreenshotResult> {
+    return { data: Buffer.from("fake-png").toString("base64"), mimeType: "image/png" };
+  }
+  async readMarkdown(_opts?: MarkdownOptions): Promise<MarkdownResult> {
+    throw new Error("unused");
+  }
+  async extractTable(_opts?: ExtractOptions): Promise<ExtractResult> {
+    throw new Error("unused");
+  }
+  async click(): Promise<void> {}
+  async type(_refOrSelector: string, _text: string, _opts?: TypeOptions): Promise<void> {}
+  async select(_refOrSelector: string, _value: string, _opts?: SelectOptions): Promise<void> {}
+  async scroll(opts: ScrollOptions): Promise<void> {
+    this.scrolled.push(opts);
+  }
+  async pressKey(key: string, _opts?: PressKeyOptions): Promise<void> {
+    this.keys.push(key);
+  }
+  async wait(_opts: WaitOptions): Promise<WaitResult> {
+    return { matched: true };
+  }
+  async evalJs(_expression: string, _opts?: EvalOptions): Promise<unknown> {
+    throw new Error("unused");
+  }
+  async requestTakeover(req?: TakeoverRequest): Promise<TakeoverEvent> {
+    return { reason: req?.reason ?? "manual", message: "takeover requested", requestedAt: Date.now() };
+  }
+  async close(): Promise<void> {
+    this.closed = true;
+  }
+}
+
+describe("browser agent routes + policy guard (fake driver)", () => {
+  let dir: string;
+  let built: BuiltApp;
+  let base: string;
+  let fake: FakeBrowserDriver;
+  const createdKeys: string[] = [];
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "nc-browser-"));
+    const db = openDb(join(dir, "app.db"));
+    const secretStore = await createSecretStore({ backend: "encrypted-file", homeDir: dir });
+    const browserService = new BrowserService({
+      home: dir,
+      frameIntervalMs: 20,
+      idleTimeoutMs: 0,
+      createDriver: (key) => {
+        createdKeys.push(key);
+        fake = new FakeBrowserDriver();
+        return fake;
+      },
+    });
+    built = await buildApp({ repos: createRepositories(db), secretStore, noodlecupHome: dir, allowMock: true, sessionIdleMs: 0, browserService });
+    await built.app.listen({ port: 0, host: "127.0.0.1" });
+    const addr = built.app.server.address() as any;
+    base = `http://127.0.0.1:${addr.port}`;
+  });
+  afterAll(async () => {
+    await built.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const j = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(base + path, {
+      method,
+      headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let json: any = null;
+    try { json = JSON.parse(text); } catch { /* empty */ }
+    return { status: res.status, json, text };
+  };
+
+  it("GET /api/browser/tabs never launches a browser", async () => {
+    const res = await j("GET", "/api/browser/tabs");
+    expect(res.status).toBe(200);
+    expect(res.json).toMatchObject({ session: "default", tabs: [], activeTabId: null, paused: false, streaming: false });
+    expect(createdKeys).toHaveLength(0); // no silent browser launches
+  });
+
+  it("POST /api/browser/open is policy-guarded and launches on demand", async () => {
+    const file = await j("POST", "/api/browser/open", { url: "file:///etc/passwd" });
+    expect(file.status).toBe(400);
+    expect(file.json.code).toBe("blocked_scheme");
+    const ssrf = await j("POST", "/api/browser/open", { url: "http://169.254.169.254/latest/meta-data" });
+    expect(ssrf.status).toBe(400);
+    expect(ssrf.json.code).toBe("blocked_ssrf");
+    const loop = await j("POST", "/api/browser/open", { url: "http://localhost:3000/" });
+    expect(loop.status).toBe(400);
+    expect(loop.json.code).toBe("blocked_loopback");
+    expect((await j("POST", "/api/browser/open", {})).status).toBe(400);
+    expect(createdKeys).toHaveLength(0); // guards run before any driver creation
+
+    const ok = await j("POST", "/api/browser/open", { url: "https://example.com/" });
+    expect(ok.status).toBe(201);
+    expect(ok.json.session).toBe("default");
+    expect(ok.json.tab).toMatchObject({ url: "https://example.com/", active: true });
+    expect(createdKeys).toEqual(["default"]);
+    const tabs = await j("GET", "/api/browser/tabs");
+    expect(tabs.json.tabs).toHaveLength(1);
+    expect(tabs.json.activeTabId).toBe(ok.json.tab.id);
+  });
+
+  it("GET/PUT /api/projects/:id/browser-policy round-trips and re-guards navigation", async () => {
+    // Unknown ids are a clean 404 — only real projects and the "default" session resolve.
+    expect((await j("GET", "/api/projects/nope/browser-policy")).status).toBe(404);
+    expect((await j("PUT", "/api/projects/nope/browser-policy", { allowLoopback: true })).status).toBe(404);
+
+    const def = await j("GET", "/api/projects/default/browser-policy");
+    expect(def.status).toBe(200);
+    expect(def.json).toEqual({ permissionMode: "auto" });
+
+    expect((await j("PUT", "/api/projects/default/browser-policy", { allowedDomains: [""] })).status).toBe(400);
+
+    // Persisting a policy evicts the live driver and re-guards the next open.
+    const put = await j("PUT", "/api/projects/default/browser-policy", { allowLoopback: true, deniedDomains: ["evil.example"] });
+    expect(put.status).toBe(200);
+    expect(put.json).toMatchObject({ allowLoopback: true, deniedDomains: ["evil.example"] });
+    const local = await j("POST", "/api/browser/open", { url: "http://localhost:3000/" });
+    expect(local.status).toBe(201);
+    const denied = await j("POST", "/api/browser/open", { url: "https://evil.example/x" });
+    expect(denied.status).toBe(400);
+    expect(denied.json.code).toBe("blocked_domain");
+
+    // Per-project policies are independent of the default session.
+    const proj = (await j("POST", "/api/projects", { name: "PolicyProj", rootPath: join(dir, "policyproj") })).json;
+    const pput = await j("PUT", `/api/projects/${proj.id}/browser-policy`, { allowedDomains: ["docs.example"] });
+    expect(pput.status).toBe(200);
+    const pget = await j("GET", `/api/projects/${proj.id}/browser-policy`);
+    expect(pget.json).toMatchObject({ allowedDomains: ["docs.example"] });
+    const defAgain = await j("GET", "/api/projects/default/browser-policy");
+    expect(defAgain.json).toMatchObject({ allowLoopback: true, deniedDomains: ["evil.example"] });
+  });
+
+  it("navigate validates, guards, and forwards; close reports unknown tabs honestly", async () => {
+    await j("POST", "/api/browser/open", { url: "https://example.com/" });
+    const nav = await j("POST", "/api/browser/navigate", { url: "https://example.com/next" });
+    expect(nav.status).toBe(200);
+    expect(nav.json.tab.url).toBe("https://example.com/next");
+    expect((await j("POST", "/api/browser/navigate", { back: true })).status).toBe(200);
+    expect((await j("POST", "/api/browser/navigate", { reload: true })).status).toBe(200);
+    expect((await j("POST", "/api/browser/navigate", {})).status).toBe(400);
+    expect((await j("POST", "/api/browser/navigate", { url: "file:///x" })).status).toBe(400);
+    expect(fake.navigated).toEqual([
+      { url: "https://example.com/next" },
+      { back: true },
+      { reload: true },
+    ]);
+
+    expect((await j("POST", "/api/browser/close", {})).status).toBe(204);
+    expect(fake.closedTabs).toEqual([undefined]);
+    expect((await j("POST", "/api/browser/close", { tabId: "tab-999" })).status).toBe(404);
+  });
+
+  it("POST /api/browser/takeover/resume clears the paused state", async () => {
+    const resume = await j("POST", "/api/browser/takeover/resume", {});
+    expect(resume.status).toBe(200);
+    expect(resume.json).toEqual({ ok: true, session: "default", paused: false });
+    expect((await j("GET", "/api/browser/tabs")).json.paused).toBe(false);
+  });
+
+  it("/ws streams browser_state + browser_frame and forwards input + takeover", async () => {
+    await j("POST", "/api/browser/open", { url: "https://example.com/" });
+    const ws = new WebSocket(base.replace("http", "ws") + "/ws");
+    const msgs: any[] = [];
+    ws.on("message", (raw) => { try { msgs.push(JSON.parse(raw.toString())); } catch { /* ignore */ } });
+    await new Promise<void>((res) => ws.on("open", () => res()));
+    ws.send(JSON.stringify({ type: "browser_subscribe", session: "default" }));
+
+    await waitFor(() => msgs.some((m) => m.type === "browser_state" && m.state.tabs.length >= 1));
+    await waitFor(() => msgs.some((m) => m.type === "browser_frame"));
+    const state = msgs.find((m) => m.type === "browser_state" && m.state.tabs.length >= 1);
+    expect(state.state.streaming).toBe(true);
+
+    // Wheel + keyboard forwarding reach the driver.
+    ws.send(JSON.stringify({ type: "browser_input", session: "default", input: { kind: "scroll", deltaY: 120 } }));
+    ws.send(JSON.stringify({ type: "browser_input", session: "default", input: { kind: "key", key: "Tab" } }));
+    await waitFor(() => fake.scrolled.length > 0 && fake.keys.includes("Tab"));
+
+    // Coordinate-only clicks fail honestly instead of pretending to work.
+    ws.send(JSON.stringify({ type: "browser_input", session: "default", input: { kind: "click", x: 5, y: 5 } }));
+    await waitFor(() => msgs.some((m) => m.type === "browser_error" && /coordinate clicks/.test(m.error)));
+
+    // Malformed payloads are rejected without crashing the socket.
+    ws.send(JSON.stringify({ type: "browser_input", session: "default", input: { kind: "nope" } }));
+    await waitFor(() => msgs.some((m) => m.type === "browser_error" && m.error === "invalid browser input payload"));
+
+    // Takeover on → browser_takeover(paused) + state.paused; HTTP resume clears it.
+    ws.send(JSON.stringify({ type: "browser_input", session: "default", input: { kind: "takeover", active: true, reason: "captcha" } }));
+    await waitFor(() => msgs.some((m) => m.type === "browser_takeover" && m.paused === true && m.request?.reason === "captcha"));
+    await waitFor(() => msgs.some((m) => m.type === "browser_state" && m.state.paused === true));
+
+    const resume = await j("POST", "/api/browser/takeover/resume", { session: "default" });
+    expect(resume.status).toBe(200);
+    await waitFor(() => msgs.some((m) => m.type === "browser_takeover" && m.paused === false));
+
+    // Socket close detaches watchers: the frame stream stops.
+    const frameCount = msgs.filter((m) => m.type === "browser_frame").length;
+    ws.close();
+    await sleep(150);
+    expect(msgs.filter((m) => m.type === "browser_frame")).toHaveLength(frameCount);
+  });
+
+  it("deleting a project evicts its browser session driver", async () => {
+    const proj = (await j("POST", "/api/projects", { name: "BrowserProj", rootPath: join(dir, "browserproj") })).json;
+    await j("POST", "/api/browser/open", { url: "https://example.com/", session: proj.id });
+    expect(built.browserService.hasSession(proj.id)).toBe(true);
+    expect((await j("DELETE", `/api/projects/${proj.id}`)).status).toBe(204);
+    expect(built.browserService.hasSession(proj.id)).toBe(false);
+  });
+
+  it("auto-attaches the noodlecup-browser MCP config only when enabled", async () => {
+    const d = mkdtempSync(join(tmpdir(), "nc-mcp-"));
+    const db = openDb(join(d, "app.db"));
+    const ss = await createSecretStore({ backend: "encrypted-file", homeDir: d });
+    // The CLI only needs to exist (existsSync gate); contents are irrelevant.
+    const cliPath = join(d, "cli.js");
+    writeFileSync(cliPath, "#!/usr/bin/env node\n");
+    const openCalls: any[] = [];
+    const spyBridge: any = {
+      harnessId: "mock",
+      displayName: "MCP Spy",
+      authMethods: () => [{ id: "api_key", label: "Key", kind: "api_key" }],
+      startLogin: () => { throw new Error("unused"); },
+      discover: async () => ({ authenticated: true, models: [], quota: null }),
+      openSession: async (opts: any) => {
+        openCalls.push(opts);
+        return {
+          sessionId: "s-mcp",
+          sendMessage: async () => {},
+          respondPermission: async () => {},
+          cancel: async () => {},
+          close: async () => {},
+          onEvent: () => () => {},
+        };
+      },
+    };
+
+    try {
+      // Disabled (the default): no mcpConfigPath is ever passed to bridges.
+      const appOff = await buildApp({ repos: createRepositories(db), secretStore: ss, bridges: { mock: spyBridge }, noodlecupHome: d, allowMock: true });
+      try {
+        const repos = createRepositories(db);
+        const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", envVarName: "MOCK_API_KEY", credentialDir: d });
+        const proj = repos.projects.create({ name: "P", rootPath: join(d, "p") });
+        const thr = repos.threads.create({ projectId: proj.id, profileId: prof.id });
+        await appOff.sessionManager.getOrCreate(thr.id);
+        expect(openCalls[0].mcpConfigPath).toBeUndefined();
+      } finally {
+        await appOff.close();
+      }
+
+      // Enabled: the bridge receives a per-thread config registering noodlecup-browser.
+      const appOn = await buildApp({ repos: createRepositories(db), secretStore: ss, bridges: { mock: spyBridge }, noodlecupHome: d, allowMock: true, browserMcp: { enabled: true, cliPath } });
+      try {
+        const repos = createRepositories(db);
+        const prof = repos.profiles.create({ harnessId: "mock", name: "m2", authMethod: "api_key", envVarName: "MOCK_API_KEY", credentialDir: d });
+        const thr = repos.threads.create({ projectId: null, profileId: prof.id });
+        await appOn.sessionManager.getOrCreate(thr.id);
+        const cfgPath: string = openCalls[1].mcpConfigPath;
+        expect(typeof cfgPath).toBe("string");
+        const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+        const server = cfg.mcpServers["noodlecup-browser"];
+        expect(server.command).toBe(process.execPath);
+        expect(server.args).toContain(cliPath);
+        expect(server.args).toContain("--profile");
+        // Projectless threads get their thread id as the isolated profile key.
+        expect(server.args[server.args.indexOf("--profile") + 1]).toBe(thr.id);
+      } finally {
+        await appOn.close();
+      }
+    } finally {
+      db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
   });
 });

@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@noodlecup/bridges": "workspace:*",
+    "@noodlecup/browser": "workspace:*",
     "@noodlecup/db": "workspace:*",
     "@noodlecup/domain": "workspace:*",
     "fastify": "^5.12.10",

@@ -1,0 +1,358 @@
+import { describe, it, expect } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  type BrowserDriver,
+  type BrowserTabInfo,
+  type EvalOptions,
+  type ExtractOptions,
+  type ExtractResult,
+  type MarkdownOptions,
+  type MarkdownResult,
+  type NavigateOptions,
+  type OpenOptions,
+  type PressKeyOptions,
+  type ScreenshotOptions,
+  type ScreenshotResult,
+  type ScrollOptions,
+  type SelectOptions,
+  type SnapshotOptions,
+  type SnapshotResult,
+  type TakeoverEvent,
+  type TakeoverRequest,
+  type TypeOptions,
+  type WaitOptions,
+  type WaitResult,
+} from "@noodlecup/browser";
+import {
+  BrowserInputError,
+  BrowserService,
+  DEFAULT_BROWSER_SESSION,
+  normalizeSessionKey,
+  readBrowserPolicy,
+  writeBrowserPolicy,
+  type BrowserServiceMessage,
+} from "./browser-service.js";
+import { DEFAULT_BROWSER_POLICY } from "@noodlecup/domain";
+
+/** In-memory driver: records every call so tests assert real forwarding. */
+class FakeBrowserDriver implements BrowserDriver {
+  closed = false;
+  tabsList: BrowserTabInfo[] = [];
+  opened: Array<{ url: string; opts: OpenOptions }> = [];
+  navigated: NavigateOptions[] = [];
+  closedTabs: Array<string | undefined> = [];
+  clicks: string[] = [];
+  typed: Array<{ selector: string; text: string; submit?: boolean }> = [];
+  scrolled: ScrollOptions[] = [];
+  keys: string[] = [];
+  screenshotCount = 0;
+  private tabSeq = 0;
+
+  async tabs(): Promise<BrowserTabInfo[]> {
+    return [...this.tabsList];
+  }
+  async open(url: string, opts: OpenOptions = {}): Promise<BrowserTabInfo> {
+    if (this.closed) throw new Error("driver closed");
+    this.opened.push({ url, opts });
+    const tab: BrowserTabInfo = { id: `tab-${++this.tabSeq}`, url, title: `Page ${this.tabSeq}`, active: true };
+    this.tabsList = opts.newTab ? [...this.tabsList, tab] : [tab];
+    return tab;
+  }
+  async navigate(opts: NavigateOptions): Promise<BrowserTabInfo> {
+    if (this.closed) throw new Error("driver closed");
+    this.navigated.push(opts);
+    if (opts.url !== undefined) {
+      const target = this.tabsList.find((t) => t.id === opts.tabId || t.active);
+      if (!target) throw new Error("Unknown browser tab");
+      target.url = opts.url;
+      target.title = `Page ${target.url}`;
+    }
+    if (opts.tabId) {
+      this.tabsList = this.tabsList.map((t) => ({ ...t, active: t.id === opts.tabId }));
+    }
+    const tab = this.tabsList.find((t) => t.active) ?? this.tabsList[0];
+    if (!tab) throw new Error("no tab");
+    return { ...tab };
+  }
+  async closeTab(tabId?: string): Promise<void> {
+    this.closedTabs.push(tabId);
+    if (tabId) {
+      if (!this.tabsList.some((t) => t.id === tabId)) throw new Error(`Unknown browser tab: ${tabId}`);
+      this.tabsList = this.tabsList.filter((t) => t.id !== tabId);
+    } else {
+      this.tabsList = this.tabsList.slice(0, -1);
+    }
+  }
+  async snapshot(_opts?: SnapshotOptions): Promise<SnapshotResult> {
+    throw new Error("unused");
+  }
+  async screenshot(_opts?: ScreenshotOptions): Promise<ScreenshotResult> {
+    this.screenshotCount += 1;
+    return { data: Buffer.from("fake-png").toString("base64"), mimeType: "image/png" };
+  }
+  async readMarkdown(_opts?: MarkdownOptions): Promise<MarkdownResult> {
+    throw new Error("unused");
+  }
+  async extractTable(_opts?: ExtractOptions): Promise<ExtractResult> {
+    throw new Error("unused");
+  }
+  async click(refOrSelector: string): Promise<void> {
+    this.clicks.push(refOrSelector);
+  }
+  async type(refOrSelector: string, text: string, opts?: TypeOptions): Promise<void> {
+    this.typed.push({ selector: refOrSelector, text, ...(opts?.submit ? { submit: true } : {}) });
+  }
+  async select(_refOrSelector: string, _value: string, _opts?: SelectOptions): Promise<void> {
+    throw new Error("unused");
+  }
+  async scroll(opts: ScrollOptions): Promise<void> {
+    this.scrolled.push(opts);
+  }
+  async pressKey(key: string, _opts?: PressKeyOptions): Promise<void> {
+    this.keys.push(key);
+  }
+  async wait(_opts: WaitOptions): Promise<WaitResult> {
+    return { matched: true };
+  }
+  async evalJs(_expression: string, _opts?: EvalOptions): Promise<unknown> {
+    throw new Error("unused");
+  }
+  async requestTakeover(req?: TakeoverRequest): Promise<TakeoverEvent> {
+    return {
+      reason: req?.reason ?? "manual",
+      message: req?.message ?? "takeover requested",
+      requestedAt: Date.now(),
+      ...(req?.tabId ? { tabId: req.tabId } : {}),
+    };
+  }
+  async close(): Promise<void> {
+    this.closed = true;
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(fn: () => boolean, ms = 4000): Promise<void> {
+  const start = Date.now();
+  while (!fn()) {
+    if (Date.now() - start > ms) throw new Error("waitFor timeout");
+    await sleep(15);
+  }
+}
+
+function makeService(opts: { created?: string[] } = {}) {
+  const created = opts.created ?? [];
+  // A fresh fake per creation: eviction + recreation must yield new drivers.
+  const drivers: FakeBrowserDriver[] = [];
+  const service = new BrowserService({
+    home: mkdtempSync(join(tmpdir(), "nc-brt-")),
+    frameIntervalMs: 20,
+    idleTimeoutMs: 0,
+    createDriver: (key) => {
+      created.push(key);
+      const driver = new FakeBrowserDriver();
+      drivers.push(driver);
+      return driver;
+    },
+  });
+  const last = (): FakeBrowserDriver => drivers[drivers.length - 1]!;
+  return { service, drivers, created, last };
+}
+
+describe("browser-service", () => {
+  it("normalizeSessionKey sanitizes and defaults safely", () => {
+    expect(normalizeSessionKey(undefined)).toBe(DEFAULT_BROWSER_SESSION);
+    expect(normalizeSessionKey("")).toBe(DEFAULT_BROWSER_SESSION);
+    expect(normalizeSessionKey(42)).toBe(DEFAULT_BROWSER_SESSION);
+    expect(normalizeSessionKey("  proj-1 ")).toBe("proj-1");
+    // Path separators are neutralized into safe profile segments.
+    expect(normalizeSessionKey("../../etc/passwd")).not.toContain("/");
+  });
+
+  it("policy store round-trips and falls back to defaults", () => {
+    const home = mkdtempSync(join(tmpdir(), "nc-pol-"));
+    expect(readBrowserPolicy(home, "default")).toEqual(DEFAULT_BROWSER_POLICY);
+    const saved = writeBrowserPolicy(home, "proj-1", { allowedDomains: ["example.com"], allowLoopback: true });
+    expect(saved).toMatchObject({ allowedDomains: ["example.com"], allowLoopback: true });
+    expect(readBrowserPolicy(home, "proj-1")).toEqual(saved);
+    // Invalid stored content degrades to defaults, never throws.
+    mkdirSync(join(home, "browser-policy"), { recursive: true });
+    writeFileSync(join(home, "browser-policy", "broken.json"), "{not json");
+    expect(readBrowserPolicy(home, "broken")).toEqual(DEFAULT_BROWSER_POLICY);
+    // Empty domains are rejected.
+    expect(() => writeBrowserPolicy(home, "x", { allowedDomains: [""] })).toThrow(BrowserInputError);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("listTabs never launches a driver (no silent browser)", async () => {
+    const { service, created } = makeService();
+    expect(await service.listTabs("default")).toEqual([]);
+    expect(await service.getState("default")).toMatchObject({ session: "default", tabs: [], paused: false, streaming: false });
+    expect(created).toHaveLength(0);
+  });
+
+  it("open is policy-guarded: schemes, SSRF metadata, and loopback are blocked", async () => {
+    const { service, drivers, created } = makeService();
+    const blocked: Array<[string, string]> = [
+      ["file:///etc/passwd", "blocked_scheme"],
+      ["http://169.254.169.254/latest/meta-data", "blocked_ssrf"],
+      ["http://localhost:3000/", "blocked_loopback"],
+      ["http://192.168.1.10/", "blocked_private"],
+      ["javascript:alert(1)", "blocked_scheme"],
+    ];
+    for (const [url, code] of blocked) {
+      await expect(service.open("default", url)).rejects.toMatchObject({ name: "BrowserPolicyError", code });
+    }
+    expect(created).toHaveLength(0); // guards run before any driver creation
+    expect(drivers).toHaveLength(0);
+
+    const tab = await service.open("default", "https://example.com/");
+    expect(tab.url).toBe("https://example.com/");
+    expect(created).toEqual(["default"]);
+    expect(drivers[0]?.opened[0]).toEqual({ url: "https://example.com/", opts: {} });
+  });
+
+  it("putPolicy persists, evicts the live driver, and re-guards with the new policy", async () => {
+    const { service, created } = makeService();
+    await service.open("default", "https://example.com/");
+    expect(service.hasSession("default")).toBe(true);
+
+    await service.putPolicy("default", { allowLoopback: true, deniedDomains: ["evil.example"] });
+    expect(service.hasSession("default")).toBe(false); // evicted: policy is baked into drivers
+    expect(service.getPolicy("default")).toMatchObject({ allowLoopback: true, deniedDomains: ["evil.example"] });
+
+    const tab = await service.open("default", "http://localhost:3000/");
+    expect(tab.url).toBe("http://localhost:3000/");
+    expect(created).toHaveLength(2); // fresh driver with the new policy
+
+    await expect(service.open("default", "https://evil.example/x")).rejects.toMatchObject({ code: "blocked_domain" });
+  });
+
+  it("navigate guards urls, rejects empty moves, and forwards back/forward/reload", async () => {
+    const { service, last } = makeService();
+    await service.open("default", "https://example.com/");
+    await expect(service.navigate("default", {})).rejects.toThrow(BrowserInputError);
+    await expect(service.navigate("default", { url: "file:///x" })).rejects.toMatchObject({ code: "blocked_scheme" });
+
+    await service.navigate("default", { url: "https://example.com/next" });
+    await service.navigate("default", { back: true });
+    await service.navigate("default", { forward: true });
+    await service.navigate("default", { reload: true });
+    expect(last().navigated).toEqual([
+      { url: "https://example.com/next" },
+      { back: true },
+      { forward: true },
+      { reload: true },
+    ]);
+  });
+
+  it("closeTab removes tabs; closing with no driver is a no-op", async () => {
+    const { service, last, created } = makeService();
+    await service.closeTab("default"); // nothing open
+    expect(created).toHaveLength(0);
+
+    const tab = await service.open("default", "https://example.com/");
+    await service.closeTab("default", tab.id);
+    expect(last().closedTabs).toEqual([tab.id]);
+    expect(await service.listTabs("default")).toEqual([]);
+    await expect(service.closeTab("default", "tab-999")).rejects.toThrow(/Unknown browser tab/);
+  });
+
+  it("applyInput forwards scroll/key/element clicks and types honestly", async () => {
+    const { service, last } = makeService();
+    await expect(service.applyInput("default", { kind: "scroll", deltaY: 120 })).rejects.toThrow(/no open browser session/);
+
+    await service.open("default", "https://example.com/");
+    await service.applyInput("default", { kind: "scroll", deltaX: 5, deltaY: 120 });
+    await service.applyInput("default", { kind: "key", key: "Tab" });
+    await service.applyInput("default", { kind: "click", refOrSelector: "e3" });
+    await service.applyInput("default", { kind: "type", refOrSelector: "input[name=q]", text: "hi", submit: true });
+    expect(last().scrolled).toEqual([{ deltaX: 5, deltaY: 120 }]);
+    expect(last().keys).toEqual(["Tab"]);
+    expect(last().clicks).toEqual(["e3"]);
+    expect(last().typed).toEqual([{ selector: "input[name=q]", text: "hi", submit: true }]);
+
+    // Coordinate-only clicks and selector-less typing are honest errors.
+    await expect(service.applyInput("default", { kind: "click", x: 10, y: 20 })).rejects.toThrow(/coordinate clicks/);
+    await expect(service.applyInput("default", { kind: "click" })).rejects.toThrow(/target element/);
+    await expect(service.applyInput("default", { kind: "type", text: "x" })).rejects.toThrow(/target element/);
+  });
+
+  it("watchers get an initial state, frames, and stop after unsubscribe", async () => {
+    const { service } = makeService();
+    const messages: BrowserServiceMessage[] = [];
+    const unsub = service.addWatcher("default", (m) => messages.push(m));
+
+    await waitFor(() => messages.some((m) => m.type === "browser_state"));
+    expect(messages[0]).toMatchObject({ type: "browser_state", session: "default" });
+    const firstState = messages.find((m) => m.type === "browser_state") as Extract<BrowserServiceMessage, { type: "browser_state" }>;
+    expect(firstState.state).toMatchObject({ session: "default", tabs: [], streaming: true });
+
+    // No frames while no browser is open (never launches silently).
+    await sleep(80);
+    expect(messages.filter((m) => m.type === "browser_frame")).toHaveLength(0);
+
+    await service.open("default", "https://example.com/");
+    await waitFor(() => messages.some((m) => m.type === "browser_frame"));
+    const frame = messages.find((m) => m.type === "browser_frame") as Extract<BrowserServiceMessage, { type: "browser_frame" }>;
+    expect(frame.mimeType).toBe("image/png");
+    expect(frame.data).toBe(Buffer.from("fake-png").toString("base64"));
+    await waitFor(() =>
+      messages.some(
+        (m) => m.type === "browser_state" && m.state.tabs.length === 1 && m.state.activeTabId === "tab-1",
+      ),
+    );
+
+    const countBefore = messages.filter((m) => m.type === "browser_frame").length;
+    unsub();
+    await sleep(80);
+    expect(messages.filter((m) => m.type === "browser_frame")).toHaveLength(countBefore);
+  });
+
+  it("takeover round-trips through applyInput and broadcasts browser_takeover", async () => {
+    const { service } = makeService();
+    const messages: BrowserServiceMessage[] = [];
+    service.addWatcher("default", (m) => messages.push(m));
+    await waitFor(() => messages.some((m) => m.type === "browser_state"));
+
+    // Takeover without an open driver still produces an honest fallback event.
+    await service.applyInput("default", { kind: "takeover", active: true, reason: "captcha" });
+    await waitFor(() => messages.some((m) => m.type === "browser_takeover" && m.paused));
+    const paused = messages.find((m) => m.type === "browser_takeover" && m.paused) as Extract<
+      BrowserServiceMessage,
+      { type: "browser_takeover" }
+    >;
+    expect(paused.request?.reason).toBe("captcha");
+    const pausedState = [...messages].reverse().find((m) => m.type === "browser_state" && m.state.paused);
+    expect(pausedState).toBeTruthy();
+
+    await service.applyInput("default", { kind: "takeover", active: false });
+    await waitFor(() => messages.some((m) => m.type === "browser_takeover" && !m.paused));
+    const resumed = [...messages].reverse().find((m) => m.type === "browser_takeover" && !m.paused);
+    expect(resumed).toBeTruthy();
+    expect((await service.getState("default")).paused).toBe(false);
+  });
+
+  it("requestTakeover enriches from the driver when one exists", async () => {
+    const { service } = makeService();
+    await service.open("default", "https://example.com/login");
+    const event = await service.requestTakeover("default", { reason: "login", message: "sign in" });
+    expect(event).toMatchObject({ reason: "login", message: "sign in" });
+    expect((await service.getState("default")).takeover).toMatchObject({ reason: "login" });
+  });
+
+  it("closeAll closes every driver and stops polling", async () => {
+    const { service, drivers } = makeService();
+    const messages: BrowserServiceMessage[] = [];
+    service.addWatcher("default", (m) => messages.push(m));
+    await service.open("default", "https://example.com/");
+    await waitFor(() => messages.some((m) => m.type === "browser_frame"));
+
+    await service.closeAll();
+    expect(drivers.every((d) => d.closed)).toBe(true);
+    const count = messages.filter((m) => m.type === "browser_frame").length;
+    await sleep(80);
+    expect(messages.filter((m) => m.type === "browser_frame")).toHaveLength(count); // polling stopped
+  });
+});

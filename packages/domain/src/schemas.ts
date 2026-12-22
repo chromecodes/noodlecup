@@ -312,3 +312,135 @@ export const SendMessageSchema = z.object({ text: z.string().min(1) });
 export const PermissionResponseSchema = z.object({ decision: z.enum(["allow", "deny"]) });
 export const SecretInputSchema = z.object({ secret: z.string().min(1) });
 export const LoginStartSchema = z.object({ noBrowser: z.boolean().optional() });
+
+// ---- Browser agent (browser-agent blueprint §4: live right-panel tab) ----
+
+/** One open tab as reported by the browser driver (GET /api/browser/tabs). */
+export const BrowserTabInfoSchema = z.object({
+  id: z.string(),
+  url: z.string(),
+  title: z.string(),
+  active: z.boolean(),
+  loading: z.boolean().optional(),
+});
+export type BrowserTabInfo = z.infer<typeof BrowserTabInfoSchema>;
+
+/** Takeover request details (human-in-the-loop: login / 2FA / CAPTCHA). */
+export const BrowserTakeoverReasonSchema = z.enum(["login", "captcha", "2fa", "verification", "manual"]);
+export type BrowserTakeoverReason = z.infer<typeof BrowserTakeoverReasonSchema>;
+
+export const BrowserTakeoverEventSchema = z.object({
+  reason: BrowserTakeoverReasonSchema,
+  message: z.string(),
+  requestedAt: z.number(),
+  tabId: z.string().optional(),
+  url: z.string().optional(),
+  title: z.string().optional(),
+});
+export type BrowserTakeoverEvent = z.infer<typeof BrowserTakeoverEventSchema>;
+
+/**
+ * Per-project (or per-live-session) URL/domain policy. Mirrors the structural
+ * shape of @noodlecup/browser's BrowserPolicy so the server can pass it straight
+ * into the driver registry without conversion.
+ */
+export const BrowserPolicySchema = z.object({
+  /** If non-empty, only these domains (and subdomains) may be visited. */
+  allowedDomains: z.array(z.string().min(1)).max(100).optional(),
+  /** Always-blocked domains. Takes precedence over allowedDomains. */
+  deniedDomains: z.array(z.string().min(1)).max(100).optional(),
+  /** Allow localhost / 127.0.0.0/8 / ::1 when explicitly opted in. */
+  allowLoopback: z.boolean().optional(),
+  /** Allow RFC1918 / ULA private network addresses when explicitly opted in. */
+  allowPrivateNetworks: z.boolean().optional(),
+  /** Ask | Auto | Full permission behaviour. Defaults to "auto". */
+  permissionMode: z.enum(["prompt", "auto", "full"]).optional(),
+  /** Explicitly allow browser_eval_js for this project. */
+  allowEvalJs: z.boolean().optional(),
+});
+export type BrowserPolicy = z.infer<typeof BrowserPolicySchema>;
+
+/** Policy applied when a project (or the default live session) has none stored. */
+export const DEFAULT_BROWSER_POLICY: BrowserPolicy = { permissionMode: "auto" };
+
+/** Live session state broadcast as `browser_state` and served by GET /api/browser/tabs. */
+export const BrowserSessionStateSchema = z.object({
+  session: z.string(),
+  tabs: z.array(BrowserTabInfoSchema),
+  activeTabId: z.string().nullable(),
+  url: z.string().nullable(),
+  title: z.string().nullable(),
+  loading: z.boolean(),
+  /** True while a human Take Over is active (input forwarding window). */
+  paused: z.boolean(),
+  /** True while screencast frames are being streamed to at least one watcher. */
+  streaming: z.boolean(),
+  takeover: BrowserTakeoverEventSchema.nullable(),
+  /** Last driver/screencast error, or null when healthy. */
+  error: z.string().nullable(),
+});
+export type BrowserSessionState = z.infer<typeof BrowserSessionStateSchema>;
+
+// ---- HTTP request payloads for /api/browser/* ----
+
+export const BrowserOpenInputSchema = z.object({
+  url: z.string().min(1),
+  session: z.string().min(1).max(64).optional(),
+  newTab: z.boolean().optional(),
+});
+export type BrowserOpenInput = z.infer<typeof BrowserOpenInputSchema>;
+
+export const BrowserNavigateInputSchema = z.object({
+  session: z.string().min(1).max(64).optional(),
+  tabId: z.string().min(1).optional(),
+  url: z.string().min(1).optional(),
+  back: z.boolean().optional(),
+  forward: z.boolean().optional(),
+  reload: z.boolean().optional(),
+});
+export type BrowserNavigateInput = z.infer<typeof BrowserNavigateInputSchema>;
+
+export const BrowserCloseInputSchema = z.object({
+  session: z.string().min(1).max(64).optional(),
+  tabId: z.string().min(1).optional(),
+});
+export type BrowserCloseInput = z.infer<typeof BrowserCloseInputSchema>;
+
+export const BrowserTakeoverResumeInputSchema = z.object({
+  session: z.string().min(1).max(64).optional(),
+});
+export type BrowserTakeoverResumeInput = z.infer<typeof BrowserTakeoverResumeInputSchema>;
+
+/**
+ * WS `browser_input` payloads — user input forwarding during Take Over
+ * (blueprint §4). `click`/`type` accept an element target (snapshot ref or CSS
+ * selector); coordinate-only clicks are reported honestly by the server until
+ * a driver exposes mouse control.
+ */
+export const BrowserInputSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("click"),
+    refOrSelector: z.string().min(1).optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
+  }),
+  z.object({
+    kind: z.literal("type"),
+    text: z.string(),
+    refOrSelector: z.string().min(1).optional(),
+    submit: z.boolean().optional(),
+  }),
+  z.object({
+    kind: z.literal("scroll"),
+    deltaX: z.number().optional(),
+    deltaY: z.number().optional(),
+    refOrSelector: z.string().min(1).optional(),
+  }),
+  z.object({ kind: z.literal("key"), key: z.string().min(1).max(64) }),
+  z.object({
+    kind: z.literal("takeover"),
+    active: z.boolean(),
+    reason: BrowserTakeoverReasonSchema.optional(),
+  }),
+]);
+export type BrowserInput = z.infer<typeof BrowserInputSchema>;

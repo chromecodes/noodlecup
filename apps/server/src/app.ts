@@ -1,9 +1,17 @@
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { WebSocketServer, type WebSocket } from "ws";
+import { BrowserPolicyError } from "@noodlecup/browser";
 import {
+  BrowserCloseInputSchema,
+  BrowserInputSchema,
+  BrowserNavigateInputSchema,
+  BrowserOpenInputSchema,
+  BrowserPolicySchema,
+  BrowserTakeoverResumeInputSchema,
   CreateProfileSchema,
   CreateProjectSchema,
   CreateThreadSchema,
@@ -29,6 +37,7 @@ import { createAllBridges } from "@noodlecup/bridges";
 import { type Repositories } from "@noodlecup/db";
 import { createSecretStore, type SecretStore } from "./secrets/store.js";
 import { ConflictError, SessionManager, UnsupportedError } from "./runtime/session-manager.js";
+import { BrowserService, DEFAULT_BROWSER_SESSION, normalizeSessionKey } from "./runtime/browser-service.js";
 import { LoginRunner } from "./runtime/login-runner.js";
 import { createDirectory, FsBrowserError, listDirectories } from "./runtime/fs-browser.js";
 import {
@@ -52,6 +61,16 @@ export interface BuildAppOptions {
   noodlecupHome?: string;
   sessionIdleMs?: number;
   logger?: boolean;
+  /** Live browser service (tests inject one with a fake driver factory). */
+  browserService?: BrowserService;
+  /**
+   * Auto-attach the noodlecup-browser MCP server to harness sessions via the
+   * `mcpConfigPath` seam. Defaults to enabled only when NOODLECUP_BROWSER_MCP=1;
+   * cliPath defaults to NOODLECUP_BROWSER_MCP_CLI or the workspace
+   * packages/browser/dist/cli.js. Disabled by default so tests never spawn a
+   * browser.
+   */
+  browserMcp?: { enabled?: boolean; cliPath?: string };
 }
 
 export interface BuiltApp {
@@ -60,7 +79,13 @@ export interface BuiltApp {
   loginRunner: LoginRunner;
   secretStore: SecretStore;
   bridges: Record<string, HarnessBridge>;
+  browserService: BrowserService;
   close: () => Promise<void>;
+}
+
+/** Workspace default for the noodlecup-browser CLI (dist output of packages/browser). */
+function defaultBrowserMcpCliPath(): string {
+  return fileURLToPath(new URL("../../../packages/browser/dist/cli.js", import.meta.url));
 }
 
 function bridgeList(bridges: Record<string, HarnessBridge>) {
@@ -112,6 +137,11 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     return out;
   };
 
+  // Live browser agent (blueprint §4): one registry-backed service; drivers
+  // launch only on explicit operations, and closeAll() runs on shutdown.
+  const browserService = opts.browserService ?? new BrowserService({ home });
+
+  const browserMcpEnabled = opts.browserMcp?.enabled ?? process.env.NOODLECUP_BROWSER_MCP === "1";
   const sessionManager = new SessionManager(opts.repos, (harnessId) => {
     const b = bridges[harnessId];
     if (!b) throw new Error(`no bridge registered for harness: ${harnessId}`);
@@ -119,6 +149,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   }, (profileId) => resolveSecrets(profileId), broadcastThread, {
     noodlecupHome: home,
     ...(opts.sessionIdleMs !== undefined ? { idleMs: opts.sessionIdleMs } : {}),
+    ...(browserMcpEnabled
+      ? {
+          browserMcp: {
+            cliPath: opts.browserMcp?.cliPath ?? process.env.NOODLECUP_BROWSER_MCP_CLI ?? defaultBrowserMcpCliPath(),
+          },
+        }
+      : {}),
   });
   // Prime the secret cache whenever a profile is about to be used via routes.
 
@@ -152,6 +189,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   app.delete("/api/projects/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
     for (const t of repos.threads.list(id)) await sessionManager.close(t.id).catch(() => {});
+    // The project's browser session (if any) goes away with it.
+    await browserService.evict(id).catch(() => {});
     return repos.projects.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "project not found"));
   });
   // Local git branches + current HEAD for a project root (non-git dirs are fine).
@@ -251,6 +290,110 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     } catch (e) {
       if (e instanceof FsBrowserError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
       return reply.code(500).send(bad(500, "failed to create directory"));
+    }
+  });
+
+  // ---- Live browser agent (blueprint §4) ----
+  // Policy errors → 400 with the policy code; unknown tabs → 404; a missing
+  // Chrome/Chromium → 503; any other driver failure → 502. Never a crash.
+  const browserErrorReply = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof BrowserPolicyError) {
+      return reply.code(400).send({ statusCode: 400, error: e.message, code: e.code });
+    }
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/Unknown browser tab/.test(msg)) return reply.code(404).send(bad(404, msg));
+    if (/No Chrome\/Chromium executable found/.test(msg)) return reply.code(503).send(bad(503, msg));
+    return reply.code(502).send(bad(502, msg));
+  };
+
+  // Full live-session state (tabs + paused/streaming flags). Never launches a
+  // browser: an empty tab list simply means no driver exists yet.
+  app.get("/api/browser/tabs", async (req) => {
+    const q = req.query as { session?: string };
+    return browserService.getState(normalizeSessionKey(q.session));
+  });
+
+  app.post("/api/browser/open", async (req, reply) => {
+    const p = parse(BrowserOpenInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid browser open payload"));
+    const session = normalizeSessionKey(p.data!.session);
+    try {
+      const tab = await browserService.open(session, p.data!.url, {
+        ...(p.data!.newTab !== undefined ? { newTab: p.data!.newTab } : {}),
+      });
+      return reply.code(201).send({ session, tab });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  app.post("/api/browser/navigate", async (req, reply) => {
+    const p = parse(BrowserNavigateInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid browser navigate payload"));
+    const { url, back, forward, reload, tabId, session: rawSession } = p.data!;
+    if (url === undefined && !back && !forward && !reload) {
+      return reply.code(400).send(bad(400, "navigate requires url, back, forward, or reload"));
+    }
+    const session = normalizeSessionKey(rawSession);
+    try {
+      const tab = await browserService.navigate(session, {
+        ...(tabId !== undefined ? { tabId } : {}),
+        ...(url !== undefined ? { url } : {}),
+        ...(back !== undefined ? { back } : {}),
+        ...(forward !== undefined ? { forward } : {}),
+        ...(reload !== undefined ? { reload } : {}),
+      });
+      return reply.code(200).send({ session, tab });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  app.post("/api/browser/close", async (req, reply) => {
+    const p = parse(BrowserCloseInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid browser close payload"));
+    const session = normalizeSessionKey(p.data!.session);
+    try {
+      await browserService.closeTab(session, p.data!.tabId);
+      return reply.code(204).send();
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  // Ends a human Take Over: the paused flag clears and watchers are told.
+  app.post("/api/browser/takeover/resume", async (req, reply) => {
+    const p = parse(BrowserTakeoverResumeInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid takeover resume payload"));
+    const session = normalizeSessionKey(p.data!.session);
+    await browserService.resumeTakeover(session);
+    return reply.code(200).send({ ok: true as const, session, paused: false });
+  });
+
+  // Per-project browser policy store. `:id` resolves to an existing project or
+  // the literal "default" live-session key; anything else is a clean 404.
+  const resolvePolicySession = (id: string): string | null => {
+    if (repos.projects.get(id)) return normalizeSessionKey(id);
+    if (id === DEFAULT_BROWSER_SESSION) return DEFAULT_BROWSER_SESSION;
+    return null;
+  };
+  app.get("/api/projects/:id/browser-policy", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const session = resolvePolicySession(id);
+    if (!session) return reply.code(404).send(bad(404, "project not found"));
+    return browserService.getPolicy(session);
+  });
+  app.put("/api/projects/:id/browser-policy", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const session = resolvePolicySession(id);
+    if (!session) return reply.code(404).send(bad(404, "project not found"));
+    const p = parse(BrowserPolicySchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid browser policy payload"));
+    try {
+      const saved = await browserService.putPolicy(session, p.data!);
+      return reply.code(200).send(saved);
+    } catch (e) {
+      return browserErrorReply(reply, e);
     }
   });
 
@@ -600,6 +743,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   wss.on("connection", (ws: WebSocket) => {
     // Terminals opened by *this* socket; killed on close.
     const socketTerms = new Set<string>();
+    // Live-browser watchers opened by *this* socket; detached on close.
+    const socketBrowserUnsubs: Array<() => void> = [];
     ws.on("message", (raw: Buffer) => {
       let msg: any;
       try { msg = JSON.parse(raw.toString()); } catch { return; }
@@ -653,6 +798,31 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       } else if (msg.type === "terminal_close" && validTermId(msg.termId)) {
         terminals.kill(msg.termId);
         socketTerms.delete(msg.termId);
+      } else if (msg.type === "browser_subscribe") {
+        // Screencast + state streaming for one browser session (blueprint §4).
+        const session = normalizeSessionKey(msg.session);
+        socketBrowserUnsubs.push(
+          browserService.addWatcher(session, (m) => {
+            if (ws.readyState !== ws.OPEN) return;
+            try { ws.send(JSON.stringify(m)); } catch { /* dropped */ }
+          }),
+        );
+      } else if (msg.type === "browser_input") {
+        // User input forwarding (Take Over): scroll/key/element actions plus
+        // the takeover toggle itself. Failures surface as browser_error.
+        const session = normalizeSessionKey(msg.session);
+        const parsed = BrowserInputSchema.safeParse(msg.input);
+        if (!parsed.success) {
+          if (ws.readyState === ws.OPEN) {
+            try { ws.send(JSON.stringify({ type: "browser_error", session, error: "invalid browser input payload" })); } catch { /* dropped */ }
+          }
+        } else {
+          void browserService.applyInput(session, parsed.data).catch((e: unknown) => {
+            if (ws.readyState !== ws.OPEN) return;
+            const error = e instanceof Error ? e.message : String(e);
+            try { ws.send(JSON.stringify({ type: "browser_error", session, error })); } catch { /* dropped */ }
+          });
+        }
       }
     });
     ws.on("close", () => {
@@ -667,6 +837,9 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       // Every terminal this socket opened dies with it (no orphaned shells).
       for (const termId of socketTerms) terminals.kill(termId);
       socketTerms.clear();
+      // Browser watchers detach with the socket (polling stops at zero watchers).
+      for (const unsub of socketBrowserUnsubs) { try { unsub(); } catch { /* noop */ } }
+      socketBrowserUnsubs.length = 0;
     });
   });
 
@@ -674,11 +847,15 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     terminals.closeAll();
     await loginRunner.cancelAll().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
+    await browserService.closeAll().catch(() => {});
     for (const client of wss.clients) { try { client.close(); } catch { /* noop */ } }
     await new Promise<void>((resolve) => wss.close(() => resolve()));
     await app.close().catch(() => {});
   };
-  app.addHook("onClose", async () => { await sessionManager.closeAll().catch(() => {}); });
+  app.addHook("onClose", async () => {
+    await sessionManager.closeAll().catch(() => {});
+    await browserService.closeAll().catch(() => {});
+  });
 
-  return { app, sessionManager, loginRunner, secretStore, bridges, close };
+  return { app, sessionManager, loginRunner, secretStore, bridges, browserService, close };
 }

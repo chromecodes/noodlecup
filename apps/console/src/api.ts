@@ -1,4 +1,9 @@
 import type {
+  BrowserNavigateInput,
+  BrowserPolicy,
+  BrowserSessionState,
+  BrowserTabInfo,
+  BrowserTakeoverEvent,
   CreateProfileInput,
   CreateProjectInput,
   CreateThreadInput,
@@ -131,7 +136,34 @@ export const api = {
   compactThread: (threadId: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/compact`, {}),
   resetThreadContext: (threadId: string, withHandoff = false) =>
     req<{ ok: true }>("POST", `/api/threads/${threadId}/reset-context`, { withHandoff }),
+
+  // ---- Live browser agent (browser-agent blueprint §4) ----
+  /** Full live-session state; never launches a browser (empty tabs = none yet). */
+  browserState: (session = "default") =>
+    req<BrowserSessionState>("GET", `/api/browser/tabs?session=${encodeURIComponent(session)}`),
+  /** Policy-guarded open; launches the isolated agent browser on demand. */
+  browserOpen: (url: string, session = "default", newTab = false) =>
+    req<{ session: string; tab: BrowserTabInfo }>("POST", "/api/browser/open", { url, session, newTab }),
+  browserNavigate: (input: BrowserNavigateInput) =>
+    req<{ session: string; tab: BrowserTabInfo }>("POST", "/api/browser/navigate", input),
+  browserClose: (tabId?: string, session = "default") =>
+    req<void>("POST", "/api/browser/close", { session, ...(tabId !== undefined ? { tabId } : {}) }),
+  /** Ends a human Take Over (paused flag clears, watchers are told). */
+  browserResumeTakeover: (session = "default") =>
+    req<{ ok: true; session: string; paused: false }>("POST", "/api/browser/takeover/resume", { session }),
+  /** Per-project (or "default" live-session) domain/SSRF policy. */
+  browserPolicy: (projectId: string) =>
+    req<BrowserPolicy>("GET", `/api/projects/${encodeURIComponent(projectId)}/browser-policy`),
+  setBrowserPolicy: (projectId: string, policy: BrowserPolicy) =>
+    req<BrowserPolicy>("PUT", `/api/projects/${encodeURIComponent(projectId)}/browser-policy`, policy),
 };
+
+/** Server → client messages streamed on `/ws` for a subscribed browser session. */
+export type BrowserWsMessage =
+  | { type: "browser_state"; session: string; state: BrowserSessionState }
+  | { type: "browser_frame"; session: string; seq: number; mimeType: string; data: string }
+  | { type: "browser_takeover"; session: string; paused: boolean; request?: BrowserTakeoverEvent }
+  | { type: "browser_error"; session: string; error: string };
 
 export function parseQuota(p: ProfileRecord): { usedPct: number; summary?: string } | null {
   if (!p.quotaSnapshotJson) return null;
