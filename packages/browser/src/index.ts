@@ -12,4 +12,6 @@ export * from "./web/fetch.js";
 export * from "./extract.js";
 export * from "./managed-driver.js";
 export * from "./driver-registry.js";
+export * from "./extension-protocol.js";
+export * from "./extension-driver.js";
 export * from "./mcp-server.js";
