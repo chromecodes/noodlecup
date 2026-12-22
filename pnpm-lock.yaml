@@ -279,6 +279,9 @@ importers:
       '@noodlecup/bridges':
         specifier: workspace:*
         version: link:../../packages/bridges
+      '@noodlecup/browser':
+        specifier: workspace:*
+        version: link:../../packages/browser
       '@noodlecup/db':
         specifier: workspace:*
         version: link:../../packages/db

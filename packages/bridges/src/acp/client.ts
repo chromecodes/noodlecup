@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { HarnessSession, NormalizedEvent, SessionLaunchOptions } from "@noodlecup/domain";
 
 type JsonRpcId = number;
@@ -640,6 +641,30 @@ export class AcpSession implements HarnessSession {
   }
 }
 
+/**
+ * Resolve an MCP server list from a config file path (browser-agent blueprint
+ * §4 auto-attach). Accepts `{ mcpServers: { name: cfg } }` maps or arrays of
+ * `{ name, ... }`; a missing/malformed file attaches nothing — sessions never
+ * fail over MCP configuration.
+ */
+export function loadMcpServers(mcpConfigPath?: string): any[] {
+  if (!mcpConfigPath) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(mcpConfigPath, "utf8"));
+    const servers = parsed?.mcpServers ?? parsed?.servers;
+    if (Array.isArray(servers)) return servers.filter((s: any) => s && typeof s === "object");
+    if (servers && typeof servers === "object") {
+      return Object.entries(servers as Record<string, any>).map(([name, cfg]) => ({
+        name,
+        ...(cfg && typeof cfg === "object" ? cfg : {}),
+      }));
+    }
+  } catch {
+    /* missing or malformed config: attach nothing */
+  }
+  return [];
+}
+
 export async function openAcpSession(client: AcpClient, opts: SessionLaunchOptions): Promise<AcpSession> {
   const init = await client.request("initialize", {
     protocolVersion: 1,
@@ -656,7 +681,11 @@ export async function openAcpSession(client: AcpClient, opts: SessionLaunchOptio
   let loadFailed = false;
   if (opts.resumeSessionId) {
     try {
-      const res = await client.request("session/load", { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers: [] });
+      const res = await client.request("session/load", {
+        sessionId: opts.resumeSessionId,
+        cwd: opts.cwd,
+        mcpServers: loadMcpServers(opts.mcpConfigPath),
+      });
       sessionId = res?.sessionId ?? opts.resumeSessionId;
     } catch {
       // session/load failed: context started fresh. Queue a calm notice so the
@@ -671,7 +700,7 @@ export async function openAcpSession(client: AcpClient, opts: SessionLaunchOptio
     session.pendingNotice = { type: "compaction", status: "cancelled", error: "Previous session could not be restored; context started fresh." };
   }
   if (!sessionId) {
-    const res = await client.request("session/new", { cwd: opts.cwd, mcpServers: [] });
+    const res = await client.request("session/new", { cwd: opts.cwd, mcpServers: loadMcpServers(opts.mcpConfigPath) });
     sessionId = res?.sessionId ?? null;
     if (sessionId) session.setSessionId(sessionId);
   }
