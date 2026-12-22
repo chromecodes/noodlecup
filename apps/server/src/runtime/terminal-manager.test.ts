@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   appendCapped,
+  resolvePtyBridgePath,
   resolveShell,
   TerminalManager,
   TERMINAL_SCROLLBACK_BYTES,
@@ -36,6 +37,14 @@ describe("resolveShell", () => {
   });
 });
 
+describe("resolvePtyBridgePath", () => {
+  it("resolves the Python PTY bridge next to the runtime module", () => {
+    const path = resolvePtyBridgePath();
+    expect(path.endsWith("pty-bridge.py")).toBe(true);
+    expect(existsSync(path)).toBe(true);
+  });
+});
+
 describe("appendCapped", () => {
   it("keeps short buffers verbatim", () => {
     expect(appendCapped("abc", "def", 100)).toBe("abcdef");
@@ -58,35 +67,85 @@ describe("appendCapped", () => {
 });
 
 describe("TerminalManager", () => {
-  it("spawns a shell, streams output, and accepts input", async () => {
+  it("opens a real interactive PTY with a prompt, streams output, and accepts input", async () => {
     const m = makeManager();
     const dir = mkdtempSync(join(tmpdir(), "nc-term-"));
-    const outputs: Array<{ termId: string; data: string; stream: string }> = [];
-    const exits: Array<{ termId: string; code: number | null }> = [];
-    m.onOutput((termId, data, stream) => outputs.push({ termId, data, stream }));
-    m.onExit((termId, code) => exits.push({ termId, code }));
+    const outputs: string[] = [];
+    m.onOutput((_id, data) => outputs.push(data));
 
-    expect(m.open("t1", dir)).toBe(true);
+    expect(m.open("t1", dir, { shell: "/bin/sh" })).toBe(true);
     expect(m.open("t1", dir)).toBe(false); // duplicate id is refused
     expect(m.has("t1")).toBe(true);
 
-    m.write("t1", "echo nc-term-ok\n");
-    await waitFor(() => outputs.some((o) => o.data.includes("nc-term-ok")));
+    // Interactive shell prints a prompt on the PTY before any input.
+    await waitFor(() => outputs.join("").length > 0);
+
+    expect(m.write("t1", "printf 'nc-%s\\n' term-ok\n")).toBe(true);
+    await waitFor(() => outputs.join("").includes("nc-term-ok"));
     expect(m.scrollback("t1")).toContain("nc-term-ok");
 
     m.kill("t1");
-    await waitFor(() => exits.some((e) => e.termId === "t1"));
-    expect(m.has("t1")).toBe(false);
+    await waitFor(() => !m.has("t1"));
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("captures stderr output", async () => {
+  it("preserves ANSI escape codes in PTY output", async () => {
+    const m = makeManager();
+    const outputs: string[] = [];
+    m.onOutput((_id, data) => outputs.push(data));
+    m.open("t-ansi", tmpdir(), { shell: "/bin/sh" });
+    m.write("t-ansi", "printf '\\033[32mGREEN\\033[0m\\n'\n");
+    await waitFor(() => outputs.join("").includes("\x1b[32mGREEN\x1b[0m"));
+  });
+
+  it("merges shell stderr into the PTY output stream", async () => {
     const m = makeManager();
     const outputs: Array<{ data: string; stream: string }> = [];
     m.onOutput((_id, data, stream) => outputs.push({ data, stream }));
-    m.open("t-err", tmpdir());
-    m.write("t-err", "echo nc-term-err >&2\n");
-    await waitFor(() => outputs.some((o) => o.stream === "stderr" && o.data.includes("nc-term-err")));
+    m.open("t-err", tmpdir(), { shell: "/bin/sh" });
+    m.write("t-err", "printf 'nc-err-msg\\n' >&2\n");
+    await waitFor(() => outputs.some((o) => o.data.includes("nc-err-msg")));
+    expect(outputs.every((o) => o.stream === "stdout")).toBe(true);
+  });
+
+  it("resize updates the PTY window size for stty", async () => {
+    const m = makeManager();
+    const outputs: string[] = [];
+    m.onOutput((_id, data) => outputs.push(data));
+    expect(m.open("t-resize", tmpdir(), { shell: "/bin/sh", cols: 80, rows: 24 })).toBe(true);
+    await waitFor(() => outputs.join("").length > 0);
+
+    m.write("t-resize", "echo SIZE=$(stty size)\n");
+    await waitFor(() => outputs.join("").includes("SIZE=24 80"));
+
+    expect(m.resize("t-resize", 100, 30)).toBe(true);
+    m.write("t-resize", "echo SIZE=$(stty size)\n");
+    await waitFor(() => outputs.join("").includes("SIZE=30 100"));
+
+    // Out-of-bounds or missing sessions are refused.
+    expect(m.resize("t-resize", 1, 30)).toBe(false);
+    expect(m.resize("t-resize", 501, 30)).toBe(false);
+    expect(m.resize("t-resize", 100, 0)).toBe(false);
+    expect(m.resize("t-resize", 100, 201)).toBe(false);
+    expect(m.resize("ghost", 80, 24)).toBe(false);
+    expect(m.resize("t-resize", 100.5, 30)).toBe(false);
+  });
+
+  it("delivers Ctrl+C to the foreground process and keeps the shell alive", async () => {
+    const m = makeManager();
+    const outputs: string[] = [];
+    m.onOutput((_id, data) => outputs.push(data));
+    m.open("t-int", tmpdir(), { shell: "/bin/sh" });
+    await waitFor(() => outputs.join("").length > 0);
+
+    m.write("t-int", "printf 'NC_%s\\n' ready; sleep 30; printf 'NC_%s\\n' done\n");
+    await waitFor(() => outputs.join("").includes("NC_ready"));
+    await sleep(100); // let the foreground sleep start after the marker
+    m.write("t-int", "\x03");
+    await sleep(150);
+    m.write("t-int", "printf 'NC_%s\\n' alive\n");
+    await waitFor(() => outputs.join("").includes("NC_alive"));
+    expect(outputs.join("")).not.toContain("NC_done");
   });
 
   it("reports exit for unknown writes and no-ops for missing sessions", async () => {
@@ -97,20 +156,21 @@ describe("TerminalManager", () => {
 
     const exits: Array<{ termId: string; code: number | null }> = [];
     m.onExit((termId, code) => exits.push({ termId, code }));
-    m.open("t-exit", tmpdir());
-    // `exit 0` terminates the shell and surfaces the exit code.
-    m.write("t-exit", "exit 0\n");
+    m.open("t-exit", tmpdir(), { shell: "/bin/sh" });
+    // `exit 7` terminates the shell and surfaces the exit code.
+    m.write("t-exit", "exit 7\n");
     await waitFor(() => exits.some((e) => e.termId === "t-exit"));
-    expect(exits.find((e) => e.termId === "t-exit")!.code).toBe(0);
+    expect(exits.find((e) => e.termId === "t-exit")!.code).toBe(7);
     expect(m.write("t-exit", "x")).toBe(false);
+    expect(m.resize("t-exit", 80, 24)).toBe(false);
   });
 
   it("closeAll kills every live session", async () => {
     const m = new TerminalManager();
     const exits: string[] = [];
     m.onExit((termId) => exits.push(termId));
-    m.open("a", tmpdir());
-    m.open("b", tmpdir());
+    m.open("a", tmpdir(), { shell: "/bin/sh" });
+    m.open("b", tmpdir(), { shell: "/bin/sh" });
     m.closeAll();
     await waitFor(() => exits.includes("a") && exits.includes("b"));
     expect(m.has("a")).toBe(false);
@@ -119,9 +179,9 @@ describe("TerminalManager", () => {
 
   it("caps scrollback at the 128 KB ring buffer", async () => {
     const m = makeManager();
-    m.open("t-cap", tmpdir());
-    // ~200 KB of output through one write.
-    m.write("t-cap", `echo ${"z".repeat(200_000)}\n`);
+    m.open("t-cap", tmpdir(), { shell: "/bin/sh" });
+    // ~200 KB of output through a short command line (PTY canonical input is limited).
+    m.write("t-cap", "yes y | head -c 200000\n");
     await waitFor(() => m.scrollback("t-cap").length >= TERMINAL_SCROLLBACK_BYTES);
     await sleep(300);
     expect(Buffer.byteLength(m.scrollback("t-cap"), "utf8")).toBeLessThanOrEqual(TERMINAL_SCROLLBACK_BYTES);

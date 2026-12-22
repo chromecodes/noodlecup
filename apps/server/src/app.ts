@@ -50,7 +50,13 @@ import {
   listProjectGitBranches,
 } from "./runtime/git-info.js";
 import { openProjectInApp } from "./runtime/open-in-app.js";
-import { TerminalManager } from "./runtime/terminal-manager.js";
+import {
+  TERMINAL_MAX_COLS,
+  TERMINAL_MAX_ROWS,
+  TERMINAL_MIN_COLS,
+  TERMINAL_MIN_ROWS,
+  TerminalManager,
+} from "./runtime/terminal-manager.js";
 import { deriveThreadTitle } from "./runtime/title-gen.js";
 
 export interface BuildAppOptions {
@@ -693,8 +699,9 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   }
 
   // --- Interactive terminals over /ws (blueprint §2.3) ---
-  // Client → server: `terminal_open { termId, projectId?, threadId? }`,
-  // `terminal_input { termId, data }`, `terminal_close { termId }`.
+  // Client → server: `terminal_open { termId, projectId?, threadId?, cols?, rows? }`,
+  // `terminal_input { termId, data }`, `terminal_resize { termId, cols, rows }`,
+  // `terminal_close { termId }`.
   // Server → client: `terminal_output { termId, data, stream }`,
   // `terminal_exit { termId, code }`, plus `terminal_error { termId, error }`
   // for refused opens. Sessions are owned by the socket that opened them and
@@ -703,6 +710,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   const termOwners = new Map<string, Set<WebSocket>>();
   const validTermId = (v: unknown): v is string =>
     typeof v === "string" && v.length > 0 && v.length <= 128 && !/[\u0000-\u001f\u007f]/.test(v);
+  const clampTermDimension = (v: unknown, min: number, max: number, fallback: number): number => {
+    if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
+    return Math.min(max, Math.max(min, Math.floor(v)));
+  };
 
   terminals.onOutput((termId, data, stream) => {
     const owners = termOwners.get(termId);
@@ -770,9 +781,11 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         loginRunner.writeInput(msg.loginId, String(msg.text ?? ""));
       } else if (msg.type === "terminal_open" && validTermId(msg.termId)) {
         const termId: string = msg.termId;
+        const cols = clampTermDimension(msg.cols, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS, 80);
+        const rows = clampTermDimension(msg.rows, TERMINAL_MIN_ROWS, TERMINAL_MAX_ROWS, 24);
         const openSession = (cwd: string) => {
           if (ws.readyState !== ws.OPEN) return;
-          if (terminals.open(termId, cwd)) {
+          if (terminals.open(termId, cwd, { cols, rows })) {
             socketTerms.add(termId);
             let owners = termOwners.get(termId);
             if (!owners) { owners = new Set(); termOwners.set(termId, owners); }
@@ -795,6 +808,18 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         }
       } else if (msg.type === "terminal_input" && validTermId(msg.termId)) {
         terminals.write(msg.termId, typeof msg.data === "string" ? msg.data : "");
+      } else if (msg.type === "terminal_resize" && validTermId(msg.termId)) {
+        const termId: string = msg.termId;
+        const { cols, rows } = msg;
+        if (
+          socketTerms.has(termId) &&
+          typeof cols === "number" && Number.isInteger(cols) &&
+          cols >= TERMINAL_MIN_COLS && cols <= TERMINAL_MAX_COLS &&
+          typeof rows === "number" && Number.isInteger(rows) &&
+          rows >= TERMINAL_MIN_ROWS && rows <= TERMINAL_MAX_ROWS
+        ) {
+          terminals.resize(termId, cols, rows);
+        }
       } else if (msg.type === "terminal_close" && validTermId(msg.termId)) {
         terminals.kill(msg.termId);
         socketTerms.delete(msg.termId);
