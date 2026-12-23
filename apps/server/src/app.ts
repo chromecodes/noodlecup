@@ -1,6 +1,6 @@
-import { join } from "node:path";
+import { join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -88,6 +88,12 @@ export interface BuildAppOptions {
   browserMcp?: { enabled?: boolean; cliPath?: string };
   /** Optional MV3 extension bridge limits (loopback-only by default). */
   extensionBridge?: { allowNonLoopback?: boolean };
+  /**
+   * Optional built console directory (`apps/console/dist`). When present,
+   * unmatched GET routes serve static files with an index.html SPA fallback
+   * so desktop production + mobile share one origin. Absent in tests by default.
+   */
+  staticDir?: string;
 }
 
 export interface BuiltApp {
@@ -115,6 +121,34 @@ function bridgeList(bridges: Record<string, HarnessBridge>) {
   }));
 }
 
+const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".map": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".wasm": "application/wasm",
+};
+
+function staticMimeType(filePath: string): string {
+  const lower = filePath.toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  if (dot < 0) return "application/octet-stream";
+  return STATIC_MIME_TYPES[lower.slice(dot)] ?? "application/octet-stream";
+}
+
 export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   const home = opts.noodlecupHome ?? process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
   const secretStore = opts.secretStore ?? (await createSecretStore({ homeDir: home }));
@@ -129,6 +163,52 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
 
   const app = Fastify({ logger: opts.logger ?? false });
   const loginRunner = new LoginRunner();
+
+  // Optional static console serving (desktop prod + single-port mobile): only
+  // unmatched GET requests are handled; API/WS routes and existing tests are
+  // untouched. Path traversal is rejected by resolving under staticDir.
+  if (opts.staticDir) {
+    const staticRoot = resolve(opts.staticDir);
+    const indexFile = join(staticRoot, "index.html");
+    app.setNotFoundHandler(async (req, reply) => {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        return reply.code(404).send({ statusCode: 404, error: "not found" });
+      }
+      const rawUrl = req.raw.url ?? "/";
+      const q = rawUrl.indexOf("?");
+      const rawPath = q >= 0 ? rawUrl.slice(0, q) : rawUrl;
+      if (rawPath === "/api" || rawPath.startsWith("/api/") || rawPath === "/ws" || rawPath.startsWith("/ws/")) {
+        return reply.code(404).send({ statusCode: 404, error: "not found" });
+      }
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(rawPath);
+      } catch {
+        return reply.code(400).send({ statusCode: 400, error: "invalid path" });
+      }
+      // NUL bytes and traversal segments are never valid static paths.
+      if (decoded.includes("\u0000")) return reply.code(400).send({ statusCode: 400, error: "invalid path" });
+      const relative = normalize(decoded).replace(/^([/\\]|\.\.[/\\])+/, "");
+      const candidate = resolve(staticRoot, relative);
+      if (candidate === staticRoot || candidate.startsWith(staticRoot + sep)) {
+        try {
+          const info = await stat(candidate);
+          if (info.isFile()) {
+            const data = await readFile(candidate);
+            return reply.type(staticMimeType(candidate)).send(data);
+          }
+        } catch {
+          /* fall through to SPA index.html */
+        }
+      }
+      try {
+        const html = await readFile(indexFile);
+        return reply.type("text/html; charset=utf-8").send(html);
+      } catch {
+        return reply.code(404).send({ statusCode: 404, error: "not found" });
+      }
+    });
+  }
 
   // WS subscribers per thread.
   const threadSubs = new Map<string, Set<WebSocket>>();

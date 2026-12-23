@@ -1,29 +1,124 @@
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { openDb, createRepositories } from "@noodlecup/db";
-import { buildApp } from "./app.js";
+import { fileURLToPath } from "node:url";
+import { openDb, createRepositories, type SqliteDb } from "@noodlecup/db";
+import { buildApp, type BuildAppOptions } from "./app.js";
 
-async function main() {
-  const home = process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
-  const dbPath = process.env.NOODLECUP_DB ?? join(home, "noodlecup.db");
-  const port = Number(process.env.PORT ?? process.env.NOODLECUP_PORT ?? 4317);
-  const host = process.env.HOST ?? "127.0.0.1";
-  const db = openDb(dbPath);
-  const built = await buildApp({ repos: createRepositories(db), noodlecupHome: home, logger: true });
-  const shutdown = async () => {
-    await built.close().catch(() => {});
-    try { db.close(); } catch { /* noop */ }
-    process.exit(0);
-  };
-  process.on("SIGTERM", () => { void shutdown(); });
-  process.on("SIGINT", () => { void shutdown(); });
-  await built.app.listen({ port, host });
-  // eslint-disable-next-line no-console
-  console.log(`noodlecup server listening on http://${host}:${port} (secrets backend: ${built.secretStore.backend()})`);
+export interface StartServerOptions {
+  port?: number;
+  host?: string;
+  home?: string;
+  dbPath?: string;
+  logger?: boolean;
+  /** Optional static console build directory (single-port prod + desktop). */
+  staticDir?: string;
+  /** Extra BuildAppOptions (repos is owned by startServer). */
+  appOptions?: Omit<Partial<BuildAppOptions>, "repos" | "noodlecupHome" | "logger" | "staticDir">;
 }
 
-main().catch((e) => {
-  // eslint-disable-next-line no-console
-  console.error(e);
-  process.exit(1);
-});
+export interface RunningServer {
+  /** Built app when this process owns the listener; null when attached to an existing server. */
+  built: Awaited<ReturnType<typeof buildApp>> | null;
+  host: string;
+  port: number;
+  url: string;
+  /** True when the port was already in use (e.g. an external dev server) and we attached. */
+  attached: boolean;
+  close: () => Promise<void>;
+}
+
+/** Flush WAL frames and close SQLite safely (best-effort). */
+export function closeDb(db: SqliteDb): void {
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  } catch {
+    /* best-effort checkpoint */
+  }
+  try {
+    db.close();
+  } catch {
+    /* already closed */
+  }
+}
+
+/**
+ * Start the Noodlecup HTTP/WS server, or attach cleanly when the requested
+ * port is already in use (Electron dev mode reuses a running dev server).
+ * Never throws on EADDRINUSE.
+ */
+export async function startServer(opts: StartServerOptions = {}): Promise<RunningServer> {
+  const home = opts.home ?? process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
+  const dbPath = opts.dbPath ?? process.env.NOODLECUP_DB ?? join(home, "noodlecup.db");
+  const portEnv = process.env.PORT ?? process.env.NOODLECUP_PORT ?? "4317";
+  const port = opts.port ?? Number(portEnv);
+  const host = opts.host ?? process.env.HOST ?? "127.0.0.1";
+  const staticDir = opts.staticDir ?? process.env.NOODLECUP_STATIC_DIR;
+
+  const db = openDb(dbPath);
+  let built: RunningServer["built"] = null;
+  try {
+    built = await buildApp({
+      ...(opts.appOptions ?? {}),
+      repos: createRepositories(db),
+      noodlecupHome: home,
+      logger: opts.logger ?? true,
+      ...(staticDir ? { staticDir } : {}),
+    });
+    await built.app.listen({ port, host });
+    return {
+      built,
+      host,
+      port,
+      url: `http://${host}:${port}`,
+      attached: false,
+      close: async () => {
+        try {
+          await built?.close().catch(() => {});
+        } finally {
+          closeDb(db);
+        }
+      },
+    };
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | null)?.code;
+    if (code === "EADDRINUSE") {
+      if (built) await built.close().catch(() => {});
+      closeDb(db);
+      return {
+        built: null,
+        host,
+        port,
+        url: `http://${host}:${port}`,
+        attached: true,
+        close: async () => {},
+      };
+    }
+    if (built) await built.close().catch(() => {});
+    closeDb(db);
+    throw e;
+  }
+}
+
+const entryPath = process.argv[1] ? resolve(process.argv[1]) : "";
+const selfPath = resolve(fileURLToPath(import.meta.url));
+if (entryPath && entryPath === selfPath) {
+  void (async () => {
+    const running = await startServer({});
+    // eslint-disable-next-line no-console
+    console.log(
+      `noodlecup server listening on ${running.url}` +
+        (running.attached
+          ? " (attached to an existing server)"
+          : ` (secrets backend: ${running.built?.secretStore.backend()})`),
+    );
+    const shutdown = () => {
+      void running.close().finally(() => process.exit(0));
+    };
+    process.on("SIGTERM", shutdown);
+    process.on("SIGINT", shutdown);
+  })().catch((e) => {
+    // eslint-disable-next-line no-console
+    console.error(e);
+    process.exit(1);
+  });
+}
