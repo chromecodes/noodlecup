@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Noodlecup — Local-first agent workspace</title>
+    <meta
+      name="description"
+      content="Noodlecup is a calm, keyboard-first shell for coding agents: multi-harness switching, native browser views, a real terminal, Notes, and a local Vault — all on your machine."
+    />
+    <link rel="icon" type="image/png" href="./icon128.png" />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <div class="page">
+      <header class="topbar">
+        <div class="brand">
+          <img src="./icon128.png" alt="Noodlecup logo" width="40" height="40" />
+          <div>
+            <div class="brand-name">Noodlecup</div>
+            <div class="brand-sub">Local-first agent workspace</div>
+          </div>
+        </div>
+        <span class="pill">Runs on your machine</span>
+      </header>
+
+      <main>
+        <section class="hero">
+          <h1>Your agents,<br />one calm shell.</h1>
+          <p>
+            Noodlecup is a frameless, keyboard-first workspace for coding agents. Switch harnesses, browse the
+            live web in native views, drive a real terminal, and keep notes and vault docs beside the work —
+            without handing your threads, keys, or files to anyone else.
+          </p>
+          <div class="keys" aria-label="Keyboard shortcuts">
+            <span><kbd>Ctrl/Cmd</kbd><kbd>B</kbd> Nav column</span>
+            <span><kbd>Ctrl/Cmd</kbd><kbd>J</kbd> Sub Actions</span>
+            <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>M</kbd> Minimize</span>
+            <span><kbd>F11</kbd> Maximize</span>
+            <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Q</kbd> Close</span>
+          </div>
+
+          <div class="shell" aria-hidden="true">
+            <div class="shell-bars">
+              <div style="width: 48px; justify-content: center;">N</div>
+              <div style="flex: 0 0 22%;">Module Nav</div>
+              <div style="flex: 1;">Module Workspace</div>
+              <div style="flex: 0 0 30%;">Sub Actions</div>
+            </div>
+            <div class="shell-body">Four fixed columns · one aligned 40px top bar · built for Arch &amp; tiling windows</div>
+          </div>
+        </section>
+
+        <h2>Everything in one shell</h2>
+        <section class="grid">
+          <article class="card">
+            <h3>Multi-harness switching</h3>
+            <p>Pi, Antigravity, and OpenCode profiles live side by side. Switch providers and models per thread — same history, same workspace.</p>
+          </article>
+          <article class="card">
+            <h3>Native browser views</h3>
+            <p>Real <span>WebContentsView</span> pages on the same Chromium engine — shared logins, with desktop, mobile 390×844, and fullscreen viewports.</p>
+          </article>
+          <article class="card">
+            <h3>Real terminal</h3>
+            <p>xterm.js on top of a genuine PTY. Your shells behave like shells: job control, resize, and all.</p>
+          </article>
+          <article class="card">
+            <h3>Keyboard-first 4-column shell</h3>
+            <p>Module, Nav, Workspace, and Sub Actions columns with drag-resizable, persisted layouts — and a frameless window driven by <span>Ctrl+Shift+M</span>, <span>F11</span>, and <span>Ctrl+Shift+Q</span>.</p>
+          </article>
+          <article class="card">
+            <h3>Notes</h3>
+            <p>Quick notes that auto-save as you type. No save button, no ceremony — just a clean page beside your threads.</p>
+          </article>
+          <article class="card">
+            <h3>Vault</h3>
+            <p>An Obsidian-style local markdown vault over folders you allowlist. Browse, edit, and archive on your disk, at your pace.</p>
+          </article>
+          <article class="card">
+            <h3>UI Guide</h3>
+            <p>A living reference for the shell and its shared components, rendered inside the app itself.</p>
+          </article>
+          <article class="card">
+            <h3>Optional browser extension</h3>
+            <p>An opt-in MV3 companion that bridges your own Chrome tabs to Noodlecup agents over localhost — off until you pair it.</p>
+          </article>
+        </section>
+      </main>
+
+      <footer>
+        <img src="./icon128.png" alt="" width="20" height="20" />
+        <span>Noodlecup — local-first, self-hosted, yours.</span>
+        <span class="right">© <span data-year="2026">2026</span></span>
+      </footer>
+    </div>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

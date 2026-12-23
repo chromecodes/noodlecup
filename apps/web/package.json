@@ -1,0 +1,17 @@
+{
+  "name": "@noodlecup/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Noodlecup product landing page — static Vite site, deployable to Vercel and served by the app server at /site.",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "vite",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0",
+    "vite": "^8.4.4"
+  }
+}

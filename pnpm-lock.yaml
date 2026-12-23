@@ -339,6 +339,15 @@ importers:
         specifier: ^8.18.2
         version: 8.18.2
 
+  apps/web:
+    devDependencies:
+      typescript:
+        specifier: ^5.8.0
+        version: 5.9.3
+      vite:
+        specifier: ^8.4.4
+        version: 8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)
+
   packages/bridges:
     dependencies:
       '@noodlecup/domain':
