@@ -502,8 +502,14 @@ export function VaultNavSlot({ ctx }: { ctx: ModuleContext }) {
   );
 }
 
+/**
+ * Universal rule (blueprint §1.4): the module title no longer sits in the
+ * Module Nav Column header — it lives on the Module Workspace Column header.
+ * The Nav header slot stays empty & calm. (Vault search intentionally stays
+ * in the Nav body — only Notes gets the footer-search treatment for now.)
+ */
 export function VaultNavHeaderSlot() {
-  return <span className="text-[13px] font-semibold text-[var(--foreground)]">Vault</span>;
+  return null;
 }
 
 export function VaultNavFooterSlot() {
@@ -557,6 +563,9 @@ export function VaultWorkspaceHeaderSlot() {
 
   return (
     <div className="flex w-full flex-wrap items-center gap-2 px-3 py-1">
+      {/* Universal rule (blueprint §1.4): module title on the left of the
+          Module Workspace Column header, active file path beside it. */}
+      <span className="shrink-0 text-[13px] font-semibold text-[var(--foreground)]">Vault</span>
       <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
         <span className="shrink-0 text-[var(--subtle-foreground)]">{source}/</span>
         <span className="min-w-0 truncate font-medium text-[var(--foreground)]" title={file?.path}>
