@@ -134,13 +134,15 @@ describe("desktop BrowserHost pure helpers", () => {
     expect(guardNavigationUrl("https://example.com/\nHeader")).toMatchObject({ ok: false, code: "invalid_url" });
   });
 
-  it("matchAppShortcut maps Ctrl/Cmd+B/J/1..5 only", () => {
+  it("matchAppShortcut maps Ctrl/Cmd+B/J/1..9 only", () => {
     expect(matchAppShortcut({ type: "keyDown", key: "b", control: true })).toBe("toggle-sidebar");
     expect(matchAppShortcut({ type: "keyDown", key: "B", meta: true })).toBe("toggle-sidebar");
     expect(matchAppShortcut({ type: "keyDown", key: "j", control: true })).toBe("toggle-right-panel");
     expect(matchAppShortcut({ type: "keyDown", key: "3", control: true })).toBe("module-3");
     expect(matchAppShortcut({ type: "keyDown", key: "5", meta: true })).toBe("module-5");
-    expect(matchAppShortcut({ type: "keyDown", key: "6", control: true })).toBeNull();
+    expect(matchAppShortcut({ type: "keyDown", key: "6", control: true })).toBe("module-6");
+    expect(matchAppShortcut({ type: "keyDown", key: "9", meta: true })).toBe("module-9");
+    expect(matchAppShortcut({ type: "keyDown", key: "0", control: true })).toBeNull();
     expect(matchAppShortcut({ type: "keyDown", key: "b" })).toBeNull();
     expect(matchAppShortcut({ type: "keyDown", key: "b", control: true, alt: true })).toBeNull();
     expect(matchAppShortcut({ type: "keyUp", key: "b", control: true })).toBeNull();

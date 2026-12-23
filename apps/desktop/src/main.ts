@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, shell } from "electron";
 import { existsSync } from "node:fs";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -111,6 +111,20 @@ function wireWindowSecurity(win: BrowserWindow): void {
     if (shortcut) {
       event.preventDefault();
       sendShortcut(shortcut);
+      return;
+    }
+    // With the native menu removed, keep dev reload + DevTools on keys.
+    if (input.type === "keyDown" && !app.isPackaged && input.control && input.shift && input.key.toLowerCase() === "r") {
+      event.preventDefault();
+      void win.webContents.reload();
+      return;
+    }
+    if (
+      input.type === "keyDown" &&
+      (input.key === "F12" || ((input.control || input.meta) && input.shift && input.key.toLowerCase() === "i"))
+    ) {
+      event.preventDefault();
+      win.webContents.toggleDevTools();
     }
   });
 }
@@ -257,6 +271,7 @@ async function createMainWindow(): Promise<void> {
     minWidth: 960,
     minHeight: 640,
     show: false,
+    autoHideMenuBar: true,
     title: "Noodlecup",
     webPreferences: {
       preload: join(__dirname, "preload.cjs"),
@@ -267,6 +282,7 @@ async function createMainWindow(): Promise<void> {
     },
   });
   mainWindow = win;
+  win.setMenuBarVisibility(false);
   wireWindowSecurity(win);
   const host = new BrowserHost({
     window: win,
@@ -294,6 +310,8 @@ async function createMainWindow(): Promise<void> {
 }
 
 async function boot(): Promise<void> {
+  // No native File/Edit/View/Window menu bar: the 4-column shell owns navigation.
+  Menu.setApplicationMenu(null);
   registerIpc();
   await startBackend();
   await awaitCdpEndpoint();

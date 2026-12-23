@@ -194,7 +194,7 @@ export interface ShortcutInputLike {
 }
 
 /**
- * Map global IDE shortcuts (Ctrl/Cmd+B, Ctrl/Cmd+J, Ctrl/Cmd+1..5) to
+ * Map global IDE shortcuts (Ctrl/Cmd+B, Ctrl/Cmd+J, Ctrl/Cmd+1..9) to
  * canonical ids that the renderer can dispatch. Returns null for everything
  * else so page editing keys pass through untouched.
  */
@@ -204,6 +204,6 @@ export function matchAppShortcut(input: ShortcutInputLike): AppShortcut | null {
   const key = (input.key ?? "").toLowerCase();
   if (key === "b") return "toggle-sidebar";
   if (key === "j") return "toggle-right-panel";
-  if (/^[1-5]$/.test(key)) return `module-${key}` as AppShortcut;
+  if (/^[1-9]$/.test(key)) return `module-${key}` as AppShortcut;
   return null;
 }
