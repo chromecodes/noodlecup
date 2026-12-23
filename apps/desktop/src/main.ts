@@ -84,6 +84,60 @@ function sendShortcut(shortcut: AppShortcut): void {
   }
 }
 
+/** Frameless-window actions bound to keyboard in `before-input-event` (no clickable buttons by design). */
+type WindowAction = "minimize" | "toggle-maximize" | "close";
+
+interface WindowShortcutInputLike {
+  type?: string;
+  key?: string;
+  control?: boolean;
+  meta?: boolean;
+  alt?: boolean;
+  shift?: boolean;
+}
+
+/**
+ * Keyboard-first window controls chosen to avoid Arch/Omarchy/Hyprland
+ * `Super+Q` / `Super+F` conflicts: `Ctrl+Shift+M` minimize, `F11` toggle
+ * maximize/fullscreen, `Ctrl+Shift+Q` close. Everything else passes through.
+ */
+function matchWindowShortcut(input: WindowShortcutInputLike): WindowAction | null {
+  if (!input || input.type !== "keyDown" || input.alt || input.meta) return null;
+  const key = (input.key ?? "").toLowerCase();
+  if (key === "f11") return "toggle-maximize";
+  if (!input.control || !input.shift) return null;
+  if (key === "m") return "minimize";
+  if (key === "q") return "close";
+  return null;
+}
+
+/** Toggle maximized ⇄ windowed (leaving fullscreen first); returns the post-toggle state. */
+function toggleWindowMaximized(win: BrowserWindow): boolean {
+  if (win.isFullScreen()) {
+    win.setFullScreen(false);
+    return win.isMaximized();
+  }
+  if (win.isMaximized()) win.unmaximize();
+  else win.maximize();
+  return win.isMaximized();
+}
+
+/** Apply a frameless-window action to the main window; toggle resolves the maximized state. */
+function applyWindowAction(action: WindowAction): boolean {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) return false;
+  switch (action) {
+    case "minimize":
+      win.minimize();
+      return win.isMaximized();
+    case "toggle-maximize":
+      return toggleWindowMaximized(win);
+    case "close":
+      win.close();
+      return false;
+  }
+}
+
 function isOwnOrigin(candidate: string): boolean {
   try {
     const parsed = new URL(candidate);
@@ -153,6 +207,20 @@ function registerIpc(): void {
   ipcMain.handle("desktop:app-info", () => buildAppInfo());
   ipcMain.handle("desktop:open-external", (_event, url: unknown) =>
     typeof url === "string" ? openExternalSafe(url) : false,
+  );
+
+  // ---- Frameless window controls (keyboard-first; buttons deferred) ----
+  ipcMain.handle("window:minimize", () => {
+    applyWindowAction("minimize");
+  });
+  ipcMain.handle("window:toggle-maximize", () => applyWindowAction("toggle-maximize"));
+  ipcMain.handle("window:close", () => {
+    applyWindowAction("close");
+  });
+  ipcMain.handle("window:is-maximized", () =>
+    mainWindow && !mainWindow.isDestroyed()
+      ? mainWindow.isMaximized() || mainWindow.isFullScreen()
+      : false,
   );
 
   // ---- Native BrowserHost bridge (Phase D2) ----
@@ -270,6 +338,9 @@ async function createMainWindow(): Promise<void> {
     height: 920,
     minWidth: 960,
     minHeight: 640,
+    // Frameless: the 4-column shell's fixed h-10 top bars are the drag surface
+    // (`.nc-drag-region`); window control is keyboard-only (Ctrl+Shift+M/F11/Ctrl+Shift+Q).
+    frame: false,
     show: false,
     autoHideMenuBar: true,
     title: "Noodlecup",
@@ -324,6 +395,19 @@ const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
 } else {
+  // Frameless-window keyboard controls on EVERY webContents (main window and
+  // native WebContentsViews alike): focus inside a BrowserTab view must not
+  // strand Ctrl+Shift+M / F11 / Ctrl+Shift+Q. App shortcuts (B/J/1-9) keep
+  // flowing through the existing per-contents handlers — keys never overlap.
+  app.on("web-contents-created", (_event, contents) => {
+    contents.on("before-input-event", (event, input) => {
+      const action = matchWindowShortcut(input);
+      if (!action) return;
+      event.preventDefault();
+      applyWindowAction(action);
+    });
+  });
+
   app.on("second-instance", (_event, argv) => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();

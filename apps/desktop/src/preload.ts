@@ -27,6 +27,10 @@ const api: NoodlecupDesktopApi = {
       subscribe<AppShortcut>("desktop:shortcut", callback),
     onOpenUrl: (callback: (url: string) => void) => subscribe<string>("desktop:open-url", callback),
     openExternal: (url: string) => ipcRenderer.invoke("desktop:open-external", url) as Promise<boolean>,
+    minimize: () => ipcRenderer.invoke("window:minimize") as Promise<void>,
+    toggleMaximize: () => ipcRenderer.invoke("window:toggle-maximize") as Promise<boolean>,
+    close: () => ipcRenderer.invoke("window:close") as Promise<void>,
+    isMaximized: () => ipcRenderer.invoke("window:is-maximized") as Promise<boolean>,
   },
   browser: {
     ensure: (input: BrowserEnsureInput) =>
