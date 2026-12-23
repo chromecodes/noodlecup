@@ -55,7 +55,11 @@ const TOOL_RISKS: Readonly<Record<string, ActionRisk>> = {
   browser_wheel_at: "interact",
   browser_press_key: "interact",
   browser_wait: "read",
+  browser_console_logs: "read",
+  browser_network_errors: "read",
+  browser_computed_styles: "read",
   browser_eval_js: "eval",
+  browser_run_playwright: "eval",
   browser_request_takeover: "read",
 };
 
@@ -344,7 +348,7 @@ export function assessToolCall(
       ...base,
       allowed: false,
       error: "eval_requires_permission",
-      message: "browser_eval_js is gated: enable script execution for this project or use full permission mode",
+      message: `${toolName} is gated: enable script execution for this project or use full permission mode`,
     };
   }
 
