@@ -101,3 +101,26 @@ CREATE TABLE IF NOT EXISTS browser_recipes (
 );
 CREATE INDEX IF NOT EXISTS idx_browser_recipes_project ON browser_recipes(project_id);
 `;
+
+/**
+ * Notes (Google-Keep-style): lightweight text/checklist notes. Idempotent
+ * CREATE TABLE IF NOT EXISTS so it stays merge-safe with parallel migrations.
+ */
+export const MIGRATION_004_SQL = `
+CREATE TABLE IF NOT EXISTS notes (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  title TEXT,
+  body TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL,
+  checklist_json TEXT NOT NULL DEFAULT '[]',
+  pinned INTEGER NOT NULL DEFAULT 0,
+  archived INTEGER NOT NULL DEFAULT 0,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  project_id TEXT NULL REFERENCES projects(id),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notes_project ON notes(project_id);
+CREATE INDEX IF NOT EXISTS idx_notes_archived ON notes(archived, pinned, updated_at DESC);
+`;

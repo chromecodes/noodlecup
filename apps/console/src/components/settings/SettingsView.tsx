@@ -30,41 +30,98 @@ export interface SettingsViewProps {
   initialSection?: SettingsSectionId;
 }
 
+/** Props the active-section renderer needs (shared by the legacy page and the shell module). */
+export interface SettingsSectionContentProps {
+  active: SettingsSectionId;
+  harnesses: HarnessInfo[];
+  profiles: ProfileRecord[];
+  secretBackend: string;
+  notice?: string | null;
+  onDismissNotice?: () => void;
+  onChanged: () => Promise<void>;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
+}
+
+/** Renders exactly one settings section (data-driven switch, zero duplication). */
+export function SettingsSectionContent(props: SettingsSectionContentProps): ReactNode {
+  switch (props.active) {
+    case "general":
+      return <GeneralSection secretBackend={props.secretBackend} />;
+    case "providers":
+      return (
+        <ProvidersSection
+          harnesses={props.harnesses}
+          profiles={props.profiles}
+          notice={props.notice}
+          onDismissNotice={props.onDismissNotice}
+          onChanged={props.onChanged}
+        />
+      );
+    case "appearance":
+      return <AppearanceSection theme={props.theme} onToggleTheme={props.onToggleTheme} />;
+    case "keyboard":
+      return <KeyboardSection />;
+    case "updates":
+      return <UpdatesSection />;
+    case "help":
+      return <HelpSection />;
+  }
+}
+
 /**
- * Calm BB-style 2-pane settings page: a left navigation panel whose width is
- * the shared `SIDEBAR_WIDTH_CLASS` (exactly matching the thread sidebar) and
- * a scrollable content pane. Navigation is fully data-driven from
- * `SETTINGS_SECTIONS` — only the active section is mounted.
+ * Settings section navigation list (the Module Nav Column content when the
+ * `settings` module is active in the 4-column shell). Data-driven from
+ * `SETTINGS_SECTIONS`.
+ */
+export function SettingsNavList({
+  active,
+  onSelect,
+}: {
+  active: SettingsSectionId;
+  onSelect: (id: SettingsSectionId) => void;
+}) {
+  return (
+    <nav aria-label="Settings sections" className="flex-1 space-y-0.5 overflow-y-auto px-2.5 pb-4">
+      {SETTINGS_SECTIONS.map((section) => {
+        const Icon = section.icon;
+        const selected = section.id === active;
+        return (
+          <button
+            key={section.id}
+            type="button"
+            aria-current={selected ? "page" : undefined}
+            onClick={() => onSelect(section.id)}
+            className={cn(
+              "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+              selected
+                ? "bg-[var(--surface-selected)] text-[var(--foreground)]"
+                : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+            )}
+          >
+            <Icon
+              className={cn("h-4 w-4 shrink-0", selected ? "text-[var(--primary)]" : "text-[var(--subtle-foreground)]")}
+              aria-hidden="true"
+            />
+            <span className="truncate">{section.label}</span>
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
+
+/**
+ * Legacy standalone settings page (kept for `ProvidersView` compatibility):
+ * a left navigation pane plus a scrollable content pane. The canonical path
+ * is the `settings` module inside the 4-column shell
+ * (`components/modules/SettingsModule.tsx`), which reuses `SettingsNavList`
+ * and `SettingsSectionContent` — Settings is never a separate page there.
  */
 export function SettingsView(props: SettingsViewProps) {
   const { initialSection, onBack } = props;
   const [active, setActive] = useState<SettingsSectionId>(initialSection ?? DEFAULT_SETTINGS_SECTION);
   const activeMeta = SETTINGS_SECTIONS.find((s) => s.id === active) ?? SETTINGS_SECTIONS[0];
-
-  const renderActiveSection = (): ReactNode => {
-    switch (active) {
-      case "general":
-        return <GeneralSection secretBackend={props.secretBackend} />;
-      case "providers":
-        return (
-          <ProvidersSection
-            harnesses={props.harnesses}
-            profiles={props.profiles}
-            notice={props.notice}
-            onDismissNotice={props.onDismissNotice}
-            onChanged={props.onChanged}
-          />
-        );
-      case "appearance":
-        return <AppearanceSection theme={props.theme} onToggleTheme={props.onToggleTheme} />;
-      case "keyboard":
-        return <KeyboardSection />;
-      case "updates":
-        return <UpdatesSection />;
-      case "help":
-        return <HelpSection />;
-    }
-  };
 
   return (
     <div className="flex h-full bg-[var(--canvas)] text-[var(--foreground)]">
@@ -84,32 +141,7 @@ export function SettingsView(props: SettingsViewProps) {
         <div className="px-5 pt-5 pb-2 text-[11px] font-semibold tracking-wider text-[var(--subtle-foreground)] uppercase">
           Settings
         </div>
-        <nav aria-label="Settings sections" className="flex-1 space-y-0.5 overflow-y-auto px-2.5 pb-4">
-          {SETTINGS_SECTIONS.map((section) => {
-            const Icon = section.icon;
-            const selected = section.id === active;
-            return (
-              <button
-                key={section.id}
-                type="button"
-                aria-current={selected ? "page" : undefined}
-                onClick={() => setActive(section.id)}
-                className={cn(
-                  "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-                  selected
-                    ? "bg-[var(--surface-selected)] text-[var(--foreground)]"
-                    : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
-                )}
-              >
-                <Icon
-                  className={cn("h-4 w-4 shrink-0", selected ? "text-[var(--primary)]" : "text-[var(--subtle-foreground)]")}
-                  aria-hidden="true"
-                />
-                <span className="truncate">{section.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+        <SettingsNavList active={active} onSelect={setActive} />
       </aside>
 
       {/* Content pane — zinc workspace tone, centered column. */}
@@ -123,7 +155,7 @@ export function SettingsView(props: SettingsViewProps) {
               <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">{activeMeta.description}</p>
             ) : null}
           </header>
-          {renderActiveSection()}
+          <SettingsSectionContent {...props} active={active} />
         </div>
       </main>
     </div>

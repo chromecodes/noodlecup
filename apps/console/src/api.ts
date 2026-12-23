@@ -10,6 +10,7 @@ import type {
   BrowserTakeoverEvent,
   BrowserUsageSummary,
   CreateBrowserRecipeInput,
+  CreateNoteInput,
   CreateProfileInput,
   CreateProjectInput,
   CreateThreadInput,
@@ -17,7 +18,9 @@ import type {
   FsListResponse,
   FsMkdirInput,
   GitStatus,
+  NoteRecord,
   OpenInAppInput,
+  PatchNoteInput,
   PatchProfileInput,
   PatchProjectInput,
   PatchThreadInput,
@@ -31,6 +34,9 @@ import type {
   ThreadRecord,
   ThreadStats,
   UpdateBrowserRecipeInput,
+  VaultFile,
+  VaultSource,
+  VaultTreeNode,
 } from "@noodlecup/domain";
 
 export interface HarnessCapabilities {
@@ -197,6 +203,53 @@ export const api = {
   /** Switch the browser driver source (managed Chromium vs connected extension). */
   extensionSetDriver: (source: BrowserDriverSource) =>
     req<BrowserExtensionStatus>("POST", "/api/browser/extension/driver", { source }),
+
+  // ---- Notes (Google-Keep-style) ----
+  listNotes: (opts: { archived?: boolean | "all"; tag?: string; q?: string; projectId?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.archived !== undefined) params.set("archived", opts.archived === "all" ? "all" : String(opts.archived));
+    if (opts.tag) params.set("tag", opts.tag);
+    if (opts.q) params.set("q", opts.q);
+    if (opts.projectId) params.set("projectId", opts.projectId);
+    const qs = params.toString();
+    return req<NoteRecord[]>("GET", qs ? `/api/notes?${qs}` : "/api/notes");
+  },
+  createNote: (b: CreateNoteInput) => req<NoteRecord>("POST", "/api/notes", b),
+  patchNote: (id: string, b: PatchNoteInput) => req<NoteRecord>("PATCH", `/api/notes/${encodeURIComponent(id)}`, b),
+  deleteNote: (id: string) => req<void>("DELETE", `/api/notes/${encodeURIComponent(id)}`),
+
+  // ---- Vault (Obsidian-style; allowlisted roots enforced server-side) ----
+  vaultTree: (source: VaultSource, opts: { projectId?: string; includeArchived?: boolean } = {}) => {
+    const params = new URLSearchParams({ source });
+    if (opts.projectId) params.set("projectId", opts.projectId);
+    if (opts.includeArchived) params.set("includeArchived", "1");
+    return req<VaultTreeNode>("GET", `/api/vault/tree?${params.toString()}`);
+  },
+  vaultFile: (source: VaultSource, path: string, projectId?: string) => {
+    const params = new URLSearchParams({ source, path });
+    if (projectId) params.set("projectId", projectId);
+    return req<VaultFile>("GET", `/api/vault/file?${params.toString()}`);
+  },
+  putVaultFile: (source: VaultSource, path: string, content: string, projectId?: string) =>
+    req<VaultFile>("PUT", "/api/vault/file", { source, path, content, ...(projectId ? { projectId } : {}) }),
+  archiveVaultFile: (source: VaultSource, path: string, opts: { projectId?: string; confirm?: boolean } = {}) =>
+    req<{ source: VaultSource; path: string; originalSource: VaultSource; originalPath: string }>(
+      "POST",
+      "/api/vault/archive",
+      { source, path, ...(opts.projectId ? { projectId: opts.projectId } : {}), ...(opts.confirm ? { confirm: true } : {}) },
+    ),
+  restoreVaultFile: (path: string, opts: { projectId?: string; confirm?: boolean } = {}) =>
+    req<{ source: VaultSource; path: string }>("POST", "/api/vault/restore", {
+      path,
+      ...(opts.projectId ? { projectId: opts.projectId } : {}),
+      ...(opts.confirm ? { confirm: true } : {}),
+    }),
+  deleteVaultFile: (source: VaultSource, path: string, opts: { projectId?: string; confirm?: boolean } = {}) => {
+    const params = new URLSearchParams({ source, path });
+    if (opts.projectId) params.set("projectId", opts.projectId);
+    if (opts.confirm) params.set("confirm", "1");
+    return req<void>("DELETE", `/api/vault/file?${params.toString()}`);
+  },
 };
 
 /** Server → client messages streamed on `/ws` for a subscribed browser session. */

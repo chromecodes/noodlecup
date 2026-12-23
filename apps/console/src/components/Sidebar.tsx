@@ -257,6 +257,7 @@ export function Sidebar({
   theme,
   onToggleTheme,
   hideFooter = false,
+  width,
 }: {
   collapsed: boolean;
   onToggleCollapse: () => void;
@@ -278,6 +279,8 @@ export function Sidebar({
   onToggleTheme: () => void;
   /** When true, Providers + theme toggle are omitted (they live on the activity rail instead). */
   hideFooter?: boolean;
+  /** Shell-controlled Module Nav Column width (overrides the default 260px). */
+  width?: number;
 }) {
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set(readCollapsedProjectsPref()));
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
@@ -321,7 +324,10 @@ export function Sidebar({
   }
 
   return (
-    <aside className="flex w-[260px] shrink-0 flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar)]">
+    <aside
+      className="flex h-full min-h-0 min-w-0 shrink-0 flex-col bg-transparent"
+      style={{ width: width ?? 260 }}
+    >
       {/* Flat BB-style top row: ⊕ New thread + quiet Filter / Collapse icons */}
       <div className="flex items-center gap-1 px-2 py-2">
         <button

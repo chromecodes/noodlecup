@@ -561,3 +561,116 @@ export const BrowserExtensionPairResultSchema = z.object({
   expiresInSec: z.number().int().nonnegative(),
 });
 export type BrowserExtensionPairResult = z.infer<typeof BrowserExtensionPairResultSchema>;
+
+// ---- Notes (Google-Keep-style lightweight notes) ----
+
+export const ChecklistItemSchema = z.object({
+  id: z.string(),
+  text: z.string(),
+  done: z.boolean(),
+});
+export type ChecklistItem = z.infer<typeof ChecklistItemSchema>;
+
+export const NoteKindSchema = z.enum(["text", "checklist"]);
+export type NoteKind = z.infer<typeof NoteKindSchema>;
+
+export const NoteSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  title: z.string().nullable(),
+  body: z.string(),
+  kind: NoteKindSchema,
+  checklistItems: z.array(ChecklistItemSchema),
+  pinned: z.boolean(),
+  archived: z.boolean(),
+  tags: z.array(z.string()),
+  projectId: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type NoteRecord = z.infer<typeof NoteSchema>;
+/** Alias matching the module vocabulary. */
+export type Note = NoteRecord;
+
+export const CreateNoteSchema = z.object({
+  title: z.string().max(500).nullable().optional(),
+  body: z.string().max(100_000).optional(),
+  kind: NoteKindSchema.optional(),
+  checklistItems: z.array(ChecklistItemSchema).max(500).optional(),
+  pinned: z.boolean().optional(),
+  archived: z.boolean().optional(),
+  tags: z.array(z.string().max(80)).max(50).optional(),
+  projectId: z.string().nullable().optional(),
+});
+export type CreateNoteInput = z.infer<typeof CreateNoteSchema>;
+
+export const PatchNoteSchema = z.object({
+  title: z.string().max(500).nullable().optional(),
+  body: z.string().max(100_000).optional(),
+  kind: NoteKindSchema.optional(),
+  checklistItems: z.array(ChecklistItemSchema).max(500).optional(),
+  pinned: z.boolean().optional(),
+  archived: z.boolean().optional(),
+  tags: z.array(z.string().max(80)).max(50).optional(),
+  projectId: z.string().nullable().optional(),
+});
+export type PatchNoteInput = z.infer<typeof PatchNoteSchema>;
+
+// ---- Vault (Obsidian-style local markdown vault) ----
+
+export const VaultSourceSchema = z.enum(["vault", "scratch", "archive", "project-docs"]);
+export type VaultSource = z.infer<typeof VaultSourceSchema>;
+
+export interface VaultTreeNode {
+  name: string;
+  /** Path relative to the source root, posix separators; `""` for the root itself. */
+  path: string;
+  type: "file" | "directory";
+  sizeBytes?: number | null;
+  modifiedAt?: number | null;
+  children?: VaultTreeNode[];
+}
+export const VaultTreeNodeSchema: z.ZodType<VaultTreeNode> = z.lazy(() =>
+  z.object({
+    name: z.string(),
+    path: z.string(),
+    type: z.enum(["file", "directory"]),
+    sizeBytes: z.number().nullable().optional(),
+    modifiedAt: z.number().nullable().optional(),
+    children: z.array(VaultTreeNodeSchema).optional(),
+  }),
+) as z.ZodType<VaultTreeNode>;
+
+export const VaultFileSchema = z.object({
+  source: VaultSourceSchema,
+  path: z.string(),
+  content: z.string(),
+  sizeBytes: z.number(),
+  lines: z.number(),
+  words: z.number(),
+  modifiedAt: z.number(),
+});
+export type VaultFile = z.infer<typeof VaultFileSchema>;
+
+export const PutVaultFileSchema = z.object({
+  source: VaultSourceSchema,
+  path: z.string().min(1).max(1024),
+  content: z.string().max(5_000_000),
+  projectId: z.string().optional(),
+});
+export type PutVaultFileInput = z.infer<typeof PutVaultFileSchema>;
+
+export const VaultArchiveInputSchema = z.object({
+  source: VaultSourceSchema,
+  path: z.string().min(1).max(1024),
+  projectId: z.string().optional(),
+  confirm: z.boolean().optional(),
+});
+export type VaultArchiveInput = z.infer<typeof VaultArchiveInputSchema>;
+
+export const VaultRestoreInputSchema = z.object({
+  /** Archived path, prefixed with the original source (e.g. `vault/ideas/x.md`). */
+  path: z.string().min(1).max(1024),
+  confirm: z.boolean().optional(),
+});
+export type VaultRestoreInput = z.infer<typeof VaultRestoreInputSchema>;

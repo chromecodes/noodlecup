@@ -1,7 +1,45 @@
-import { Gauge, GitBranch, Home, LayoutDashboard, MessageSquare } from "lucide-react";
+import { BookOpen, Gauge, GitBranch, Home, LayoutDashboard, MessageSquare, Settings, StickyNote, Vault } from "lucide-react";
 import { parseQuota } from "../api.js";
 import { DashboardView } from "../components/modules/DashboardView.js";
 import { GitView } from "../components/modules/GitView.js";
+import {
+  SettingsModuleProvider,
+  SettingsNavHeaderSlot,
+  SettingsNavSlot,
+  SettingsSubActionsSlot,
+  SettingsWorkspaceHeaderSlot,
+  SettingsWorkspaceSlot,
+} from "../components/modules/SettingsModule.js";
+import {
+  NotesModuleProvider,
+  NotesNavFooterSlot,
+  NotesNavHeaderSlot,
+  NotesNavSlot,
+  NotesSubActionsHeaderSlot,
+  NotesSubActionsSlot,
+  NotesWorkspaceHeaderSlot,
+  NotesWorkspaceSlot,
+} from "../components/modules/NotesView.js";
+import {
+  VaultModuleProvider,
+  VaultNavFooterSlot,
+  VaultNavHeaderSlot,
+  VaultNavSlot,
+  VaultSubActionsHeaderSlot,
+  VaultSubActionsSlot,
+  VaultWorkspaceHeaderSlot,
+  VaultWorkspaceSlot,
+} from "../components/modules/VaultView.js";
+import {
+  UiGuideModuleProvider,
+  UiGuideNavFooterSlot,
+  UiGuideNavHeaderSlot,
+  UiGuideNavSlot,
+  UiGuideSubActionsHeaderSlot,
+  UiGuideSubActionsSlot,
+  UiGuideWorkspaceHeaderSlot,
+  UiGuideWorkspaceSlot,
+} from "../components/modules/ui-guide/UiGuideView.js";
 import { UsageView } from "../components/modules/UsageView.js";
 import { isRunning, isUnread } from "../lib/sidebar.js";
 import type { ModuleBadge, NoodlecupModule } from "./types.js";
@@ -146,6 +184,93 @@ registerModule({
       onError={ctx.onError}
     />
   ),
+});
+
+registerModule({
+  id: "notes",
+  label: "Notes",
+  description: "Quick text and checklist notes",
+  icon: StickyNote,
+  category: "builtin",
+  defaultPinned: true,
+  defaultOrder: 6,
+  removable: true,
+  hasThreadSidebar: false,
+  shortcut: "6",
+  wrapSlots: (children, ctx) => <NotesModuleProvider ctx={ctx}>{children}</NotesModuleProvider>,
+  renderNav: () => <NotesNavSlot />,
+  navHeader: () => <NotesNavHeaderSlot />,
+  navFooter: () => <NotesNavFooterSlot />,
+  workspaceHeader: () => <NotesWorkspaceHeaderSlot />,
+  renderWorkspace: (ctx) => <NotesWorkspaceSlot ctx={ctx} />,
+  renderSubActions: (ctx) => <NotesSubActionsSlot ctx={ctx} />,
+  subActionsHeader: () => <NotesSubActionsHeaderSlot />,
+  render: (ctx) => <NotesWorkspaceSlot ctx={ctx} />,
+});
+
+registerModule({
+  id: "vault",
+  label: "Vault",
+  description: "Local markdown vault: browse, edit, archive",
+  icon: Vault,
+  category: "builtin",
+  defaultPinned: true,
+  defaultOrder: 7,
+  removable: true,
+  hasThreadSidebar: false,
+  shortcut: "7",
+  wrapSlots: (children, ctx) => <VaultModuleProvider ctx={ctx}>{children}</VaultModuleProvider>,
+  renderNav: (ctx) => <VaultNavSlot ctx={ctx} />,
+  navHeader: () => <VaultNavHeaderSlot />,
+  navFooter: () => <VaultNavFooterSlot />,
+  workspaceHeader: () => <VaultWorkspaceHeaderSlot />,
+  renderWorkspace: () => <VaultWorkspaceSlot />,
+  renderSubActions: (ctx) => <VaultSubActionsSlot ctx={ctx} />,
+  subActionsHeader: () => <VaultSubActionsHeaderSlot />,
+  render: () => <VaultWorkspaceSlot />,
+});
+
+registerModule({
+  id: "ui-guide",
+  label: "UI Guide",
+  description: "Living reference for the 4-column shell and shared components",
+  icon: BookOpen,
+  category: "builtin",
+  defaultPinned: true,
+  defaultOrder: 8,
+  removable: true,
+  hasThreadSidebar: false,
+  shortcut: "8",
+  wrapSlots: (children) => <UiGuideModuleProvider>{children}</UiGuideModuleProvider>,
+  renderNav: () => <UiGuideNavSlot />,
+  navHeader: () => <UiGuideNavHeaderSlot />,
+  navFooter: () => <UiGuideNavFooterSlot />,
+  workspaceHeader: () => <UiGuideWorkspaceHeaderSlot />,
+  renderWorkspace: () => <UiGuideWorkspaceSlot />,
+  renderSubActions: () => <UiGuideSubActionsSlot />,
+  subActionsHeader: () => <UiGuideSubActionsHeaderSlot />,
+  render: () => <UiGuideWorkspaceSlot />,
+});
+
+registerModule({
+  id: "settings",
+  label: "Settings",
+  description: "App settings inside the 4-column shell",
+  icon: Settings,
+  category: "builtin",
+  // Reached via the Module Column footer Settings icon (and the overflow);
+  // not pinned mid-rail so the everyday modules stay one glance away.
+  defaultPinned: false,
+  defaultOrder: 9,
+  removable: true,
+  hasThreadSidebar: false,
+  shortcut: "9",
+  wrapSlots: (children) => <SettingsModuleProvider>{children}</SettingsModuleProvider>,
+  renderNav: () => <SettingsNavSlot />,
+  navHeader: () => <SettingsNavHeaderSlot />,
+  workspaceHeader: () => <SettingsWorkspaceHeaderSlot />,
+  renderSubActions: (ctx) => <SettingsSubActionsSlot ctx={ctx} />,
+  render: (ctx) => <SettingsWorkspaceSlot ctx={ctx} />,
 });
 
 registerModule({
