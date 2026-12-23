@@ -72,6 +72,14 @@ export interface NoodlecupDesktopApi {
     onShortcut(callback: (shortcut: AppShortcut) => void): () => void;
     onOpenUrl(callback: (url: string) => void): () => void;
     openExternal(url: string): Promise<boolean>;
+    /** Minimize the frameless main window (`window:minimize`). */
+    minimize(): Promise<void>;
+    /** Toggle maximize/fullscreen; resolves the post-toggle maximized state (`window:toggle-maximize`). */
+    toggleMaximize(): Promise<boolean>;
+    /** Close the main window (`window:close`). */
+    close(): Promise<void>;
+    /** Whether the main window is currently maximized/fullscreen (`window:is-maximized`). */
+    isMaximized(): Promise<boolean>;
   };
   browser: {
     ensure(input: BrowserEnsureInput): Promise<BrowserViewState | null>;

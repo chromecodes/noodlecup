@@ -67,7 +67,7 @@ export function ColumnResizeHandle({ width, min, max, side, ariaLabel, onChange 
         if (e.key === "ArrowLeft") onChange(clamp(width - 8 * step));
       }}
       className={cn(
-        "absolute inset-y-0 z-10 w-1 cursor-col-resize touch-none transition outline-none focus-visible:bg-[var(--state-active)]",
+        "nc-no-drag absolute inset-y-0 z-10 w-1 cursor-col-resize touch-none transition outline-none focus-visible:bg-[var(--state-active)]",
         side === "nav" ? "right-0" : "left-0",
         dragging ? "bg-[var(--state-active)]" : "hover:bg-[var(--state-hover)]",
       )}

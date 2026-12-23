@@ -90,9 +90,8 @@ export function FourColumnShell({
         className="flex shrink-0 flex-col bg-[var(--sidebar)]"
         style={{ width: MODULE_COLUMN_WIDTH }}
       >
-        {moduleColumnHeader ? (
-          <ColumnHeader label="Module Column top bar">{moduleColumnHeader}</ColumnHeader>
-        ) : null}
+        {/* Always rendered (h-10) so the Module Column top bar aligns with every other column. */}
+        <ColumnHeader label="Module Column top bar">{moduleColumnHeader}</ColumnHeader>
         <div className="flex min-h-0 flex-1 flex-col">{moduleColumn}</div>
         <ColumnFooter label="Module Column footer bar">{moduleColumnFooter}</ColumnFooter>
       </section>
@@ -129,11 +128,12 @@ export function FourColumnShell({
         aria-label={SHELL_COLUMN_NAMES.moduleWorkspace}
         className="flex min-w-[320px] flex-1 flex-col bg-[var(--background)]"
       >
-        {workspaceHeader ? (
-          <ColumnHeader label="Module Workspace Column top bar" className="px-0 py-0">
-            {workspaceHeader}
-          </ColumnHeader>
-        ) : null}
+        {/* Always rendered (h-10): the workspace header carries the active
+            title (thread name in Chat) and hosts the PanelRight fallback
+            toggle while the Sub Actions column is collapsed. */}
+        <ColumnHeader label="Module Workspace Column top bar" className="px-0 py-0">
+          {workspaceHeader}
+        </ColumnHeader>
         <div className="flex min-h-0 flex-1 flex-col">{workspace}</div>
         <ColumnFooter label="Module Workspace Column footer bar">{workspaceFooter}</ColumnFooter>
       </section>

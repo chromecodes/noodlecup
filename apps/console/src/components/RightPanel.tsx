@@ -2,7 +2,7 @@ import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent }
 import { GitPullRequest, Globe, Info, MessagesSquare, Plus, Terminal, X } from "lucide-react";
 import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
 import type { ThreadContext } from "../api.js";
-import type { ModuleContext } from "../modules/types.js";
+import type { ModuleContext, NoodlecupModule } from "../modules/types.js";
 import { getModules } from "../modules/registry.js";
 import { cn } from "../lib/cn.js";
 import { getDesktopBridge } from "../lib/desktopBridge.js";
@@ -215,8 +215,8 @@ export function RightPanel({
         />
       )}
 
-      {/* Tab bar */}
-      <div className="flex h-10 shrink-0 items-center gap-0.5 border-b border-[var(--border-hairline)] px-1.5">
+      {/* Tab bar (inside the shell's h-10 top-bar seam — never a drag surface) */}
+      <div className="nc-no-drag flex h-10 shrink-0 items-center gap-0.5 border-b border-[var(--border-hairline)] px-1.5">
         <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
           {state.tabs.map((tab) => {
             const Icon = tab.kind === "module" && tab.moduleId ? (getModules().find((m) => m.id === tab.moduleId)?.icon ?? TAB_ICON.module) : TAB_ICON[tab.kind];
@@ -308,6 +308,137 @@ export function RightPanel({
               {renderTab(tab)}
             </div>
           ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Universal Module Sub Actions Column fallback (used by every module that
+ * does not supply its own `renderSubActions` slot — Chat keeps the rich
+ * `RightPanel` tabs above). The inherited tab shows the active module's own
+ * info/metadata; the `+` switcher opens any other registered module right
+ * inside this column via the same `ModuleTab` seam the Chat panel uses.
+ */
+export function UniversalSubActions({
+  module: activeModule,
+  moduleContext,
+}: {
+  module: NoodlecupModule;
+  moduleContext: ModuleContext;
+}) {
+  const [openModuleId, setOpenModuleId] = useState<string | null>(null);
+
+  // Same exclusions as the Chat panel's module menu: Chat (Parallel Chat
+  // tabs cover threads side-by-side) and the active module (already primary).
+  const switchableModules = getModules().filter((m) => m.id !== "chat" && m.id !== activeModule.id);
+  const openModule = openModuleId ? getModules().find((m) => m.id === openModuleId) : undefined;
+  const ActiveIcon = activeModule.icon;
+  const activeThread = moduleContext.activeThreadId
+    ? moduleContext.threads.find((t) => t.id === moduleContext.activeThreadId)
+    : undefined;
+
+  const metadata: Array<{ label: string; value: string }> = [
+    { label: "Projects", value: String(moduleContext.projects.length) },
+    { label: "Provider profiles", value: String(moduleContext.profiles.length) },
+    { label: "Threads", value: String(moduleContext.threads.length) },
+    ...(activeThread ? [{ label: "Active thread", value: activeThread.title }] : []),
+  ];
+
+  return (
+    <div className="flex h-full min-w-0 flex-1 flex-col bg-[var(--background)]">
+      {/* Inherited tab + opened-module tab + `+` switcher */}
+      <div className="nc-no-drag flex h-10 shrink-0 items-center gap-0.5 border-b border-[var(--border-hairline)] px-1.5">
+        <div
+          className={cn(
+            "flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition",
+            openModuleId === null
+              ? "bg-[var(--state-active)] text-[var(--foreground)]"
+              : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)]",
+          )}
+          onClick={() => setOpenModuleId(null)}
+          title={activeModule.label}
+        >
+          <ActiveIcon className="h-3 w-3 shrink-0" />
+          <span className="max-w-[160px] truncate">{activeModule.label}</span>
+        </div>
+
+        {openModule ? (
+          <div className="group flex h-7 max-w-[160px] shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-[var(--state-active)] px-2 text-xs text-[var(--foreground)] transition">
+            <openModule.icon className="h-3 w-3 shrink-0" />
+            <span className="min-w-0 truncate">{openModule.label}</span>
+            <button
+              type="button"
+              aria-label={`Close ${openModule.label}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpenModuleId(null);
+              }}
+              className="ml-0.5 shrink-0 rounded p-0.5 opacity-0 transition hover:bg-[var(--state-hover)] group-hover:opacity-100"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        ) : null}
+
+        <div className="flex-1" aria-hidden />
+
+        <Menu>
+          <MenuTrigger
+            aria-label="Open module in Sub Actions column"
+            title="Open module here"
+            className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </MenuTrigger>
+          <MenuContent side="bottom" align="end" className="min-w-[180px]">
+            <div className="px-2.5 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">
+              Open in Sub Actions
+            </div>
+            {switchableModules.length === 0 ? (
+              <div className="px-2.5 py-1.5 text-[11px] text-[var(--subtle-foreground)]">No other modules available.</div>
+            ) : (
+              switchableModules.map((mod) => (
+                <MenuItem key={mod.id} onClick={() => setOpenModuleId(mod.id)}>
+                  <mod.icon className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                  <span>{mod.label}</span>
+                </MenuItem>
+              ))
+            )}
+          </MenuContent>
+        </Menu>
+      </div>
+
+      {/* Body: inherited module info, or the switched-in module via ModuleTab */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {openModuleId ? (
+          <ModuleTab moduleId={openModuleId} moduleContext={moduleContext} />
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+            <div className="flex items-start gap-3">
+              <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--state-hover)] text-[var(--foreground)]">
+                <ActiveIcon className="h-4 w-4" aria-hidden />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[var(--foreground)]">{activeModule.label}</p>
+                <p className="mt-0.5 text-xs leading-relaxed text-[var(--muted-foreground)]">{activeModule.description}</p>
+              </div>
+            </div>
+            <dl className="space-y-2">
+              {metadata.map((row) => (
+                <div key={row.label} className="flex items-baseline justify-between gap-3 text-xs">
+                  <dt className="shrink-0 text-[var(--subtle-foreground)]">{row.label}</dt>
+                  <dd className="min-w-0 truncate text-right font-medium text-[var(--foreground)]" title={row.value}>
+                    {row.value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <p className="text-[11px] leading-relaxed text-[var(--subtle-foreground)]">
+              Press <span className="font-mono">+</span> to open any module here, side-by-side with {activeModule.label}.
+            </p>
+          </div>
         )}
       </div>
     </div>

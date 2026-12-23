@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, SlidersHorizontal, X } from "lucide-react";
+import { AlertTriangle, PanelLeft, PanelRight, SlidersHorizontal, X } from "lucide-react";
 import type { GitStatus, OpenInAppInput } from "@noodlecup/domain";
 import { api, ApiError } from "./api.js";
 import { ActivityRail } from "./components/ActivityRail.js";
@@ -12,7 +12,7 @@ import { FolderBrowserDialog } from "./components/FolderBrowserDialog.js";
 import { GitBranchSelector } from "./components/GitBranchSelector.js";
 import { ManageProjectsDialog } from "./components/ManageProjectsDialog.js";
 import { NewThreadView, type NewThreadDraft } from "./components/NewThreadView.js";
-import { RightPanel, type RightPanelDeps } from "./components/RightPanel.js";
+import { RightPanel, UniversalSubActions, type RightPanelDeps } from "./components/RightPanel.js";
 import { FourColumnShell } from "./components/shell/FourColumnShell.js";
 import { Sidebar } from "./components/Sidebar.js";
 import { Timeline } from "./components/Timeline.js";
@@ -55,6 +55,8 @@ import {
   type ShellLayoutPrefs,
 } from "./lib/shellLayoutPrefs.js";
 import { builtinModules, getModule } from "./modules/registry.js";
+// Exact Noodlecup logo (same asset as the rail button / MV3 extension icon).
+import noodlecupLogoUrl from "../../extension/assets/icon128.png";
 import type { ModuleContext } from "./modules/types.js";
 import { useWorkspace } from "./state/useWorkspace.js";
 
@@ -78,6 +80,8 @@ export function App() {
   const [selectedModuleId, setSelectedModuleId] = useState<string | null>(null);
   const [gitStatuses, setGitStatuses] = useState<Record<string, GitStatus>>({});
   const [browseOpen, setBrowseOpen] = useState(false);
+  /** In-app landing page overlay (rail logo); Escape closes back to the shell. */
+  const [landingOpen, setLandingOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [composer, setComposer] = useState("");
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
@@ -150,6 +154,19 @@ export function App() {
     root.classList.toggle("light", theme === "light");
     writeThemePref(theme);
   }, [theme]);
+
+  // Landing overlay: Escape returns cleanly to the shell.
+  useEffect(() => {
+    if (!landingOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setLandingOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [landingOpen]);
 
   // Fall back to "No project" when the drafted project no longer exists.
   useEffect(() => {
@@ -758,8 +775,6 @@ export function App() {
       <WorkspaceTopBar
         thread={ws.activeThread}
         project={ws.activeProject}
-        rightPanelOpen={rightPanel.open}
-        onToggleRightPanel={toggleRightPanel}
         onPatch={(patch) => void ws.patchActive(patch)}
         onRegenerate={() => void ws.regenerateThreadTitle(ws.activeThread!.id)}
         onDelete={() => void ws.deleteThread(ws.activeThread!.id)}
@@ -768,11 +783,56 @@ export function App() {
       />
     ) : null;
 
+  // Universal Sub Actions Column is always available (custom slot, Chat's
+  // RightPanel, or the inherited-info fallback), so its open state alone
+  // decides where the PanelRight corner toggle renders.
+  const showSubActionsColumn = activeLayout.subActionsOpen;
+
+  const cornerToggleClass =
+    "nc-no-drag inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--subtle-foreground)] transition outline-none hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]";
+
+  // Top-left corner (Module Column Top Bar): hide/show Module Nav Column.
+  const navToggleButton = (
+    <button
+      type="button"
+      onClick={handleToggleSidebar}
+      aria-pressed={hasModuleNav && activeLayout.navOpen}
+      aria-label={activeLayout.navOpen ? "Hide Module Nav Column" : "Show Module Nav Column"}
+      title={activeLayout.navOpen ? "Hide Module Nav Column (Ctrl/Cmd+B)" : "Show Module Nav Column (Ctrl/Cmd+B)"}
+      className={`${cornerToggleClass} ${hasModuleNav && activeLayout.navOpen ? "bg-[var(--state-active)] text-[var(--foreground)]" : ""}`}
+    >
+      <PanelLeft className="h-4 w-4" aria-hidden />
+    </button>
+  );
+
+  // Top-right corner: hide/show Module Sub Actions Column. Rendered at the
+  // right end of the Sub Actions Top Bar when open; falls back to the right
+  // end of the Workspace Top Bar when collapsed (composition below).
+  const subActionsToggleButton = (
+    <button
+      type="button"
+      onClick={toggleSubActionsColumn}
+      aria-pressed={showSubActionsColumn}
+      aria-label={showSubActionsColumn ? "Hide Module Sub Actions Column" : "Show Module Sub Actions Column"}
+      title={showSubActionsColumn ? "Hide Sub Actions column (Ctrl/Cmd+J)" : "Show Sub Actions column (Ctrl/Cmd+J)"}
+      className={`${cornerToggleClass} ${showSubActionsColumn ? "bg-[var(--state-active)] text-[var(--foreground)]" : ""}`}
+    >
+      <PanelRight className="h-4 w-4" aria-hidden />
+    </button>
+  );
+
   const workspaceHeaderNode = (
-    <>
-      {errorBanner}
-      {chatTopBar ?? activeModule?.workspaceHeader?.(moduleContext) ?? null}
-    </>
+    <div className="flex w-full min-w-0 items-center gap-2">
+      {chatTopBar ??
+        activeModule?.workspaceHeader?.(moduleContext) ?? (
+          <span className="min-w-0 flex-1 truncate pl-3 text-[13px] font-semibold tracking-tight text-[var(--foreground)]">
+            {activeModule?.label}
+          </span>
+        )}
+      {!showSubActionsColumn ? (
+        <span className="ml-auto flex shrink-0 items-center pr-2">{subActionsToggleButton}</span>
+      ) : null}
+    </div>
   );
 
   const workspaceNode = activeModule ? (
@@ -792,12 +852,25 @@ export function App() {
       moduleContext={moduleContext}
       deps={rightPanelDeps}
     />
+  ) : activeModule ? (
+    // Universal fallback: inherited module info + `+` module switcher, so
+    // the Sub Actions column is usable in every module. Keyed by module so
+    // a switched-in module never leaks across a rail switch.
+    <UniversalSubActions key={activeModuleId} module={activeModule} moduleContext={moduleContext} />
   ) : null;
+
+  const subActionsHeaderNode = (
+    <>
+      {activeModule?.subActionsHeader?.(moduleContext)}
+      <span className="ml-auto flex shrink-0 items-center">{subActionsToggleButton}</span>
+    </>
+  );
 
   const shell = (
     <FourColumnShell
       layout={activeLayout}
       onLayoutChange={handleShellLayoutChange}
+      moduleColumnHeader={navToggleButton}
       moduleColumn={
         <ActivityRail
           modules={visibleModules}
@@ -806,12 +879,12 @@ export function App() {
           onSelectModule={selectModule}
           badges={moduleBadges}
           showBadges={normalizedPrefs.showBadges}
-          sidebarOpen={activeLayout.navOpen && hasModuleNav}
-          onToggleSidebar={handleToggleSidebar}
           theme={theme}
           onToggleTheme={toggleTheme}
           onOpenProviders={() => openSettings()}
           onCustomizeRail={() => setCustomizeOpen(true)}
+          profiles={ws.profiles}
+          onOpenLanding={() => setLandingOpen(true)}
         />
       }
       nav={navNode}
@@ -821,13 +894,14 @@ export function App() {
       workspaceHeader={workspaceHeaderNode}
       workspaceFooter={activeModule?.workspaceFooter?.(moduleContext)}
       subActions={subActionsNode}
-      subActionsHeader={activeModule?.subActionsHeader?.(moduleContext)}
+      subActionsHeader={subActionsHeaderNode}
       subActionsFooter={activeModule?.subActionsFooter?.(moduleContext)}
     />
   );
 
   return (
-    <div className="flex h-full bg-[var(--canvas)] text-[var(--foreground)]">
+    <div className="flex h-full flex-col bg-[var(--canvas)] text-[var(--foreground)]">
+      {errorBanner}
       <FolderBrowserDialog
         open={browseOpen}
         onClose={() => setBrowseOpen(false)}
@@ -850,7 +924,74 @@ export function App() {
         onChange={updateRailPrefs}
         onReset={() => updateRailPrefs(defaultRailPrefs(builtinModules))}
       />
-      {activeModule?.wrapSlots ? activeModule.wrapSlots(shell, moduleContext) : shell}
+      <div className="flex min-h-0 flex-1 flex-col">
+        {activeModule?.wrapSlots ? activeModule.wrapSlots(shell, moduleContext) : shell}
+      </div>
+
+      {/* In-app landing page: bundled overlay (works offline everywhere;
+          the same page also builds standalone in `apps/web/` and is served
+          by the server at `/site` when built). Escape / backdrop closes. */}
+      {landingOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--surface-scrim)] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="About Noodlecup"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setLandingOpen(false);
+          }}
+        >
+          <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--background)] shadow-2xl">
+            <div className="flex items-center gap-3 border-b border-[var(--border-hairline)] px-5 py-4">
+              <img src={noodlecupLogoUrl} alt="" className="h-9 w-9 rounded-lg" draggable={false} />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold tracking-tight text-[var(--foreground)]">Noodlecup</p>
+                <p className="text-xs text-[var(--muted-foreground)]">Local-first agent workspace</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLandingOpen(false)}
+                aria-label="Close landing page"
+                className="ml-auto inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] transition outline-none hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              >
+                <X className="h-4 w-4" aria-hidden />
+              </button>
+            </div>
+            <div className="min-h-0 overflow-y-auto px-5 py-5">
+              <p className="text-sm leading-relaxed text-[var(--foreground)]">
+                One calm shell for every coding harness — switch providers, browse the live web, run a real
+                terminal, and keep notes and vault docs beside the work. Everything runs on your machine.
+              </p>
+              <div className="mt-5 grid gap-3 sm:grid-cols-2">
+                {[
+                  ["Multi-harness switching", "Pi, Antigravity, and OpenCode profiles in one place — same threads, same history."],
+                  ["Native browser views", "Real WebContentsView pages with desktop, mobile, and fullscreen viewports."],
+                  ["Real terminal", "xterm.js backed by a genuine PTY, docked beside your chat."],
+                  ["4-column keyboard-first shell", "Frameless window, fixed top bars, Ctrl/Cmd+B and Ctrl/Cmd+J columns."],
+                  ["Notes & Vault", "Quick notes that auto-save, plus a local markdown vault you own."],
+                  ["UI Guide & optional extension", "A living reference for the shell, and an opt-in MV3 browser bridge."],
+                ].map(([title, body]) => (
+                  <div key={title} className="rounded-xl border border-[var(--border-hairline)] p-3.5">
+                    <p className="text-xs font-semibold text-[var(--foreground)]">{title}</p>
+                    <p className="mt-1 text-xs leading-relaxed text-[var(--muted-foreground)]">{body}</p>
+                  </div>
+                ))}
+              </div>
+              <p className="mt-5 text-xs leading-relaxed text-[var(--muted-foreground)]">
+                Desktop window keys: <span className="font-mono text-[var(--foreground)]">Ctrl+Shift+M</span> minimize ·{" "}
+                <span className="font-mono text-[var(--foreground)]">F11</span> maximize ·{" "}
+                <span className="font-mono text-[var(--foreground)]">Ctrl+Shift+Q</span> close.
+              </p>
+            </div>
+            <div className="flex items-center justify-between gap-3 border-t border-[var(--border-hairline)] px-5 py-3">
+              <span className="text-[11px] text-[var(--muted-foreground)]">Press Esc to return</span>
+              <Button variant="default" size="sm" onClick={() => setLandingOpen(false)}>
+                Back to Noodlecup
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

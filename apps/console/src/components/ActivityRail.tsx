@@ -1,9 +1,13 @@
 import { useState } from "react";
-import { Ellipsis, Moon, PanelLeft, SlidersHorizontal, Sun } from "lucide-react";
+import { Ellipsis, Moon, Settings, SlidersHorizontal, Sun, User } from "lucide-react";
+import type { ProfileRecord } from "@noodlecup/domain";
 import type { NoodlecupModule, ModuleBadge } from "../modules/types.js";
 import type { ThemeMode } from "../lib/prefs.js";
 import { cn } from "../lib/cn.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
+// Exact Noodlecup logo (same asset the MV3 extension ships); Vite bundles it
+// from the workspace root so the rail mark never drifts from the brand icon.
+import noodlecupLogoUrl from "../../../extension/assets/icon128.png";
 
 export interface ActivityRailProps {
   /** Visible modules in rail order (hidden modules live in the overflow). */
@@ -14,12 +18,15 @@ export interface ActivityRailProps {
   /** Precomputed per-module badges (from each module's `getBadge`). */
   badges?: Record<string, ModuleBadge | null>;
   showBadges?: boolean;
-  sidebarOpen?: boolean;
-  onToggleSidebar: () => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
+  /** Open Settings → Providers (gear button) / profile popover actions. */
   onOpenProviders: () => void;
   onCustomizeRail: () => void;
+  /** Provider profiles feeding the compact profile popover (count + ready label). */
+  profiles?: ProfileRecord[];
+  /** Open the in-app landing page overlay (bottom-most logo button). */
+  onOpenLanding: () => void;
 }
 
 const railButtonClass =
@@ -41,10 +48,12 @@ function badgeToneClass(tone: ModuleBadge["tone"]): string {
 }
 
 /**
- * Far-left mini activity rail (fixed `w-12`, zinc-900 chrome): pinned
- * `PanelLeft` sidebar toggle on top, the customizable icon-only module
- * list with active accent + badges in the middle, and the `⋯` overflow /
- * Providers / theme utilities pinned to the bottom.
+ * Far-left mini activity rail (fixed `w-12`, zinc-900 chrome): the
+ * customizable icon-only module list with active accent + badges in the
+ * middle (the `PanelLeft` Nav toggle lives in the Module Column Top Bar),
+ * and the bottom-pinned utilities in strict order — overflow, theme,
+ * Profile (`User`, compact popover) → Gear (`Settings`) → Noodlecup logo
+ * (opens the in-app landing page) as the bottom-most button.
  */
 export function ActivityRail({
   modules,
@@ -53,19 +62,30 @@ export function ActivityRail({
   onSelectModule,
   badges = {},
   showBadges = true,
-  sidebarOpen = true,
-  onToggleSidebar,
   theme,
   onToggleTheme,
   onOpenProviders,
   onCustomizeRail,
+  profiles = [],
+  onOpenLanding,
 }: ActivityRailProps) {
   const [overflowOpen, setOverflowOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   const openCustomize = () => {
     setOverflowOpen(false);
     onCustomizeRail();
   };
+
+  const readyProfiles = profiles.filter((p) => p.status === "ready");
+  const profileSummary =
+    profiles.length === 0
+      ? "No provider accounts yet — add one to get started."
+      : readyProfiles.length > 0
+        ? `${readyProfiles.length} of ${profiles.length} provider${profiles.length === 1 ? "" : "s"} signed in${
+            readyProfiles[0]?.accountLabel ? ` (${readyProfiles[0].accountLabel})` : ""
+          }.`
+        : `${profiles.length} provider${profiles.length === 1 ? "" : "s"} need${profiles.length === 1 ? "s" : ""} sign-in.`;
 
   return (
     <nav
@@ -76,26 +96,6 @@ export function ActivityRail({
         onCustomizeRail();
       }}
     >
-      {/* Top pinned slot: thread-sidebar toggle */}
-      <div className="flex flex-col items-center px-1.5 py-2">
-        <button
-          type="button"
-          onClick={onToggleSidebar}
-          aria-pressed={sidebarOpen}
-          aria-label={sidebarOpen ? "Hide thread sidebar" : "Show thread sidebar"}
-          title={sidebarOpen ? "Hide thread sidebar (⌘B)" : "Show thread sidebar (⌘B)"}
-          className={cn(
-            railButtonClass,
-            sidebarOpen
-              ? "bg-[var(--state-active)] text-[var(--foreground)]"
-              : "text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
-          )}
-        >
-          <PanelLeft className="h-4 w-4" aria-hidden />
-        </button>
-      </div>
-      <div className="mx-2 border-b border-[var(--border-seam)]" aria-hidden />
-
       {/* Middle scrollable customizable module list */}
       <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto px-1.5 py-2">
         {modules.map((mod, index) => {
@@ -152,7 +152,8 @@ export function ActivityRail({
         })}
       </div>
 
-      {/* Bottom pinned utilities: overflow/customize, providers, theme */}
+      {/* Bottom pinned utilities. Bottom-up the last three are strictly
+          Profile → Gear → Logo; theme sits neatly above Profile. */}
       <div className="flex flex-col items-center gap-1 px-1.5 py-2">
         <Popover
           open={overflowOpen}
@@ -218,6 +219,56 @@ export function ActivityRail({
 
         <button
           type="button"
+          onClick={onToggleTheme}
+          aria-label="Toggle color theme"
+          title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+          className={cn(
+            railButtonClass,
+            "text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+          )}
+        >
+          {theme === "dark" ? <Sun className="h-4 w-4" aria-hidden /> : <Moon className="h-4 w-4" aria-hidden />}
+        </button>
+
+        {/* Profile: compact popover with provider status + quick link. */}
+        <Popover
+          open={profileOpen}
+          onOpenChange={(next) => setProfileOpen(next)}
+        >
+          <PopoverTrigger
+            aria-label="Profile"
+            title="Profile"
+            className={cn(
+              railButtonClass,
+              "text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+              profileOpen && "bg-[var(--state-active)] text-[var(--foreground)]",
+            )}
+          >
+            <User className="h-4 w-4" aria-hidden />
+          </PopoverTrigger>
+          <PopoverContent side="right" align="end" sideOffset={8} className="w-56 p-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[var(--foreground)]">
+              <User className="h-4 w-4 text-[var(--muted-foreground)]" aria-hidden />
+              <span>Profile</span>
+            </div>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--muted-foreground)]">{profileSummary}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setProfileOpen(false);
+                onOpenProviders();
+              }}
+              className="mt-3 flex w-full cursor-pointer items-center gap-2.5 rounded-lg bg-[var(--state-hover)] px-2.5 py-2 text-left text-xs text-[var(--foreground)] transition outline-none hover:bg-[var(--state-active)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+            >
+              <Settings className="h-4 w-4 shrink-0 text-[var(--muted-foreground)]" aria-hidden />
+              <span>Providers &amp; Accounts</span>
+            </button>
+          </PopoverContent>
+        </Popover>
+
+        {/* Gear: Settings module. */}
+        <button
+          type="button"
           onClick={onOpenProviders}
           aria-label="Settings"
           title="Settings (inside the 4-column shell)"
@@ -229,20 +280,18 @@ export function ActivityRail({
               : "text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
           )}
         >
-          <SlidersHorizontal className="h-4 w-4" aria-hidden />
+          <Settings className="h-4 w-4" aria-hidden />
         </button>
 
+        {/* Bottom-most: Noodlecup logo opens the in-app landing page. */}
         <button
           type="button"
-          onClick={onToggleTheme}
-          aria-label="Toggle color theme"
-          title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
-          className={cn(
-            railButtonClass,
-            "text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
-          )}
+          onClick={onOpenLanding}
+          aria-label="Noodlecup — about"
+          title="About Noodlecup"
+          className={cn(railButtonClass, "hover:bg-[var(--state-hover)]")}
         >
-          {theme === "dark" ? <Sun className="h-4 w-4" aria-hidden /> : <Moon className="h-4 w-4" aria-hidden />}
+          <img src={noodlecupLogoUrl} alt="" className="h-6 w-6 rounded-md" draggable={false} />
         </button>
       </div>
     </nav>

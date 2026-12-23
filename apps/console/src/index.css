@@ -7,6 +7,21 @@
 
 html, body, #root { height: 100%; }
 
+/* Frameless Electron window chrome: shell top bars drag the window
+   (`.nc-drag-region`); every interactive child opts out so clicks, inputs,
+   tabs, and resize handles stay usable. No-ops outside Electron/Chromium. */
+.nc-drag-region { -webkit-app-region: drag; }
+.nc-no-drag,
+.nc-drag-region button,
+.nc-drag-region a,
+.nc-drag-region input,
+.nc-drag-region textarea,
+.nc-drag-region select,
+.nc-drag-region [role="tab"],
+.nc-drag-region [role="separator"] {
+  -webkit-app-region: no-drag;
+}
+
 body {
   background: var(--canvas);
   /* App-scope font overrides (Settings → General → Fonts): inline vars are

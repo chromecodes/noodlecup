@@ -1,5 +1,6 @@
 import { join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
@@ -105,6 +106,13 @@ export interface BuildAppOptions {
    * so desktop production + mobile share one origin. Absent in tests by default.
    */
   staticDir?: string;
+  /**
+   * Optional built landing-page directory (`apps/web/dist`). When it contains
+   * an `index.html`, it is mounted at `/site/` (and `/welcome` redirects
+   * there) as explicit GET routes — existing routes/tests are untouched.
+   * Defaults to the workspace `apps/web/dist` when present.
+   */
+  siteDir?: string;
 }
 
 export interface BuiltApp {
@@ -218,6 +226,53 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       } catch {
         return reply.code(404).send({ statusCode: 404, error: "not found" });
       }
+    });
+  }
+
+  // Optional landing-page mount at `/site/` (explicit routes win over the
+  // SPA not-found fallback; `/welcome` redirects for readability). Only
+  // mounted when a built `apps/web/dist` actually exists; traversal-safe,
+  // and API/WS paths are never shadowed.
+  const siteRoot = resolve(
+    opts.siteDir ?? process.env.NOODLECUP_SITE_DIR ?? fileURLToPath(new URL("../../../apps/web/dist", import.meta.url)),
+  );
+  if (existsSync(join(siteRoot, "index.html"))) {
+    app.get("/site", async (_req, reply) => reply.redirect("/site/"));
+    app.get("/welcome", async (_req, reply) => reply.redirect("/site/"));
+    app.get("/site/*", async (req, reply) => {
+      const rawUrl = req.raw.url ?? "/site/";
+      const q = rawUrl.indexOf("?");
+      const rawPath = q >= 0 ? rawUrl.slice(0, q) : rawUrl;
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(rawPath.slice("/site".length) || "/");
+      } catch {
+        return reply.code(400).send({ statusCode: 400, error: "invalid path" });
+      }
+      if (decoded.includes("\u0000")) return reply.code(400).send({ statusCode: 400, error: "invalid path" });
+      const relative = normalize(decoded).replace(/^([/\\]|\.\.[/\\])+/, "");
+      const candidate = resolve(siteRoot, relative);
+      if (candidate === siteRoot || candidate.startsWith(siteRoot + sep)) {
+        try {
+          const info = await stat(candidate);
+          if (info.isFile()) {
+            const data = await readFile(candidate);
+            return reply.type(staticMimeType(candidate)).send(data);
+          }
+        } catch {
+          /* fall through to the landing index for extensionless paths */
+        }
+        const hasExtension = relative.split("/").pop()?.includes(".") ?? false;
+        if (!hasExtension) {
+          try {
+            const html = await readFile(join(siteRoot, "index.html"));
+            return reply.type("text/html; charset=utf-8").send(html);
+          } catch {
+            /* index vanished between the mount check and now */
+          }
+        }
+      }
+      return reply.code(404).send({ statusCode: 404, error: "not found" });
     });
   }
 
