@@ -1,4 +1,4 @@
-import { Gauge, GitBranch, Home, LayoutDashboard, MessageSquare, Settings, StickyNote, Vault } from "lucide-react";
+import { BookOpen, Gauge, GitBranch, Home, LayoutDashboard, MessageSquare, Settings, StickyNote, Vault } from "lucide-react";
 import { parseQuota } from "../api.js";
 import { DashboardView } from "../components/modules/DashboardView.js";
 import { GitView } from "../components/modules/GitView.js";
@@ -30,6 +30,16 @@ import {
   VaultWorkspaceHeaderSlot,
   VaultWorkspaceSlot,
 } from "../components/modules/VaultView.js";
+import {
+  UiGuideModuleProvider,
+  UiGuideNavFooterSlot,
+  UiGuideNavHeaderSlot,
+  UiGuideNavSlot,
+  UiGuideSubActionsHeaderSlot,
+  UiGuideSubActionsSlot,
+  UiGuideWorkspaceHeaderSlot,
+  UiGuideWorkspaceSlot,
+} from "../components/modules/ui-guide/UiGuideView.js";
 import { UsageView } from "../components/modules/UsageView.js";
 import { isRunning, isUnread } from "../lib/sidebar.js";
 import type { ModuleBadge, NoodlecupModule } from "./types.js";
@@ -218,6 +228,28 @@ registerModule({
   renderSubActions: (ctx) => <VaultSubActionsSlot ctx={ctx} />,
   subActionsHeader: () => <VaultSubActionsHeaderSlot />,
   render: () => <VaultWorkspaceSlot />,
+});
+
+registerModule({
+  id: "ui-guide",
+  label: "UI Guide",
+  description: "Living reference for the 4-column shell and shared components",
+  icon: BookOpen,
+  category: "builtin",
+  defaultPinned: true,
+  defaultOrder: 8,
+  removable: true,
+  hasThreadSidebar: false,
+  shortcut: "8",
+  wrapSlots: (children) => <UiGuideModuleProvider>{children}</UiGuideModuleProvider>,
+  renderNav: () => <UiGuideNavSlot />,
+  navHeader: () => <UiGuideNavHeaderSlot />,
+  navFooter: () => <UiGuideNavFooterSlot />,
+  workspaceHeader: () => <UiGuideWorkspaceHeaderSlot />,
+  renderWorkspace: () => <UiGuideWorkspaceSlot />,
+  renderSubActions: () => <UiGuideSubActionsSlot />,
+  subActionsHeader: () => <UiGuideSubActionsHeaderSlot />,
+  render: () => <UiGuideWorkspaceSlot />,
 });
 
 registerModule({
