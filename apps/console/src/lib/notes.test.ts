@@ -1,8 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import type { NoteRecord } from "@noodlecup/domain";
 import {
   checklistProgress,
+  createDebouncedRunner,
+  draftToPatch,
   filterNotes,
+  isDraftEmpty,
   noteToMarkdown,
   parseTagsInput,
   tagCounts,
@@ -81,5 +84,58 @@ describe("notes helpers", () => {
         }),
       ),
     ).toBe("# Trip\n\n- [x] pack\n- [ ] fly\n\nTags: #travel");
+  });
+});
+
+describe("frictionless autosave helpers", () => {
+  it("detects empty drafts (blank title and body)", () => {
+    expect(isDraftEmpty({ title: "", body: "" })).toBe(true);
+    expect(isDraftEmpty({ title: "   ", body: "\n\t" })).toBe(true);
+    expect(isDraftEmpty({ title: "hi", body: "" })).toBe(false);
+    expect(isDraftEmpty({ title: "", body: "x" })).toBe(false);
+  });
+
+  it("diffs a draft against the baseline, normalizing blank titles to null", () => {
+    const baseline = { title: "Trip", body: "pack light" };
+    expect(draftToPatch({ title: "Trip", body: "pack light" }, baseline)).toBeNull();
+    expect(draftToPatch({ title: " Trip ", body: "pack light" }, baseline)).toBeNull();
+    expect(draftToPatch({ title: "Trip!", body: "pack light" }, baseline)).toEqual({ title: "Trip!" });
+    expect(draftToPatch({ title: "Trip", body: "pack light " }, baseline)).toEqual({ body: "pack light " });
+    expect(draftToPatch({ title: "   ", body: "" }, baseline)).toEqual({ title: null, body: "" });
+    expect(draftToPatch({ title: "", body: "x" }, { title: null, body: "" })).toEqual({ body: "x" });
+  });
+
+  it("debounced runner coalesces triggers and supports flush/cancel", () => {
+    vi.useFakeTimers();
+    try {
+      let runs = 0;
+      const runner = createDebouncedRunner(500, () => {
+        runs += 1;
+      });
+      runner.trigger();
+      runner.trigger();
+      runner.trigger();
+      expect(runner.pending).toBe(true);
+      vi.advanceTimersByTime(499);
+      expect(runs).toBe(0);
+      vi.advanceTimersByTime(1);
+      expect(runs).toBe(1);
+      expect(runner.pending).toBe(false);
+
+      runner.trigger();
+      runner.flush();
+      expect(runs).toBe(2);
+      expect(runner.pending).toBe(false);
+      runner.flush(); // nothing pending → no-op
+      expect(runs).toBe(2);
+
+      runner.trigger();
+      runner.cancel();
+      vi.advanceTimersByTime(5_000);
+      expect(runs).toBe(2);
+      expect(runner.pending).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

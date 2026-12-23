@@ -342,8 +342,13 @@ export function UiGuideNavSlot() {
   );
 }
 
+/**
+ * Universal rule (blueprint §1.4): the module title no longer sits in the
+ * Module Nav Column header — it lives on the Module Workspace Column header.
+ * The Nav header slot stays empty & calm.
+ */
 export function UiGuideNavHeaderSlot() {
-  return <span className="text-[13px] font-semibold text-[var(--foreground)]">UI Guide</span>;
+  return null;
 }
 
 export function UiGuideNavFooterSlot() {
@@ -358,10 +363,19 @@ export function UiGuideNavFooterSlot() {
 // Module Workspace Column
 // ---------------------------------------------------------------------------
 
+/** Universal rule (blueprint §1.4): module title on the left of the Module
+ * Workspace Column header, active section label beside it. */
 export function UiGuideWorkspaceHeaderSlot() {
   const { section } = useUiGuide();
   const meta = UI_GUIDE_SECTIONS.find((s) => s.id === section);
-  return <span className="px-3 text-[13px] font-semibold text-[var(--foreground)]">{meta?.label ?? "UI Guide"}</span>;
+  return (
+    <div className="flex w-full items-center gap-2 px-3 py-1">
+      <span className="shrink-0 text-[13px] font-semibold text-[var(--foreground)]">UI Guide</span>
+      {meta ? (
+        <span className="truncate text-[13px] text-[var(--muted-foreground)]">· {meta.label}</span>
+      ) : null}
+    </div>
+  );
 }
 
 export function UiGuideWorkspaceSlot() {

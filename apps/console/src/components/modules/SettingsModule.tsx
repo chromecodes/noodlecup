@@ -29,22 +29,24 @@ export function SettingsModuleProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/** Module Nav Column slot: the six Settings sections. */
+/** Module Nav Column slot: the six Settings sections (clean & calm — the
+ * module title lives on the Module Workspace Column header, blueprint §1.4). */
 export function SettingsNavSlot() {
   const { active, setActive } = useSettingsModule();
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="px-5 pt-4 pb-2 text-[11px] font-semibold tracking-wider text-[var(--subtle-foreground)] uppercase">
-        Settings
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col pt-2">
       <SettingsNavList active={active} onSelect={setActive} />
     </div>
   );
 }
 
-/** Module Nav Column Top Bar slot. */
+/**
+ * Universal rule (blueprint §1.4): the module title no longer sits in the
+ * Module Nav Column header — it lives on the Module Workspace Column header.
+ * The Nav header slot stays empty & calm.
+ */
 export function SettingsNavHeaderSlot() {
-  return <span className="text-[13px] font-semibold text-[var(--foreground)]">Settings</span>;
+  return null;
 }
 
 /** Module Workspace Column slot: the active Settings section (`max-w-3xl` content). */
@@ -78,11 +80,19 @@ export function SettingsWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
   );
 }
 
-/** Module Workspace Column Top Bar slot: active section heading. */
+/** Universal rule (blueprint §1.4): module title on the left of the Module
+ * Workspace Column header, active section label beside it. */
 export function SettingsWorkspaceHeaderSlot() {
   const { active } = useSettingsModule();
   const meta = SETTINGS_SECTIONS.find((s) => s.id === active);
-  return <span className="px-3 text-[13px] font-semibold text-[var(--foreground)]">{meta?.label ?? "Settings"}</span>;
+  return (
+    <div className="flex w-full items-center gap-2 px-3 py-1">
+      <span className="shrink-0 text-[13px] font-semibold text-[var(--foreground)]">Settings</span>
+      {meta ? (
+        <span className="truncate text-[13px] text-[var(--muted-foreground)]">· {meta.label}</span>
+      ) : null}
+    </div>
+  );
 }
 
 /**

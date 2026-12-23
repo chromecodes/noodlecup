@@ -11,28 +11,29 @@ import {
 import {
   Archive,
   ArchiveRestore,
-  CheckSquare,
-  ListTodo,
+  ChevronLeft,
   Pin,
   PinOff,
   Plus,
   Search,
-  Square,
   StickyNote,
   Tag,
   Trash2,
 } from "lucide-react";
-import type { ChecklistItem, NoteRecord } from "@noodlecup/domain";
+import type { NoteRecord } from "@noodlecup/domain";
 import { api } from "../../api.js";
 import type { ModuleContext } from "../../modules/types.js";
 import {
   checklistProgress,
+  createDebouncedRunner,
+  draftToPatch,
   filterNotes,
+  isDraftEmpty,
   noteToMarkdown,
-  parseTagsInput,
   tagCounts,
-  tagsToInput,
   toggleChecklistItem,
+  type DebouncedRunner,
+  type NoteDraft,
   type NoteFilter,
 } from "../../lib/notes.js";
 import { cn } from "../../lib/cn.js";
@@ -41,7 +42,7 @@ import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { Badge } from "../ui/badge.js";
 import { Dialog, DialogContent } from "../ui/dialog.js";
-import { Input, Textarea } from "../ui/input.js";
+import { Input } from "../ui/input.js";
 
 interface NotesModuleState {
   notes: NoteRecord[];
@@ -54,8 +55,12 @@ interface NotesModuleState {
   setSearch: (s: string) => void;
   selectedId: string | null;
   setSelectedId: (id: string | null) => void;
-  openCaptureNonce: number;
-  requestCapture: () => void;
+  /** True while the borderless canvas composes a brand-new note. */
+  composing: boolean;
+  /** Open the canvas for a brand-new note (auto-saves from the first keystroke). */
+  startComposing: () => void;
+  /** Leave the canvas back to the note grid (pending edits flush first). */
+  stopComposing: () => void;
   reload: () => Promise<void>;
   patchNote: (id: string, patch: Parameters<typeof api.patchNote>[1]) => Promise<void>;
 }
@@ -77,7 +82,7 @@ export function NotesModuleProvider({ children, ctx }: { children: ReactNode; ct
   const [activeTag, setActiveTag] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [openCaptureNonce, setOpenCaptureNonce] = useState(0);
+  const [composing, setComposing] = useState(false);
   const onErrorRef = useRef(ctx.onError);
   onErrorRef.current = ctx.onError;
 
@@ -108,10 +113,15 @@ export function NotesModuleProvider({ children, ctx }: { children: ReactNode; ct
     [],
   );
 
-  const requestCapture = useCallback(() => {
+  const startComposing = useCallback(() => {
     setFilter("all");
     setActiveTag(null);
-    setOpenCaptureNonce((n) => n + 1);
+    setSelectedId(null);
+    setComposing(true);
+  }, []);
+
+  const stopComposing = useCallback(() => {
+    setComposing(false);
   }, []);
 
   const value = useMemo<NotesModuleState>(
@@ -126,12 +136,13 @@ export function NotesModuleProvider({ children, ctx }: { children: ReactNode; ct
       setSearch,
       selectedId,
       setSelectedId,
-      openCaptureNonce,
-      requestCapture,
+      composing,
+      startComposing,
+      stopComposing,
       reload,
       patchNote,
     }),
-    [notes, loading, filter, activeTag, search, selectedId, openCaptureNonce, requestCapture, reload, patchNote],
+    [notes, loading, filter, activeTag, search, selectedId, composing, startComposing, stopComposing, reload, patchNote],
   );
 
   return <NotesContext.Provider value={value}>{children}</NotesContext.Provider>;
@@ -149,7 +160,7 @@ const NAV_FILTERS: Array<{ id: NoteFilter; label: string }> = [
 ];
 
 export function NotesNavSlot() {
-  const { notes, filter, setFilter, activeTag, setActiveTag, requestCapture } = useNotes();
+  const { notes, filter, setFilter, activeTag, setActiveTag, startComposing } = useNotes();
   const tags = useMemo(() => tagCounts(notes.filter((n) => !n.archived)), [notes]);
   const countFor = (f: NoteFilter): number =>
     f === "archived"
@@ -163,7 +174,7 @@ export function NotesNavSlot() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="px-3 pt-3 pb-2">
-        <Button variant="secondary" size="sm" className="w-full justify-start" onClick={requestCapture}>
+        <Button variant="secondary" size="sm" className="w-full justify-start" onClick={startComposing}>
           <Plus className="h-3.5 w-3.5" aria-hidden />
           <span>New note</span>
         </Button>
@@ -229,18 +240,39 @@ export function NotesNavSlot() {
   );
 }
 
+/**
+ * Universal rule (blueprint §1.4): the module title no longer sits in the
+ * Module Nav Column header — it lives on the Module Workspace Column header.
+ * The Nav header slot stays empty & calm.
+ */
 export function NotesNavHeaderSlot() {
-  return <span className="text-[13px] font-semibold text-[var(--foreground)]">Notes</span>;
+  return null;
 }
 
+/**
+ * Notes-only rule (blueprint §1.4): the note search lives in the Module Nav
+ * Column Footer Bar — out of the Workspace area, above the note count.
+ */
 export function NotesNavFooterSlot() {
-  const { notes } = useNotes();
+  const { notes, search, setSearch } = useNotes();
   const active = notes.filter((n) => !n.archived).length;
   return (
-    <span>
-      {active} active note{active === 1 ? "" : "s"}
-      {notes.some((n) => n.archived) ? ` · ${notes.filter((n) => n.archived).length} archived` : ""}
-    </span>
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-1.5">
+        <Search className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" aria-hidden />
+        <Input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Filter notes…"
+          aria-label="Filter notes"
+          className="h-6 min-w-0 flex-1 border-transparent bg-transparent px-1 text-xs shadow-none"
+        />
+      </div>
+      <span className="block truncate text-[11px] text-[var(--subtle-foreground)]">
+        {active} active note{active === 1 ? "" : "s"}
+        {notes.some((n) => n.archived) ? ` · ${notes.filter((n) => n.archived).length} archived` : ""}
+      </span>
+    </div>
   );
 }
 
@@ -248,181 +280,150 @@ export function NotesNavFooterSlot() {
 // Module Workspace Column
 // ---------------------------------------------------------------------------
 
+/** Universal rule (blueprint §1.4): module title on the left of the Module
+ * Workspace Column header (search lives in the Module Nav Column footer). */
 export function NotesWorkspaceHeaderSlot() {
-  const { search, setSearch } = useNotes();
   return (
     <div className="flex w-full items-center gap-2 px-3 py-1">
-      <Search className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" aria-hidden />
-      <Input
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        placeholder="Filter notes…"
-        aria-label="Filter notes"
-        className="h-7 max-w-md border-transparent bg-transparent px-1 shadow-none"
+      <span className="truncate text-[13px] font-semibold text-[var(--foreground)]">Notes</span>
+    </div>
+  );
+}
+
+const AUTOSAVE_DELAY_MS = 700;
+
+/**
+ * The frictionless note canvas (blueprint §1.5 / §3.3): borderless title on
+ * top, borderless full-height writing surface below, zero Save/Close chrome,
+ * zero focus rings or overlays. Edits auto-save silently — debounced on
+ * change, flushed on blur, on note switch (keyed remount), and on unmount.
+ * Escape (or the quiet back arrow) returns to the note grid.
+ */
+function NoteEditor({
+  note,
+  ctx,
+  onExit,
+}: {
+  note: NoteRecord | null;
+  ctx: ModuleContext;
+  onExit: () => void;
+}) {
+  const { patchNote, reload } = useNotes();
+  const [draft, setDraft] = useState<NoteDraft>(() => ({
+    title: note?.title ?? "",
+    body: note?.body ?? "",
+  }));
+  const draftRef = useRef(draft);
+  const noteIdRef = useRef<string | null>(note?.id ?? null);
+  const savedRef = useRef({ title: note?.title ?? null, body: note?.body ?? "" });
+  const ctxRef = useRef(ctx);
+  ctxRef.current = ctx;
+  const patchRef = useRef(patchNote);
+  patchRef.current = patchNote;
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+
+  const persist = useCallback(async () => {
+    const current = draftRef.current;
+    if (isDraftEmpty(current)) return; // never persist a blank draft
+    const patch = draftToPatch(current, savedRef.current);
+    if (!patch) return; // nothing changed since the last silent save
+    try {
+      if (noteIdRef.current === null) {
+        const created = await api.createNote({
+          title: patch.title ?? null,
+          body: patch.body ?? "",
+          kind: "text",
+          tags: [],
+        });
+        noteIdRef.current = created.id;
+        savedRef.current = { title: patch.title ?? null, body: patch.body ?? "" };
+        void reloadRef.current();
+      } else {
+        await patchRef.current(noteIdRef.current, patch);
+        savedRef.current = { title: patch.title ?? null, body: patch.body ?? "" };
+      }
+    } catch (e) {
+      ctxRef.current.onError?.(errText(e));
+    }
+  }, []);
+
+  const runnerRef = useRef<DebouncedRunner | null>(null);
+  if (runnerRef.current === null) {
+    runnerRef.current = createDebouncedRunner(AUTOSAVE_DELAY_MS, () => void persist());
+  }
+
+  // Flush on unmount — covers Escape/back (exit), note switching (the editor
+  // is keyed by note id, so switching remounts and flushes the previous note).
+  useEffect(() => {
+    const runner = runnerRef.current;
+    return () => runner?.flush();
+  }, []);
+
+  const titleRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (note === null) titleRef.current?.focus(); // brand-new note: cursor straight in the title
+  }, [note]);
+
+  const update = (patch: Partial<NoteDraft>) => {
+    const next = { ...draftRef.current, ...patch };
+    draftRef.current = next;
+    setDraft(next);
+    runnerRef.current?.trigger();
+  };
+
+  return (
+    <div
+      className="flex min-h-0 flex-1 flex-col"
+      onBlur={() => runnerRef.current?.flush()}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          onExit();
+        }
+      }}
+    >
+      {/* Non-selectable chrome: title row sits directly above the body. */}
+      <div className="flex shrink-0 select-none items-center gap-1 px-4 pt-3">
+        <button
+          type="button"
+          aria-label="Back to all notes"
+          title="Back to all notes (Esc)"
+          onClick={onExit}
+          className="-ml-1.5 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--subtle-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+        >
+          <ChevronLeft className="h-4 w-4" aria-hidden />
+        </button>
+        <input
+          ref={titleRef}
+          value={draft.title}
+          onChange={(e) => update({ title: e.target.value })}
+          placeholder="Title"
+          aria-label="Note title"
+          className="min-w-0 flex-1 border-0 bg-transparent text-lg font-semibold tracking-tight text-[var(--foreground)] shadow-none outline-none ring-0 placeholder:text-[var(--subtle-foreground)] focus:ring-0 focus-visible:ring-0"
+        />
+      </div>
+      {/* Full-space writing surface: no bordered box, no focus overlay. */}
+      <textarea
+        value={draft.body}
+        onChange={(e) => update({ body: e.target.value })}
+        placeholder="Take a note…"
+        aria-label="Note body"
+        spellCheck={false}
+        className="min-h-0 w-full flex-1 resize-none border-0 bg-transparent px-4 py-3 text-sm leading-relaxed text-[var(--foreground)] shadow-none outline-none ring-0 placeholder:text-[var(--subtle-foreground)] focus:ring-0 focus-visible:ring-0"
       />
     </div>
   );
 }
 
-function newChecklistDraft(): ChecklistItem[] {
-  return [{ id: `item-${Math.random().toString(36).slice(2, 9)}`, text: "", done: false }];
-}
-
-function QuickCapture({ ctx }: { ctx: ModuleContext }) {
-  const { reload, openCaptureNonce } = useNotes();
-  const [expanded, setExpanded] = useState(false);
-  const [kind, setKind] = useState<"text" | "checklist">("text");
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [items, setItems] = useState<ChecklistItem[]>(newChecklistDraft);
-  const [tagsInput, setTagsInput] = useState("");
-  const [saving, setSaving] = useState(false);
-  const seenNonce = useRef(openCaptureNonce);
-
-  useEffect(() => {
-    if (openCaptureNonce !== seenNonce.current) {
-      seenNonce.current = openCaptureNonce;
-      setExpanded(true);
-    }
-  }, [openCaptureNonce]);
-
-  const reset = () => {
-    setTitle("");
-    setBody("");
-    setItems(newChecklistDraft());
-    setTagsInput("");
-    setKind("text");
-    setExpanded(false);
-  };
-
-  const save = async () => {
-    const cleanItems = items.filter((i) => i.text.trim().length > 0);
-    const hasContent =
-      title.trim().length > 0 || body.trim().length > 0 || cleanItems.length > 0;
-    if (!hasContent) {
-      reset();
-      return;
-    }
-    setSaving(true);
-    try {
-      await api.createNote({
-        title: title.trim() || null,
-        body: kind === "text" ? body : "",
-        kind,
-        checklistItems: kind === "checklist" ? cleanItems : [],
-        tags: parseTagsInput(tagsInput),
-      });
-      reset();
-      await reload();
-    } catch (e) {
-      ctx.onError?.(errText(e));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  if (!expanded) {
-    return (
-      <button
-        type="button"
-        onClick={() => setExpanded(true)}
-        className="flex w-full max-w-xl cursor-text items-center gap-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-raised)] px-3.5 py-2.5 text-left text-sm text-[var(--subtle-foreground)] shadow-sm transition hover:bg-[var(--state-hover)]"
-      >
-        <StickyNote className="h-4 w-4 shrink-0" aria-hidden />
-        <span>Take a note…</span>
-      </button>
-    );
-  }
-
-  return (
-    <Card className="w-full max-w-xl p-3 shadow-sm">
-      <Input
-        autoFocus
-        value={title}
-        onChange={(e) => setTitle(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && kind === "text") void save();
-        }}
-        placeholder="Title"
-        aria-label="Note title"
-        className="mb-1 border-transparent bg-transparent px-1 text-[15px] font-semibold shadow-none"
-      />
-      {kind === "text" ? (
-        <Textarea
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          placeholder="Take a note…"
-          aria-label="Note body"
-          rows={4}
-          className="resize-y border-transparent bg-transparent px-1 shadow-none"
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void save();
-          }}
-        />
-      ) : (
-        <div className="space-y-1 px-1 py-1">
-          {items.map((item) => (
-            <div key={item.id} className="flex items-center gap-2">
-              <Square className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" aria-hidden />
-              <input
-                value={item.text}
-                onChange={(e) =>
-                  setItems((cur) => cur.map((i) => (i.id === item.id ? { ...i, text: e.target.value } : i)))
-                }
-                placeholder="List item"
-                aria-label="Checklist item"
-                className="min-w-0 flex-1 bg-transparent text-sm text-[var(--foreground)] outline-none placeholder:text-[var(--subtle-foreground)]"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    setItems((cur) => [...cur, { id: `item-${Math.random().toString(36).slice(2, 9)}`, text: "", done: false }]);
-                  }
-                }}
-              />
-            </div>
-          ))}
-        </div>
-      )}
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setKind((k) => (k === "text" ? "checklist" : "text"))}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-xs text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
-          aria-pressed={kind === "checklist"}
-        >
-          {kind === "checklist" ? <CheckSquare className="h-3.5 w-3.5" /> : <ListTodo className="h-3.5 w-3.5" />}
-          <span>{kind === "checklist" ? "Checklist" : "Text"}</span>
-        </button>
-        <Input
-          value={tagsInput}
-          onChange={(e) => setTagsInput(e.target.value)}
-          placeholder="Tags (comma separated)"
-          aria-label="Note tags"
-          className="h-7 min-w-[160px] flex-1 px-2 text-xs"
-        />
-        <Button variant="ghost" size="sm" onClick={reset}>
-          Close
-        </Button>
-        <Button variant="default" size="sm" disabled={saving} onClick={() => void save()}>
-          {saving ? "Saving…" : "Save"}
-        </Button>
-      </div>
-    </Card>
-  );
-}
-
 function NoteCard({
   note,
-  selected,
   onSelect,
-  onEdit,
   onPatch,
   onDeleteRequest,
 }: {
   note: NoteRecord;
-  selected: boolean;
   onSelect: () => void;
-  onEdit: () => void;
   onPatch: (patch: Parameters<typeof api.patchNote>[1]) => void;
   onDeleteRequest: () => void;
 }) {
@@ -433,14 +434,8 @@ function NoteCard({
 
   return (
     <Card
-      onClick={() => {
-        onSelect();
-        onEdit();
-      }}
-      className={cn(
-        "group cursor-pointer p-3 shadow-sm transition hover:bg-[var(--state-hover)]",
-        selected && "ring-2 ring-[var(--ring)]",
-      )}
+      onClick={onSelect}
+      className="group cursor-pointer p-3 shadow-sm transition hover:bg-[var(--state-hover)]"
     >
       {note.title ? (
         <h3 className="mb-1 truncate text-sm font-semibold text-[var(--foreground)]">{note.title}</h3>
@@ -525,122 +520,20 @@ function NoteCard({
   );
 }
 
-function NoteEditDialog({
-  note,
-  onClose,
-  onPatch,
-}: {
-  note: NoteRecord | null;
-  onClose: () => void;
-  onPatch: (id: string, patch: Parameters<typeof api.patchNote>[1]) => Promise<void>;
-}) {
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [items, setItems] = useState<ChecklistItem[]>([]);
-  const [tagsInput, setTagsInput] = useState("");
-
-  useEffect(() => {
-    if (note) {
-      setTitle(note.title ?? "");
-      setBody(note.body);
-      setItems(note.checklistItems.length > 0 ? note.checklistItems : newChecklistDraft());
-      setTagsInput(tagsToInput(note.tags));
-    }
-  }, [note]);
-
-  const save = async () => {
-    if (!note) return;
-    await onPatch(note.id, {
-      title: title.trim() || null,
-      body: note.kind === "text" ? body : note.body,
-      checklistItems: note.kind === "checklist" ? items.filter((i) => i.text.trim().length > 0) : note.checklistItems,
-      tags: parseTagsInput(tagsInput),
-    });
-    onClose();
-  };
-
-  return (
-    <Dialog open={note !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent title={note?.title || "Edit note"} onClose={onClose} className="max-w-lg">
-        {note ? (
-          <div className="flex flex-col gap-3">
-            <Input
-              autoFocus
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="Title"
-              aria-label="Note title"
-              className="text-[15px] font-semibold"
-            />
-            {note.kind === "checklist" ? (
-              <div className="space-y-1.5">
-                {items.map((item) => (
-                  <div key={item.id} className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={item.done}
-                      onChange={() =>
-                        setItems((cur) => toggleChecklistItem(cur, item.id))
-                      }
-                      className="accent-[var(--primary)]"
-                      aria-label={`Done: ${item.text}`}
-                    />
-                    <input
-                      value={item.text}
-                      onChange={(e) =>
-                        setItems((cur) => cur.map((i) => (i.id === item.id ? { ...i, text: e.target.value } : i)))
-                      }
-                      placeholder="List item"
-                      aria-label="Checklist item"
-                      className="min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-sm outline-none"
-                    />
-                    <button
-                      type="button"
-                      className="cursor-pointer rounded p-1 text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--destructive-text)]"
-                      aria-label="Remove item"
-                      onClick={() => setItems((cur) => cur.filter((i) => i.id !== item.id))}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() =>
-                    setItems((cur) => [...cur, { id: `item-${Math.random().toString(36).slice(2, 9)}`, text: "", done: false }])
-                  }
-                >
-                  <Plus className="h-3.5 w-3.5" /> Add item
-                </Button>
-              </div>
-            ) : (
-              <Textarea value={body} onChange={(e) => setBody(e.target.value)} rows={8} aria-label="Note body" placeholder="Take a note…" />
-            )}
-            <Input
-              value={tagsInput}
-              onChange={(e) => setTagsInput(e.target.value)}
-              placeholder="Tags (comma separated)"
-              aria-label="Note tags"
-            />
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={onClose}>
-                Cancel
-              </Button>
-              <Button variant="default" size="sm" onClick={() => void save()}>
-                Save
-              </Button>
-            </div>
-          </div>
-        ) : null}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 export function NotesWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
-  const { notes, loading, filter, activeTag, search, selectedId, setSelectedId, reload, patchNote } = useNotes();
-  const [editing, setEditing] = useState<NoteRecord | null>(null);
+  const {
+    notes,
+    loading,
+    filter,
+    activeTag,
+    search,
+    selectedId,
+    setSelectedId,
+    composing,
+    stopComposing,
+    reload,
+    patchNote,
+  } = useNotes();
   const [pendingDelete, setPendingDelete] = useState<NoteRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -650,6 +543,8 @@ export function NotesWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
   );
   const pinned = visible.filter((n) => n.pinned && !n.archived && filter !== "archived");
   const others = visible.filter((n) => !(n.pinned && !n.archived && filter !== "archived"));
+
+  const activeNote = composing ? null : (notes.find((n) => n.id === selectedId) ?? null);
 
   const confirmDelete = async () => {
     if (!pendingDelete) return;
@@ -666,13 +561,28 @@ export function NotesWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
     }
   };
 
+  // Frictionless canvas: composing a new note or editing the active note.
+  if (composing || activeNote) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <NoteEditor
+          key={activeNote?.id ?? "new-note"}
+          note={activeNote}
+          ctx={ctx}
+          onExit={() => {
+            stopComposing();
+            setSelectedId(null);
+          }}
+        />
+      </div>
+    );
+  }
+
   const renderCard = (note: NoteRecord) => (
     <NoteCard
       key={note.id}
       note={note}
-      selected={note.id === selectedId}
       onSelect={() => setSelectedId(note.id)}
-      onEdit={() => setEditing(note)}
       onPatch={(patch) => void patchNote(note.id, patch)}
       onDeleteRequest={() => setPendingDelete(note)}
     />
@@ -681,17 +591,20 @@ export function NotesWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-5xl px-4 py-4">
-        <QuickCapture ctx={ctx} />
         {loading ? (
           <p className="px-1 py-6 text-sm text-[var(--muted-foreground)]">Loading notes…</p>
         ) : visible.length === 0 ? (
           <p className="px-1 py-6 text-sm text-[var(--muted-foreground)]">
-            {search || activeTag ? "No notes match." : filter === "archived" ? "No archived notes." : "No notes yet — take a note above."}
+            {search || activeTag
+              ? "No notes match."
+              : filter === "archived"
+                ? "No archived notes."
+                : "No notes yet — create one with “New note” in the Module Nav Column."}
           </p>
         ) : (
           <>
             {pinned.length > 0 ? (
-              <section aria-label="Pinned notes" className="mt-5">
+              <section aria-label="Pinned notes">
                 <h2 className="mb-2 px-1 text-[11px] font-semibold tracking-wider text-[var(--subtle-foreground)] uppercase">
                   Pinned
                 </h2>
@@ -699,7 +612,7 @@ export function NotesWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
               </section>
             ) : null}
             {others.length > 0 ? (
-              <section aria-label={filter === "archived" ? "Archived notes" : "Other notes"} className="mt-5">
+              <section aria-label={filter === "archived" ? "Archived notes" : "Other notes"} className={cn(pinned.length > 0 && "mt-5")}>
                 {pinned.length > 0 ? (
                   <h2 className="mb-2 px-1 text-[11px] font-semibold tracking-wider text-[var(--subtle-foreground)] uppercase">
                     Others
@@ -711,7 +624,6 @@ export function NotesWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
           </>
         )}
       </div>
-      <NoteEditDialog note={editing} onClose={() => setEditing(null)} onPatch={patchNote} />
       <Dialog open={pendingDelete !== null} onOpenChange={(open) => { if (!open) setPendingDelete(null); }}>
         <DialogContent title="Delete note?" onClose={() => setPendingDelete(null)} className="max-w-sm">
           <p className="text-sm text-[var(--muted-foreground)]">

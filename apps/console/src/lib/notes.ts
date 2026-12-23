@@ -1,8 +1,11 @@
 /**
  * Pure helpers for the Notes module (zero React/DOM/API).
  * Google-Keep-style notes: text + checklist kinds, tags, pin/archive.
+ * Also hosts the frictionless autosave model (blueprint §1.5 / §3.3):
+ * draft diffing + an injectable debounce scheduler — the editor in
+ * NotesView wires these to `api.createNote` / `api.patchNote`.
  */
-import type { ChecklistItem, NoteRecord } from "@noodlecup/domain";
+import type { ChecklistItem, NoteRecord, PatchNoteInput } from "@noodlecup/domain";
 
 export type NoteFilter = "all" | "pinned" | "checklist" | "archived";
 
@@ -82,6 +85,98 @@ export function tagCounts(notes: readonly NoteRecord[]): Array<{ tag: string; co
   return [...counts.entries()]
     .map(([tag, count]) => ({ tag, count }))
     .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+}
+
+// ---------------------------------------------------------------------------
+// Frictionless autosave (blueprint §1.5 / §3.3)
+// ---------------------------------------------------------------------------
+
+/** In-memory state of the borderless note canvas. */
+export interface NoteDraft {
+  title: string;
+  body: string;
+}
+
+/** Fields a draft can persist (a blank title normalizes to `null`). */
+export type NoteDraftPatch = Partial<Pick<PatchNoteInput, "title" | "body">>;
+
+/** Last-saved snapshot a draft is diffed against. */
+export interface NoteDraftBaseline {
+  title: string | null;
+  body: string;
+}
+
+/** True when the draft holds no user content (blank title and body). */
+export function isDraftEmpty(draft: NoteDraft): boolean {
+  return draft.title.trim().length === 0 && draft.body.trim().length === 0;
+}
+
+/**
+ * Normalize the draft (trim title; blank → `null`) and diff it against the
+ * last-saved baseline. Returns `null` when nothing changed so the caller can
+ * skip the API call entirely; otherwise only the changed fields are returned.
+ */
+export function draftToPatch(
+  draft: NoteDraft,
+  baseline: NoteDraftBaseline,
+): NoteDraftPatch | null {
+  const title = draft.title.trim().length > 0 ? draft.title.trim() : null;
+  const patch: NoteDraftPatch = {};
+  if (title !== baseline.title) patch.title = title;
+  if (draft.body !== baseline.body) patch.body = draft.body;
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+export interface DebouncedRunner {
+  /** (Re)start the countdown to `run` (called on every draft change). */
+  trigger(): void;
+  /** Run a pending invocation immediately (blur / note switch / unmount). */
+  flush(): void;
+  /** Drop a pending invocation without running it. */
+  cancel(): void;
+  /** True while an invocation is scheduled. */
+  readonly pending: boolean;
+}
+
+/**
+ * Debounce scheduler with injectable timer functions, so tests can drive it
+ * with fake timers without touching real time. `trigger` restarts the
+ * countdown; `flush` runs pending work right away; `cancel` drops it.
+ */
+export function createDebouncedRunner(
+  delayMs: number,
+  run: () => void,
+  setTimer: (callback: () => void, ms: number) => unknown = (cb, ms) => setTimeout(cb, ms),
+  clearTimer: (handle: unknown) => void = (handle) => {
+    clearTimeout(handle as ReturnType<typeof setTimeout>);
+  },
+): DebouncedRunner {
+  let handle: unknown = null;
+  let scheduled = false;
+  return {
+    trigger() {
+      if (scheduled) clearTimer(handle);
+      scheduled = true;
+      handle = setTimer(() => {
+        scheduled = false;
+        run();
+      }, delayMs);
+    },
+    flush() {
+      if (!scheduled) return;
+      clearTimer(handle);
+      scheduled = false;
+      run();
+    },
+    cancel() {
+      if (!scheduled) return;
+      clearTimer(handle);
+      scheduled = false;
+    },
+    get pending() {
+      return scheduled;
+    },
+  };
 }
 
 /** Markdown export of a note (Sub Actions "copy as Markdown" / send-to-chat). */
