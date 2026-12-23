@@ -308,7 +308,10 @@ export const ForkThreadSchema = z.object({
 });
 export type ForkThreadInput = z.infer<typeof ForkThreadSchema>;
 
-export const SendMessageSchema = z.object({ text: z.string().min(1) });
+export const SendMessageSchema = z.object({
+  text: z.string().min(1),
+  attachmentIds: z.array(z.string().min(1)).max(20).optional(),
+});
 export const PermissionResponseSchema = z.object({ decision: z.enum(["allow", "deny"]) });
 export const SecretInputSchema = z.object({ secret: z.string().min(1) });
 export const LoginStartSchema = z.object({ noBrowser: z.boolean().optional() });
@@ -674,3 +677,249 @@ export const VaultRestoreInputSchema = z.object({
   confirm: z.boolean().optional(),
 });
 export type VaultRestoreInput = z.infer<typeof VaultRestoreInputSchema>;
+
+// ---- M0 orchestration (Track A blueprint §3.1 & §4) ----
+
+export const TicketStatusSchema = z.enum(["open", "in_progress", "verifying", "blocked", "done", "failed"]);
+export type TicketStatus = z.infer<typeof TicketStatusSchema>;
+
+export const WorkspaceModeSchema = z.enum(["shared", "worktree"]);
+export type WorkspaceMode = z.infer<typeof WorkspaceModeSchema>;
+
+export const TicketRecordSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  threadId: z.string().nullable(),
+  parentTicketId: z.string().nullable(),
+  actorId: z.string(),
+  task: z.string(),
+  type: z.string(),
+  size: z.string().nullable(),
+  effort: z.string().nullable(),
+  etaMinutes: z.number().nullable(),
+  status: TicketStatusSchema,
+  outcome: z.string().nullable(),
+  criteria: z.array(z.string()),
+  scope: z.string().nullable(),
+  blockers: z.string().nullable(),
+  workspaceMode: WorkspaceModeSchema,
+  branchName: z.string().nullable(),
+  worktreePath: z.string().nullable(),
+  attemptCount: z.number().int(),
+  leaseHolderId: z.string().nullable(),
+  leaseExpiresAt: z.number().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type TicketRecord = z.infer<typeof TicketRecordSchema>;
+
+export const CreateTicketSchema = z.object({
+  projectId: z.string().min(1),
+  task: z.string().min(1),
+  type: z.string().min(1),
+  size: z.string().min(1).nullable().optional(),
+  effort: z.string().min(1).nullable().optional(),
+  etaMinutes: z.number().nonnegative().nullable().optional(),
+  criteria: z.union([z.array(z.string()), z.string()]).nullable().optional(),
+  scope: z.string().nullable().optional(),
+  parentTicketId: z.string().nullable().optional(),
+  workspaceMode: WorkspaceModeSchema.optional(),
+  actorId: z.string().min(1).optional(),
+  threadId: z.string().nullable().optional(),
+});
+export type CreateTicketInput = z.infer<typeof CreateTicketSchema>;
+
+export const PatchTicketSchema = z.object({
+  status: TicketStatusSchema.optional(),
+  outcome: z.string().nullable().optional(),
+  blockers: z.union([z.string(), z.array(z.string())]).nullable().optional(),
+  scope: z.string().nullable().optional(),
+  criteria: z.union([z.array(z.string()), z.string()]).nullable().optional(),
+});
+export type PatchTicketInput = z.infer<typeof PatchTicketSchema>;
+
+export const TicketStepRecordSchema = z.object({
+  id: z.string(),
+  ticketId: z.string(),
+  seq: z.number().int(),
+  actorId: z.string(),
+  role: z.string(),
+  kind: z.string(),
+  summary: z.string(),
+  payload: z.unknown(),
+  createdAt: z.number(),
+});
+export type TicketStepRecord = z.infer<typeof TicketStepRecordSchema>;
+
+export const FileLockRecordSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  ticketId: z.string(),
+  relPath: z.string(),
+  holderProfileId: z.string(),
+  baseBlobHash: z.string().nullable(),
+  handoverRef: z.string().nullable(),
+  leaseExpiresAt: z.number(),
+  acquiredAt: z.number(),
+  updatedAt: z.number(),
+});
+export type FileLockRecord = z.infer<typeof FileLockRecordSchema>;
+
+export const HandoverStatusSchema = z.enum(["pending", "applied", "conflict", "rejected"]);
+export type HandoverStatus = z.infer<typeof HandoverStatusSchema>;
+
+export const HandoverRecordSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  ticketId: z.string(),
+  relPath: z.string(),
+  baseBlobHash: z.string().nullable(),
+  handoverRef: z.string().nullable(),
+  tempContent: z.string(),
+  mergedContent: z.string().nullable(),
+  status: HandoverStatusSchema,
+  conflictSummary: z.string().nullable(),
+  actorId: z.string(),
+  createdAt: z.number(),
+  resolvedAt: z.number().nullable(),
+});
+export type HandoverRecord = z.infer<typeof HandoverRecordSchema>;
+
+export const ResolveHandoverSchema = z.object({
+  decision: z.enum(["apply", "reject"]),
+  resolvedContent: z.string().nullable().optional(),
+});
+export type ResolveHandoverInput = z.infer<typeof ResolveHandoverSchema>;
+
+export const CheckpointRecordSchema = z.object({
+  ref: z.string(),
+  turn: z.number().int(),
+  treeHash: z.string(),
+  createdAt: z.number(),
+});
+export type CheckpointRecord = z.infer<typeof CheckpointRecordSchema>;
+
+export const ConflictPairSchema = z.object({
+  threadA: z.string().optional(),
+  branchA: z.string(),
+  threadB: z.string().optional(),
+  branchB: z.string(),
+  files: z.array(z.string()),
+});
+export type ConflictPair = z.infer<typeof ConflictPairSchema>;
+
+export const ProjectConflictsSchema = z.object({ pairs: z.array(ConflictPairSchema) });
+export type ProjectConflicts = z.infer<typeof ProjectConflictsSchema>;
+
+// ---- Chat backend P0/P1/P2 (Track A blueprint §3.2) ----
+
+export const AttachmentKindSchema = z.enum(["image", "file"]);
+export type AttachmentKind = z.infer<typeof AttachmentKindSchema>;
+
+export const AttachmentRecordSchema = z.object({
+  id: z.string(),
+  threadId: z.string(),
+  actorId: z.string(),
+  name: z.string(),
+  mimeType: z.string(),
+  size: z.number().int().nonnegative(),
+  kind: AttachmentKindSchema,
+  url: z.string(),
+  createdAt: z.number(),
+});
+export type AttachmentRecord = z.infer<typeof AttachmentRecordSchema>;
+
+export const CreateAttachmentSchema = z.object({
+  name: z.string().min(1).max(255),
+  mimeType: z.string().min(1).max(200),
+  dataBase64: z.string(),
+});
+export type CreateAttachmentInput = z.infer<typeof CreateAttachmentSchema>;
+
+export const SkillRecordSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  path: z.string(),
+  source: z.enum(["project", "user"]),
+});
+export type SkillRecord = z.infer<typeof SkillRecordSchema>;
+
+export const SavedPromptRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  title: z.string(),
+  content: z.string(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type SavedPromptRecord = z.infer<typeof SavedPromptRecordSchema>;
+
+export const CreatePromptSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  content: z.string().min(1).max(100_000),
+});
+export type CreatePromptInput = z.infer<typeof CreatePromptSchema>;
+
+export const PatchPromptSchema = z.object({
+  title: z.string().trim().min(1).max(200).optional(),
+  content: z.string().min(1).max(100_000).optional(),
+});
+export type PatchPromptInput = z.infer<typeof PatchPromptSchema>;
+
+export const QueuedMessageRecordSchema = z.object({
+  id: z.string(),
+  threadId: z.string(),
+  actorId: z.string(),
+  text: z.string(),
+  attachmentIds: z.array(z.string()),
+  position: z.number().int(),
+  createdAt: z.number(),
+});
+export type QueuedMessageRecord = z.infer<typeof QueuedMessageRecordSchema>;
+
+export const CreateQueuedMessageSchema = z.object({
+  text: z.string().min(1),
+  attachmentIds: z.array(z.string().min(1)).max(20).optional(),
+});
+export type CreateQueuedMessageInput = z.infer<typeof CreateQueuedMessageSchema>;
+
+export const RetryMessageSchema = z.object({
+  upToSeq: z.number().int().min(1).optional(),
+});
+export type RetryMessageInput = z.infer<typeof RetryMessageSchema>;
+
+export const ProjectFilesResponseSchema = z.object({
+  files: z.array(z.string()),
+  truncated: z.boolean(),
+});
+export type ProjectFilesResponse = z.infer<typeof ProjectFilesResponseSchema>;
+
+export const GitStageInputSchema = z.object({
+  paths: z.array(z.string().min(1)).max(500).optional(),
+  all: z.boolean().optional(),
+});
+export type GitStageInput = z.infer<typeof GitStageInputSchema>;
+
+export const GitCommitInputSchema = z.object({ message: z.string().min(1).max(5000) });
+export type GitCommitInput = z.infer<typeof GitCommitInputSchema>;
+
+export const GitPushInputSchema = z.object({
+  remote: z.string().min(1).max(200).optional(),
+  branch: z.string().min(1).max(200).optional(),
+});
+export type GitPushInput = z.infer<typeof GitPushInputSchema>;
+
+export const GitPushResultSchema = z.object({
+  ok: z.boolean(),
+  remote: z.string(),
+  branch: z.string(),
+  output: z.string(),
+});
+export type GitPushResult = z.infer<typeof GitPushResultSchema>;
+
+export const GitCommitResultSchema = z.object({
+  hash: z.string(),
+  message: z.string(),
+  status: GitStatusSchema,
+});
+export type GitCommitResult = z.infer<typeof GitCommitResultSchema>;

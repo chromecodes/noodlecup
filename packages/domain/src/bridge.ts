@@ -78,6 +78,21 @@ export interface HarnessSession {
    * The SessionManager persists the ID immediately so restarts keep context.
    */
   onSessionIdChange?(cb: (id: string) => void): () => void;
+  /**
+   * Optional attachment-aware send seam. Bridges that support native image
+   * metadata may implement this; callers fall back to inline file paths in
+   * the message text when absent (so every harness can read the file).
+   */
+  sendMessageWithAttachments?(text: string, attachments: MessageAttachment[]): Promise<void>;
+}
+
+/** Metadata for one uploaded attachment passed to a harness session. */
+export interface MessageAttachment {
+  /** Exact local filesystem path safe for the agent to read. */
+  path: string;
+  name: string;
+  mimeType: string;
+  kind: "image" | "file";
 }
 
 export type LoginEvent =

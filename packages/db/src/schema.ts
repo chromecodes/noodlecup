@@ -129,3 +129,121 @@ export const browserRecipes = sqliteTable("browser_recipes", {
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
+
+// ---- M0 orchestration + chat backend (master blueprint §4) ----
+
+export const tickets = sqliteTable("tickets", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id").notNull(),
+  threadId: text("thread_id"),
+  parentTicketId: text("parent_ticket_id"),
+  actorId: text("actor_id").notNull(),
+  task: text("task").notNull(),
+  type: text("type").notNull(),
+  size: text("size"),
+  effort: text("effort"),
+  etaMinutes: integer("eta_minutes"),
+  status: text("status").notNull(),
+  outcome: text("outcome"),
+  criteriaJson: text("criteria_json").notNull().default("[]"),
+  scope: text("scope"),
+  blockers: text("blockers"),
+  workspaceMode: text("workspace_mode").notNull().default("shared"),
+  branchName: text("branch_name"),
+  worktreePath: text("worktree_path"),
+  attemptCount: integer("attempt_count").notNull().default(0),
+  leaseHolderId: text("lease_holder_id"),
+  leaseExpiresAt: integer("lease_expires_at"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const ticketSteps = sqliteTable(
+  "ticket_steps",
+  {
+    id: text("id").primaryKey(),
+    ticketId: text("ticket_id")
+      .notNull()
+      .references(() => tickets.id),
+    seq: integer("seq").notNull(),
+    actorId: text("actor_id").notNull(),
+    role: text("role").notNull(),
+    kind: text("kind").notNull(),
+    summary: text("summary").notNull(),
+    payloadJson: text("payload_json").notNull().default("{}"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [uniqueIndex("uq_ticket_steps_ticket_seq").on(t.ticketId, t.seq)],
+);
+
+export const fileLocks = sqliteTable(
+  "file_locks",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id").notNull(),
+    ticketId: text("ticket_id")
+      .notNull()
+      .references(() => tickets.id),
+    relPath: text("rel_path").notNull(),
+    holderProfileId: text("holder_profile_id").notNull(),
+    baseBlobHash: text("base_blob_hash"),
+    handoverRef: text("handover_ref"),
+    leaseExpiresAt: integer("lease_expires_at").notNull(),
+    acquiredAt: integer("acquired_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [uniqueIndex("uq_file_locks_project_path").on(t.projectId, t.relPath)],
+);
+
+export const handovers = sqliteTable("handovers", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id").notNull(),
+  ticketId: text("ticket_id")
+    .notNull()
+    .references(() => tickets.id),
+  relPath: text("rel_path").notNull(),
+  baseBlobHash: text("base_blob_hash"),
+  handoverRef: text("handover_ref"),
+  tempContent: text("temp_content").notNull(),
+  mergedContent: text("merged_content"),
+  status: text("status").notNull(),
+  conflictSummary: text("conflict_summary"),
+  actorId: text("actor_id").notNull(),
+  createdAt: integer("created_at").notNull(),
+  resolvedAt: integer("resolved_at"),
+});
+
+export const prompts = sqliteTable("prompts", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  title: text("title").notNull(),
+  content: text("content").notNull(),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const threadAttachments = sqliteTable("thread_attachments", {
+  id: text("id").primaryKey(),
+  threadId: text("thread_id")
+    .notNull()
+    .references(() => threads.id),
+  actorId: text("actor_id").notNull(),
+  name: text("name").notNull(),
+  mimeType: text("mime_type").notNull(),
+  size: integer("size").notNull(),
+  kind: text("kind").notNull(),
+  storageName: text("storage_name").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const threadQueue = sqliteTable("thread_queue", {
+  id: text("id").primaryKey(),
+  threadId: text("thread_id")
+    .notNull()
+    .references(() => threads.id),
+  actorId: text("actor_id").notNull(),
+  text: text("text").notNull(),
+  attachmentIdsJson: text("attachment_ids_json").notNull().default("[]"),
+  position: integer("position").notNull(),
+  createdAt: integer("created_at").notNull(),
+});

@@ -124,3 +124,117 @@ CREATE TABLE IF NOT EXISTS notes (
 CREATE INDEX IF NOT EXISTS idx_notes_project ON notes(project_id);
 CREATE INDEX IF NOT EXISTS idx_notes_archived ON notes(archived, pinned, updated_at DESC);
 `;
+
+/**
+ * M0 orchestration + chat backend tables (Track A master blueprint §4).
+ * Append-only: MIGRATION_001_SQL..004_SQL are never rewritten.
+ */
+export const MIGRATION_005_SQL = `
+CREATE TABLE IF NOT EXISTS tickets (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  thread_id TEXT,
+  parent_ticket_id TEXT,
+  actor_id TEXT NOT NULL,
+  task TEXT NOT NULL,
+  type TEXT NOT NULL,
+  size TEXT,
+  effort TEXT,
+  eta_minutes INTEGER,
+  status TEXT NOT NULL,
+  outcome TEXT,
+  criteria_json TEXT NOT NULL DEFAULT '[]',
+  scope TEXT,
+  blockers TEXT,
+  workspace_mode TEXT NOT NULL DEFAULT 'shared',
+  branch_name TEXT,
+  worktree_path TEXT,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  lease_holder_id TEXT,
+  lease_expires_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tickets_project ON tickets(project_id);
+CREATE INDEX IF NOT EXISTS idx_tickets_thread ON tickets(thread_id);
+
+CREATE TABLE IF NOT EXISTS ticket_steps (
+  id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES tickets(id),
+  seq INTEGER NOT NULL,
+  actor_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  UNIQUE(ticket_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_ticket_steps_ticket ON ticket_steps(ticket_id, seq);
+
+CREATE TABLE IF NOT EXISTS file_locks (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  ticket_id TEXT NOT NULL REFERENCES tickets(id),
+  rel_path TEXT NOT NULL,
+  holder_profile_id TEXT NOT NULL,
+  base_blob_hash TEXT,
+  handover_ref TEXT,
+  lease_expires_at INTEGER NOT NULL,
+  acquired_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(project_id, rel_path)
+);
+CREATE INDEX IF NOT EXISTS idx_file_locks_ticket ON file_locks(ticket_id);
+
+CREATE TABLE IF NOT EXISTS handovers (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  ticket_id TEXT NOT NULL REFERENCES tickets(id),
+  rel_path TEXT NOT NULL,
+  base_blob_hash TEXT,
+  handover_ref TEXT,
+  temp_content TEXT NOT NULL,
+  merged_content TEXT,
+  status TEXT NOT NULL,
+  conflict_summary TEXT,
+  actor_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_handovers_project ON handovers(project_id);
+CREATE INDEX IF NOT EXISTS idx_handovers_ticket ON handovers(ticket_id);
+
+CREATE TABLE IF NOT EXISTS prompts (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS thread_attachments (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL REFERENCES threads(id),
+  actor_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  storage_name TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_thread_attachments_thread ON thread_attachments(thread_id);
+
+CREATE TABLE IF NOT EXISTS thread_queue (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL REFERENCES threads(id),
+  actor_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  attachment_ids_json TEXT NOT NULL DEFAULT '[]',
+  position INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_thread_queue_thread ON thread_queue(thread_id, position);
+`;

@@ -5,6 +5,7 @@ import { sanitizeProfileKey } from "@noodlecup/browser";
 import type {
   HarnessBridge,
   HarnessSession,
+  MessageAttachment,
   NormalizedEvent,
   ProfileRecord,
   ThreadEventRecord,
@@ -63,6 +64,8 @@ interface LiveSession {
   pendingHandoff: string | null;
   /** Last context_usage snapshot persisted, to throttle identical writes. */
   lastPersistedUsage: string | null;
+  /** In-flight turn promise (used by orchestrator dispatch / retry guards). */
+  currentTurn: Promise<void> | null;
 }
 
 /**
@@ -94,6 +97,12 @@ export class SessionManager {
       handoff?: HandoffOptions;
       /** Opt-in noodlecup-browser MCP attachment (see BrowserMcpOptions). */
       browserMcp?: BrowserMcpOptions;
+      /** Fired when a turn event suggests workspace edits (debounced by caller). */
+      onWorkspaceChanged?: (threadId: string) => void;
+      /** Pre-turn hook (e.g. diff-guard baseline capture). */
+      beforeTurn?: (threadId: string, cwd: string) => void | Promise<void>;
+      /** Post-turn hook (e.g. diff-guard check, checkpoints, queue drain). */
+      afterTurn?: (threadId: string, cwd: string) => void | Promise<void>;
     } = {},
   ) {
     const idleMs = opts.idleMs ?? 10 * 60_000;
@@ -196,6 +205,9 @@ export class SessionManager {
   private handleEvent(threadId: string, live: LiveSession, event: NormalizedEvent): void {
     live.lastActivityAt = Date.now();
     if (event.type === "user_message") return; // server records user turns itself
+    if (event.type === "tool_call" || event.type === "tool_result") {
+      try { this.opts.onWorkspaceChanged?.(threadId); } catch { /* listener must not break events */ }
+    }
     if (event.type === "thinking") {
       this.flushDelta(threadId, live);
       live.thinkingBuffer += event.text;
@@ -327,6 +339,7 @@ export class SessionManager {
       session, profileId: profile.id, configKey, lastActivityAt: Date.now(), running: false,
       deltaBuffer: "", deltaTimer: null, thinkingBuffer: "", thinkingTimer: null, turnHadDelta: false,
       unsubscribe: () => {}, unsubSessionId: null, pendingHandoff: null, lastPersistedUsage: null,
+      currentTurn: null,
     };
     live.unsubscribe = session.onEvent((e) => this.handleEvent(threadId, live, e));
     // Handoff decision happens BEFORE the session row exists: once this
@@ -350,8 +363,23 @@ export class SessionManager {
     return live;
   }
 
-  /** Records the user turn, then runs the harness turn in the background. */
-  async sendMessage(threadId: string, text: string): Promise<void> {
+  /** True while a live turn is running or the thread is marked running. */
+  isRunning(threadId: string): boolean {
+    const live = this.sessions.get(threadId);
+    if (live?.running) return true;
+    return this.repos.threads.get(threadId)?.status === "running";
+  }
+
+  /**
+   * Records the user turn, then runs the harness turn in the background.
+   * Optional pre-resolved attachments + context suffix are appended only to
+   * the harness payload (the timeline keeps the clean user message text).
+   */
+  async sendMessage(
+    threadId: string,
+    text: string,
+    opts: { attachments?: MessageAttachment[]; attachmentContext?: string } = {},
+  ): Promise<void> {
     const thread = this.repos.threads.get(threadId);
     if (!thread) throw new Error(`thread not found: ${threadId}`);
     const rec = this.repos.threadEvents.append(threadId, "user", { type: "user_message", text });
@@ -367,24 +395,112 @@ export class SessionManager {
       this.repos.threads.patch(threadId, { status: "error", lastError: msg });
       throw e;
     }
+    const cwd = this.cwdFor(thread);
+    try {
+      await this.opts.beforeTurn?.(threadId, cwd);
+    } catch {
+      /* pre-turn hooks are best-effort */
+    }
     live.running = true;
     live.lastActivityAt = Date.now();
     // Prepend a one-shot bounded handoff summary when this profile takes over
     // a thread that already has history (blueprint §6).
     let payload = text;
     if (live.pendingHandoff) {
-      payload = `${live.pendingHandoff}\n\n---\n\n${text}`;
+      payload = `${live.pendingHandoff}\n\n---\n\n${payload}`;
       live.pendingHandoff = null;
     }
-    void live.session.sendMessage(payload).catch((e: Error) => {
-      this.handleEvent(threadId, live, { type: "error", message: e.message });
-    }).finally(() => {
-      this.flushBuffers(threadId, live);
-      live.running = false;
-      live.lastActivityAt = Date.now();
-      const t = this.repos.threads.get(threadId);
-      if (t && t.status === "running") this.repos.threads.patch(threadId, { status: "idle" });
-    });
+    if (opts.attachmentContext) payload = `${payload}${opts.attachmentContext}`;
+    const attachments = opts.attachments ?? [];
+    let turn: Promise<void> | null = null;
+    turn = (async () => {
+      try {
+        if (attachments.length > 0 && live.session.sendMessageWithAttachments) {
+          await live.session.sendMessageWithAttachments(payload, attachments);
+        } else {
+          await live.session.sendMessage(payload);
+        }
+      } catch (e) {
+        this.handleEvent(threadId, live, { type: "error", message: e instanceof Error ? e.message : String(e) });
+      } finally {
+        this.flushBuffers(threadId, live);
+        live.running = false;
+        live.lastActivityAt = Date.now();
+        const t = this.repos.threads.get(threadId);
+        if (t && t.status === "running") this.repos.threads.patch(threadId, { status: "idle" });
+        try {
+          await this.opts.afterTurn?.(threadId, cwd);
+        } catch {
+          /* post-turn hooks are best-effort */
+        }
+        if (live.currentTurn === turn) live.currentTurn = null;
+      }
+    })();
+    live.currentTurn = turn;
+  }
+
+  /**
+   * Re-dispatches the last failed user turn (blueprint §3.2). Finds the latest
+   * `error` event (<= upToSeq) and its preceding user message, then runs it
+   * again through sendMessage. Throws ConflictError when busy or when there is
+   * no failed turn to retry.
+   */
+  async retryLastFailed(
+    threadId: string,
+    upToSeq?: number,
+  ): Promise<{ retried: true; text: string; fromSeq: number }> {
+    const thread = this.repos.threads.get(threadId);
+    if (!thread) throw new Error(`thread not found: ${threadId}`);
+    if (this.isRunning(threadId) || thread.status === "running") {
+      throw new ConflictError("cannot retry while the thread is running");
+    }
+    const events = this.repos.threadEvents.listByThread(threadId, 5000);
+    const maxAllowed = upToSeq !== undefined ? upToSeq : Number.MAX_SAFE_INTEGER;
+    let errorIndex = -1;
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i]!;
+      if (e.seq > maxAllowed) continue;
+      if (e.type === "error") {
+        errorIndex = i;
+        break;
+      }
+    }
+    if (errorIndex < 0 && thread.status === "error") {
+      errorIndex = events.length; // fall back to the last user turn when status is error
+    }
+    if (errorIndex < 0) throw new Error("no failed turn to retry");
+    let text: string | null = null;
+    let fromSeq = 0;
+    const start = Math.min(errorIndex - 1, events.length - 1);
+    for (let i = start; i >= 0; i--) {
+      const e = events[i]!;
+      if (e.seq > maxAllowed) continue;
+      if (e.type !== "user_message") continue;
+      try {
+        const payload = JSON.parse(e.payloadJson) as { text?: unknown };
+        if (typeof payload.text === "string" && payload.text.length > 0) {
+          text = payload.text;
+          fromSeq = e.seq;
+          break;
+        }
+      } catch {
+        /* malformed payload: keep searching earlier */
+      }
+    }
+    if (text === null) throw new Error("no failed turn to retry");
+    await this.sendMessage(threadId, text);
+    return { retried: true, text, fromSeq };
+  }
+
+  /** Like sendMessage, but resolves once the background turn finishes. */
+  async sendMessageAndWait(
+    threadId: string,
+    text: string,
+    opts: { attachments?: MessageAttachment[]; attachmentContext?: string } = {},
+  ): Promise<void> {
+    await this.sendMessage(threadId, text, opts);
+    const live = this.sessions.get(threadId);
+    if (live?.currentTurn) await live.currentTurn;
   }
 
   async cancel(threadId: string): Promise<void> {

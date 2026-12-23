@@ -141,6 +141,24 @@ export function mapContextUsage(meta: any): { usedTokens: number; limitTokens: n
   return { usedTokens: used, limitTokens: limit, usedPct: Math.round(usedPct * 10) / 10 };
 }
 
+/**
+ * Extracts real token/cost usage from an ACP `usage` payload. Only fields the
+ * agent actually reported as finite non-negative numbers are returned; if
+ * none are present returns null so the server never fabricates usage.
+ */
+export function mapUsage(meta: any): { inputTokens?: number; outputTokens?: number; costUsd?: number } | null {
+  if (!meta || typeof meta !== "object") return null;
+  const input = num(meta.inputTokens ?? meta.input_tokens ?? meta.input ?? meta.tokens?.input ?? meta.tokens?.input_tokens ?? meta.promptTokens);
+  const output = num(meta.outputTokens ?? meta.output_tokens ?? meta.output ?? meta.tokens?.output ?? meta.tokens?.output_tokens ?? meta.completionTokens);
+  let costRaw = meta.costUsd ?? meta.cost_usd ?? meta.cost?.total ?? meta.cost?.usd ?? meta.cost;
+  const cost = num(costRaw);
+  const out: { inputTokens?: number; outputTokens?: number; costUsd?: number } = {};
+  if (input !== null) out.inputTokens = input;
+  if (output !== null) out.outputTokens = output;
+  if (cost !== null) out.costUsd = cost;
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 function normalizeElicitationMethod(method: string): "elicitation" | "ask" | null {
   const m = method.toLowerCase();
   if (m === "elicitation/create" || m === "elicitation/request" || m === "elicitation/ask" || m === "elicitation") return "elicitation";
@@ -365,6 +383,8 @@ export class AcpSession implements HarnessSession {
   pendingNotice: NormalizedEvent | null = null;
   /** Whether interactive ask/elicitation forms may be auto-answered safely. */
   private readonly autoApproveElicitations: boolean;
+  /** Last emitted real usage signature, used to dedupe repeated cumulative payloads. */
+  private lastUsageKey: string | null = null;
 
   constructor(
     private client: AcpClient,
@@ -522,8 +542,19 @@ export class AcpSession implements HarnessSession {
         }
       }
     }
-    const usage = mapContextUsage(u.usage) ?? mapContextUsage(params?.usage) ?? mapContextUsage(meta?.usage);
-    if (usage) this.emit({ type: "context_usage", ...usage });
+    const usageCandidates = [u.usage, params?.usage, meta?.usage];
+    const context = usageCandidates.map(mapContextUsage).find((x) => x !== null) ?? null;
+    if (context) this.emit({ type: "context_usage", ...context });
+    const usage = usageCandidates.map(mapUsage).find((x) => x !== null) ?? null;
+    if (usage) {
+      // Deduplicate identical repeated usage blocks (agents may echo the same
+      // cumulative usage on several session/update notifications).
+      const key = `${usage.inputTokens ?? ""}:${usage.outputTokens ?? ""}:${usage.costUsd ?? ""}`;
+      if (key !== this.lastUsageKey) {
+        this.lastUsageKey = key;
+        this.emit({ type: "usage", ...usage });
+      }
+    }
   }
 
   private pickOption(options: any[], decision: "allow" | "deny"): string | null {
@@ -570,6 +601,12 @@ export class AcpSession implements HarnessSession {
       try { l(notice); } catch { /* isolation */ }
     }
     return () => { this.listeners.delete(l); };
+  }
+
+  async sendMessageWithAttachments(text: string, attachments: Array<{ path: string; name: string; mimeType: string; kind: "image" | "file" }>): Promise<void> {
+    // ACP prompt blocks remain text; SessionManager includes exact local paths so the agent can read each attachment.
+    void attachments;
+    await this.sendMessage(text);
   }
 
   async sendMessage(text: string): Promise<void> {

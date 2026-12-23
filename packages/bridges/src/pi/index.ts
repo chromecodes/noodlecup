@@ -158,9 +158,47 @@ class PiSession implements HarnessSession {
     if (state && typeof state.sessionId === "string") this.setSessionId(state.sessionId);
   }
 
+  /** Last cumulative real usage totals reported by get_session_stats. */
+  private lastUsageTotals: { inputTokens: number | null; outputTokens: number | null; costUsd: number | null } | null = null;
+
+  /**
+   * Emits a `usage` event only when pi's get_session_stats actually reports
+   * finite token/cost totals. Stats are cumulative per session, so we emit the
+   * positive delta since the previous report; missing fields stay absent
+   * (never fabricated).
+   */
+  private emitUsageDelta(stats: any): void {
+    const rawInput = num(stats?.tokens?.input);
+    const rawOutput = num(stats?.tokens?.output);
+    const costRaw = typeof stats?.cost === "number" ? stats.cost : stats?.cost?.total;
+    const rawCost = num(costRaw);
+    if (rawInput === null && rawOutput === null && rawCost === null) return;
+    const prev = this.lastUsageTotals;
+    const delta = (raw: number | null, prior: number | null | undefined): number | null => {
+      if (raw === null) return null;
+      if (prior === null || prior === undefined) return raw;
+      return Math.max(0, raw - prior);
+    };
+    const inputTokens = delta(rawInput, prev?.inputTokens);
+    const outputTokens = delta(rawOutput, prev?.outputTokens);
+    const costUsd = delta(rawCost, prev?.costUsd);
+    this.lastUsageTotals = {
+      inputTokens: rawInput !== null ? rawInput : prev?.inputTokens ?? null,
+      outputTokens: rawOutput !== null ? rawOutput : prev?.outputTokens ?? null,
+      costUsd: rawCost !== null ? rawCost : prev?.costUsd ?? null,
+    };
+    const event: { type: "usage"; inputTokens?: number; outputTokens?: number; costUsd?: number } = { type: "usage" };
+    if (inputTokens !== null) event.inputTokens = inputTokens;
+    if (outputTokens !== null) event.outputTokens = outputTokens;
+    if (costUsd !== null) event.costUsd = costUsd;
+    if (prev && inputTokens === 0 && outputTokens === 0 && costUsd === 0) return;
+    this.emit(event);
+  }
+
   /** Maps pi's get_session_stats contextUsage ({tokens, contextWindow, percent}) to a context_usage event. */
   private async refreshContextUsage(): Promise<void> {
     const stats = await this.rpc("get_session_stats");
+    this.emitUsageDelta(stats);
     const cu = stats?.contextUsage;
     const tokens = num(cu?.tokens);
     const window = num(cu?.contextWindow);
@@ -245,6 +283,12 @@ class PiSession implements HarnessSession {
     const done = new Promise<void>((resolve) => { this.turnResolve = resolve; });
     this.send({ id: `msg-${++this.seq}`, type: "prompt", message: text });
     await done;
+  }
+  async sendMessageWithAttachments(text: string, attachments: Array<{ path: string; name: string; mimeType: string; kind: "image" | "file" }>): Promise<void> {
+    // Pi RPC prompt is text; the SessionManager already appends exact local
+    // paths + metadata to `text` so pi can read uploaded files directly.
+    void attachments;
+    await this.sendMessage(text);
   }
   async respondPermission(): Promise<void> {
     // Pi RPC has no permission-request channel; tool gating is not available in v1.0.
