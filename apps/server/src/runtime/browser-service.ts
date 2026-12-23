@@ -10,9 +10,20 @@ import {
   normalizeNavigationUrl,
   sanitizeProfileKey,
   type BrowserDriver,
+  type ComputedStylesOptions,
+  type ComputedStylesResult,
+  type ConsoleLogEntry,
+  type ConsoleLogsOptions,
   type ManagedDriverOptions,
   type NavigateOptions,
+  type NetworkErrorEntry,
+  type NetworkErrorsOptions,
+  type OffscreenScrapeExecutor,
+  type OffscreenScrapeOptions,
+  type OffscreenScrapeResult,
   type OpenOptions,
+  type ScreencastHandle,
+  type ViewportOptions,
 } from "@noodlecup/browser";
 import {
   BrowserPolicySchema,
@@ -180,7 +191,10 @@ export class BrowserService {
   private readonly frameIntervalMs: number;
   private readonly watchers = new Map<string, Set<WatcherSend>>();
   private readonly timers = new Map<string, ReturnType<typeof setInterval>>();
+  private readonly screencasts = new Map<string, { handle: ScreencastHandle; driver: BrowserDriver }>();
+  private readonly screencastStarting = new Map<string, Promise<void>>();
   private readonly inFlight = new Set<string>();
+  private offscreenExecutor: OffscreenScrapeExecutor | null = null;
   private readonly frameSeq = new Map<string, number>();
   private readonly paused = new Map<string, boolean>();
   private readonly takeovers = new Map<string, BrowserTakeoverEvent>();
@@ -226,6 +240,7 @@ export class BrowserService {
       // Fall back to Managed Chromium when the extension goes away.
       this.driverSource = "managed";
     }
+    this.restreamAllSessions();
   }
 
   hasExtensionDriver(): boolean {
@@ -236,7 +251,16 @@ export class BrowserService {
   setDriverSource(source: BrowserDriverSource): boolean {
     if (source === "extension" && !this.extensionDriver) return false;
     this.driverSource = source;
+    this.restreamAllSessions();
     return true;
+  }
+
+  /** Rebind active screencasts after the driver source changes. */
+  private restreamAllSessions(): void {
+    for (const sessionKey of [...this.watchers.keys()]) {
+      this.stopStreaming(sessionKey);
+      void this.syncStreaming(sessionKey);
+    }
   }
 
   getDriverSource(): BrowserDriverSource {
@@ -286,6 +310,7 @@ export class BrowserService {
    */
   async putPolicy(sessionKey: string, policy: BrowserPolicy): Promise<BrowserPolicy> {
     const saved = writeBrowserPolicy(this.home, sessionKey, policy);
+    this.stopStreaming(sessionKey);
     await this.registry.evict(sessionKey);
     await this.emitState(sessionKey, true);
     return saved;
@@ -319,7 +344,7 @@ export class BrowserService {
       title: active?.title ? active.title : null,
       loading: tabs.some((t) => t.loading === true),
       paused: this.paused.get(sessionKey) ?? false,
-      streaming: this.timers.has(sessionKey),
+      streaming: (this.watchers.get(sessionKey)?.size ?? 0) > 0,
       takeover: this.takeovers.get(sessionKey) ?? null,
       error: this.lastErrors.get(sessionKey) ?? null,
     };
@@ -333,6 +358,7 @@ export class BrowserService {
     this.assertUrlAllowed(url, sessionKey);
     const tab = await this.withActiveDriver(sessionKey, (driver) => driver.open(url, opts));
     this.usage.toolCalls += 1;
+    await this.syncStreaming(sessionKey);
     await this.emitState(sessionKey, true);
     return tab;
   }
@@ -346,6 +372,7 @@ export class BrowserService {
     if (opts.url !== undefined) this.assertUrlAllowed(opts.url, sessionKey);
     const tab = await this.withActiveDriver(sessionKey, (driver) => driver.navigate(opts));
     this.usage.toolCalls += 1;
+    await this.syncStreaming(sessionKey);
     await this.emitState(sessionKey, true);
     return tab;
   }
@@ -355,12 +382,121 @@ export class BrowserService {
     await this.withActiveDriver(sessionKey, (driver) => driver.closeTab(tabId));
     this.usage.toolCalls += 1;
     await this.emitState(sessionKey, true);
+    // If the last tab closed, stop streaming immediately (never create a page
+    // just to stream an empty session).
+    if (this.screencasts.has(sessionKey) || this.timers.has(sessionKey)) {
+      const tabs = await this.listTabs(sessionKey);
+      if (tabs.length === 0) this.stopStreaming(sessionKey);
+    }
   }
 
   /** Drop a session driver entirely (used on project deletion / policy change). */
   async evict(sessionKey: string): Promise<void> {
+    this.stopStreaming(sessionKey);
     await this.registry.evict(sessionKey);
     await this.emitState(sessionKey, true);
+  }
+
+  // ---- Viewport + UI inspection helpers (Phase D3) ----
+
+  /** Electron main injects its hidden-worker pool here (capped at 4). */
+  setOffscreenExecutor(executor: OffscreenScrapeExecutor | null): void {
+    this.offscreenExecutor = executor;
+  }
+
+  hasOffscreenExecutor(): boolean {
+    return this.offscreenExecutor !== null;
+  }
+
+  /**
+   * Run one hidden offscreen scraping worker (auto-closed by the desktop pool).
+   * URL policy is enforced before any worker is created.
+   */
+  async scrapeOffscreen(
+    sessionKey: string,
+    opts: OffscreenScrapeOptions,
+  ): Promise<OffscreenScrapeResult> {
+    const url = normalizeNavigationUrl(opts.url);
+    this.assertUrlAllowed(url, sessionKey);
+    if (!this.offscreenExecutor) {
+      throw new BrowserInputError(
+        "offscreen scraping is only available while the Noodlecup desktop app is hosting this server",
+      );
+    }
+    const result = await this.offscreenExecutor({ ...opts, url });
+    this.usage.toolCalls += 1;
+    return result;
+  }
+
+  async setViewport(sessionKey: string, opts: ViewportOptions): Promise<void> {
+    if (!this.hasSession(sessionKey)) {
+      throw new BrowserInputError("no open browser session — open a URL first");
+    }
+    await this.withActiveDriver(sessionKey, async (driver) => {
+      if (typeof driver.setViewport !== "function") {
+        throw new BrowserInputError("viewport switching is not supported by the current browser driver");
+      }
+      await driver.setViewport(opts);
+      this.usage.toolCalls += 1;
+    });
+    await this.emitState(sessionKey, true);
+  }
+
+  private liveDriverForInspection(sessionKey: string): BrowserDriver {
+    const driver = this.currentDriver(sessionKey);
+    if (!driver) throw new BrowserInputError("no open browser session — open a URL first");
+    return driver;
+  }
+
+  async consoleLogs(sessionKey: string, opts: ConsoleLogsOptions = {}): Promise<ConsoleLogEntry[]> {
+    const driver = this.liveDriverForInspection(sessionKey);
+    if (typeof driver.consoleLogs !== "function") {
+      throw new BrowserInputError("console log inspection is not supported by the current browser driver");
+    }
+    const entries = await driver.consoleLogs(opts);
+    this.usage.toolCalls += 1;
+    return entries;
+  }
+
+  async networkErrors(sessionKey: string, opts: NetworkErrorsOptions = {}): Promise<NetworkErrorEntry[]> {
+    const driver = this.liveDriverForInspection(sessionKey);
+    if (typeof driver.networkErrors !== "function") {
+      throw new BrowserInputError("network error inspection is not supported by the current browser driver");
+    }
+    const entries = await driver.networkErrors(opts);
+    this.usage.toolCalls += 1;
+    return entries;
+  }
+
+  async computedStyles(
+    sessionKey: string,
+    selector: string,
+    properties: string[] = [],
+    opts: ComputedStylesOptions = {},
+  ): Promise<ComputedStylesResult> {
+    const driver = this.liveDriverForInspection(sessionKey);
+    if (typeof driver.computedStyles !== "function") {
+      throw new BrowserInputError("computed style inspection is not supported by the current browser driver");
+    }
+    const result = await driver.computedStyles(selector, properties, opts);
+    this.usage.toolCalls += 1;
+    return result;
+  }
+
+  async runPlaywright(sessionKey: string, script: string, opts: { tabId?: string } = {}): Promise<unknown> {
+    const policy = this.getPolicy(sessionKey);
+    if (!(policy.allowEvalJs === true || policy.permissionMode === "full")) {
+      throw new BrowserInputError(
+        "browser_run_playwright is gated: enable script execution for this project or use full permission mode",
+      );
+    }
+    const driver = this.liveDriverForInspection(sessionKey);
+    if (typeof driver.runPlaywright !== "function") {
+      throw new BrowserInputError("Playwright script execution is not supported by the current browser driver");
+    }
+    const result = await driver.runPlaywright(script, opts);
+    this.usage.toolCalls += 1;
+    return result;
   }
 
   private assertUrlAllowed(rawUrl: string, sessionKey: string): void {
@@ -495,8 +631,10 @@ export class BrowserService {
   /**
    * Register a watcher for a session; returns its unsubscribe. The first
    * state snapshot goes out immediately, then `browser_frame` + delta state
-   * stream while the watcher is attached. Polling stops when the last watcher
-   * leaves — and the poll loop itself never launches a browser.
+   * stream while the watcher is attached. Drivers that support CDP screencast
+   * push frames on paint (0 polling); fake/legacy drivers fall back to the
+   * bounded interval poll. Both stop immediately when the last watcher leaves
+   * — and neither ever launches a browser implicitly.
    */
   addWatcher(sessionKey: string, send: WatcherSend): () => void {
     let set = this.watchers.get(sessionKey);
@@ -505,16 +643,93 @@ export class BrowserService {
       this.watchers.set(sessionKey, set);
     }
     set.add(send);
-    this.startPolling(sessionKey);
+    void this.syncStreaming(sessionKey);
     void this.emitState(sessionKey, true);
     return () => {
       set.delete(send);
       if (set.size === 0) {
         this.watchers.delete(sessionKey);
-        this.stopPolling(sessionKey);
+        this.stopStreaming(sessionKey);
         void this.emitState(sessionKey, true);
       }
     };
+  }
+
+  /** Pick event-driven CDP screencast when available, else interval polling. */
+  private async syncStreaming(sessionKey: string): Promise<void> {
+    const set = this.watchers.get(sessionKey);
+    if (!set || set.size === 0) {
+      this.stopStreaming(sessionKey);
+      return;
+    }
+    const driver = this.currentDriver(sessionKey);
+    if (driver && typeof driver.startScreencast === "function") {
+      if (this.screencasts.has(sessionKey)) return;
+      const starting = this.screencastStarting.get(sessionKey);
+      if (starting) return starting;
+      this.stopPolling(sessionKey);
+      const task = this.startScreencast(sessionKey, driver).finally(() => {
+        this.screencastStarting.delete(sessionKey);
+      });
+      this.screencastStarting.set(sessionKey, task);
+      return task;
+    }
+    if (!this.screencasts.has(sessionKey)) this.startPolling(sessionKey);
+  }
+
+  private async startScreencast(sessionKey: string, driver: BrowserDriver): Promise<void> {
+    if (typeof driver.startScreencast !== "function") return;
+    try {
+      const handle = await driver.startScreencast({
+        quality: 70,
+        everyNthFrame: 1,
+        onFrame: (frame) => {
+          if ((this.watchers.get(sessionKey)?.size ?? 0) === 0) return;
+          this.usage.screenshots += 1;
+          this.usage.bytesTransferred += Math.floor(frame.data.length * 0.75);
+          const seq = (this.frameSeq.get(sessionKey) ?? 0) + 1;
+          this.frameSeq.set(sessionKey, seq);
+          this.usage.frames += 1;
+          this.broadcast(sessionKey, {
+            type: "browser_frame",
+            session: sessionKey,
+            seq,
+            mimeType: frame.mimeType,
+            data: frame.data,
+            ...(frame.width !== undefined ? { width: frame.width } : {}),
+            ...(frame.height !== undefined ? { height: frame.height } : {}),
+          });
+        },
+      });
+      if (!handle) {
+        if ((this.watchers.get(sessionKey)?.size ?? 0) > 0) this.startPolling(sessionKey);
+        return;
+      }
+      if ((this.watchers.get(sessionKey)?.size ?? 0) === 0) {
+        await handle.stop().catch(() => {});
+        return;
+      }
+      this.screencasts.set(sessionKey, { handle, driver });
+      if (this.lastErrors.get(sessionKey)) {
+        this.lastErrors.set(sessionKey, null);
+        await this.emitState(sessionKey, false);
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      this.lastErrors.set(sessionKey, msg);
+      // CDP screencast unavailable/refused: fall back to polling frames.
+      if ((this.watchers.get(sessionKey)?.size ?? 0) > 0) this.startPolling(sessionKey);
+      await this.emitState(sessionKey, false);
+    }
+  }
+
+  private stopStreaming(sessionKey: string): void {
+    this.stopPolling(sessionKey);
+    const active = this.screencasts.get(sessionKey);
+    if (active) {
+      this.screencasts.delete(sessionKey);
+      void active.handle.stop().catch(() => {});
+    }
   }
 
   private broadcast(sessionKey: string, msg: BrowserServiceMessage): void {
@@ -598,6 +813,9 @@ export class BrowserService {
 
   async closeAll(): Promise<void> {
     for (const sessionKey of [...this.timers.keys()]) this.stopPolling(sessionKey);
+    for (const sessionKey of [...this.screencasts.keys()]) this.stopStreaming(sessionKey);
+    this.screencasts.clear();
+    this.screencastStarting.clear();
     this.watchers.clear();
     this.inFlight.clear();
     this.paused.clear();

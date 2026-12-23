@@ -88,6 +88,17 @@ function makeDriver() {
     pressKey: vi.fn(async (_key: string, _opts?: PressKeyOptions): Promise<void> => {}),
     wait: vi.fn(async (_opts: WaitOptions): Promise<WaitResult> => ({ matched: true })),
     evalJs: vi.fn(async (_expression: string, _opts?: EvalOptions): Promise<unknown> => ({ answer: 42 })),
+    consoleLogs: vi.fn(async () => [
+      { level: "error", text: "boom", timestamp: 1700000000000, url: "https://example.com/app.js", line: 3 },
+    ]),
+    networkErrors: vi.fn(async () => [
+      { url: "https://example.com/api", method: "GET", status: 500, resourceType: "fetch", timestamp: 1700000000000 },
+    ]),
+    computedStyles: vi.fn(async (selector: string, properties: string[] = []) => ({
+      selector,
+      styles: properties.length > 0 ? Object.fromEntries(properties.map((p) => [p, "rgb(0, 0, 0)"])) : { color: "rgb(0, 0, 0)" },
+    })),
+    runPlaywright: vi.fn(async (script: string) => ({ ran: script })),
     requestTakeover: vi.fn(
       async (req?: TakeoverRequest): Promise<TakeoverEvent> => ({
         reason: req?.reason ?? "manual",
@@ -152,7 +163,7 @@ describe("BrowserMcpServer protocol", () => {
     const listed = await rpc(server, "tools/list");
     expect(listed.result.tools).toEqual(TOOL_DEFINITIONS);
     expect(listed.result.tools.map((t: any) => t.name)).toEqual([...TOOL_NAMES]);
-    expect(listed.result.tools).toHaveLength(18);
+    expect(listed.result.tools).toHaveLength(22);
     const waitSchema = listed.result.tools.find((t: any) => t.name === "browser_wait").inputSchema;
     expect(waitSchema.properties.timeoutMs.maximum).toBe(15_000);
     const takeover = listed.result.tools.find((t: any) => t.name === "browser_request_takeover");
@@ -418,6 +429,44 @@ describe("BrowserMcpServer tool dispatch", () => {
     expect(ok.result.isError).toBeUndefined();
     expect(driver.open).toHaveBeenCalledTimes(1);
     await server.close();
+  });
+
+  it("exposes inspection tools and permission-gated Playwright execution", async () => {
+    const driver = makeDriver();
+    const inspection = makeServer(driver, { policy: { permissionMode: "auto" } });
+    const logs = await call(inspection, "browser_console_logs", { limit: 10 });
+    expect(logs.result.isError).toBeUndefined();
+    expect(JSON.parse(logs.result.content[0].text)).toEqual([
+      { level: "error", text: "boom", timestamp: 1700000000000, url: "https://example.com/app.js", line: 3 },
+    ]);
+    const errors = await call(inspection, "browser_network_errors", {});
+    expect(errors.result.isError).toBeUndefined();
+    expect(JSON.parse(errors.result.content[0].text)[0].status).toBe(500);
+    const styles = await call(inspection, "browser_computed_styles", {
+      selector: ".card",
+      properties: ["color", "display"],
+    });
+    expect(styles.result.isError).toBeUndefined();
+    expect(driver.computedStyles).toHaveBeenCalledWith(".card", ["color", "display"], {});
+    expect(styles.result.structuredContent).toEqual({
+      selector: ".card",
+      styles: { color: "rgb(0, 0, 0)", display: "rgb(0, 0, 0)" },
+    });
+    expect((await call(inspection, "browser_computed_styles", {})).error.code).toBe(-32602);
+    expect((await call(inspection, "browser_computed_styles", { selector: ".x", properties: "color" })).error.code).toBe(-32602);
+
+    const gated = await call(inspection, "browser_run_playwright", { script: "return 1" });
+    expect(gated.result.isError).toBe(true);
+    expect(gated.result.structuredContent).toMatchObject({ error: "eval_requires_permission" });
+    expect(driver.runPlaywright).not.toHaveBeenCalled();
+    await inspection.close();
+
+    const allowed = makeServer(driver, { policy: { permissionMode: "auto", allowEvalJs: true } });
+    const ran = await call(allowed, "browser_run_playwright", { script: "return await page.title()" });
+    expect(ran.result.isError).toBeUndefined();
+    expect(driver.runPlaywright).toHaveBeenCalledWith("return await page.title()", {});
+    expect(ran.result.structuredContent).toEqual({ ran: "return await page.title()" });
+    await allowed.close();
   });
 
   it("gates browser_eval_js unless allowEvalJs or full permission mode", async () => {

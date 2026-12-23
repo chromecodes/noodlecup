@@ -1,0 +1,24 @@
+{
+  "appId": "com.noodlecup.desktop",
+  "productName": "Noodlecup",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "package.json"
+  ],
+  "asarUnpack": ["dist/pty-bridge.py"],
+  "extraResources": [
+    {
+      "from": "../console/dist",
+      "to": "console",
+      "filter": ["**/*"]
+    }
+  ],
+  "linux": {
+    "target": ["AppImage", "dir"],
+    "category": "Development",
+    "artifactName": "${productName}-${version}-${arch}.${ext}"
+  }
+}

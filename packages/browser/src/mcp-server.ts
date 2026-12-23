@@ -35,7 +35,11 @@ export const TOOL_NAMES = [
   "browser_scroll",
   "browser_press_key",
   "browser_wait",
+  "browser_console_logs",
+  "browser_network_errors",
+  "browser_computed_styles",
   "browser_eval_js",
+  "browser_run_playwright",
   "browser_request_takeover",
 ] as const;
 
@@ -209,6 +213,38 @@ export const TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze([
     }),
   },
   {
+    name: "browser_console_logs",
+    description: "Read captured console messages and page errors from the active or selected tab.",
+    inputSchema: objectSchema({
+      tabId: TAB_ID_SCHEMA,
+      limit: { type: "integer", minimum: 1, maximum: 500, description: "Maximum entries to return (default 100, max 500)." },
+    }),
+  },
+  {
+    name: "browser_network_errors",
+    description: "Read failed network requests and HTTP 4xx/5xx responses from the active or selected tab.",
+    inputSchema: objectSchema({
+      tabId: TAB_ID_SCHEMA,
+      limit: { type: "integer", minimum: 1, maximum: 500, description: "Maximum entries to return (default 100, max 500)." },
+    }),
+  },
+  {
+    name: "browser_computed_styles",
+    description: "Inspect computed CSS styles for an element in the active or selected tab.",
+    inputSchema: objectSchema(
+      {
+        selector: { type: "string", description: "CSS selector for the element to inspect." },
+        properties: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional subset of CSS properties; omit for all computed properties.",
+        },
+        tabId: TAB_ID_SCHEMA,
+      },
+      ["selector"],
+    ),
+  },
+  {
     name: "browser_eval_js",
     description: "Evaluate read/transform JavaScript in the page context (permission-gated).",
     inputSchema: objectSchema(
@@ -217,6 +253,21 @@ export const TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze([
         tabId: TAB_ID_SCHEMA,
       },
       ["expression"],
+    ),
+  },
+  {
+    name: "browser_run_playwright",
+    description:
+      "Run a Playwright script against the live browser context (permission-gated; page/context/browser/playwright are in scope).",
+    inputSchema: objectSchema(
+      {
+        script: {
+          type: "string",
+          description: "Async JavaScript body with page, context, browser, and playwright variables in scope; return a JSON-serializable value.",
+        },
+        tabId: TAB_ID_SCHEMA,
+      },
+      ["script"],
     ),
   },
   {
@@ -325,6 +376,15 @@ function optionalString(args: Record<string, unknown>, key: string): string | un
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "string") throw new McpInvalidParamsError(`Argument "${key}" must be a string`);
   return value;
+}
+
+function optionalStringArray(args: Record<string, unknown>, key: string): string[] | undefined {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+    throw new McpInvalidParamsError(`Argument "${key}" must be an array of strings`);
+  }
+  return value as string[];
 }
 
 function optionalBoolean(args: Record<string, unknown>, key: string): boolean | undefined {
@@ -613,12 +673,63 @@ export class BrowserMcpServer {
         );
         return toolOk(result);
       }
+      case "browser_console_logs": {
+        const tabId = optionalString(args, "tabId");
+        const limit = optionalInt(args, "limit", 1, 500);
+        const result = await this.useDriver((driver) => {
+          if (typeof driver.consoleLogs !== "function") {
+            throw new Error("console log inspection is not supported by the current browser driver");
+          }
+          return driver.consoleLogs({
+            ...(tabId ? { tabId } : {}),
+            ...(limit !== undefined ? { limit } : {}),
+          });
+        });
+        return toolOk(result);
+      }
+      case "browser_network_errors": {
+        const tabId = optionalString(args, "tabId");
+        const limit = optionalInt(args, "limit", 1, 500);
+        const result = await this.useDriver((driver) => {
+          if (typeof driver.networkErrors !== "function") {
+            throw new Error("network error inspection is not supported by the current browser driver");
+          }
+          return driver.networkErrors({
+            ...(tabId ? { tabId } : {}),
+            ...(limit !== undefined ? { limit } : {}),
+          });
+        });
+        return toolOk(result);
+      }
+      case "browser_computed_styles": {
+        const selector = requireString(args, "selector");
+        const properties = optionalStringArray(args, "properties");
+        const tabId = optionalString(args, "tabId");
+        const result = await this.useDriver((driver) => {
+          if (typeof driver.computedStyles !== "function") {
+            throw new Error("computed style inspection is not supported by the current browser driver");
+          }
+          return driver.computedStyles(selector, properties ?? [], tabId ? { tabId } : {});
+        });
+        return toolOk(result);
+      }
       case "browser_eval_js": {
         const expression = requireString(args, "expression");
         const tabId = optionalString(args, "tabId");
         const result = await this.useDriver((driver) =>
           driver.evalJs(expression, tabId ? { tabId } : {}),
         );
+        return toolOk(result);
+      }
+      case "browser_run_playwright": {
+        const script = requireString(args, "script");
+        const tabId = optionalString(args, "tabId");
+        const result = await this.useDriver((driver) => {
+          if (typeof driver.runPlaywright !== "function") {
+            throw new Error("Playwright script execution is not supported by the current browser driver");
+          }
+          return driver.runPlaywright(script, tabId ? { tabId } : {});
+        });
         return toolOk(result);
       }
       case "browser_request_takeover": {

@@ -1,21 +1,30 @@
+import { readFileSync } from "node:fs";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { BrowserContext, Page } from "playwright-core";
+import type { Browser, BrowserContext, Page } from "playwright-core";
 import type {
   BrowserDriver,
   BrowserPolicy,
   BrowserTabInfo,
+  ComputedStylesOptions,
+  ComputedStylesResult,
+  ConsoleLogEntry,
+  ConsoleLogsOptions,
   EvalOptions,
   ExtractOptions,
   ExtractResult,
   MarkdownOptions,
   MarkdownResult,
   NavigateOptions,
+  NetworkErrorEntry,
+  NetworkErrorsOptions,
   OpenOptions,
   PressKeyOptions,
   ScreenshotOptions,
   ScreenshotResult,
+  ScreencastHandle,
+  ScreencastOptions,
   ScrollOptions,
   SelectOptions,
   SnapshotOptions,
@@ -24,6 +33,7 @@ import type {
   TakeoverReason,
   TakeoverRequest,
   TypeOptions,
+  ViewportOptions,
   WaitOptions,
   WaitResult,
 } from "./types.js";
@@ -36,6 +46,32 @@ import { extractHtml } from "./extract.js";
 export const MAX_SNAPSHOT_NODES = 500;
 export const MAX_SNAPSHOT_DEPTH = 20;
 export const MAX_WAIT_MS = 15_000;
+
+const LOOPBACK_CDP_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/;
+
+/**
+ * Resolve the loopback Electron CDP endpoint: explicit env
+ * (`NOODLECUP_CDP_URL`) first, then the desktop discovery file written by the
+ * Electron main process (`$NOODLECUP_HOME/desktop-cdp.json`). This lets an
+ * externally-started dev server + its MCP subprocesses attach to the same
+ * Electron Chromium (shared logins, zero duplicate browser) without IPC.
+ */
+export function resolveDesktopCdpUrl(): { url: string; source: "env" | "file" } | null {
+  const env = process.env.NOODLECUP_CDP_URL?.trim();
+  if (env) {
+    const normalized = env.replace(/\/$/, "");
+    if (LOOPBACK_CDP_RE.test(normalized)) return { url: normalized, source: "env" };
+  }
+  try {
+    const home = process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
+    const raw = JSON.parse(readFileSync(join(home, "desktop-cdp.json"), "utf8")) as { httpUrl?: unknown };
+    const url = typeof raw?.httpUrl === "string" ? raw.httpUrl.trim().replace(/\/$/, "") : "";
+    if (LOOPBACK_CDP_RE.test(url)) return { url, source: "file" };
+  } catch {
+    /* no discovery file or malformed */
+  }
+  return null;
+}
 
 export interface ManagedDriverOptions {
   /** Session/profile key; used as the isolated browser profile directory name. */
@@ -52,6 +88,13 @@ export interface ManagedDriverOptions {
   viewport?: { width: number; height: number };
   launchTimeoutMs?: number;
   navigationTimeoutMs?: number;
+  /**
+   * Loopback CDP endpoint to attach to instead of launching Chromium (e.g.
+   * Electron's `--remote-debugging-port=0` endpoint). Defaults to
+   * `process.env.NOODLECUP_CDP_URL` unless `connectOverCdp` is false.
+   */
+  cdpUrl?: string;
+  connectOverCdp?: boolean;
 }
 
 /** Sanitize a profile/session key into a safe single path segment. */
@@ -289,10 +332,15 @@ function snapshotInPage(input: { maxNodes: number; maxDepth: number }): { nodes:
  */
 export class ManagedCdpDriver implements BrowserDriver {
   private context: BrowserContext | null = null;
+  private cdpBrowser: Browser | null = null;
   private launching: Promise<BrowserContext> | null = null;
   private activePage: Page | null = null;
   private readonly pages = new Map<string, Page>();
   private readonly pageIds = new WeakMap<Page, string>();
+  private readonly diagnostics = new WeakMap<
+    Page,
+    { logs: ConsoleLogEntry[]; errors: NetworkErrorEntry[] }
+  >();
   private tabSeq = 0;
   private closed = false;
   readonly profileDir: string;
@@ -311,6 +359,39 @@ export class ManagedCdpDriver implements BrowserDriver {
     if (this.launching) return this.launching;
 
     this.launching = (async () => {
+      const envCdp = process.env.NOODLECUP_CDP_URL?.trim().replace(/\/$/, "");
+      const discovered =
+        this.options.connectOverCdp === false ? null : resolveDesktopCdpUrl();
+      const cdpUrl = this.options.cdpUrl ?? envCdp ?? discovered?.url;
+      if (cdpUrl) {
+        try {
+          const { chromium } = await import("playwright-core");
+          const browser = await chromium.connectOverCDP(cdpUrl, {
+            ...(this.options.launchTimeoutMs ? { timeout: this.options.launchTimeoutMs } : {}),
+          });
+          if (this.closed) {
+            await browser.close().catch(() => {});
+            throw new Error("browser driver is closed");
+          }
+          const context =
+            browser.contexts()[0] ??
+            (await browser.newContext({ viewport: this.options.viewport ?? { width: 1280, height: 800 } }));
+          this.cdpBrowser = browser;
+          this.context = context;
+          context.on("page", (page) => this.registerPage(page));
+          for (const page of context.pages()) this.registerPage(page);
+          if (!this.activePage) {
+            const first = this.pages.values().next();
+            this.activePage = first.done ? null : first.value;
+          }
+          return context;
+        } catch (error) {
+          // Only a discovered stale discovery file falls back to local launch;
+          // explicit env/option endpoints surface connection failures.
+          const onlyDiscovered = this.options.cdpUrl === undefined && !envCdp && discovered?.source === "file";
+          if (!onlyDiscovered) throw error;
+        }
+      }
       const executablePath = this.options.executablePath ?? detectChromePath();
       if (!executablePath) {
         throw new Error(`No Chrome/Chromium executable found. ${describeChromeSearch()}`);
@@ -368,6 +449,40 @@ export class ManagedCdpDriver implements BrowserDriver {
     const id = `tab-${++this.tabSeq}`;
     this.pageIds.set(page, id);
     this.pages.set(id, page);
+    const buffer = { logs: [] as ConsoleLogEntry[], errors: [] as NetworkErrorEntry[] };
+    this.diagnostics.set(page, buffer);
+    const push = <T,>(arr: T[], item: T) => {
+      arr.push(item);
+      if (arr.length > 500) arr.splice(0, arr.length - 500);
+    };
+    page.on("console", (msg) => {
+      const loc = msg.location();
+      push(buffer.logs, {
+        level: msg.type(),
+        text: msg.text(),
+        timestamp: Date.now(),
+        ...(loc?.url ? { url: loc.url } : {}),
+        ...(typeof loc?.lineNumber === "number" ? { line: loc.lineNumber } : {}),
+      });
+    });
+    page.on("pageerror", (error) => {
+      push(buffer.logs, { level: "error", text: error.message, timestamp: Date.now() });
+    });
+    const recordFailure = (req: any, extra: Partial<NetworkErrorEntry>) => {
+      push(buffer.errors, {
+        url: req.url(),
+        method: req.method(),
+        resourceType: req.resourceType(),
+        timestamp: Date.now(),
+        ...extra,
+      });
+    };
+    page.on("requestfailed", (req) => {
+      recordFailure(req, { error: req.failure()?.errorText ?? "request failed" });
+    });
+    page.on("response", (res) => {
+      if (res.status() >= 400) recordFailure(res.request(), { status: res.status() });
+    });
     page.on("close", () => {
       this.pages.delete(id);
       if (this.activePage === page) {
@@ -669,6 +784,169 @@ export class ManagedCdpDriver implements BrowserDriver {
     return page.evaluate(expression);
   }
 
+  // ---- Event-driven screencast (CDP Page.startScreencast) ----
+
+  /**
+   * Push frames on paint (JPEG) over CDP; callers ack each frame and stop
+   * immediately to drop idle CPU to 0%. Dimensions come from frame metadata
+   * so no redundant tab listing or base64 SOF decode is needed.
+   */
+  async startScreencast(opts: ScreencastOptions): Promise<ScreencastHandle | null> {
+    const page = await this.requirePage(opts.tabId);
+    const context = await this.ensureContext();
+    const session = await context.newCDPSession(page);
+    let stopped = false;
+    let stopImpl = async (): Promise<void> => {};
+    const onFrame = (event: any) => {
+      if (stopped) return;
+      if (event?.sessionId !== undefined) {
+        void session.send("Page.screencastFrameAck", { sessionId: event.sessionId }).catch(() => {});
+      }
+      const meta = event?.metadata ?? {};
+      const width =
+        typeof meta.deviceWidth === "number" && meta.deviceWidth > 0 ? Math.round(meta.deviceWidth) : undefined;
+      const height =
+        typeof meta.deviceHeight === "number" && meta.deviceHeight > 0 ? Math.round(meta.deviceHeight) : undefined;
+      opts.onFrame({
+        data: typeof event?.data === "string" ? event.data : "",
+        mimeType: "image/jpeg",
+        ...(width !== undefined ? { width } : {}),
+        ...(height !== undefined ? { height } : {}),
+      });
+    };
+    const onPageClose = () => {
+      void stopImpl();
+    };
+    stopImpl = async () => {
+      if (stopped) return;
+      stopped = true;
+      try {
+        session.off("Page.screencastFrame", onFrame);
+        page.off("close", onPageClose);
+      } catch {
+        /* page/session already gone */
+      }
+      try {
+        await session.send("Page.stopScreencast");
+      } catch {
+        /* already stopped */
+      }
+      try {
+        await session.detach();
+      } catch {
+        /* already detached */
+      }
+    };
+    session.on("Page.screencastFrame", onFrame);
+    page.on("close", onPageClose);
+    try {
+      await session.send("Page.startScreencast", {
+        format: "jpeg",
+        quality: clampInt(opts.quality, 70, 1, 100),
+        everyNthFrame: clampInt(opts.everyNthFrame, 1, 1, 60),
+      });
+    } catch (error) {
+      await stopImpl();
+      throw error;
+    }
+    return { stop: stopImpl };
+  }
+
+  // ---- Viewport presets + UI inspection helpers ----
+
+  async setViewport(opts: ViewportOptions): Promise<void> {
+    const page = await this.requirePage(opts.tabId);
+    const context = await this.ensureContext();
+    const session = await context.newCDPSession(page);
+    try {
+      if (opts.mode === "mobile") {
+        const width = clampInt(opts.width, 390, 200, 5000);
+        const height = clampInt(opts.height, 844, 200, 10000);
+        const deviceScaleFactor =
+          typeof opts.deviceScaleFactor === "number" && opts.deviceScaleFactor > 0 ? opts.deviceScaleFactor : 2;
+        await session.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height,
+          deviceScaleFactor,
+          mobile: opts.mobile ?? true,
+          screenWidth: width,
+          screenHeight: height,
+        });
+        await session.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+        await page.setViewportSize({ width, height }).catch(() => {});
+      } else {
+        await session.send("Emulation.clearDeviceMetricsOverride");
+        await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+        const width = clampInt(opts.width, this.options.viewport?.width ?? 1280, 320, 5000);
+        const height = clampInt(opts.height, this.options.viewport?.height ?? 800, 240, 5000);
+        await page.setViewportSize({ width, height }).catch(() => {});
+      }
+    } finally {
+      await session.detach().catch(() => {});
+    }
+  }
+
+  async consoleLogs(opts: ConsoleLogsOptions = {}): Promise<ConsoleLogEntry[]> {
+    const page = await this.requirePage(opts.tabId);
+    const limit = clampInt(opts.limit, 100, 1, 500);
+    const buffer = this.diagnostics.get(page);
+    return buffer ? buffer.logs.slice(-limit) : [];
+  }
+
+  async networkErrors(opts: NetworkErrorsOptions = {}): Promise<NetworkErrorEntry[]> {
+    const page = await this.requirePage(opts.tabId);
+    const limit = clampInt(opts.limit, 100, 1, 500);
+    const buffer = this.diagnostics.get(page);
+    return buffer ? buffer.errors.slice(-limit) : [];
+  }
+
+  async computedStyles(
+    selector: string,
+    properties: string[] = [],
+    opts: ComputedStylesOptions = {},
+  ): Promise<ComputedStylesResult> {
+    const page = await this.requirePage(opts.tabId);
+    const requested = properties.filter((prop) => typeof prop === "string" && prop.trim().length > 0);
+    const styles = await page.locator(selector).first().evaluate((el, props) => {
+      const cs = getComputedStyle(el);
+      const out: Record<string, string> = {};
+      if (props.length > 0) {
+        for (const prop of props) out[prop] = cs.getPropertyValue(prop);
+      } else {
+        for (const prop of Array.from(cs)) out[prop] = cs.getPropertyValue(prop);
+      }
+      return out;
+    }, requested);
+    return { selector, styles };
+  }
+
+  async runPlaywright(script: string, opts: { tabId?: string } = {}): Promise<unknown> {
+    if (!(this.policy.allowEvalJs === true || this.policy.permissionMode === "full")) {
+      throw new Error(
+        "browser_run_playwright is gated: enable script execution for this project or use full permission mode",
+      );
+    }
+    const page = await this.requirePage(opts.tabId);
+    const context = await this.ensureContext();
+    const browser = this.cdpBrowser ?? context.browser();
+    let playwright: unknown = null;
+    try {
+      playwright = await import("playwright-core");
+    } catch {
+      playwright = null;
+    }
+    const runner = new Function(
+      "page",
+      "context",
+      "browser",
+      "playwright",
+      `"use strict"; return (async () => {
+${script}
+})();`,
+    );
+    return runner(page, context, browser, playwright);
+  }
+
   async requestTakeover(req: TakeoverRequest = {}): Promise<TakeoverEvent> {
     let tabId = req.tabId;
     let url: string | undefined;
@@ -715,10 +993,18 @@ export class ManagedCdpDriver implements BrowserDriver {
       }
     }
     const context = this.context;
+    const cdpBrowser = this.cdpBrowser;
     this.context = null;
+    this.cdpBrowser = null;
     this.activePage = null;
     this.pages.clear();
-    if (context) {
+    if (cdpBrowser) {
+      try {
+        await cdpBrowser.close();
+      } catch {
+        /* best-effort disconnect */
+      }
+    } else if (context) {
       try {
         await context.close();
       } catch {

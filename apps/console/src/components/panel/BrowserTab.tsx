@@ -4,16 +4,21 @@ import {
   ArrowLeft,
   ArrowRight,
   ChefHat,
+  Code,
   ExternalLink,
   Globe,
   Keyboard,
+  Maximize,
   Maximize2,
+  Monitor,
   MousePointerClick,
   Pause,
   Play,
   Plug,
   RefreshCw,
   Shield,
+  Smartphone,
+  Trash2,
   X,
 } from "lucide-react";
 import type { BrowserExtensionStatus, BrowserPolicy, BrowserSessionState, BrowserTabInfo } from "@noodlecup/domain";
@@ -21,9 +26,17 @@ import { api, wsUrl, type BrowserWsMessage } from "../../api.js";
 import { mapClientPointToViewport, playwrightKey } from "../../lib/browserPointer.js";
 import { normalizePreviewUrl } from "../../lib/browserUrl.js";
 import { cn } from "../../lib/cn.js";
+import {
+  getDesktopBridge,
+  type DesktopBridge,
+  type DesktopBrowserViewState,
+  type DesktopViewportMode,
+} from "../../lib/desktopBridge.js";
+import { useOverlayOcclusion } from "../../state/useOverlayOcclusion.js";
 import { Button } from "../ui/button.js";
 import { Input, Textarea } from "../ui/input.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.js";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "../ui/select.js";
 import { CopyButton } from "../CopyButton.js";
 import { BrowserRecipesPanel, ScreenshotLightbox } from "../browser/index.js";
 
@@ -42,8 +55,54 @@ import { BrowserRecipesPanel, ScreenshotLightbox } from "../browser/index.js";
 /** Shared live-session key; the server also accepts project ids here. */
 const BROWSER_SESSION = "default";
 const MODE_STORAGE_KEY = "noodlecup:browser-tab-mode";
+const VIEWPORT_STORAGE_KEY = "noodlecup:browser-viewport-mode";
+const PARTITION_STORAGE_KEY = "noodlecup:browser-partition";
 
 type ViewMode = "live" | "preview";
+
+const PARTITION_OPTIONS = [
+  { value: "default", label: "Default" },
+  { value: "work", label: "Work" },
+  { value: "personal", label: "Personal" },
+  { value: "project", label: "Project" },
+] as const;
+type PartitionValue = (typeof PARTITION_OPTIONS)[number]["value"];
+
+function loadViewportMode(): DesktopViewportMode {
+  try {
+    const value = localStorage.getItem(VIEWPORT_STORAGE_KEY);
+    if (value === "desktop" || value === "mobile" || value === "fullscreen") return value;
+  } catch {
+    /* storage unavailable */
+  }
+  return "desktop";
+}
+
+function saveViewportMode(mode: DesktopViewportMode): void {
+  try {
+    localStorage.setItem(VIEWPORT_STORAGE_KEY, mode);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function loadPartition(): PartitionValue {
+  try {
+    const value = localStorage.getItem(PARTITION_STORAGE_KEY);
+    if (PARTITION_OPTIONS.some((opt) => opt.value === value)) return value as PartitionValue;
+  } catch {
+    /* storage unavailable */
+  }
+  return "default";
+}
+
+function savePartition(partition: PartitionValue): void {
+  try {
+    localStorage.setItem(PARTITION_STORAGE_KEY, partition);
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 function loadMode(): ViewMode {
   try {
@@ -65,11 +124,14 @@ function saveMode(mode: ViewMode): void {
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 export function BrowserTab({
+  viewId,
   initialUrl,
   onUrlChange,
   projectId,
   onInsertComposerText,
 }: {
+  /** Stable native WebContentsView id (threadId:tabId) from RightPanel. */
+  viewId?: string;
   initialUrl?: string;
   /** Remember the last navigated URL on the tab (persisted prefs). */
   onUrlChange?: (url: string) => void;
@@ -79,6 +141,7 @@ export function BrowserTab({
   onInsertComposerText?: (text: string) => void;
 }) {
   const [mode, setMode] = useState<ViewMode>(loadMode);
+  const desktopBridge = getDesktopBridge();
 
   const switchMode = (next: ViewMode) => {
     setMode(next);
@@ -103,7 +166,18 @@ export function BrowserTab({
         />
       </div>
       {mode === "live" ? (
-        <LiveAgentBrowser initialUrl={initialUrl} onUrlChange={onUrlChange} projectId={projectId} onInsertComposerText={onInsertComposerText} />
+        desktopBridge ? (
+          <NativeAgentBrowser
+            bridge={desktopBridge}
+            viewId={viewId ?? "global:browser"}
+            initialUrl={initialUrl}
+            onUrlChange={onUrlChange}
+            projectId={projectId}
+            onInsertComposerText={onInsertComposerText}
+          />
+        ) : (
+          <LiveAgentBrowser initialUrl={initialUrl} onUrlChange={onUrlChange} projectId={projectId} onInsertComposerText={onInsertComposerText} />
+        )
       ) : (
         <SimplePreviewBrowser initialUrl={initialUrl} onUrlChange={onUrlChange} />
       )}
@@ -141,6 +215,485 @@ function ModeButton({
 }
 
 // ---------------------------------------------------------------------------
+// Shared BrowserTab controls: viewport switcher + login partition selector
+// ---------------------------------------------------------------------------
+
+function ViewportSwitcher({
+  mode,
+  onChange,
+}: {
+  mode: DesktopViewportMode;
+  onChange: (mode: DesktopViewportMode) => void;
+}) {
+  const options: Array<{
+    id: DesktopViewportMode;
+    label: string;
+    title: string;
+    icon: typeof Monitor;
+  }> = [
+    { id: "desktop", label: "Desktop", title: "Desktop viewport", icon: Monitor },
+    { id: "mobile", label: "Mobile", title: "Mobile viewport (390×844)", icon: Smartphone },
+    { id: "fullscreen", label: "Fullscreen", title: "Fullscreen viewport (Escape exits)", icon: Maximize },
+  ];
+  return (
+    <div
+      role="group"
+      aria-label="Browser viewport mode"
+      className="flex shrink-0 items-center gap-0.5 rounded-md border border-[var(--border-hairline)] p-0.5"
+    >
+      {options.map((option) => {
+        const Icon = option.icon;
+        return (
+          <button
+            key={option.id}
+            type="button"
+            aria-pressed={mode === option.id}
+            title={option.title}
+            onClick={() => onChange(option.id)}
+            className={cn(
+              "flex h-5 cursor-pointer items-center gap-1 rounded px-1.5 text-[10px] transition",
+              mode === option.id
+                ? "bg-[var(--surface-selected)] text-[var(--foreground)]"
+                : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+            )}
+          >
+            <Icon className="h-3 w-3" />
+            <span className="hidden sm:inline">{option.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function PartitionSelect({
+  value,
+  onChange,
+}: {
+  value: PartitionValue;
+  onChange: (value: PartitionValue) => void;
+}) {
+  return (
+    <Select
+      value={value}
+      items={toSelectItems(PARTITION_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label })))}
+      onValueChange={(next) => {
+        if (typeof next === "string" && PARTITION_OPTIONS.some((opt) => opt.value === next)) {
+          onChange(next as PartitionValue);
+        }
+      }}
+    >
+      <SelectTrigger
+        aria-label="Login profile"
+        title="Login profile (persistent cookie partition)"
+        className="h-6 w-[96px] gap-1 rounded-md px-1.5 py-0 text-[10px]"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {PARTITION_OPTIONS.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Native Electron Agent Browser (WebContentsView placeholder + IPC bridge)
+// ---------------------------------------------------------------------------
+
+function NativeAgentBrowser({
+  bridge,
+  viewId,
+  initialUrl,
+  onUrlChange,
+  projectId,
+  onInsertComposerText,
+}: {
+  bridge: DesktopBridge;
+  viewId: string;
+  initialUrl?: string;
+  onUrlChange?: (url: string) => void;
+  projectId?: string | null;
+  onInsertComposerText?: (text: string) => void;
+}) {
+  const [viewState, setViewState] = useState<DesktopBrowserViewState | null>(null);
+  const [draft, setDraft] = useState(initialUrl ?? "");
+  const [hint, setHint] = useState<string | null>(null);
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [viewportMode, setViewportMode] = useState<DesktopViewportMode>(loadViewportMode);
+  const [partition, setPartition] = useState<PartitionValue>(loadPartition);
+  const [occluded, setOccluded] = useState(false);
+  const slotRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<DesktopBrowserViewState | null>(null);
+  viewRef.current = viewState;
+  const viewportRef = useRef(viewportMode);
+  viewportRef.current = viewportMode;
+  const partitionRef = useRef(partition);
+  partitionRef.current = partition;
+  const visibleRef = useRef(false);
+  const autoTried = useRef(false);
+  const lastReportedUrl = useRef<string | null>(null);
+  const hasView = viewState !== null;
+
+  // Persistent bridge subscription: state pushes for this view only.
+  useEffect(() => {
+    let cancelled = false;
+    const unsubscribe = bridge.browser.onState((state) => {
+      if (state.id !== viewId) return;
+      setViewState(state);
+      if (state.viewportMode && state.viewportMode !== viewportRef.current) {
+        setViewportMode(state.viewportMode);
+        saveViewportMode(state.viewportMode);
+      }
+    });
+    void bridge.browser
+      .getState(viewId)
+      .then((state) => {
+        if (cancelled || !state) return;
+        setViewState(state);
+        if (state.url) setDraft(state.url);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [bridge, viewId]);
+
+  // Hide the native view when the component unmounts (preview switch, tab
+  // close, panel collapse) — hiding keeps warm views alive in the host LRU.
+  useEffect(
+    () => () => {
+      visibleRef.current = false;
+      void bridge.browser.setVisible(viewId, false).catch(() => {});
+    },
+    [bridge, viewId],
+  );
+
+  const ensureView = useCallback(
+    (raw: string) => {
+      const url = raw.trim();
+      if (!url) return;
+      void bridge.browser
+        .ensure({
+          id: viewId,
+          url,
+          partition: partitionRef.current,
+          viewportMode: viewportRef.current,
+        })
+        .then((state) => {
+          if (state) {
+            setViewState(state);
+            setDraft(state.url || url);
+          } else {
+            setHint("Blocked URL or unable to open the native browser view.");
+          }
+        })
+        .catch((e: unknown) => setHint(errText(e)));
+    },
+    [bridge, viewId],
+  );
+
+  // Lazily open a remembered URL on first mount (never creates a view empty).
+  useEffect(() => {
+    if (!initialUrl || viewState || autoTried.current) return;
+    autoTried.current = true;
+    ensureView(initialUrl);
+  }, [initialUrl, viewState, ensureView]);
+
+  // Keep URL draft + persisted tab URL in sync with the native view state.
+  useEffect(() => {
+    const url = viewState?.url;
+    if (url && url !== lastReportedUrl.current) {
+      lastReportedUrl.current = url;
+      setDraft(url);
+      onUrlChange?.(url);
+    }
+  }, [viewState?.url, onUrlChange]);
+
+  useEffect(() => {
+    if (!hint) return;
+    const t = setTimeout(() => setHint(null), 5000);
+    return () => clearTimeout(t);
+  }, [hint]);
+
+  // Occlude the native view whenever a dialog/menu/popover/select is open.
+  useOverlayOcclusion(hasView, setOccluded);
+
+  const syncBounds = useCallback(() => {
+    if (!viewRef.current) return;
+    const el = slotRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const bounds =
+      rect.width > 0 && rect.height > 0
+        ? {
+            x: Math.round(rect.x),
+            y: Math.round(rect.y),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          }
+        : null;
+    void bridge.browser.setBounds(viewId, bounds).catch(() => {});
+    const shouldShow = bounds !== null && !occluded;
+    if (shouldShow !== visibleRef.current) {
+      visibleRef.current = shouldShow;
+      void bridge.browser.setVisible(viewId, shouldShow).catch(() => {});
+    }
+  }, [bridge, viewId, occluded]);
+
+  // Sync native bounds via ResizeObserver (resize/panel drag/recipe drawer)
+  // and re-evaluate visibility whenever occlusion flips.
+  useEffect(() => {
+    if (!viewState) return;
+    syncBounds();
+    const el = slotRef.current;
+    let observer: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => syncBounds());
+      observer.observe(el);
+    }
+    window.addEventListener("resize", syncBounds);
+    window.addEventListener("scroll", syncBounds, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", syncBounds);
+      window.removeEventListener("scroll", syncBounds, true);
+    };
+  }, [viewState, syncBounds]);
+
+  const navigate = useCallback(
+    (input: { url?: string; back?: boolean; forward?: boolean; reload?: boolean }) => {
+      void bridge.browser
+        .navigate(viewId, input)
+        .then((state) => {
+          if (state) setViewState(state);
+        })
+        .catch((e: unknown) => setHint(errText(e)));
+    },
+    [bridge, viewId],
+  );
+
+  const submitUrl = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    if (!viewRef.current) ensureView(trimmed);
+    else navigate({ url: trimmed });
+  };
+
+  const changeViewport = (next: DesktopViewportMode) => {
+    setViewportMode(next);
+    saveViewportMode(next);
+    viewportRef.current = next;
+    if (viewRef.current) {
+      void bridge.browser.setViewportMode(viewId, next).catch((e: unknown) => setHint(errText(e)));
+    }
+  };
+
+  // Escape exits fullscreen cleanly even when focus is in the DOM toolbar.
+  useEffect(() => {
+    if (viewportMode !== "fullscreen") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        changeViewport("desktop");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewportMode, viewId]);
+
+  const changePartition = (next: PartitionValue) => {
+    setPartition(next);
+    savePartition(next);
+    partitionRef.current = next;
+    if (viewRef.current) {
+      void bridge.browser
+        .setPartition(viewId, next)
+        .then((state) => {
+          if (state) setViewState(state);
+        })
+        .catch((e: unknown) => setHint(errText(e)));
+    } else {
+      setHint(`Login profile "${next}" will be used for the next tab.`);
+    }
+  };
+
+  const clearPartitionCookies = () => {
+    void bridge.browser
+      .clearPartition(partition)
+      .then(() => setHint(`Cleared cookies and cache for profile "${partition}".`))
+      .catch((e: unknown) => setHint(errText(e)));
+  };
+
+  const toggleDevTools = () => {
+    if (!viewRef.current) {
+      setHint("Open a URL before opening DevTools.");
+      return;
+    }
+    void bridge.browser
+      .toggleDevTools(viewId)
+      .then((open) => setHint(open ? "Detached DevTools opened." : "DevTools closed."))
+      .catch((e: unknown) => setHint(errText(e)));
+  };
+
+  const runRecipePrompt = (prompt: string) => {
+    if (onInsertComposerText) {
+      onInsertComposerText(prompt);
+      setHint("Recipe prompt inserted into the composer.");
+    } else {
+      setHint("No composer available to insert the recipe prompt.");
+    }
+  };
+
+  const loading = viewState?.loading ?? false;
+
+  return (
+    <div
+      className={cn(
+        "flex h-full min-h-0 flex-1 flex-col",
+        viewportMode === "fullscreen" && "fixed inset-0 z-40 bg-[var(--background)]",
+      )}
+    >
+      {/* Toolbar: navigation, URL, viewport switcher, DevTools, login profile, tools */}
+      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-hairline)] px-2 py-1.5">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          disabled={!viewState?.canGoBack}
+          onClick={() => navigate({ back: true })}
+          aria-label="Back"
+          title="Back"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          disabled={!viewState?.canGoForward}
+          onClick={() => navigate({ forward: true })}
+          aria-label="Forward"
+          title="Forward"
+        >
+          <ArrowRight className="h-3.5 w-3.5" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          disabled={!hasView}
+          onClick={() => navigate({ reload: true })}
+          aria-label="Reload"
+          title="Reload"
+        >
+          <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+        </Button>
+        <form
+          className="flex min-w-[140px] flex-1"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitUrl(draft);
+          }}
+        >
+          <Input
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="example.com or localhost:5173 — opens in the native browser view"
+            aria-label="Native browser URL"
+            className="h-6 flex-1 px-2 font-mono text-[11px]"
+          />
+        </form>
+        <ViewportSwitcher mode={viewportMode} onChange={changeViewport} />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          disabled={!hasView}
+          onClick={toggleDevTools}
+          aria-label="Toggle browser DevTools"
+          title="Toggle DevTools (detached)"
+        >
+          <Code className="h-3.5 w-3.5" />
+        </Button>
+        <PartitionSelect value={partition} onChange={changePartition} />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={clearPartitionCookies}
+          aria-label="Clear login profile cookies"
+          title={`Clear cookies + cache for profile "${partition}"`}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </Button>
+        <Button
+          variant={recipesOpen ? "default" : "ghost"}
+          size="icon-sm"
+          onClick={() => setRecipesOpen((v) => !v)}
+          aria-label="Toggle browser recipes"
+          aria-pressed={recipesOpen}
+          title="Saved browser recipes"
+        >
+          <ChefHat className="h-3.5 w-3.5" />
+        </Button>
+        <ExtensionPopover onHint={setHint} />
+        <PolicyPopover onSaved={() => setHint(null)} />
+        <span
+          className="ml-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--success)]"
+          title="Native browser view ready"
+          aria-label="Native browser view ready"
+        />
+      </div>
+
+      {recipesOpen ? (
+        <div className="flex max-h-[45%] min-h-0 shrink-0 flex-col">
+          <BrowserRecipesPanel
+            projectId={projectId ?? null}
+            onRunPrompt={runRecipePrompt}
+            onError={(message) => setHint(message)}
+          />
+        </div>
+      ) : null}
+
+      {hint ? (
+        <div className="shrink-0 border-b border-[var(--surface-warning-border)] bg-[var(--surface-warning)] px-2.5 py-1 text-[11px] text-[var(--warning-text)]">
+          {hint}
+        </div>
+      ) : null}
+
+      {/* Native WebContentsView slot: pointer-events pass through to the
+          compositor view; ResizeObserver keeps bounds in sync. */}
+      <div className="relative min-h-0 flex-1 overflow-hidden bg-[var(--canvas)]">
+        {loading ? (
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden bg-[var(--surface-recessed)]">
+            <div className="h-full w-1/3 animate-pulse rounded-full bg-[var(--primary)]" />
+          </div>
+        ) : null}
+        {!hasView ? (
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center">
+            <Globe className="h-5 w-5 text-[var(--subtle-foreground)]" />
+            <p className="text-xs text-[var(--muted-foreground)]">
+              Native browser view — enter a URL above to open it at full compositor speed.
+            </p>
+            <p className="max-w-[320px] text-[10px] leading-relaxed text-[var(--subtle-foreground)]">
+              Logins persist per profile partition, DevTools toggle from the toolbar, and agents can inspect the
+              same tabs over loopback CDP.
+            </p>
+          </div>
+        ) : null}
+        <div
+          ref={slotRef}
+          data-desktop-browser-slot={viewId}
+          className={cn("h-full w-full", !hasView && "invisible")}
+        />
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Live Agent Browser
 // ---------------------------------------------------------------------------
 
@@ -170,6 +723,9 @@ function LiveAgentBrowser({
   const [keyboardCapture, setKeyboardCapture] = useState(false);
   const [recipesOpen, setRecipesOpen] = useState(false);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [viewportMode, setViewportMode] = useState<DesktopViewportMode>(loadViewportMode);
+  const [partition, setPartition] = useState<PartitionValue>(loadPartition);
+  const appliedViewport = useRef<string>("");
   const wsRef = useRef<WebSocket | null>(null);
   const screenRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -291,6 +847,44 @@ function LiveAgentBrowser({
     return () => clearTimeout(t);
   }, [hint]);
 
+  // Apply the viewport preset to the server-side CDP driver whenever a tab is
+  // live and the mode changed (Mobile = 390×844 @2x + touch). Keyed by tab so
+  // a newly opened/activated tab gets the current preset too.
+  const activeTabId = state?.activeTabId ?? null;
+  useEffect(() => {
+    if (!activeTabId) return;
+    const key = `${activeTabId}:${viewportMode}`;
+    if (appliedViewport.current === key) return;
+    appliedViewport.current = key;
+    void api
+      .browserSetViewport({ session: BROWSER_SESSION, tabId: activeTabId, mode: viewportMode })
+      .catch((e: unknown) => setHint(errText(e)));
+  }, [activeTabId, viewportMode]);
+
+  const changeViewport = (next: DesktopViewportMode) => {
+    setViewportMode(next);
+    saveViewportMode(next);
+  };
+
+  // Escape exits fullscreen viewport back to docked desktop mode.
+  useEffect(() => {
+    if (viewportMode !== "fullscreen") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        changeViewport("desktop");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [viewportMode]);
+
+  const changePartition = (next: PartitionValue) => {
+    setPartition(next);
+    savePartition(next);
+    setHint(`Login profile "${next}" selected — persistent partitions apply in the Noodlecup desktop app; web mode shares one session.`);
+  };
+
   // Wheel forwarding needs a non-passive listener (preventDefault). Scales to
   // viewport coordinates when the frame size is known, else whole-page scroll.
   useEffect(() => {
@@ -376,8 +970,13 @@ function LiveAgentBrowser({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col">
-      {/* Toolbar: navigation, URL bar, takeover, keyboard capture, tools, policy, extension */}
+    <div
+      className={cn(
+        "flex h-full min-h-0 flex-1 flex-col",
+        viewportMode === "fullscreen" && "fixed inset-0 z-40 bg-[var(--background)]",
+      )}
+    >
+      {/* Toolbar: navigation, URL bar, viewport switcher, DevTools, login profile, takeover, tools, policy, extension */}
       <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-hairline)] px-2 py-1.5">
         <Button
           variant="ghost"
@@ -424,6 +1023,28 @@ function LiveAgentBrowser({
             className="h-6 flex-1 px-2 font-mono text-[11px]"
           />
         </form>
+        <ViewportSwitcher mode={viewportMode} onChange={changeViewport} />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          disabled
+          aria-label="Toggle browser DevTools"
+          title="DevTools are available inside the Noodlecup desktop app"
+        >
+          <Code className="h-3.5 w-3.5" />
+        </Button>
+        <PartitionSelect value={partition} onChange={changePartition} />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={() =>
+            setHint("Clear cookies is available in the Noodlecup desktop app; web mode shares one session.")
+          }
+          aria-label="Clear login profile cookies"
+          title="Clear cookies (desktop app)"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </Button>
         <Button
           variant={paused ? "success" : "outline"}
           size="xs"
@@ -529,14 +1150,24 @@ function LiveAgentBrowser({
         </div>
       ) : null}
 
-      {/* Screencast surface (input forwarding target) */}
+      {/* Screencast surface (input forwarding target): desktop fills the
+          panel, mobile centers a 390×844 frame, fullscreen fills the app. */}
+      <div
+        className={cn(
+          "relative flex min-h-0 flex-1 overflow-hidden bg-[var(--canvas)]",
+          viewportMode === "mobile" && "items-center justify-center p-3",
+        )}
+      >
       <div
         ref={screenRef}
         tabIndex={0}
         onKeyDown={onKeyDown}
         onClick={onClickScreen}
         className={cn(
-          "relative min-h-0 flex-1 overflow-hidden bg-[var(--canvas)] outline-none",
+          "relative overflow-hidden bg-[var(--canvas)] outline-none",
+          viewportMode === "mobile"
+            ? "aspect-[390/844] h-full max-h-full w-auto max-w-full rounded-[18px] border border-[var(--border)] shadow-xl"
+            : "min-h-0 w-full flex-1",
           keyboardCapture && "ring-2 ring-inset ring-[var(--ring)]",
         )}
       >
@@ -574,6 +1205,7 @@ function LiveAgentBrowser({
             </span>
           </div>
         ) : null}
+      </div>
       </div>
 
       <ScreenshotLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />

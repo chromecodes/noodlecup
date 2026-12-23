@@ -1,18 +1,22 @@
-import { join } from "node:path";
+import { join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { WebSocketServer, type WebSocket } from "ws";
 import { BRIDGE_DEFAULT_SERVER_URL, BRIDGE_WS_PATH, BrowserPolicyError } from "@noodlecup/browser";
 import {
   BrowserCloseInputSchema,
+  BrowserComputedStylesInputSchema,
   BrowserExtensionDriverSourceInputSchema,
   BrowserInputSchema,
   BrowserNavigateInputSchema,
+  BrowserOffscreenScrapeInputSchema,
   BrowserOpenInputSchema,
+  BrowserPlaywrightInputSchema,
   BrowserPolicySchema,
   BrowserTakeoverResumeInputSchema,
+  BrowserViewportInputSchema,
   CreateBrowserRecipeSchema,
   CreateProfileSchema,
   CreateProjectSchema,
@@ -88,6 +92,12 @@ export interface BuildAppOptions {
   browserMcp?: { enabled?: boolean; cliPath?: string };
   /** Optional MV3 extension bridge limits (loopback-only by default). */
   extensionBridge?: { allowNonLoopback?: boolean };
+  /**
+   * Optional built console directory (`apps/console/dist`). When present,
+   * unmatched GET routes serve static files with an index.html SPA fallback
+   * so desktop production + mobile share one origin. Absent in tests by default.
+   */
+  staticDir?: string;
 }
 
 export interface BuiltApp {
@@ -115,6 +125,34 @@ function bridgeList(bridges: Record<string, HarnessBridge>) {
   }));
 }
 
+const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".map": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".wasm": "application/wasm",
+};
+
+function staticMimeType(filePath: string): string {
+  const lower = filePath.toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  if (dot < 0) return "application/octet-stream";
+  return STATIC_MIME_TYPES[lower.slice(dot)] ?? "application/octet-stream";
+}
+
 export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   const home = opts.noodlecupHome ?? process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
   const secretStore = opts.secretStore ?? (await createSecretStore({ homeDir: home }));
@@ -129,6 +167,52 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
 
   const app = Fastify({ logger: opts.logger ?? false });
   const loginRunner = new LoginRunner();
+
+  // Optional static console serving (desktop prod + single-port mobile): only
+  // unmatched GET requests are handled; API/WS routes and existing tests are
+  // untouched. Path traversal is rejected by resolving under staticDir.
+  if (opts.staticDir) {
+    const staticRoot = resolve(opts.staticDir);
+    const indexFile = join(staticRoot, "index.html");
+    app.setNotFoundHandler(async (req, reply) => {
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        return reply.code(404).send({ statusCode: 404, error: "not found" });
+      }
+      const rawUrl = req.raw.url ?? "/";
+      const q = rawUrl.indexOf("?");
+      const rawPath = q >= 0 ? rawUrl.slice(0, q) : rawUrl;
+      if (rawPath === "/api" || rawPath.startsWith("/api/") || rawPath === "/ws" || rawPath.startsWith("/ws/")) {
+        return reply.code(404).send({ statusCode: 404, error: "not found" });
+      }
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(rawPath);
+      } catch {
+        return reply.code(400).send({ statusCode: 400, error: "invalid path" });
+      }
+      // NUL bytes and traversal segments are never valid static paths.
+      if (decoded.includes("\u0000")) return reply.code(400).send({ statusCode: 400, error: "invalid path" });
+      const relative = normalize(decoded).replace(/^([/\\]|\.\.[/\\])+/, "");
+      const candidate = resolve(staticRoot, relative);
+      if (candidate === staticRoot || candidate.startsWith(staticRoot + sep)) {
+        try {
+          const info = await stat(candidate);
+          if (info.isFile()) {
+            const data = await readFile(candidate);
+            return reply.type(staticMimeType(candidate)).send(data);
+          }
+        } catch {
+          /* fall through to SPA index.html */
+        }
+      }
+      try {
+        const html = await readFile(indexFile);
+        return reply.type("text/html; charset=utf-8").send(html);
+      } catch {
+        return reply.code(404).send({ statusCode: 404, error: "not found" });
+      }
+    });
+  }
 
   // WS subscribers per thread.
   const threadSubs = new Map<string, Set<WebSocket>>();
@@ -326,6 +410,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const msg = e instanceof Error ? e.message : String(e);
     if (/Unknown browser tab/.test(msg)) return reply.code(404).send(bad(404, msg));
     if (/No Chrome\/Chromium executable found/.test(msg)) return reply.code(503).send(bad(503, msg));
+    if (/is gated|requires permission|not supported by the current browser driver/.test(msg)) {
+      return reply.code(403).send(bad(403, msg));
+    }
+    if (/only available while the Noodlecup desktop app/.test(msg)) {
+      return reply.code(503).send(bad(503, msg));
+    }
+    if (/no open browser session/.test(msg)) return reply.code(409).send(bad(409, msg));
     return reply.code(502).send(bad(502, msg));
   };
 
@@ -391,6 +482,107 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const session = normalizeSessionKey(p.data!.session);
     await browserService.resumeTakeover(session);
     return reply.code(200).send({ ok: true as const, session, paused: false });
+  });
+
+  // Viewport presets (desktop / mobile 390x844 @2x + touch / fullscreen).
+  app.post("/api/browser/viewport", async (req, reply) => {
+    const p = parse(BrowserViewportInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid browser viewport payload"));
+    const { session: rawSession, tabId, mode, width, height } = p.data!;
+    const session = normalizeSessionKey(rawSession);
+    try {
+      await browserService.setViewport(session, {
+        mode,
+        ...(tabId !== undefined ? { tabId } : {}),
+        ...(width !== undefined ? { width } : {}),
+        ...(height !== undefined ? { height } : {}),
+      });
+      return reply.code(200).send({ ok: true as const, session, mode });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  // Zero-latency UI inspection mirrors the MCP tools over HTTP.
+  app.get("/api/browser/console-logs", async (req, reply) => {
+    const q = req.query as { session?: string; tabId?: string; limit?: string };
+    const session = normalizeSessionKey(q.session);
+    const limit = q.limit !== undefined ? Number(q.limit) : undefined;
+    try {
+      const logs = await browserService.consoleLogs(session, {
+        ...(q.tabId ? { tabId: q.tabId } : {}),
+        ...(limit !== undefined && Number.isFinite(limit) ? { limit: Math.max(1, Math.min(500, Math.floor(limit))) } : {}),
+      });
+      return reply.code(200).send({ session, logs });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  app.get("/api/browser/network-errors", async (req, reply) => {
+    const q = req.query as { session?: string; tabId?: string; limit?: string };
+    const session = normalizeSessionKey(q.session);
+    const limit = q.limit !== undefined ? Number(q.limit) : undefined;
+    try {
+      const errors = await browserService.networkErrors(session, {
+        ...(q.tabId ? { tabId: q.tabId } : {}),
+        ...(limit !== undefined && Number.isFinite(limit) ? { limit: Math.max(1, Math.min(500, Math.floor(limit))) } : {}),
+      });
+      return reply.code(200).send({ session, errors });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  app.post("/api/browser/computed-styles", async (req, reply) => {
+    const p = parse(BrowserComputedStylesInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid computed styles payload"));
+    const session = normalizeSessionKey(p.data!.session);
+    try {
+      const result = await browserService.computedStyles(
+        session,
+        p.data!.selector,
+        p.data!.properties ?? [],
+        p.data!.tabId ? { tabId: p.data!.tabId } : {},
+      );
+      return reply.code(200).send({ session, ...result });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  app.post("/api/browser/offscreen-scrape", async (req, reply) => {
+    const p = parse(BrowserOffscreenScrapeInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid offscreen scrape payload"));
+    const session = normalizeSessionKey(p.data!.session);
+    try {
+      const result = await browserService.scrapeOffscreen(session, {
+        url: p.data!.url,
+        ...(p.data!.partition ? { partition: p.data!.partition } : {}),
+        ...(p.data!.timeoutMs !== undefined ? { timeoutMs: p.data!.timeoutMs } : {}),
+        ...(p.data!.includeHtml !== undefined ? { includeHtml: p.data!.includeHtml } : {}),
+        ...(p.data!.maxChars !== undefined ? { maxChars: p.data!.maxChars } : {}),
+      });
+      return reply.code(200).send({ session, ...result });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  app.post("/api/browser/playwright", async (req, reply) => {
+    const p = parse(BrowserPlaywrightInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid playwright payload"));
+    const session = normalizeSessionKey(p.data!.session);
+    try {
+      const result = await browserService.runPlaywright(
+        session,
+        p.data!.script,
+        p.data!.tabId ? { tabId: p.data!.tabId } : {},
+      );
+      return reply.code(200).send({ session, result });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
   });
 
   // Per-project browser policy store. `:id` resolves to an existing project or

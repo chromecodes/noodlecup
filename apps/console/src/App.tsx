@@ -19,6 +19,7 @@ import { Timeline } from "./components/Timeline.js";
 import { WorkspaceTopBar } from "./components/WorkspaceTopBar.js";
 import { Button } from "./components/ui/button.js";
 import { formatMessageWithAttachments, type DraftAttachment } from "./lib/attachments.js";
+import { getDesktopBridge } from "./lib/desktopBridge.js";
 import { deriveThreadTitle } from "./lib/format.js";
 import { readThemePref, writeThemePref, type ThemeMode } from "./lib/prefs.js";
 import { readSelectedProjectPref, writeSelectedProjectPref } from "./lib/projects.js";
@@ -256,6 +257,51 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, visibleModules, activeModuleId, toggleRightPanel]);
+
+  // Electron native WebContentsView focus bypasses window keydown: main
+  // forwards app shortcuts over the preload bridge, dispatched with the same
+  // handlers as the browser keydown listener above.
+  const desktopShortcutRef = useRef<{
+    view: typeof view;
+    visibleModules: typeof visibleModules;
+    toggleSidebar: () => void;
+    toggleRightPanel: () => void;
+    selectModule: (id: string) => void;
+  }>({
+    view,
+    visibleModules,
+    toggleSidebar: handleToggleSidebar,
+    toggleRightPanel,
+    selectModule,
+  });
+  desktopShortcutRef.current = {
+    view,
+    visibleModules,
+    toggleSidebar: handleToggleSidebar,
+    toggleRightPanel,
+    selectModule,
+  };
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    if (!bridge) return;
+    return bridge.window.onShortcut((shortcut) => {
+      const actions = desktopShortcutRef.current;
+      if (actions.view === "providers") return;
+      if (shortcut === "toggle-sidebar") {
+        actions.toggleSidebar();
+        return;
+      }
+      if (shortcut === "toggle-right-panel") {
+        actions.toggleRightPanel();
+        return;
+      }
+      const match = /^module-([1-5])$/.exec(shortcut);
+      if (match) {
+        const mod = actions.visibleModules[Number(match[1]) - 1];
+        if (mod) actions.selectModule(mod.id);
+      }
+    });
+  }, []);
 
   /** Opens the fresh start page (optionally pre-selected to a project). */
   const startNewThread = (projectId?: string | null) => {
