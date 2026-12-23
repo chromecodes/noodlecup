@@ -18,6 +18,7 @@ import {
   BrowserTakeoverResumeInputSchema,
   BrowserViewportInputSchema,
   CreateBrowserRecipeSchema,
+  CreateNoteSchema,
   CreateProfileSchema,
   CreateProjectSchema,
   CreateThreadSchema,
@@ -27,13 +28,18 @@ import {
   GitCreateBranchInputSchema,
   LoginStartSchema,
   OpenInAppInputSchema,
+  PatchNoteSchema,
   PatchProfileSchema,
   PatchProjectSchema,
   PatchThreadSchema,
   PermissionResponseSchema,
+  PutVaultFileSchema,
   SecretInputSchema,
   SendMessageSchema,
   UpdateBrowserRecipeSchema,
+  VaultArchiveInputSchema,
+  VaultRestoreInputSchema,
+  VaultSourceSchema,
   type HarnessBridge,
   type HarnessId,
   type ProfileRecord,
@@ -71,6 +77,7 @@ import {
   TerminalManager,
 } from "./runtime/terminal-manager.js";
 import { deriveThreadTitle } from "./runtime/title-gen.js";
+import { VaultError, VaultService } from "./runtime/vault-service.js";
 
 export interface BuildAppOptions {
   repos: Repositories;
@@ -267,6 +274,27 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   // Prime the secret cache whenever a profile is about to be used via routes.
 
   const repos = opts.repos;
+
+  // Vault over allowlisted roots only (vault-service enforces realpath +
+  // symlink containment); project-docs resolves through the project repo.
+  const vaultService = new VaultService({
+    home,
+    getProjectDocsRoot: (projectId) => {
+      if (!projectId) return null;
+      const project = repos.projects.get(projectId);
+      return project ? join(project.rootPath, "docs") : null;
+    },
+  });
+  const vaultErrorReply = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof VaultError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+    const msg = e instanceof Error ? e.message : String(e);
+    return reply.code(500).send(bad(500, msg));
+  };
+  const parseVaultSource = (raw: unknown): "vault" | "scratch" | "archive" | "project-docs" | null => {
+    const p = VaultSourceSchema.safeParse(raw ?? "vault");
+    return p.success ? p.data : null;
+  };
+
   const bad = (code: number, message: string) => ({ statusCode: code, error: message });
   const parse = <T>(schema: { safeParse: (v: unknown) => { success: boolean; data?: T; error?: unknown } }, body: unknown) => schema.safeParse(body);
 
@@ -683,6 +711,126 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       return reply.code(409).send(bad(409, "extension is not connected"));
     }
     return reply.code(200).send(extensionStatus());
+  });
+
+  // ---- Notes (Google-Keep-style lightweight notes) ----
+  app.get("/api/notes", async (req) => {
+    const q = req.query as { archived?: string; tag?: string; q?: string; projectId?: string };
+    // archived: absent → unarchived only; "true" → archived only; "false"/"all" → everything.
+    const archived =
+      q.archived === undefined ? undefined : q.archived === "true" ? true : q.archived === "all" ? false : false;
+    return repos.notes.list({
+      ...(q.archived !== undefined ? { archived } : {}),
+      ...(q.tag ? { tag: q.tag } : {}),
+      ...(q.q ? { q: q.q } : {}),
+      ...(q.projectId ? { projectId: q.projectId } : {}),
+    });
+  });
+  app.post("/api/notes", async (req, reply) => {
+    const p = parse(CreateNoteSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid note payload"));
+    if (p.data!.projectId && !repos.projects.get(p.data!.projectId)) {
+      return reply.code(404).send(bad(404, "project not found"));
+    }
+    try {
+      return reply.code(201).send(repos.notes.create(p.data!));
+    } catch (e) {
+      return reply.code(400).send(bad(400, e instanceof Error ? e.message : String(e)));
+    }
+  });
+  app.patch("/api/notes/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(PatchNoteSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid note payload"));
+    if (p.data!.projectId && !repos.projects.get(p.data!.projectId)) {
+      return reply.code(404).send(bad(404, "project not found"));
+    }
+    try {
+      const updated = repos.notes.patch(id, p.data!);
+      return updated ? updated : reply.code(404).send(bad(404, "note not found"));
+    } catch (e) {
+      return reply.code(400).send(bad(400, e instanceof Error ? e.message : String(e)));
+    }
+  });
+  app.delete("/api/notes/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return repos.notes.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "note not found"));
+  });
+
+  // ---- Vault (Obsidian-style local markdown vault; allowlisted roots only) ----
+  app.get("/api/vault/tree", async (req, reply) => {
+    const q = req.query as { source?: string; projectId?: string; includeArchived?: string };
+    const source = parseVaultSource(q.source);
+    if (!source) return reply.code(400).send(bad(400, "invalid vault source"));
+    try {
+      return await vaultService.getTree(source, {
+        projectId: q.projectId,
+        includeArchived: q.includeArchived === "1" || q.includeArchived === "true",
+      });
+    } catch (e) {
+      return vaultErrorReply(reply, e);
+    }
+  });
+  app.get("/api/vault/file", async (req, reply) => {
+    const q = req.query as { source?: string; path?: string; projectId?: string };
+    const source = parseVaultSource(q.source);
+    if (!source) return reply.code(400).send(bad(400, "invalid vault source"));
+    if (!q.path) return reply.code(400).send(bad(400, "path is required"));
+    try {
+      return await vaultService.getFile(source, q.path, q.projectId);
+    } catch (e) {
+      return vaultErrorReply(reply, e);
+    }
+  });
+  app.put("/api/vault/file", async (req, reply) => {
+    const p = parse(PutVaultFileSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid vault file payload"));
+    try {
+      const saved = await vaultService.putFile(p.data!.source, p.data!.path, p.data!.content, p.data!.projectId);
+      return reply.code(200).send(saved);
+    } catch (e) {
+      return vaultErrorReply(reply, e);
+    }
+  });
+  app.post("/api/vault/archive", async (req, reply) => {
+    const p = parse(VaultArchiveInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid vault archive payload"));
+    try {
+      return await vaultService.archiveFile(p.data!.source, p.data!.path, {
+        projectId: p.data!.projectId,
+        confirm: p.data!.confirm === true,
+      });
+    } catch (e) {
+      return vaultErrorReply(reply, e);
+    }
+  });
+  app.post("/api/vault/restore", async (req, reply) => {
+    const p = parse(VaultRestoreInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid vault restore payload"));
+    const body = (req.body ?? {}) as { projectId?: string };
+    try {
+      return await vaultService.restoreFile(p.data!.path, {
+        projectId: body.projectId,
+        confirm: p.data!.confirm === true,
+      });
+    } catch (e) {
+      return vaultErrorReply(reply, e);
+    }
+  });
+  app.delete("/api/vault/file", async (req, reply) => {
+    const q = req.query as { source?: string; path?: string; projectId?: string; confirm?: string };
+    const source = parseVaultSource(q.source);
+    if (!source) return reply.code(400).send(bad(400, "invalid vault source"));
+    if (!q.path) return reply.code(400).send(bad(400, "path is required"));
+    try {
+      await vaultService.deleteFile(source, q.path, {
+        projectId: q.projectId,
+        confirm: q.confirm === "1" || q.confirm === "true",
+      });
+      return reply.code(204).send();
+    } catch (e) {
+      return vaultErrorReply(reply, e);
+    }
   });
 
   // Profiles

@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type {
   BrowserRecipe,
+  ChecklistItem,
   CreateBrowserRecipeInput,
+  CreateNoteInput,
   CreateProfileInput,
   CreateProjectInput,
   CreateThreadInput,
   NormalizedEvent,
+  NoteRecord,
+  PatchNoteInput,
   PatchProfileInput,
   PatchProjectInput,
   PatchThreadInput,
@@ -55,6 +59,25 @@ function toBrowserRecipe(r: any): BrowserRecipe {
     id: r.id, actorId: r.actor_id, projectId: r.project_id ?? null, name: r.name,
     description: r.description ?? null, prompt: r.prompt, stepsJson: r.steps_json ?? null,
     createdAt: r.created_at, updatedAt: r.updated_at,
+  };
+}
+function parseJsonArray<T>(raw: unknown): T[] {
+  if (typeof raw !== "string" || raw.length === 0) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+function toNote(r: any): NoteRecord {
+  return {
+    id: r.id, actorId: r.actor_id, title: r.title ?? null, body: r.body ?? "",
+    kind: r.kind === "checklist" ? "checklist" : "text",
+    checklistItems: parseJsonArray<ChecklistItem>(r.checklist_json),
+    pinned: Number(r.pinned ?? 0) !== 0, archived: Number(r.archived ?? 0) !== 0,
+    tags: parseJsonArray<string>(r.tags_json),
+    projectId: r.project_id ?? null, createdAt: r.created_at, updatedAt: r.updated_at,
   };
 }
 function toThreadSession(r: any): ThreadSessionRecord {
@@ -366,6 +389,83 @@ export class BrowserRecipesRepository {
   }
 }
 
+export interface ListNotesOptions {
+  /** `undefined` → unarchived only; `true` → archived only; `false` → everything. */
+  archived?: boolean;
+  tag?: string;
+  q?: string;
+  projectId?: string | null;
+}
+
+/** Lightweight Google-Keep-style notes. All SQL lives here (packages/db). */
+export class NotesRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: CreateNoteInput): NoteRecord {
+    const ts = now();
+    const rec: NoteRecord = {
+      id: uid(), actorId: DEFAULT_ACTOR,
+      title: input.title ?? null, body: input.body ?? "",
+      kind: input.kind ?? "text",
+      checklistItems: input.checklistItems ?? [],
+      pinned: input.pinned ?? false, archived: input.archived ?? false,
+      tags: input.tags ?? [], projectId: input.projectId ?? null,
+      createdAt: ts, updatedAt: ts,
+    };
+    this.db.prepare(
+      `INSERT INTO notes (id,actor_id,title,body,kind,checklist_json,pinned,archived,tags_json,project_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(rec.id, rec.actorId, rec.title, rec.body, rec.kind, JSON.stringify(rec.checklistItems), rec.pinned ? 1 : 0, rec.archived ? 1 : 0, JSON.stringify(rec.tags), rec.projectId, rec.createdAt, rec.updatedAt);
+    return rec;
+  }
+  list(opts: ListNotesOptions = {}): NoteRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | null> = [];
+    if (opts.archived === undefined) clauses.push(`archived=0`);
+    else if (opts.archived === true) { clauses.push(`archived=1`); }
+    // archived === false → no clause (everything).
+    if (opts.projectId !== undefined) { clauses.push(`project_id=?`); params.push(opts.projectId); }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    let rows = (this.db.prepare(`SELECT * FROM notes ${where} ORDER BY pinned DESC, updated_at DESC`).all(...params) as any[]).map(toNote);
+    if (opts.tag) rows = rows.filter((n) => n.tags.includes(opts.tag!));
+    if (opts.q) {
+      const needle = opts.q.toLowerCase();
+      rows = rows.filter((n) =>
+        (n.title ?? "").toLowerCase().includes(needle) ||
+        n.body.toLowerCase().includes(needle) ||
+        n.tags.some((t) => t.toLowerCase().includes(needle)) ||
+        n.checklistItems.some((i) => i.text.toLowerCase().includes(needle)));
+    }
+    return rows;
+  }
+  get(id: string): NoteRecord | null {
+    const r = this.db.prepare(`SELECT * FROM notes WHERE id=?`).get(id) as any;
+    return r ? toNote(r) : null;
+  }
+  patch(id: string, input: PatchNoteInput): NoteRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    const next: NoteRecord = {
+      ...cur,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.body !== undefined ? { body: input.body } : {}),
+      ...(input.kind !== undefined ? { kind: input.kind } : {}),
+      ...(input.checklistItems !== undefined ? { checklistItems: input.checklistItems } : {}),
+      ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+      ...(input.archived !== undefined ? { archived: input.archived } : {}),
+      ...(input.tags !== undefined ? { tags: input.tags } : {}),
+      ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+      updatedAt: now(),
+    };
+    this.db.prepare(
+      `UPDATE notes SET title=?,body=?,kind=?,checklist_json=?,pinned=?,archived=?,tags_json=?,project_id=?,updated_at=? WHERE id=?`,
+    ).run(next.title, next.body, next.kind, JSON.stringify(next.checklistItems), next.pinned ? 1 : 0, next.archived ? 1 : 0, JSON.stringify(next.tags), next.projectId, next.updatedAt, id);
+    return this.get(id);
+  }
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM notes WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
 export interface Repositories {
   projects: ProjectsRepository;
   profiles: ProfilesRepository;
@@ -373,6 +473,7 @@ export interface Repositories {
   threadEvents: ThreadEventsRepository;
   threadSessions: ThreadSessionsRepository;
   browserRecipes: BrowserRecipesRepository;
+  notes: NotesRepository;
 }
 export function createRepositories(db: SqliteDb): Repositories {
   return {
@@ -382,5 +483,6 @@ export function createRepositories(db: SqliteDb): Repositories {
     threadEvents: new ThreadEventsRepository(db),
     threadSessions: new ThreadSessionsRepository(db),
     browserRecipes: new BrowserRecipesRepository(db),
+    notes: new NotesRepository(db),
   };
 }

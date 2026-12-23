@@ -491,4 +491,54 @@ describe("db repositories", () => {
     expect(repos.browserRecipes.list()).toHaveLength(1);
     db.close();
   });
+
+  it("notes CRUD with checklist, tags, pin/archive filters and search", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "NoteProj", rootPath: "/tmp/note-proj" });
+
+    const note = repos.notes.create({
+      title: "Groceries", body: "milk and eggs", tags: ["home", "weekly"], projectId: proj.id,
+    });
+    expect(note.kind).toBe("text");
+    expect(note.pinned).toBe(false);
+    expect(note.archived).toBe(false);
+    expect(note.tags).toEqual(["home", "weekly"]);
+
+    const list1 = repos.notes.create({
+      title: "Trip", kind: "checklist", pinned: true,
+      checklistItems: [{ id: "c1", text: "Pack bags", done: false }, { id: "c2", text: "Book flight", done: true }],
+      tags: ["travel"],
+    });
+    expect(list1.checklistItems).toHaveLength(2);
+    expect(list1.checklistItems[1]?.done).toBe(true);
+
+    // Default list: unarchived only, pinned first.
+    expect(repos.notes.list().map((n) => n.id)).toEqual([list1.id, note.id]);
+    expect(repos.notes.list({ tag: "home" }).map((n) => n.id)).toEqual([note.id]);
+    expect(repos.notes.list({ q: "EGGS" }).map((n) => n.id)).toEqual([note.id]);
+    expect(repos.notes.list({ q: "pack" }).map((n) => n.id)).toEqual([list1.id]);
+    expect(repos.notes.list({ projectId: proj.id }).map((n) => n.id)).toEqual([note.id]);
+
+    // Patch checklist toggle + archive.
+    const toggled = repos.notes.patch(list1.id, {
+      checklistItems: list1.checklistItems.map((i) => (i.id === "c1" ? { ...i, done: true } : i)),
+    });
+    expect(toggled?.checklistItems[0]?.done).toBe(true);
+    repos.notes.patch(note.id, { archived: true });
+    expect(repos.notes.list().map((n) => n.id)).toEqual([list1.id]);
+    expect(repos.notes.list({ archived: true }).map((n) => n.id)).toEqual([note.id]);
+    expect(repos.notes.list({ archived: false })).toHaveLength(2);
+    expect(repos.notes.patch("missing", { title: "x" })).toBeNull();
+    expect(repos.notes.get(note.id)?.archived).toBe(true);
+
+    expect(repos.notes.delete(note.id)).toBe(true);
+    expect(repos.notes.delete(note.id)).toBe(false);
+    expect(repos.notes.get(note.id)).toBeNull();
+    db.close();
+
+    // Migration is idempotent: reopening keeps rows.
+    const db2 = openDb(dbPath);
+    expect(createRepositories(db2).notes.list()).toHaveLength(1);
+    db2.close();
+  });
 });

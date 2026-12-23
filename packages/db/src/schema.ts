@@ -103,6 +103,21 @@ export const threadEvents = sqliteTable(
  * Saved browser agent recipes (Phase 4): reusable prompt templates, scoped to
  * a project or global (`project_id` NULL). Contains no credentials or cookies.
  */
+export const notes = sqliteTable("notes", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  title: text("title"),
+  body: text("body").notNull().default(""),
+  kind: text("kind").notNull(),
+  checklistJson: text("checklist_json").notNull().default("[]"),
+  pinned: integer("pinned").notNull().default(0),
+  archived: integer("archived").notNull().default(0),
+  tagsJson: text("tags_json").notNull().default("[]"),
+  projectId: text("project_id").references(() => projects.id),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
 export const browserRecipes = sqliteTable("browser_recipes", {
   id: text("id").primaryKey(),
   actorId: text("actor_id").notNull(),
