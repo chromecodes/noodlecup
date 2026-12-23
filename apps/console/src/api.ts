@@ -158,6 +158,14 @@ export const api = {
   /** Ends a human Take Over (paused flag clears, watchers are told). */
   browserResumeTakeover: (session = "default") =>
     req<{ ok: true; session: string; paused: false }>("POST", "/api/browser/takeover/resume", { session }),
+  /** Apply a viewport preset (mobile = 390x844 @2x + touch emulation). */
+  browserSetViewport: (input: {
+    session?: string;
+    tabId?: string;
+    mode: "desktop" | "mobile" | "fullscreen";
+    width?: number;
+    height?: number;
+  }) => req<{ ok: true; session: string; mode: string }>("POST", "/api/browser/viewport", input),
   /** Per-project (or "default" live-session) domain/SSRF policy. */
   browserPolicy: (projectId: string) =>
     req<BrowserPolicy>("GET", `/api/projects/${encodeURIComponent(projectId)}/browser-policy`),

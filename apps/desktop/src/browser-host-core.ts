@@ -2,9 +2,9 @@
  * Pure, Node-testable core helpers for the Electron BrowserHost.
  * Zero Electron imports so vitest runs without launching Electron.
  */
-import { evaluateUrl, normalizeNavigationUrl } from "@noodlecup/browser";
-import type { BrowserPolicy } from "@noodlecup/domain";
 import type { AppShortcut, DesktopRect, ViewportMode } from "./desktop-types.js";
+
+export { guardNavigationUrl, type NavigationGuardResult } from "./policy.js";
 
 export const MAX_WARM_VIEWS = 6;
 export const MOBILE_VIEWPORT = {
@@ -95,7 +95,8 @@ const roundDimension = (value: number): number =>
 
 /**
  * Resolve the native view bounds in window-content CSS pixels:
- * - desktop/mobile use the HTML slot rect sent by the renderer,
+ * - desktop uses the HTML slot rect sent by the renderer,
+ * - mobile fits the 390×844 device frame centered inside the slot,
  * - fullscreen ignores the slot and fills the whole content area.
  */
 export function computeViewBounds(
@@ -112,12 +113,29 @@ export function computeViewBounds(
     };
   }
   if (!slot) return null;
-  return {
-    x: Number.isFinite(slot.x) ? Math.round(slot.x) : 0,
-    y: Number.isFinite(slot.y) ? Math.round(slot.y) : 0,
-    width: roundDimension(slot.width),
-    height: roundDimension(slot.height),
-  };
+  const slotX = Number.isFinite(slot.x) ? Math.round(slot.x) : 0;
+  const slotY = Number.isFinite(slot.y) ? Math.round(slot.y) : 0;
+  const slotWidth = roundDimension(slot.width);
+  const slotHeight = roundDimension(slot.height);
+  if (slotWidth <= 0 || slotHeight <= 0) return null;
+  if (mode === "mobile") {
+    const aspect = MOBILE_VIEWPORT.width / MOBILE_VIEWPORT.height;
+    let width = slotWidth;
+    let height = Math.round(width / aspect);
+    if (height > slotHeight) {
+      height = slotHeight;
+      width = Math.round(height * aspect);
+    }
+    width = Math.max(1, Math.min(slotWidth, width));
+    height = Math.max(1, Math.min(slotHeight, height));
+    return {
+      x: slotX + Math.round((slotWidth - width) / 2),
+      y: slotY + Math.round((slotHeight - height) / 2),
+      width,
+      height,
+    };
+  }
+  return { x: slotX, y: slotY, width: slotWidth, height: slotHeight };
 }
 
 /** CDP emulation payload for the mobile viewport preset (390×844 @2x + touch). */
@@ -149,6 +167,8 @@ export function normalizePartition(raw?: string | null): string {
   let value = raw.trim();
   if (!value) return fallback;
   if (value.startsWith("persist:")) value = value.slice("persist:".length);
+  if (value.startsWith("noodlecup-")) value = value.slice("noodlecup-".length);
+  if (!value.trim()) value = "default";
   const safe = value
     .replace(/[^a-zA-Z0-9._-]+/g, "_")
     .replace(/^\.+/, "")
@@ -162,41 +182,6 @@ export function normalizePartition(raw?: string | null): string {
 export function partitionLabel(partition: string): string {
   const stripped = partition.startsWith("persist:") ? partition.slice("persist:".length) : partition;
   return stripped.startsWith("noodlecup-") ? stripped.slice("noodlecup-".length) : stripped;
-}
-
-export interface NavigationGuardResult {
-  ok: boolean;
-  url?: string;
-  error?: string;
-  code?: string;
-}
-
-/**
- * SSRF/scheme guard for native WebContentsView navigation. Uses the shared
- * `normalizeNavigationUrl` + `evaluateUrl` policy engine. Desktop human
- * browsing opts loopback/private networks in by default so localhost dev
- * servers work; cloud metadata + dangerous schemes stay blocked, and an
- * explicit policy (deniedDomains, allowLoopback: false) still wins.
- */
-export function guardNavigationUrl(raw: string, policy: BrowserPolicy = {}): NavigationGuardResult {
-  const trimmed = typeof raw === "string" ? raw.trim() : "";
-  if (!trimmed) return { ok: false, error: "Enter a URL.", code: "invalid_url" };
-  if (trimmed === "about:blank") return { ok: true, url: trimmed };
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return { ok: false, error: "URL contains invalid characters.", code: "invalid_url" };
-  const normalized = normalizeNavigationUrl(trimmed);
-  const decision = evaluateUrl(normalized, {
-    allowLoopback: true,
-    allowPrivateNetworks: true,
-    ...policy,
-  });
-  if (!decision.allowed) {
-    return { ok: false, error: decision.reason, code: decision.code };
-  }
-  if (decision.url.protocol === "http:" || decision.url.protocol === "https:") {
-    return { ok: true, url: decision.url.toString() };
-  }
-  return { ok: false, error: `Blocked URL scheme: ${decision.url.protocol}`, code: "blocked_scheme" };
 }
 
 export interface ShortcutInputLike {

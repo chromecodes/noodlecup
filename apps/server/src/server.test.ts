@@ -8,6 +8,10 @@ import { openDb, createRepositories } from "@noodlecup/db";
 import type {
   BrowserDriver,
   BrowserTabInfo,
+  ComputedStylesResult,
+  ConsoleLogEntry,
+  NetworkErrorEntry,
+  ViewportOptions,
   EvalOptions,
   ExtractOptions,
   ExtractResult,
@@ -1259,6 +1263,25 @@ class FakeBrowserDriver implements BrowserDriver {
   async evalJs(_expression: string, _opts?: EvalOptions): Promise<unknown> {
     throw new Error("unused");
   }
+  viewportModes: string[] = [];
+  async setViewport(opts: ViewportOptions): Promise<void> {
+    this.viewportModes.push(`${opts.mode}:${opts.width ?? ""}x${opts.height ?? ""}`);
+  }
+  async consoleLogs(): Promise<ConsoleLogEntry[]> {
+    return [{ level: "error", text: "boom", timestamp: 1, url: "https://example.com/app.js", line: 2 }];
+  }
+  async networkErrors(): Promise<NetworkErrorEntry[]> {
+    return [{ url: "https://example.com/api", method: "GET", status: 500, timestamp: 2 }];
+  }
+  async computedStyles(selector: string, properties: string[] = []): Promise<ComputedStylesResult> {
+    return {
+      selector,
+      styles: properties.length > 0 ? Object.fromEntries(properties.map((p) => [p, "rgb(0, 0, 0)"])) : { color: "rgb(0, 0, 0)" },
+    };
+  }
+  async runPlaywright(script: string): Promise<unknown> {
+    return { ran: script };
+  }
   async requestTakeover(req?: TakeoverRequest): Promise<TakeoverEvent> {
     return { reason: req?.reason ?? "manual", message: "takeover requested", requestedAt: Date.now() };
   }
@@ -1396,6 +1419,52 @@ describe("browser agent routes + policy guard (fake driver)", () => {
     expect(resume.status).toBe(200);
     expect(resume.json).toEqual({ ok: true, session: "default", paused: false });
     expect((await j("GET", "/api/browser/tabs")).json.paused).toBe(false);
+  });
+
+  it("viewport, inspection, Playwright, and offscreen scrape routes work end to end", async () => {
+    await j("POST", "/api/browser/open", { url: "https://example.com/" });
+    expect((await j("POST", "/api/browser/viewport", { mode: "bogus" })).status).toBe(400);
+    const vp = await j("POST", "/api/browser/viewport", { mode: "mobile" });
+    expect(vp.status).toBe(200);
+    expect(vp.json).toEqual({ ok: true, session: "default", mode: "mobile" });
+    expect(fake.viewportModes).toContain("mobile:x");
+
+    const logs = await j("GET", "/api/browser/console-logs?limit=10");
+    expect(logs.status).toBe(200);
+    expect(logs.json).toMatchObject({ session: "default", logs: [{ level: "error", text: "boom" }] });
+    const errors = await j("GET", "/api/browser/network-errors");
+    expect(errors.status).toBe(200);
+    expect(errors.json.errors[0].status).toBe(500);
+    expect((await j("POST", "/api/browser/computed-styles", {})).status).toBe(400);
+    const styles = await j("POST", "/api/browser/computed-styles", { selector: ".card", properties: ["color"] });
+    expect(styles.status).toBe(200);
+    expect(styles.json).toMatchObject({ selector: ".card", styles: { color: "rgb(0, 0, 0)" } });
+
+    // Playwright is gated by the eval policy (same as browser_eval_js).
+    expect((await j("POST", "/api/browser/playwright", {})).status).toBe(400);
+    const gated = await j("POST", "/api/browser/playwright", { script: "return await page.title()" });
+    expect(gated.status).toBe(403);
+    await j("PUT", "/api/projects/default/browser-policy", { allowEvalJs: true });
+    await j("POST", "/api/browser/open", { url: "https://example.com/" });
+    const ran = await j("POST", "/api/browser/playwright", { script: "return await page.title()" });
+    expect(ran.status).toBe(200);
+    expect(ran.json).toMatchObject({ result: { ran: "return await page.title()" } });
+
+    // Offscreen scraping requires the desktop host; URL policy still applies.
+    expect((await j("POST", "/api/browser/offscreen-scrape", { url: "https://example.com/" })).status).toBe(503);
+    expect((await j("POST", "/api/browser/offscreen-scrape", { url: "http://169.254.169.254/" })).status).toBe(400);
+    const seen: string[] = [];
+    built.browserService.setOffscreenExecutor(async (opts) => {
+      seen.push(opts.url);
+      return { url: opts.url, finalUrl: opts.url, title: "Example", text: "hello" };
+    });
+    const scraped = await j("POST", "/api/browser/offscreen-scrape", { url: "example.com" });
+    expect(scraped.status).toBe(200);
+    expect(scraped.json).toMatchObject({ title: "Example", text: "hello" });
+    expect(seen).toEqual(["https://example.com"]);
+    built.browserService.setOffscreenExecutor(null);
+    // Restore auto policy so later tests see default gating.
+    await j("PUT", "/api/projects/default/browser-policy", {});
   });
 
   it("/ws streams browser_state + browser_frame and forwards input + takeover", async () => {

@@ -28,6 +28,7 @@ export interface BrowserEnsureInput {
   id: string;
   url?: string;
   partition?: string;
+  viewportMode?: ViewportMode;
 }
 
 export interface BrowserNavigateInput {
@@ -74,7 +75,7 @@ export interface NoodlecupDesktopApi {
     navigate(id: string, input: BrowserNavigateInput): Promise<BrowserViewState | null>;
     setBounds(id: string, rect: DesktopRect | null): Promise<void>;
     setVisible(id: string, visible: boolean): Promise<void>;
-    setViewportMode(id: string, mode: ViewportMode): Promise<void>;
+    setViewportMode(id: string, mode: ViewportMode): Promise<BrowserViewState | null>;
     setFullscreen(id: string, fullscreen: boolean): Promise<void>;
     setPartition(id: string, partition: string): Promise<BrowserViewState | null>;
     clearPartition(partition: string): Promise<void>;

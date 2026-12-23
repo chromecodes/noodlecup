@@ -7,12 +7,16 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { BRIDGE_DEFAULT_SERVER_URL, BRIDGE_WS_PATH, BrowserPolicyError } from "@noodlecup/browser";
 import {
   BrowserCloseInputSchema,
+  BrowserComputedStylesInputSchema,
   BrowserExtensionDriverSourceInputSchema,
   BrowserInputSchema,
   BrowserNavigateInputSchema,
+  BrowserOffscreenScrapeInputSchema,
   BrowserOpenInputSchema,
+  BrowserPlaywrightInputSchema,
   BrowserPolicySchema,
   BrowserTakeoverResumeInputSchema,
+  BrowserViewportInputSchema,
   CreateBrowserRecipeSchema,
   CreateProfileSchema,
   CreateProjectSchema,
@@ -406,6 +410,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const msg = e instanceof Error ? e.message : String(e);
     if (/Unknown browser tab/.test(msg)) return reply.code(404).send(bad(404, msg));
     if (/No Chrome\/Chromium executable found/.test(msg)) return reply.code(503).send(bad(503, msg));
+    if (/is gated|requires permission|not supported by the current browser driver/.test(msg)) {
+      return reply.code(403).send(bad(403, msg));
+    }
+    if (/only available while the Noodlecup desktop app/.test(msg)) {
+      return reply.code(503).send(bad(503, msg));
+    }
+    if (/no open browser session/.test(msg)) return reply.code(409).send(bad(409, msg));
     return reply.code(502).send(bad(502, msg));
   };
 
@@ -471,6 +482,107 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const session = normalizeSessionKey(p.data!.session);
     await browserService.resumeTakeover(session);
     return reply.code(200).send({ ok: true as const, session, paused: false });
+  });
+
+  // Viewport presets (desktop / mobile 390x844 @2x + touch / fullscreen).
+  app.post("/api/browser/viewport", async (req, reply) => {
+    const p = parse(BrowserViewportInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid browser viewport payload"));
+    const { session: rawSession, tabId, mode, width, height } = p.data!;
+    const session = normalizeSessionKey(rawSession);
+    try {
+      await browserService.setViewport(session, {
+        mode,
+        ...(tabId !== undefined ? { tabId } : {}),
+        ...(width !== undefined ? { width } : {}),
+        ...(height !== undefined ? { height } : {}),
+      });
+      return reply.code(200).send({ ok: true as const, session, mode });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  // Zero-latency UI inspection mirrors the MCP tools over HTTP.
+  app.get("/api/browser/console-logs", async (req, reply) => {
+    const q = req.query as { session?: string; tabId?: string; limit?: string };
+    const session = normalizeSessionKey(q.session);
+    const limit = q.limit !== undefined ? Number(q.limit) : undefined;
+    try {
+      const logs = await browserService.consoleLogs(session, {
+        ...(q.tabId ? { tabId: q.tabId } : {}),
+        ...(limit !== undefined && Number.isFinite(limit) ? { limit: Math.max(1, Math.min(500, Math.floor(limit))) } : {}),
+      });
+      return reply.code(200).send({ session, logs });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  app.get("/api/browser/network-errors", async (req, reply) => {
+    const q = req.query as { session?: string; tabId?: string; limit?: string };
+    const session = normalizeSessionKey(q.session);
+    const limit = q.limit !== undefined ? Number(q.limit) : undefined;
+    try {
+      const errors = await browserService.networkErrors(session, {
+        ...(q.tabId ? { tabId: q.tabId } : {}),
+        ...(limit !== undefined && Number.isFinite(limit) ? { limit: Math.max(1, Math.min(500, Math.floor(limit))) } : {}),
+      });
+      return reply.code(200).send({ session, errors });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  app.post("/api/browser/computed-styles", async (req, reply) => {
+    const p = parse(BrowserComputedStylesInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid computed styles payload"));
+    const session = normalizeSessionKey(p.data!.session);
+    try {
+      const result = await browserService.computedStyles(
+        session,
+        p.data!.selector,
+        p.data!.properties ?? [],
+        p.data!.tabId ? { tabId: p.data!.tabId } : {},
+      );
+      return reply.code(200).send({ session, ...result });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  app.post("/api/browser/offscreen-scrape", async (req, reply) => {
+    const p = parse(BrowserOffscreenScrapeInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid offscreen scrape payload"));
+    const session = normalizeSessionKey(p.data!.session);
+    try {
+      const result = await browserService.scrapeOffscreen(session, {
+        url: p.data!.url,
+        ...(p.data!.partition ? { partition: p.data!.partition } : {}),
+        ...(p.data!.timeoutMs !== undefined ? { timeoutMs: p.data!.timeoutMs } : {}),
+        ...(p.data!.includeHtml !== undefined ? { includeHtml: p.data!.includeHtml } : {}),
+        ...(p.data!.maxChars !== undefined ? { maxChars: p.data!.maxChars } : {}),
+      });
+      return reply.code(200).send({ session, ...result });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
+  });
+
+  app.post("/api/browser/playwright", async (req, reply) => {
+    const p = parse(BrowserPlaywrightInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid playwright payload"));
+    const session = normalizeSessionKey(p.data!.session);
+    try {
+      const result = await browserService.runPlaywright(
+        session,
+        p.data!.script,
+        p.data!.tabId ? { tabId: p.data!.tabId } : {},
+      );
+      return reply.code(200).send({ session, result });
+    } catch (e) {
+      return browserErrorReply(reply, e);
+    }
   });
 
   // Per-project browser policy store. `:id` resolves to an existing project or

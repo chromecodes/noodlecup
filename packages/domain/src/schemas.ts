@@ -411,6 +411,43 @@ export const BrowserTakeoverResumeInputSchema = z.object({
 });
 export type BrowserTakeoverResumeInput = z.infer<typeof BrowserTakeoverResumeInputSchema>;
 
+export const BrowserViewportModeSchema = z.enum(["desktop", "mobile", "fullscreen"]);
+export type BrowserViewportMode = z.infer<typeof BrowserViewportModeSchema>;
+
+export const BrowserViewportInputSchema = z.object({
+  session: z.string().min(1).max(64).optional(),
+  tabId: z.string().min(1).optional(),
+  mode: BrowserViewportModeSchema,
+  width: z.number().int().min(200).max(5000).optional(),
+  height: z.number().int().min(200).max(10000).optional(),
+});
+export type BrowserViewportInput = z.infer<typeof BrowserViewportInputSchema>;
+
+export const BrowserComputedStylesInputSchema = z.object({
+  session: z.string().min(1).max(64).optional(),
+  tabId: z.string().min(1).optional(),
+  selector: z.string().min(1).max(1000),
+  properties: z.array(z.string().min(1)).max(200).optional(),
+});
+export type BrowserComputedStylesInput = z.infer<typeof BrowserComputedStylesInputSchema>;
+
+export const BrowserPlaywrightInputSchema = z.object({
+  session: z.string().min(1).max(64).optional(),
+  tabId: z.string().min(1).optional(),
+  script: z.string().min(1).max(200_000),
+});
+export type BrowserPlaywrightInput = z.infer<typeof BrowserPlaywrightInputSchema>;
+
+export const BrowserOffscreenScrapeInputSchema = z.object({
+  session: z.string().min(1).max(64).optional(),
+  url: z.string().min(1).max(4096),
+  partition: z.string().min(1).max(80).optional(),
+  timeoutMs: z.number().int().min(1000).max(60_000).optional(),
+  includeHtml: z.boolean().optional(),
+  maxChars: z.number().int().min(100).max(1_000_000).optional(),
+});
+export type BrowserOffscreenScrapeInput = z.infer<typeof BrowserOffscreenScrapeInputSchema>;
+
 /**
  * WS `browser_input` payloads — user input forwarding during Take Over
  * (blueprint §4). `click` accepts an element target (snapshot ref or CSS

@@ -5,6 +5,7 @@ import type { ThreadContext } from "../api.js";
 import type { ModuleContext } from "../modules/types.js";
 import { getModules } from "../modules/registry.js";
 import { cn } from "../lib/cn.js";
+import { getDesktopBridge } from "../lib/desktopBridge.js";
 import {
   addPanelTab,
   clampPanelWidth,
@@ -119,7 +120,16 @@ export function RightPanel({
     [state, onChange],
   );
 
-  const closeTab = (tabId: string) => onChange(closePanelTab(state, tabId));
+  const closeTab = (tabId: string) => {
+    const tab = state.tabs.find((t) => t.id === tabId);
+    if (tab?.kind === "browser") {
+      // Closing a Browser tab destroys its native WebContentsView (if any);
+      // hidden views otherwise stay warm in the host LRU across thread switches.
+      const viewId = `${deps.thread?.id ?? "global"}:${tab.id}`;
+      void getDesktopBridge()?.browser.destroy(viewId).catch(() => {});
+    }
+    onChange(closePanelTab(state, tabId));
+  };
   const activateTab = (tabId: string) => onChange({ ...state, activeTabId: tabId });
 
   const renderTab = (tab: RightPanelTab) => {
@@ -141,6 +151,7 @@ export function RightPanel({
       case "browser":
         return (
           <BrowserTab
+            viewId={`${deps.thread?.id ?? "global"}:${tab.id}`}
             initialUrl={tab.url}
             onUrlChange={(url) => {
               if (tab.url !== url) onChange(updatePanelTab(state, tab.id, { url }));

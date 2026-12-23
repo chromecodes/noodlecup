@@ -236,6 +236,95 @@ export interface OpenOptions {
   newTab?: boolean;
 }
 
+export type BrowserViewportMode = "desktop" | "mobile" | "fullscreen";
+
+export interface ViewportOptions {
+  tabId?: string;
+  mode: BrowserViewportMode;
+  width?: number;
+  height?: number;
+  deviceScaleFactor?: number;
+  mobile?: boolean;
+}
+
+export interface ConsoleLogEntry {
+  level: string;
+  text: string;
+  timestamp: number;
+  url?: string;
+  line?: number;
+}
+
+export interface NetworkErrorEntry {
+  url: string;
+  method?: string;
+  status?: number;
+  error?: string;
+  resourceType?: string;
+  timestamp: number;
+}
+
+export interface ComputedStylesResult {
+  selector: string;
+  styles: Record<string, string>;
+}
+
+export interface ConsoleLogsOptions {
+  tabId?: string;
+  limit?: number;
+}
+
+export interface NetworkErrorsOptions {
+  tabId?: string;
+  limit?: number;
+}
+
+export interface ComputedStylesOptions {
+  tabId?: string;
+}
+
+export interface ScreencastFrame {
+  data: string;
+  mimeType: "image/jpeg";
+  /** Viewport (CSS pixel) dimensions from CDP screencast metadata. */
+  width?: number;
+  height?: number;
+}
+
+export interface ScreencastOptions {
+  tabId?: string;
+  format?: "jpeg";
+  quality?: number;
+  everyNthFrame?: number;
+  onFrame: (frame: ScreencastFrame) => void;
+}
+
+export interface ScreencastHandle {
+  stop: () => Promise<void>;
+}
+
+export interface OffscreenScrapeOptions {
+  url: string;
+  /** Login partition to share with the foreground browser (desktop only). */
+  partition?: string;
+  /** Navigation/extraction timeout in ms (default 15000, max 60000). */
+  timeoutMs?: number;
+  includeHtml?: boolean;
+  /** Max text characters returned (default 200000). */
+  maxChars?: number;
+}
+
+export interface OffscreenScrapeResult {
+  url: string;
+  finalUrl: string;
+  title: string;
+  text: string;
+  html?: string;
+}
+
+/** Injected by Electron main so server routes can spawn hidden desktop workers. */
+export type OffscreenScrapeExecutor = (opts: OffscreenScrapeOptions) => Promise<OffscreenScrapeResult>;
+
 export interface BrowserDriver {
   tabs(): Promise<BrowserTabInfo[]>;
   open(url: string, opts?: OpenOptions): Promise<BrowserTabInfo>;
@@ -258,6 +347,18 @@ export interface BrowserDriver {
   pressKey(key: string, opts?: PressKeyOptions): Promise<void>;
   wait(opts: WaitOptions): Promise<WaitResult>;
   evalJs(expression: string, opts?: EvalOptions): Promise<unknown>;
+  /** Event-driven CDP screencast (optional; service falls back to polling). */
+  startScreencast?(opts: ScreencastOptions): Promise<ScreencastHandle | null>;
+  /** Viewport preset (Mobile = 390×844 @2x + touch). Optional for fakes. */
+  setViewport?(opts: ViewportOptions): Promise<void>;
+  /** Captured console/page errors for the selected tab. Optional for fakes. */
+  consoleLogs?(opts?: ConsoleLogsOptions): Promise<ConsoleLogEntry[]>;
+  /** Failed requests + HTTP >= 400 responses for the selected tab. */
+  networkErrors?(opts?: NetworkErrorsOptions): Promise<NetworkErrorEntry[]>;
+  /** Computed CSS styles for an element (all properties or a requested subset). */
+  computedStyles?(selector: string, properties?: string[], opts?: ComputedStylesOptions): Promise<ComputedStylesResult>;
+  /** Permission-gated Playwright script execution (eval tier). */
+  runPlaywright?(script: string, opts?: { tabId?: string }): Promise<unknown>;
   requestTakeover(req?: TakeoverRequest): Promise<TakeoverEvent>;
   close(): Promise<void>;
 }
