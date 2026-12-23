@@ -81,12 +81,34 @@ not yet started · `Living` = continuously updated reference doc.
 | `tts-floating-player-blueprint.md` | Classic + Compact floating TTS player, chunked playback with ±15s seek, shared `TtsSettingsSection`. | `thr_hd4bpe29qd` (acp-opencode) | `304e5bc` (docs), `2522f76` (impl); merged `63ce1ca` | Shipped |
 | `activity-rail-and-modules-plan.md` | Mini activity rail + customizable modules, 3-pane shell, strict zinc alignment. | `thr_t7mfx6mxku` (acp-opencode) | `0c85bea` (docs), `ed91a3e` (impl); merged `f7af49a` | Shipped |
 
-## Workspace surfaces (latest)
+## Workspace surfaces
 
 | File | Purpose | Thread(s) | Commits | Status |
 |---|---|---|---|---|
-| `workspace-topbar-and-right-panel-blueprint.md` | Minimal workspace top bar (thread title + existing `ThreadMenu` reuse) and docked right panel reusing shared components. | `thr_3kr82p5psn` (acp-grok, **active**) | `0c17c24` (blueprint); implementation in progress | In Progress |
-| `settings-page-blueprint.md` | Cleaner 2-pane settings page (`w-[260px]` sidebar, 6 sections) wrapping `ProvidersView`. | `thr_z2pqar2g53` (pi, **active**) | `1a0818f` (blueprint); implementation in progress | In Progress |
+| `workspace-topbar-and-right-panel-blueprint.md` | Minimal workspace top bar (thread title + existing `ThreadMenu` reuse) and docked right panel reusing shared components. | blueprint: `thr_3kr82p5psn` (acp-grok, stopped); retries `thr_8gmgyj4xry` (stopped), `thr_3nvtzu3t9e` (error); impl: `thr_zqpuujjh28` (pi) | `0c17c24` (blueprint), `10cd2bc` + `a001fb8` (impl); merged `ea6d009` | Shipped |
+| `settings-page-blueprint.md` | Cleaner 2-pane settings page (`w-[260px]` sidebar, 6 sections) wrapping `ProvidersView`. | `thr_z2pqar2g53` (pi) | `1a0818f` (blueprint), `eddeb3e` (impl); merged `ee2fdfe` | Shipped |
+
+## Browser Agent & Unified Web Search (2026-12-22 → 12-23)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `noodlecup-browser-agent-blueprint.md` | 5-phase Sitegeist-style browser agent + unified web search across Pi/OpenCode/Antigravity through one shared MCP server; clean-room (zero Sitegeist AGPL code); Phases 1–4 need no extension. | Phases 1–2: `thr_tvaemfxu2q` (acp-opencode); Phase 3: `thr_et8szcn96t` (pi) | `c705c97` (blueprint), `19a668c` (Phases 1–2, merged `e735816`), `21eda76` (Phase 3, merged `a6c0691`) | Shipped (Phases 1–3; Phases 4–5 split into follow-up blueprints below) |
+| `browser-extension-bridge-blueprint.md` | Optional, strictly opt-in Chrome/Edge Manifest V3 extension bridge controlling the user's already-open, logged-in tabs via the same `BrowserDriver` interface. | `thr_8w3q3w2qig` (acp-opencode) | `3e676bf` (blueprint), `907aefe` (impl); merged `dc6a0e2`; `/ws/browser-bridge` mount landed in `95b0206` | Shipped |
+| `browser-phase-4-and-integration-blueprint.md` | Phase 4 extraction UI (`RichTable`/`ChartBlock`/CSV/JSON/TSV/XLSX-safe exports, `ScreenshotLightbox`, per-project `browser_recipes`, usage tracking) + `clickAt` coordinate clicks on screencast frames + `/ws/browser-bridge` mount with pairing token + live rail-prefs sync + 3 bug fixes. | `thr_jc8x85dczv` (acp-opencode, error — 429 free limit, resumed); `thr_m6pnsquc6b` (pi, resumed on same branch/env) | `d4db71f` (blueprint), `95b0206` (impl); merged `ca5b29c` | Shipped |
+
+## Terminal, fonts & console primitives (2026-12-22 → 12-23)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `full-pty-terminal-blueprint.md` | Replace the piped `<pre>` terminal runner with a real interactive PTY: xterm.js frontend + true POSIX PTY server-side (ANSI/truecolor, resize, signals, TUI support). | `thr_q7h4tvw5bg` (acp-grok, stopped — double-fork loop; 1 untracked draft `apps/server/src/runtime/pty-bridge.py`); impl: `thr_fwfxmhuzdc` (acp-opencode) | `75f8ae3` (blueprint), `ee1c339` (impl); merged `3a42fec` | Shipped |
+| `font-management-blueprint.md` | Settings → General font management split into App vs Workbench scopes: independent family/size/color per scope, live apply, zinc defaults preserved. | `thr_imuthe3es6` (acp-opencode) | `4c35069` (blueprint), `3cecd1e` (impl); merged `057e44e` | Shipped |
+| `shadcn-select-blueprint.md` | Replace native OS `<select>` dropdowns with a theme-inheriting shadcn-style `Select` built on the installed `@base-ui/react/select` primitive. | `thr_ir396xxq79` (acp-grok) | `2193871` (blueprint), `9a74a2b` (impl); merged `fb3cc32` | Shipped |
+
+## Desktop shell (2026-12-23)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `electron-desktop-and-webview-blueprint.md` | Thin Electron desktop shell (`apps/desktop/`) with one Chromium engine via native `WebContentsView` (zero-latency browsing, no duplicate Playwright Chromium), Mobile/Desktop/Fullscreen viewport switcher, CDP bridge, Sitegeist+ inspection + Playwright MCP tools, electron-builder packaging. | `thr_6ancgcie9w` (acp-opencode, error — 429 free limit); `thr_hg3rjk74jj` (acp-opencode, attempt 2) | `fb05d30` + `a41fbcd` (blueprint), `34ff264` (D1), `2c51c16` (D2), `9faaadf` (D3), `6bdbad4` (D4-lite); merged `af384c5` | Shipped (D1–D4-lite) |
 
 ## Held (mobile branch only — not in `main`'s `docs/`)
 

@@ -13,7 +13,7 @@ the repo's own `docs/*.md` blueprints. Nothing is fabricated; where a fact
 could not be verified it is marked as such.
 
 - **Repo:** https://github.com/chromecodes/noodlecup.git (`origin`)
-- **Snapshot date:** 2026-12-22 (thread catalog, 90 commits on the current history)
+- **Snapshot date:** 2026-12-23 (thread catalog, 131 commits on the current history)
 - **Thread statuses** are BB-reported (`idle` / `error` / `active`) at snapshot time.
 
 ---
@@ -139,17 +139,22 @@ unmerged. The v3 mobile blueprint files exist only on that branch, not in
 |---|---|---|---|---|---|
 | `thr_hd4bpe29qd` | Build Floating TTS Player & Settings | acp-opencode | idle | `bb/build-floating-tts-player-settings-thr_hd4bpe29qd` @ `2522f76` | Pure `ttsPlayer.ts` (+26 tests), upgraded chunked `useSpeechSynthesis.ts` (±15s seek, live prefs sync), Classic + Compact floating `TtsPlayer.tsx`, shared `TtsSettingsSection.tsx` in popover & `ProvidersView`, auto-start on completed streaming replies. Merged into `main` via `63ce1ca`. |
 
-## Milestone: Workspace Top Bar & Docked Right Panel (2026-12-22, ACTIVE)
+## Milestone: Workspace Top Bar & Docked Right Panel (2026-12-22)
+
+Four attempts shared one worktree branch (`bb/build-workspace-top-bar-docked-right-panel-thr_3kr82p5psn`); the branch carries exactly two implementation commits (`10cd2bc`, `a001fb8`), so the failed retries left no surviving commits.
 
 | Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
 |---|---|---|---|---|---|
-| `thr_3kr82p5psn` | Build Workspace Top Bar & Docked Right Panel | acp-grok | **active** | `bb/build-workspace-top-bar-docked-right-panel-thr_3kr82p5psn` @ `0c17c24` | Blueprint committed (`0c17c24`); implementation in progress by a parallel agent. Do not touch its files from other threads. |
+| `thr_3kr82p5psn` | Build Workspace Top Bar & Docked Right Panel | acp-grok | idle (stopped) | `bb/build-workspace-top-bar-docked-right-panel-thr_3kr82p5psn` @ `0c17c24` | Wrote the blueprint (`0c17c24`); stopped by the orchestrator after a porcelain loop (orchestrator-reported; BB shows `idle`). Superseded. |
+| `thr_8gmgyj4xry` | Top Bar & Right Panel (GLM 5.3 Flash) | acp-opencode | idle (stopped) | same shared branch | Retry; stopped after a header timeout (orchestrator-reported); no commits on the branch. Superseded. |
+| `thr_3nvtzu3t9e` | Top Bar & Right Panel (MiniMax M3.1 Flash) | pi | **error** | same shared branch | Retry; ended in `error` on a connection timeout (orchestrator-reported); no commits on the branch. Superseded. |
+| `thr_zqpuujjh28` | Top Bar & Right Panel (Pi Qwen) | pi | idle | same shared branch @ `a001fb8` | Shipped: project git diff, open-in-app launcher, and terminal WS runtime (`10cd2bc`) + workspace top bar & docked resizable right panel (`a001fb8`). Merged via `ea6d009`. |
 
-## Milestone: Cleaner 2-Pane Settings Page (2026-12-22, ACTIVE)
+## Milestone: Cleaner 2-Pane Settings Page (2026-12-22)
 
 | Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
 |---|---|---|---|---|---|
-| `thr_z2pqar2g53` | Build Cleaner 2-Pane Settings Page | pi | **active** | `bb/build-cleaner-2-pane-settings-page-thr_z2pqar2g53` @ `1a0818f` | Blueprint committed (`1a0818f`); 2-pane settings (`w-[260px]` sidebar, 6 sections) implementation in progress. |
+| `thr_z2pqar2g53` | Build Cleaner 2-Pane Settings Page | pi | idle | `bb/build-cleaner-2-pane-settings-page-thr_z2pqar2g53` @ `eddeb3e` | Blueprint (`1a0818f`), then the cleaner 2-pane settings page with 6 data-driven sections (`w-[260px]` sidebar, `eddeb3e`). Merged via `ee2fdfe`. |
 
 ## Milestone: Agent History Archive (2026-12-22)
 
@@ -157,15 +162,64 @@ unmerged. The v3 mobile blueprint files exist only on that branch, not in
 |---|---|---|---|---|---|
 | `thr_kbx6dhez3w` | Archive BB Agent History & Handover Docs | pi | idle | `bb/archive-bb-agent-history-handover-docs-thr_kbx6dhez3w` @ `627927a` | Blueprint `3622464`; produced `docs/agent-history/` (docs-only, no code changes). Merged into `main` via `0ccf741`. |
 
+## Milestone: Browser Agent & Unified Web Search — Phases 1–3 (2026-12-22)
+
+| Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
+|---|---|---|---|---|---|
+| `thr_tvaemfxu2q` | Build Browser Agent Core & Web Search Fix (Phases 1–2) | acp-opencode | idle | `bb/build-browser-agent-core-web-search-fix-phases-1-thr_tvaemfxu2q` @ `19a668c` | Browser agent core + MCP server and OpenCode web-search bridge fixes (Phases 1–2, `19a668c`). Merged via `e735816`. Blueprint: `c705c97`. |
+| `thr_et8szcn96t` | Build Browser Agent Phase 3 (Live Tab & Auto-MCP) | pi | idle | `bb/build-browser-agent-phase-3-live-tab-auto-mcp-thr_et8szcn96t` @ `21eda76` | Phase 3: live right-panel browser tab, server wiring, auto-attach MCP, HTTP/WS screencast (`21eda76`). Merged via `a6c0691`. |
+
+## Milestone: Browser Agent Phase 5 — Chrome/Edge MV3 Extension Bridge (2026-12-22)
+
+| Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
+|---|---|---|---|---|---|
+| `thr_8w3q3w2qig` | Build Phase 5 Chrome/Edge MV3 Extension Bridge | acp-opencode | idle | `bb/build-phase-5-chrome-edge-mv3-extension-bridge-thr_8w3q3w2qig` @ `907aefe` | Optional, strictly opt-in Manifest V3 extension bridge reusing the `BrowserDriver` interface (`907aefe`). Merged via `dc6a0e2`. Blueprint: `3e676bf`. |
+
+## Milestone: Full Interactive PTY Terminal (2026-12-22)
+
+| Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
+|---|---|---|---|---|---|
+| `thr_q7h4tvw5bg` | Build Full Interactive PTY Terminal (xterm.js) | acp-grok | idle (stopped) | `bb/build-full-interactive-pty-terminal-xterm-js-thr_q7h4tvw5bg` @ `75f8ae3` | Wrote the blueprint (`75f8ae3`); stopped after a double-fork loop (orchestrator-reported). One untracked draft remains in its worktree: `apps/server/src/runtime/pty-bridge.py` (verified via `git status`). Superseded. |
+| `thr_fwfxmhuzdc` | Build Full Interactive PTY Terminal (xterm.js, DeepSeek) | acp-opencode | idle | `bb/build-full-interactive-pty-terminal-xterm-js-dee-thr_fwfxmhuzdc` @ `ee1c339` | Real interactive PTY bridge + full-bleed xterm.js terminal (`ee1c339`). Merged via `3a42fec`. |
+
+## Milestone: Browser Phase 4, /ws/browser-bridge, clickAt, Live Rail Prefs (2026-12-22 → 12-23)
+
+| Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
+|---|---|---|---|---|---|
+| `thr_jc8x85dczv` | Finish Phase 4, /ws/browser-bridge, clickAt & Live Rail Prefs | acp-opencode | **error** | `bb/finish-phase-4-ws-browser-bridge-clickat-live-ra-thr_jc8x85dczv` | Hit the 429 free-tier limit (orchestrator-reported); work resumed on the same branch/env by the thread below. Blueprint: `d4db71f`. |
+| `thr_m6pnsquc6b` | Finish Phase 4 & Integration (Pi Qwen, resuming env_gvpvyj9if2) | pi | idle | same shared branch @ `95b0206` | Phase 4 extraction UI + `/ws/browser-bridge` mount with pairing token, real coordinate clicks (`clickAt`), browser recipes, live rail prefs sync, and 3 bug fixes (`95b0206`). Merged via `ca5b29c`. |
+
+## Milestone: Font Management — App vs Workbench (2026-12-23)
+
+| Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
+|---|---|---|---|---|---|
+| `thr_imuthe3es6` | Add Font Management (App vs Workbench) in General Settings | acp-opencode | idle | `bb/add-font-management-app-vs-workbench-in-general-thr_imuthe3es6` @ `3cecd1e` | Separate font family/size/color for App vs Workbench scopes in Settings → General (`3cecd1e`). Merged via `057e44e`. Blueprint: `4c35069`. |
+
+## Milestone: shadcn-Style Base UI Select (2026-12-23)
+
+| Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
+|---|---|---|---|---|---|
+| `thr_ir396xxq79` | Replace Native Select With shadcn-Style Base UI Select | acp-grok | idle | `bb/replace-native-select-with-shadcn-style-base-ui-thr_ir396xxq79` @ `9a74a2b` | Theme-inheriting `Select` on `@base-ui/react/select` replacing native `<select>` across the console (`9a74a2b`). Merged via `fb3cc32`. Blueprint: `2193871`. |
+
+## Milestone: Electron Desktop Shell, WebContentsView & Viewports D1–D4-lite (2026-12-23)
+
+| Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
+|---|---|---|---|---|---|
+| `thr_6ancgcie9w` | Build Electron Desktop Shell, Native WebContentsView & Viewport Modes (D1–D4) | acp-opencode | **error** | `bb/build-electron-desktop-shell-native-webcontentsv-thr_6ancgcie9w` | Hit the 429 free-tier limit (orchestrator-reported); retried below on the same branch/env. |
+| `thr_hg3rjk74jj` | Electron Desktop Shell, WebContentsView & Viewports (D1–D4, Attempt 2) | acp-opencode | idle | same shared branch @ `6bdbad4` | Thin Electron shell + server start/staticDir (`34ff264`, D1), native `WebContentsView` browser host + viewport switcher + CDP bridge (`2c51c16`, D2), Sitegeist+ inspection + Playwright MCP tools (`9faaadf`, D3), electron-builder packaging + asar unpack (`6bdbad4`, D4-lite). Merged via `af384c5`. Blueprints: `fb05d30`, `a41fbcd`. |
+
+Post-merge chore on `main`: `0291a3a` — "chore(desktop): add Noodlecup app icon for launcher & electron-builder" (`apps/desktop/assets/icon.png`, `electron-builder.json`).
+
 ---
 
 ## Unmerged branches at snapshot time (`git branch --no-merged main`)
 
 | Branch | Tip | State |
 |---|---|---|
-| `mobile` | `c2cf985` | **HELD** — v3 blueprints/roadmap docs + onboarding sync; unmerged. |
-| `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` | `e4d1c47` | **HELD** — v3 Mobile Connect phases 0–4 on top of `mobile`; unmerged. |
-| `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` | `d4426c8` | Code verified identical in `main` (`36aadb3`); branch ancestry only differs from copy-commit. |
+| `mobile` | `c2cf985` | **HELD, UNMERGED** — v3 blueprints/roadmap docs + onboarding sync; confirmed unmerged at the 2026-12-23 snapshot. |
+| `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` | `e4d1c47` | **HELD, UNMERGED** — v3 Mobile Connect phases 0–4 on top of `mobile`; confirmed unmerged at the 2026-12-23 snapshot. |
+
+Note: the `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` branch listed in the 2026-12-22 snapshot has since been deleted; its code remains in `main` (`36aadb3`). Every worker branch in `159da4f..main` is merged; these two HELD branches are the only unmerged refs.
 
 ## Merged feature branches (for reference)
 
