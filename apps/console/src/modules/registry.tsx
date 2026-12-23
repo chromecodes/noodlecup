@@ -1,4 +1,4 @@
-import { Gauge, GitBranch, Home, LayoutDashboard, MessageSquare, Settings, StickyNote } from "lucide-react";
+import { Gauge, GitBranch, Home, LayoutDashboard, MessageSquare, Settings, StickyNote, Vault } from "lucide-react";
 import { parseQuota } from "../api.js";
 import { DashboardView } from "../components/modules/DashboardView.js";
 import { GitView } from "../components/modules/GitView.js";
@@ -20,6 +20,16 @@ import {
   NotesWorkspaceHeaderSlot,
   NotesWorkspaceSlot,
 } from "../components/modules/NotesView.js";
+import {
+  VaultModuleProvider,
+  VaultNavFooterSlot,
+  VaultNavHeaderSlot,
+  VaultNavSlot,
+  VaultSubActionsHeaderSlot,
+  VaultSubActionsSlot,
+  VaultWorkspaceHeaderSlot,
+  VaultWorkspaceSlot,
+} from "../components/modules/VaultView.js";
 import { UsageView } from "../components/modules/UsageView.js";
 import { isRunning, isUnread } from "../lib/sidebar.js";
 import type { ModuleBadge, NoodlecupModule } from "./types.js";
@@ -186,6 +196,28 @@ registerModule({
   renderSubActions: (ctx) => <NotesSubActionsSlot ctx={ctx} />,
   subActionsHeader: () => <NotesSubActionsHeaderSlot />,
   render: (ctx) => <NotesWorkspaceSlot ctx={ctx} />,
+});
+
+registerModule({
+  id: "vault",
+  label: "Vault",
+  description: "Local markdown vault: browse, edit, archive",
+  icon: Vault,
+  category: "builtin",
+  defaultPinned: true,
+  defaultOrder: 7,
+  removable: true,
+  hasThreadSidebar: false,
+  shortcut: "7",
+  wrapSlots: (children, ctx) => <VaultModuleProvider ctx={ctx}>{children}</VaultModuleProvider>,
+  renderNav: (ctx) => <VaultNavSlot ctx={ctx} />,
+  navHeader: () => <VaultNavHeaderSlot />,
+  navFooter: () => <VaultNavFooterSlot />,
+  workspaceHeader: () => <VaultWorkspaceHeaderSlot />,
+  renderWorkspace: () => <VaultWorkspaceSlot />,
+  renderSubActions: (ctx) => <VaultSubActionsSlot ctx={ctx} />,
+  subActionsHeader: () => <VaultSubActionsHeaderSlot />,
+  render: () => <VaultWorkspaceSlot />,
 });
 
 registerModule({
