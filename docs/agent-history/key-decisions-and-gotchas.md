@@ -203,3 +203,112 @@ commit history, and project memory. Verified against code where noted.
   OpenCode Qwen shipped; process loops: pi → Inkling retry). An `error`
   thread status does not always mean the feature failed — check the branch
   commits and merge state first.
+
+## 7. Electron desktop shell & browser agent
+
+### Single-Chromium desktop architecture (`af384c5`, D1–D4)
+- **Decision:** the desktop app (`apps/desktop`) is a thin Electron shell,
+  not a second browser stack. Pages render in **native `WebContentsView`s on
+  the same Chromium engine** as the console (`browser-host.ts`: "one Chromium
+  engine, lazy WebContentsView per tab", warm pool capped at 6), so the agent
+  and the human see identical rendering.
+- **CDP:** main process launches with
+  `remote-debugging-address=127.0.0.1` + `remote-debugging-port=0`
+  (ephemeral loopback port), then parses Chromium's `DevToolsActivePort`
+  file (`cdp-port.ts`) to get `http://127.0.0.1:<port>`. Never hardcode a
+  CDP port.
+- **Screencast:** event-driven CDP **`Page.startScreencast`**
+  (`managed-driver.ts`) pushes frames on paint — **0 polling**. The old
+  200 ms interval poll (`DEFAULT_FRAME_INTERVAL_MS = 200` in
+  `browser-service.ts`) survives only as the fallback for fake/legacy
+  drivers; both paths stop immediately when the last WS watcher leaves.
+  Don't reintroduce unconditional polling.
+
+### Viewport modes & the native-view z-index fix
+- Three viewport modes (`VIEWPORT_MODES` in `browser-host.ts`):
+  `desktop` (fills the HTML slot rect), `mobile` (**390×844** device frame
+  centered in the slot, `Emulation.setDeviceMetricsOverride` via
+  `mobileEmulationParams()`, 12px border radius), `fullscreen` (covers the
+  window; **Escape exits** back to desktop — handled on `keyDown` in the
+  view's input handler).
+- **Gotcha:** native `WebContentsView`s paint **above** the HTML DOM, so
+  modals/menus/popovers/selects would hide behind a live browser slot.
+  Fix: `useOverlayOcclusion()` (`apps/console/src/state/`) watches the
+  document (MutationObserver + resize/scroll) for any visible overlay
+  (`OVERLAY_SELECTOR`: dialog/alertdialog/menu/listbox roles,
+  `data-slot` popover/dialog/menu/select content, `[data-noodlecup-overlay]`)
+  and the native slot calls `browser.setVisible(false)` while one is open.
+  Any new overlay component must match the selector contract.
+
+### Unpacked Electron on Ubuntu: `chrome-sandbox` SUID → `--no-sandbox`
+- The packaged binary
+  (`apps/desktop/release/linux-unpacked/@noodlecupdesktop`) ships a
+  `chrome-sandbox` helper that must be **setuid root** to work; on this
+  Ubuntu host it is not (`-rwxr-xr-x`), so Electron refuses to start.
+- **Fix:** the launcher `~/.local/bin/noodlecup` execs the unpacked binary
+  with `--no-sandbox "$@"` (plus a `~/.local/share/applications/noodlecup.desktop`
+  entry pointing at it). Keep `--no-sandbox` in the wrapper — do not try to
+  chmod the sandbox binary without root intent.
+
+### `ExtensionBridgeHub.cleanup()` flag fix (`95b0206`)
+- The bridge transport's `close()` is guarded: `close: () => { if (closed)
+  return; … }`. `cleanup()` therefore sets `closed = true` **first** (to stop
+  listener noise) — which would make a subsequent `transport.close()` a
+  no-op and leave the extension socket dangling.
+- **Fix:** `cleanup()` explicitly calls
+  `closeQuietly(socket, 1000, "bridge_closed")` after setting the flag
+  (see the comment in `extension-bridge-hub.ts`). Rule: never rely on
+  `transport.close()` after the `closed` flag is set.
+
+## 8. Runtime process & tooling gotchas
+
+### Single-process `pty-bridge.py` (`ee1c339`)
+- `apps/server/src/runtime/pty-bridge.py` runs **one process per terminal**:
+  `pty.fork()` → parent loops on `select.select()` over the master fd with a
+  timeout, reaping the child with `os.waitpid(pid, os.WNOHANG)` each pass.
+- **Never add a double-fork reaper** (classic daemon trick): the bridge must
+  stay attached so `terminal_resize` (TIOCSWINSZ) and exit-status reporting
+  work; a reaping grandparent breaks `waitpid` and leaks the PTY.
+
+### `git-info.ts` output handling (`10cd2bc`)
+- `runGit` trims stdout by default, but **`out.trim()` destroys the leading
+  space of porcelain's first line** (` M file` → `M file`), corrupting the XY
+  status pair. Multi-line, whitespace-significant outputs (porcelain,
+  numstat, patches) must pass `{ leadingWhitespace: true }`, which strips
+  only the trailing newline.
+- **Platform detection must use `platform()` from `node:os`**, not
+  `process.platform` string reads scattered inline — see
+  `terminal-manager.ts` / `open-in-app.ts` (`import { platform } from
+  "node:os"`; win32 → powershell/python, darwin → `open`, else `xdg-open`).
+
+### OpenCode `websearch` root cause (`19a668c`)
+- Isolated per-profile OpenCode runs use their own XDG dirs, so the profile's
+  `opencode.db` (`<credentialDir>/xdg/data/opencode/opencode.db`) had **no
+  `kv["websearch:provider"]` row** — web search then failed or prompted.
+- **Fix 1 (seed):** `seedOpencodeWebSearchIfUnset()` inserts
+  `kv["websearch:provider"] = "random"` (JSON-quoted) when the `kv` table
+  exists and the key is missing; best-effort, never touches
+  `credential`/`account` tables, never throws.
+- **Fix 2 (tolerant elicitation):** OpenCode asks provider choice via ACP
+  `ask()`/elicitation requests. The shared ACP client
+  (`packages/bridges/src/acp/client.ts`) normalizes
+  `elicitation/create|request|ask` and `ask` methods instead of failing the
+  turn with "unsupported method": **auto mode** answers websearch choice/
+  provider forms with valid accept content; **prompt mode** cancels cleanly
+  with a structured notice (no crash).
+
+## 9. Console UI primitives & theming
+
+### shadcn-style Base UI Select (`9a74a2b`)
+- **Decision:** replace every native `<select>` with a shadcn-style
+  `@base-ui/react/select` primitive. Verified: **zero `<select` occurrences
+  in `apps/console/src`**. Native selects render OS widgets that break the
+  zinc theme and cannot be styled with the OKLCH tokens.
+
+### Font Management: App vs Workbench scopes (`3cecd1e`)
+- Two independent font scopes configured in General Settings:
+  **App** (chrome: `--nc-app-font-family/-size/-color`) and **Workbench**
+  (content: `--nc-workbench-font-family/-size/…`) — CSS custom properties in
+  `theme.css` consumed by the respective component trees. Settings sections
+  are data-driven (`FontSettingsSection.tsx`); add new font knobs as
+  `--nc-*` vars, never per-component inline styles.
