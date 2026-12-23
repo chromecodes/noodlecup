@@ -96,7 +96,7 @@ export const COMPONENT_CATALOG: readonly ComponentCatalogEntry[] = [
   {
     name: "Select",
     filePath: "apps/console/src/components/ui/select.tsx",
-    description: "shadcn-style select on Base UI. The only select in the app — never a native <select>.",
+    description: "shadcn-style select on Base UI. The only select in the app — never a native HTML select element.",
     snippet: `<Select value={v} items={toSelectItems(opts)} onValueChange={setV}>…</Select>`,
   },
   {
