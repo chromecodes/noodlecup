@@ -56,8 +56,17 @@ export function resolveShell(explicit?: string | null): string {
  * and the compiled output tree (`dist/runtime/`). tsc does not copy the Python
  * file, so dist resolves back to `../../src/runtime/pty-bridge.py`.
  */
+export function preferUnpackedAsarPath(path: string): string {
+  const unpacked = path.replace(/([\\/])app\.asar([\\/])/, "$1app.asar.unpacked$2");
+  return unpacked !== path && existsSync(unpacked) ? unpacked : path;
+}
+
 export function resolvePtyBridgePath(): string {
   const local = fileURLToPath(new URL("./pty-bridge.py", import.meta.url));
+  // Packaged Electron apps live inside app.asar; OS spawn needs the unpacked
+  // copy (electron-builder asarUnpack maps it beside app.asar).
+  const unpacked = preferUnpackedAsarPath(local);
+  if (unpacked !== local) return unpacked;
   if (existsSync(local)) return local;
   const source = fileURLToPath(new URL("../../src/runtime/pty-bridge.py", import.meta.url));
   if (existsSync(source)) return source;

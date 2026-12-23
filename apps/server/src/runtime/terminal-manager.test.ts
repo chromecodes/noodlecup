@@ -1,9 +1,10 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   appendCapped,
+  preferUnpackedAsarPath,
   resolvePtyBridgePath,
   resolveShell,
   TerminalManager,
@@ -42,6 +43,22 @@ describe("resolvePtyBridgePath", () => {
     const path = resolvePtyBridgePath();
     expect(path.endsWith("pty-bridge.py")).toBe(true);
     expect(existsSync(path)).toBe(true);
+  });
+
+  it("prefers the unpacked asar copy when packaged with electron-builder", () => {
+    const root = mkdtempSync(join(tmpdir(), "nc-asar-"));
+    try {
+      const unpackedDir = join(root, "app.asar.unpacked", "dist");
+      mkdirSync(unpackedDir, { recursive: true });
+      const unpacked = join(unpackedDir, "pty-bridge.py");
+      writeFileSync(unpacked, "# bridge");
+      const asarPath = join(root, "app.asar", "dist", "pty-bridge.py");
+      expect(preferUnpackedAsarPath(asarPath)).toBe(unpacked);
+      // Unrelated paths are untouched.
+      expect(preferUnpackedAsarPath("/tmp/pty-bridge.py")).toBe("/tmp/pty-bridge.py");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

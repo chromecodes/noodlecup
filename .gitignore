@@ -4,6 +4,7 @@ node_modules/
 # Build output
 dist/
 build/
+release/
 *.tsbuildinfo
 
 # Local runtime state & secrets (never push to git)

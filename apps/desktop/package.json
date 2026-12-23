@@ -2,6 +2,8 @@
   "name": "@noodlecup/desktop",
   "version": "0.1.0",
   "private": true,
+  "description": "Noodlecup desktop shell: native WebContentsView browser on the same Chromium engine.",
+  "author": "Noodlecup",
   "type": "module",
   "main": "dist/main.mjs",
   "scripts": {
@@ -9,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "dev": "node scripts/build.mjs && electron .",
     "start": "electron .",
-    "pack": "node scripts/build.mjs && electron-builder --dir --config electron-builder.json"
+    "pack": "node scripts/build.mjs && electron-builder --dir --config electron-builder.json",
+    "dist": "node scripts/build.mjs && electron-builder --config electron-builder.json"
   },
   "dependencies": {
     "@noodlecup/browser": "workspace:*",
