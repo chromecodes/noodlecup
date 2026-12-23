@@ -61,6 +61,17 @@ export const NormalizedEventSchema = z.discriminatedUnion("type", [
     type: z.literal("handoff"),
     profileName: z.string(),
   }),
+  /**
+   * Real per-turn token/cost usage reported by a harness bridge. Fields a
+   * bridge cannot report are absent/null; `/api/threads/:id/stats` aggregates
+   * these persisted rows and never fabricates missing numbers.
+   */
+  z.object({
+    type: z.literal("usage"),
+    inputTokens: z.number().nonnegative().nullable().optional(),
+    outputTokens: z.number().nonnegative().nullable().optional(),
+    costUsd: z.number().nonnegative().nullable().optional(),
+  }),
 ]);
 export type NormalizedEvent = z.infer<typeof NormalizedEventSchema>;
 export type NormalizedEventType = NormalizedEvent["type"];

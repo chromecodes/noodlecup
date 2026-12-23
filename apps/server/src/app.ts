@@ -18,23 +18,34 @@ import {
   BrowserPolicySchema,
   BrowserTakeoverResumeInputSchema,
   BrowserViewportInputSchema,
+  CreateAttachmentSchema,
   CreateBrowserRecipeSchema,
   CreateNoteSchema,
   CreateProfileSchema,
   CreateProjectSchema,
+  CreatePromptSchema,
+  CreateQueuedMessageSchema,
   CreateThreadSchema,
+  CreateTicketSchema,
   ForkThreadSchema,
   FsMkdirSchema,
   GitCheckoutInputSchema,
+  GitCommitInputSchema,
   GitCreateBranchInputSchema,
+  GitPushInputSchema,
+  GitStageInputSchema,
   LoginStartSchema,
   OpenInAppInputSchema,
   PatchNoteSchema,
   PatchProfileSchema,
   PatchProjectSchema,
+  PatchPromptSchema,
   PatchThreadSchema,
+  PatchTicketSchema,
   PermissionResponseSchema,
   PutVaultFileSchema,
+  ResolveHandoverSchema,
+  RetryMessageSchema,
   SecretInputSchema,
   SendMessageSchema,
   UpdateBrowserRecipeSchema,
@@ -62,13 +73,39 @@ import { LoginRunner } from "./runtime/login-runner.js";
 import { createDirectory, FsBrowserError, listDirectories } from "./runtime/fs-browser.js";
 import {
   checkoutBranch,
+  commitStagedWithStatus,
   createBranch,
   getGitStatus,
   getProjectGitDiff,
   getProjectGitInfo,
   isCleanWorkingTree,
   listProjectGitBranches,
+  pushBranch,
+  stagePaths,
+  unstagePaths,
 } from "./runtime/git-info.js";
+import {
+  AttachmentError,
+  AttachmentStore,
+  formatAttachmentContext,
+} from "./runtime/attachment-store.js";
+import { listProjectFiles } from "./runtime/project-files.js";
+import { scanSkills } from "./runtime/skill-scanner.js";
+import {
+  resolveOrchestrationConfig,
+  type OrchestrationConfig,
+} from "./runtime/orchestration/config.js";
+import { SwitchEngine } from "./runtime/orchestration/switch-engine.js";
+import { HandoverEngine } from "./runtime/orchestration/handover-engine.js";
+import { DiffGuard } from "./runtime/orchestration/diff-guard.js";
+import { LeaseWatchdog } from "./runtime/orchestration/lease-watchdog.js";
+import {
+  CheckpointError,
+  CheckpointService,
+} from "./runtime/orchestration/checkpoint-service.js";
+import { WorktreeHandoff } from "./runtime/orchestration/worktree-handoff.js";
+import { ConflictRadar } from "./runtime/orchestration/conflict-radar.js";
+import { OrchestratorLoop } from "./runtime/orchestration/orchestrator-loop.js";
 import { openProjectInApp } from "./runtime/open-in-app.js";
 import {
   TERMINAL_MAX_COLS,
@@ -113,6 +150,12 @@ export interface BuildAppOptions {
    * Defaults to the workspace `apps/web/dist` when present.
    */
   siteDir?: string;
+  /** Override orchestration tuning knobs (watchdog/checkpoints/conflict radar). */
+  orchestrationConfig?: Partial<OrchestrationConfig>;
+  /** Override worktree base dir (defaults to `<NOODLECUP_HOME>/worktrees`). */
+  worktreesRoot?: string;
+  /** Override home for user skill scanning (`~/.agents/skills`). */
+  skillHome?: string;
 }
 
 export interface BuiltApp {
@@ -123,6 +166,15 @@ export interface BuiltApp {
   bridges: Record<string, HarnessBridge>;
   browserService: BrowserService;
   extensionBridgeHub: ExtensionBridgeHub;
+  attachmentStore: AttachmentStore;
+  switches: SwitchEngine;
+  handovers: HandoverEngine;
+  diffGuard: DiffGuard;
+  checkpoints: CheckpointService;
+  worktreeHandoff: WorktreeHandoff;
+  conflictRadar: ConflictRadar;
+  leaseWatchdog: LeaseWatchdog;
+  orchestrator: OrchestratorLoop;
   close: () => Promise<void>;
 }
 
@@ -310,8 +362,37 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     onDriverChange: (driver) => browserService.setExtensionDriver(driver),
   });
 
+  const repos = opts.repos;
+  const orchestrationConfig = resolveOrchestrationConfig(opts.orchestrationConfig ?? {});
+  let broadcastAll: (payload: unknown) => void = () => {};
+  const gitDiffTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
   const browserMcpEnabled = opts.browserMcp?.enabled ?? process.env.NOODLECUP_BROWSER_MCP === "1";
-  const sessionManager = new SessionManager(opts.repos, (harnessId) => {
+  const attachmentStore = new AttachmentStore(repos, { home });
+  const switches = new SwitchEngine(repos, orchestrationConfig);
+  const handovers = new HandoverEngine(repos, orchestrationConfig, switches);
+  const diffGuard = new DiffGuard(repos, { config: orchestrationConfig, handoverEngine: handovers });
+  const checkpoints = new CheckpointService(repos, orchestrationConfig);
+  const worktreeHandoff = new WorktreeHandoff(repos, {
+    config: orchestrationConfig,
+    home,
+    ...(opts.worktreesRoot ? { worktreesRoot: opts.worktreesRoot } : {}),
+  });
+  const conflictRadar = new ConflictRadar(repos, {
+    config: orchestrationConfig,
+    onConflicts: (projectId, pairs) => broadcastAll({ type: "conflicts_updated", projectId, pairs }),
+  });
+  const leaseWatchdog = new LeaseWatchdog(repos, {
+    config: orchestrationConfig,
+    onLockUpdate: (projectId, locks) => broadcastAll({ type: "lock_updated", projectId, locks }),
+    onTicketUpdate: (ticket) => broadcastAll({ type: "ticket_updated", ticket }),
+  });
+
+  let beforeTurnHandler: (threadId: string, cwd: string) => Promise<void> | void = () => {};
+  let afterTurnHandler: (threadId: string, cwd: string) => Promise<void> | void = () => {};
+  let onWorkspaceChangedHandler: (threadId: string) => void = () => {};
+
+  const sessionManager = new SessionManager(repos, (harnessId) => {
     const b = bridges[harnessId];
     if (!b) throw new Error(`no bridge registered for harness: ${harnessId}`);
     return b;
@@ -325,10 +406,151 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
           },
         }
       : {}),
+    onWorkspaceChanged: (threadId) => onWorkspaceChangedHandler(threadId),
+    beforeTurn: (threadId, cwd) => beforeTurnHandler(threadId, cwd),
+    afterTurn: (threadId, cwd) => afterTurnHandler(threadId, cwd),
   });
   // Prime the secret cache whenever a profile is about to be used via routes.
 
-  const repos = opts.repos;
+  const scheduleGitDiffChanged = (projectId: string): void => {
+    if (!projectId || gitDiffTimers.has(projectId)) return;
+    const timer = setTimeout(() => {
+      gitDiffTimers.delete(projectId);
+      broadcastAll({ type: "git_diff_changed", projectId });
+      conflictRadar.schedule(projectId);
+    }, 200);
+    timer.unref?.();
+    gitDiffTimers.set(projectId, timer);
+  };
+
+  onWorkspaceChangedHandler = (threadId: string): void => {
+    const thread = repos.threads.get(threadId);
+    if (thread?.projectId) scheduleGitDiffChanged(thread.projectId);
+  };
+
+  const drainingQueue = new Set<string>();
+  const drainQueue = async (threadId: string): Promise<void> => {
+    if (drainingQueue.has(threadId)) return;
+    drainingQueue.add(threadId);
+    try {
+      for (;;) {
+        const items = repos.threadQueue.listByThread(threadId);
+        if (items.length === 0) return;
+        const next = items[0]!;
+        if (!repos.threadQueue.delete(next.id)) return;
+        const remaining = repos.threadQueue.listByThread(threadId);
+        broadcastAll({ type: "queue_updated", threadId, items: remaining });
+        if (!repos.threads.get(threadId)) return;
+        let resolved: ReturnType<AttachmentStore["resolveForMessage"]>;
+        try {
+          resolved = attachmentStore.resolveForMessage(threadId, next.attachmentIds);
+        } catch (e) {
+          const rec = repos.threadEvents.append(threadId, "system", {
+            type: "error",
+            message: e instanceof Error ? e.message : String(e),
+          });
+          broadcastThread(rec);
+          continue;
+        }
+        try {
+          await sessionManager.sendMessage(threadId, next.text, {
+            attachments: resolved,
+            attachmentContext: formatAttachmentContext(resolved),
+          });
+        } catch (e) {
+          const rec = repos.threadEvents.append(threadId, "system", {
+            type: "error",
+            message: e instanceof Error ? e.message : String(e),
+          });
+          broadcastThread(rec);
+        }
+        return;
+      }
+    } finally {
+      drainingQueue.delete(threadId);
+    }
+  };
+
+  beforeTurnHandler = (threadId: string, cwd: string): void => {
+    const thread = repos.threads.get(threadId);
+    if (!thread?.projectId) return;
+    try {
+      diffGuard.captureBaseline(threadId, cwd, { projectId: thread.projectId });
+    } catch {
+      /* passive guard: baseline capture is best-effort */
+    }
+  };
+
+  afterTurnHandler = async (threadId: string, cwd: string): Promise<void> => {
+    const thread = repos.threads.get(threadId);
+    if (!thread) return;
+    if (thread.projectId) {
+      const projectId = thread.projectId;
+      try {
+        if (diffGuard.hasBaseline(threadId)) {
+          const activeTicket = repos.tickets
+            .list({ projectId })
+            .find(
+              (t) =>
+                t.threadId === threadId &&
+                t.status !== "done" &&
+                t.status !== "failed" &&
+                t.status !== "blocked",
+            );
+          const guard = await diffGuard.checkAfterTurn({
+            threadId,
+            projectId,
+            rootPath: cwd,
+            ...(activeTicket ? { ticketId: activeTicket.id } : {}),
+            actorId: "local-user",
+          });
+          for (const handover of guard.quarantined) {
+            broadcastAll({ type: "handover_updated", handover });
+          }
+          if (guard.changed.length > 0 || guard.restored.length > 0) {
+            scheduleGitDiffChanged(projectId);
+          }
+        }
+      } catch {
+        /* passive guard must never fail a turn */
+      }
+      if (orchestrationConfig.checkpointsEnabled && existsSync(cwd)) {
+        try {
+          await checkpoints.captureAndPrune(cwd, threadId);
+        } catch {
+          /* non-git cwd or transient git failure: no checkpoint */
+        }
+      }
+    }
+    await drainQueue(threadId).catch(() => undefined);
+  };
+
+  const orchestrator = new OrchestratorLoop(repos, {
+    config: orchestrationConfig,
+    onTicketUpdate: (ticket) => broadcastAll({ type: "ticket_updated", ticket }),
+    dispatch: async (ticket, prompt) => {
+      if (!ticket.threadId) return { ok: true };
+      const thread = repos.threads.get(ticket.threadId);
+      if (!thread) return { ok: false, error: "ticket thread not found" };
+      const profile = repos.profiles.get(thread.profileId);
+      if (profile) {
+        await resolveSecretsAsync(profile).catch(() => undefined);
+        if (profile.status === "needs_auth") {
+          return { ok: false, error: `Profile "${profile.name}" is not signed in` };
+        }
+      }
+      try {
+        await sessionManager.sendMessageAndWait(thread.id, prompt);
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+      const updated = repos.threads.get(thread.id);
+      if (updated?.status === "error" && updated.lastError) {
+        return { ok: false, error: updated.lastError };
+      }
+      return { ok: true };
+    },
+  });
 
   // Vault over allowlisted roots only (vault-service enforces realpath +
   // symlink containment); project-docs resolves through the project repo.
@@ -378,7 +600,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
   app.delete("/api/projects/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
-    for (const t of repos.threads.list(id)) await sessionManager.close(t.id).catch(() => {});
+    for (const t of repos.threads.list(id)) {
+      await sessionManager.close(t.id).catch(() => {});
+      try { attachmentStore.deleteThreadAttachments(t.id); } catch { /* best-effort */ }
+    }
     // The project's browser session (if any) goes away with it.
     await browserService.evict(id).catch(() => {});
     return repos.projects.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "project not found"));
@@ -921,7 +1146,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         threadCount: dependentThreads.length,
       });
     }
-    for (const t of dependentThreads) await sessionManager.close(t.id).catch(() => {});
+    for (const t of dependentThreads) {
+      await sessionManager.close(t.id).catch(() => {});
+      try { attachmentStore.deleteThreadAttachments(t.id); } catch { /* best-effort */ }
+    }
     const deleted = repos.profiles.delete(id, { cascade });
     if (!deleted) return reply.code(404).send(bad(404, "profile not found"));
     if (profile.secretRef) await secretStore.delete(profile.secretRef).catch(() => {});
@@ -1034,7 +1262,9 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
   app.delete("/api/threads/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
     await sessionManager.close(id);
+    try { attachmentStore.deleteThreadAttachments(id); } catch { /* best-effort */ }
     return repos.threads.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "thread not found"));
   });
   app.post("/api/threads/:id/fork", async (req, reply) => {
@@ -1059,17 +1289,20 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
   app.get("/api/threads/:id/stats", async (req, reply) => {
     const { id } = req.params as { id: string };
-    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
-    // Honest stats: no harness bridge currently emits token-usage or cost
-    // events, so every field is null rather than fabricated. This endpoint is
-    // the stable seam to fill once bridges report real usage.
+    const thread = repos.threads.get(id);
+    if (!thread) return reply.code(404).send(bad(404, "thread not found"));
+    // Honest stats: aggregate only real persisted `usage` events; absent
+    // fields stay null (never estimated or fabricated). Context fields come
+    // from the active profile's persisted context_usage snapshot.
+    const usage = repos.threadEvents.aggregateUsage(id);
+    const sessionRow = repos.threadSessions.get(id, thread.profileId);
     const stats: ThreadStats = {
-      inputTokens: null,
-      outputTokens: null,
-      costUsd: null,
-      contextUsedPct: null,
-      contextUsedTokens: null,
-      contextLimitTokens: null,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      costUsd: usage.costUsd,
+      contextUsedPct: sessionRow?.contextUsedPct ?? null,
+      contextUsedTokens: sessionRow?.contextUsedTokens ?? null,
+      contextLimitTokens: sessionRow?.contextLimitTokens ?? null,
     };
     return stats;
   });
@@ -1173,9 +1406,477 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     }
   });
 
+  // ---- M0 orchestration REST routes (blueprint §3.1) ----
+  app.get("/api/tickets", async (req) => {
+    const q = req.query as { projectId?: string; status?: string };
+    const filter: { projectId?: string; status?: string } = {};
+    if (q.projectId !== undefined && q.projectId.length > 0) filter.projectId = q.projectId;
+    if (q.status !== undefined && q.status.length > 0) filter.status = q.status;
+    return repos.tickets.list(filter);
+  });
+  app.post("/api/tickets", async (req, reply) => {
+    const p = parse(CreateTicketSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid ticket payload"));
+    const input = p.data!;
+    if (!repos.projects.get(input.projectId)) {
+      return reply.code(400).send(bad(400, "project not found"));
+    }
+    if (input.parentTicketId && !repos.tickets.get(input.parentTicketId)) {
+      return reply.code(400).send(bad(400, "parent ticket not found"));
+    }
+    if (input.threadId) {
+      const th = repos.threads.get(input.threadId);
+      if (!th) return reply.code(400).send(bad(400, "thread not found"));
+      if (th.projectId !== input.projectId) {
+        return reply.code(400).send(bad(400, "thread does not belong to project"));
+      }
+    }
+    const created = repos.tickets.create(input);
+    broadcastAll({ type: "ticket_updated", ticket: created });
+    return reply.code(201).send(created);
+  });
+  app.get("/api/tickets/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const ticket = repos.tickets.get(id);
+    if (!ticket) return reply.code(404).send(bad(404, "ticket not found"));
+    return {
+      ticket,
+      steps: repos.ticketSteps.listByTicket(id),
+      locks: repos.fileLocks.listByTicket(id),
+      handovers: repos.handovers.list({ ticketId: id }),
+    };
+  });
+  app.patch("/api/tickets/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(PatchTicketSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid ticket payload"));
+    if (Object.keys(p.data!).length === 0) {
+      return reply.code(400).send(bad(400, "nothing to update"));
+    }
+    const updated = repos.tickets.patch(id, p.data!);
+    if (!updated) return reply.code(404).send(bad(404, "ticket not found"));
+    broadcastAll({ type: "ticket_updated", ticket: updated });
+    return updated;
+  });
+  app.post("/api/tickets/:id/run", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.tickets.get(id)) return reply.code(404).send(bad(404, "ticket not found"));
+    const updated = orchestrator.start(id);
+    if (!updated) return reply.code(404).send(bad(404, "ticket not found"));
+    return updated;
+  });
+  app.post("/api/tickets/:id/worktree-handoff", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.tickets.get(id)) return reply.code(404).send(bad(404, "ticket not found"));
+    const body = (req.body ?? {}) as { branchName?: unknown };
+    if (body.branchName !== undefined && typeof body.branchName !== "string") {
+      return reply.code(400).send(bad(400, "branchName must be a string"));
+    }
+    const result = await worktreeHandoff.promote(
+      id,
+      body.branchName !== undefined ? { branchName: body.branchName } : {},
+    );
+    if (!result.ok) return reply.code(result.statusCode).send(bad(result.statusCode, result.error));
+    broadcastAll({ type: "ticket_updated", ticket: result.ticket });
+    broadcastAll({
+      type: "lock_updated",
+      projectId: result.ticket.projectId,
+      locks: repos.fileLocks.listByProject(result.ticket.projectId),
+    });
+    scheduleGitDiffChanged(result.ticket.projectId);
+    return result.ticket;
+  });
+  app.get("/api/locks", async (req) => {
+    const q = req.query as { projectId?: string };
+    if (q.projectId !== undefined && q.projectId.length > 0) {
+      return repos.fileLocks.listByProject(q.projectId);
+    }
+    return repos.fileLocks.listAll();
+  });
+  app.post("/api/locks/:id/force-release", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const released = leaseWatchdog.forceReleaseLock(id, { actorId: "local-user" });
+    if (!released) return reply.code(404).send(bad(404, "lock not found"));
+    return { ok: true as const, ...released };
+  });
+  app.get("/api/handovers", async (req) => {
+    const q = req.query as { projectId?: string; status?: string };
+    const filter: { projectId?: string; status?: string } = {};
+    if (q.projectId !== undefined && q.projectId.length > 0) filter.projectId = q.projectId;
+    if (q.status !== undefined && q.status.length > 0) filter.status = q.status;
+    return repos.handovers.list(filter);
+  });
+  app.post("/api/handovers/:id/resolve", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(ResolveHandoverSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid handover resolution payload"));
+    const rec = repos.handovers.get(id);
+    if (!rec) return reply.code(404).send(bad(404, "handover not found"));
+    if (rec.status !== "pending" && rec.status !== "conflict") {
+      return reply.code(409).send(bad(409, "handover already resolved"));
+    }
+    const input: { decision: "apply" | "reject"; resolvedContent?: string | null } = {
+      decision: p.data!.decision,
+    };
+    if (p.data!.resolvedContent !== undefined) input.resolvedContent = p.data!.resolvedContent;
+    try {
+      const resolved = await handovers.resolve(id, input);
+      if (!resolved) return reply.code(404).send(bad(404, "handover not found"));
+      broadcastAll({ type: "handover_updated", handover: resolved });
+      if (resolved.status === "applied") {
+        const projectId = resolved.projectId;
+        scheduleGitDiffChanged(projectId);
+      }
+      return resolved;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/already resolved/.test(msg)) return reply.code(409).send(bad(409, msg));
+      return reply.code(500).send(bad(500, msg));
+    }
+  });
+  app.get("/api/threads/:id/checkpoints", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const thread = repos.threads.get(id);
+    if (!thread) return reply.code(404).send(bad(404, "thread not found"));
+    if (!thread.projectId) return [];
+    const project = repos.projects.get(thread.projectId);
+    if (!project) return [];
+    try {
+      return await checkpoints.list(project.rootPath, id);
+    } catch (e) {
+      if (e instanceof CheckpointError) {
+        return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      }
+      return reply.code(500).send(bad(500, "failed to list checkpoints"));
+    }
+  });
+  app.post("/api/threads/:id/checkpoints/:turn/restore", async (req, reply) => {
+    const { id, turn: turnRaw } = req.params as { id: string; turn: string };
+    const thread = repos.threads.get(id);
+    if (!thread) return reply.code(404).send(bad(404, "thread not found"));
+    if (!/^\d+$/.test(turnRaw)) return reply.code(400).send(bad(400, "invalid checkpoint turn"));
+    const turn = Number(turnRaw);
+    if (!Number.isSafeInteger(turn) || turn < 1) {
+      return reply.code(400).send(bad(400, "invalid checkpoint turn"));
+    }
+    if (!thread.projectId) return reply.code(404).send(bad(404, "project not found"));
+    const project = repos.projects.get(thread.projectId);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    try {
+      const restored = await checkpoints.restore(project.rootPath, id, turn, {
+        projectId: project.id,
+      });
+      scheduleGitDiffChanged(project.id);
+      conflictRadar.schedule(project.id);
+      return restored;
+    } catch (e) {
+      if (e instanceof CheckpointError) {
+        return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      }
+      return reply.code(500).send(bad(500, "failed to restore checkpoint"));
+    }
+  });
+  app.get("/api/projects/:id/git/conflicts", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const res = await conflictRadar.scan(id);
+    return { pairs: res.pairs };
+  });
+
+  // ---- Chat backend P0/P1/P2 routes (blueprint §3.2) ----
+  app.post("/api/threads/:id/attachments", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(CreateAttachmentSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid attachment payload"));
+    try {
+      const created = attachmentStore.create(id, {
+        name: p.data!.name,
+        mimeType: p.data!.mimeType,
+        dataBase64: p.data!.dataBase64,
+        actorId: "local-user",
+      });
+      return reply.code(201).send(created);
+    } catch (e) {
+      if (e instanceof AttachmentError) {
+        return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      }
+      return reply.code(500).send(bad(500, "failed to store attachment"));
+    }
+  });
+  app.get("/api/threads/:id/attachments", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    return attachmentStore.list(id);
+  });
+  app.get("/api/threads/:id/attachments/:attId", async (req, reply) => {
+    const { id, attId } = req.params as { id: string; attId: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    let file: ReturnType<AttachmentStore["readFile"]>;
+    try {
+      file = attachmentStore.readFile(id, attId);
+    } catch {
+      file = null;
+    }
+    if (!file) return reply.code(404).send(bad(404, "attachment not found"));
+    return reply
+      .code(200)
+      .header("Content-Type", file.record.mimeType)
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Content-Length", String(file.buffer.length))
+      .send(file.buffer);
+  });
+  app.get("/api/skills", async (req, reply) => {
+    const q = req.query as { projectId?: string };
+    let projectRoot: string | null = null;
+    if (q.projectId !== undefined && q.projectId.length > 0) {
+      const project = repos.projects.get(q.projectId);
+      if (!project) return reply.code(404).send(bad(404, "project not found"));
+      projectRoot = project.rootPath;
+    }
+    return scanSkills({
+      projectRoot,
+      ...(opts.skillHome !== undefined ? { home: opts.skillHome } : {}),
+    });
+  });
+  app.get("/api/prompts", async () => repos.prompts.list());
+  app.post("/api/prompts", async (req, reply) => {
+    const p = parse(CreatePromptSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid prompt payload"));
+    const created = repos.prompts.create({
+      title: p.data!.title,
+      content: p.data!.content,
+      actorId: "local-user",
+    });
+    return reply.code(201).send(created);
+  });
+  app.patch("/api/prompts/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(PatchPromptSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid prompt payload"));
+    if (p.data!.title === undefined && p.data!.content === undefined) {
+      return reply.code(400).send(bad(400, "nothing to update"));
+    }
+    const updated = repos.prompts.patch(id, p.data!);
+    return updated ? updated : reply.code(404).send(bad(404, "prompt not found"));
+  });
+  app.delete("/api/prompts/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return repos.prompts.delete(id)
+      ? reply.code(204).send()
+      : reply.code(404).send(bad(404, "prompt not found"));
+  });
+  app.get("/api/threads/:id/queue", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    return repos.threadQueue.listByThread(id);
+  });
+  app.post("/api/threads/:id/queue", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    const p = parse(CreateQueuedMessageSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid queued message payload"));
+    const attachmentIds = p.data!.attachmentIds ?? [];
+    for (const attId of attachmentIds) {
+      const att = repos.threadAttachments.get(attId);
+      if (!att || att.threadId !== id) {
+        return reply.code(400).send(bad(400, `attachment not found: ${attId}`));
+      }
+    }
+    const created = repos.threadQueue.enqueue({
+      threadId: id,
+      actorId: "local-user",
+      text: p.data!.text,
+      attachmentIds,
+    });
+    const items = repos.threadQueue.listByThread(id);
+    broadcastAll({ type: "queue_updated", threadId: id, items });
+    return reply.code(201).send(created);
+  });
+  app.delete("/api/threads/:id/queue/:itemId", async (req, reply) => {
+    const { id, itemId } = req.params as { id: string; itemId: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    const item = repos.threadQueue.get(itemId);
+    if (!item || item.threadId !== id) {
+      return reply.code(404).send(bad(404, "queued message not found"));
+    }
+    repos.threadQueue.delete(itemId);
+    broadcastAll({ type: "queue_updated", threadId: id, items: repos.threadQueue.listByThread(id) });
+    return reply.code(204).send();
+  });
+  app.post("/api/threads/:id/messages/retry", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    const p = parse(RetryMessageSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid retry payload"));
+    const profile = repos.profiles.get(repos.threads.get(id)!.profileId);
+    if (profile) await resolveSecretsAsync(profile);
+    try {
+      const result = await sessionManager.retryLastFailed(
+        id,
+        p.data!.upToSeq,
+      );
+      return { ok: true as const, ...result };
+    } catch (e) {
+      if (e instanceof ConflictError) return reply.code(409).send(bad(409, e.message));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/no failed turn/.test(msg)) return reply.code(400).send(bad(400, msg));
+      if (/thread not found/.test(msg)) return reply.code(404).send(bad(404, msg));
+      return reply.code(502).send(bad(502, msg));
+    }
+  });
+  app.get("/api/threads/:id/export", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const thread = repos.threads.get(id);
+    if (!thread) return reply.code(404).send(bad(404, "thread not found"));
+    const q = req.query as { format?: string };
+    const format = (q.format ?? "md").toLowerCase();
+    if (format !== "md" && format !== "json") {
+      return reply.code(400).send(bad(400, "format must be md or json"));
+    }
+    const events = repos.threadEvents.listByThread(id, 5000);
+    const messages: Array<{ role: "user" | "assistant"; text: string; seq: number; createdAt: number }> = [];
+    let pending: { text: string; seq: number; createdAt: number } | null = null;
+    const flushPending = () => {
+      if (pending && pending.text.length > 0) {
+        messages.push({ role: "assistant", ...pending });
+      }
+      pending = null;
+    };
+    for (const ev of events) {
+      let payload: any = {};
+      try { payload = JSON.parse(ev.payloadJson); } catch { /* skip malformed */ }
+      if (ev.type === "user_message" && typeof payload?.text === "string") {
+        flushPending();
+        messages.push({ role: "user", text: payload.text, seq: ev.seq, createdAt: ev.createdAt });
+      } else if (ev.type === "assistant_delta" && typeof payload?.text === "string") {
+        if (!pending) pending = { text: "", seq: ev.seq, createdAt: ev.createdAt };
+        pending.text += payload.text;
+      } else if (ev.type === "assistant_message" && typeof payload?.text === "string") {
+        if (pending) flushPending();
+        else messages.push({ role: "assistant", text: payload.text, seq: ev.seq, createdAt: ev.createdAt });
+      }
+    }
+    flushPending();
+    const safeId = id.replace(/[^A-Za-z0-9._-]/g, "_");
+    if (format === "json") {
+      return reply
+        .header("Content-Disposition", `attachment; filename="thread-${safeId}.json"`)
+        .type("application/json; charset=utf-8")
+        .send(JSON.stringify({
+          thread: {
+            id: thread.id,
+            title: thread.title,
+            projectId: thread.projectId,
+            profileId: thread.profileId,
+            createdAt: thread.createdAt,
+          },
+          messages,
+        }, null, 2));
+    }
+    let md = `# ${thread.title}\n\n`;
+    for (const m of messages) {
+      md += `## ${m.role === "user" ? "User" : "Assistant"}\n\n${m.text}\n\n`;
+    }
+    return reply
+      .header("Content-Disposition", `attachment; filename="thread-${safeId}.md"`)
+      .type("text/markdown; charset=utf-8")
+      .send(md);
+  });
+  app.get("/api/projects/:id/files", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const q = req.query as { q?: string; limit?: string };
+    const rawLimit = q.limit !== undefined ? Number(q.limit) : undefined;
+    const limit = rawLimit !== undefined && Number.isFinite(rawLimit) ? rawLimit : 100;
+    return listProjectFiles(project.rootPath, {
+      ...(q.q !== undefined ? { q: q.q } : {}),
+      limit,
+    });
+  });
+  app.post("/api/projects/:id/git/stage", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const p = parse(GitStageInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid git stage payload"));
+    const paths = p.data!.paths;
+    if (p.data!.all !== true && (!paths || paths.length === 0)) {
+      return reply.code(400).send(bad(400, "paths or all is required"));
+    }
+    const res = await stagePaths(project.rootPath, {
+      ...(paths !== undefined ? { paths } : {}),
+      ...(p.data!.all !== undefined ? { all: p.data!.all } : {}),
+    });
+    if (!res.ok) return reply.code(400).send(bad(400, res.error));
+    scheduleGitDiffChanged(id);
+    return getGitStatus(project.rootPath);
+  });
+  app.post("/api/projects/:id/git/unstage", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const p = parse(GitStageInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid git unstage payload"));
+    const paths = p.data!.paths;
+    if (p.data!.all !== true && (!paths || paths.length === 0)) {
+      return reply.code(400).send(bad(400, "paths or all is required"));
+    }
+    const res = await unstagePaths(project.rootPath, {
+      ...(paths !== undefined ? { paths } : {}),
+      ...(p.data!.all !== undefined ? { all: p.data!.all } : {}),
+    });
+    if (!res.ok) return reply.code(400).send(bad(400, res.error));
+    scheduleGitDiffChanged(id);
+    return getGitStatus(project.rootPath);
+  });
+  app.post("/api/projects/:id/git/commit", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const p = parse(GitCommitInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid git commit payload"));
+    if (p.data!.message.trim().length === 0) {
+      return reply.code(400).send(bad(400, "commit message is required"));
+    }
+    const res = await commitStagedWithStatus(project.rootPath, p.data!.message);
+    if (!res.ok) return reply.code(400).send(bad(400, res.error));
+    scheduleGitDiffChanged(id);
+    return res.result;
+  });
+  app.post("/api/projects/:id/git/push", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const p = parse(GitPushInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid git push payload"));
+    const res = await pushBranch(project.rootPath, {
+      ...(p.data!.remote !== undefined ? { remote: p.data!.remote } : {}),
+      ...(p.data!.branch !== undefined ? { branch: p.data!.branch } : {}),
+    });
+    if (!res.ok) {
+      const msg = res.output || "git push failed";
+      const conflict = /rejected|non-fast-forward|fetch first|no upstream|no configured push destination|detached HEAD|invalid|not a git repository/i.test(msg);
+      const code = conflict ? 409 : 502;
+      return reply.code(code).send(bad(code, msg));
+    }
+    return { ok: true as const, remote: res.remote, branch: res.branch, output: res.output };
+  });
+
   // WebSocket: one HTTP upgrade router for the app socket (`/ws`) and the
   // optional MV3 extension bridge (`/ws/browser-bridge`).
   const wss = new WebSocketServer({ noServer: true });
+  broadcastAll = (payload: unknown) => {
+    const text = JSON.stringify(payload);
+    for (const ws of wss.clients) {
+      try {
+        if (ws.readyState === ws.OPEN) ws.send(text);
+      } catch {
+        /* dropped */
+      }
+    }
+  };
   const bridgeWss = new WebSocketServer({ noServer: true });
   app.server.on("upgrade", (req, socket, head) => {
     const rawUrl = req.url ?? "/";
@@ -1401,7 +2102,15 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     });
   });
 
+  const stopOrchestration = () => {
+    leaseWatchdog.stop();
+    conflictRadar.cancelAll();
+    for (const timer of gitDiffTimers.values()) clearTimeout(timer);
+    gitDiffTimers.clear();
+  };
+
   const close = async () => {
+    stopOrchestration();
     terminals.closeAll();
     await loginRunner.cancelAll().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
@@ -1416,10 +2125,34 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     await app.close().catch(() => {});
   };
   app.addHook("onClose", async () => {
+    stopOrchestration();
     await sessionManager.closeAll().catch(() => {});
     await extensionBridgeHub.close().catch(() => {});
     await browserService.closeAll().catch(() => {});
   });
 
-  return { app, sessionManager, loginRunner, secretStore, bridges, browserService, extensionBridgeHub, close };
+  leaseWatchdog.start();
+  // Recover any tickets that were open/in_progress/verifying before restart
+  // using SQLite state alone (blueprint §5.10). Fire-and-forget: boot never blocks.
+  void orchestrator.resumePending().catch(() => undefined);
+
+  return {
+    app,
+    sessionManager,
+    loginRunner,
+    secretStore,
+    bridges,
+    browserService,
+    extensionBridgeHub,
+    attachmentStore,
+    switches,
+    handovers,
+    diffGuard,
+    checkpoints,
+    worktreeHandoff,
+    conflictRadar,
+    leaseWatchdog,
+    orchestrator,
+    close,
+  };
 }

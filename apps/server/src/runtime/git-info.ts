@@ -2,7 +2,9 @@ import { spawn } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import type {
+  GitCommitResult,
   GitDiffFile,
+  GitPushResult,
   GitStatus,
   ProjectGitBranches,
   ProjectGitDiff,
@@ -25,30 +27,52 @@ const NOT_A_REPO_STATUS: GitStatus = {
   branches: [],
 };
 
+export interface RunGitOptions {
+  leadingWhitespace?: boolean;
+  /** Preserve stdout byte-for-byte (used for merge-file/content plumbing). */
+  raw?: boolean;
+  /** Optional stdin content. */
+  input?: string | Buffer;
+  timeoutMs?: number;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface GitRunResult {
+  ok: boolean;
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+
 /**
- * Run `git` with args, resolving stdout on success or a failure record. Never
- * uses a shell. By default stdout is trimmed (single-line callers); multi-line
- * output whose first column is whitespace-significant — porcelain, numstat,
- * patches — passes `{ leadingWhitespace: true }` so the exact bytes survive
- * (only the trailing newline is stripped).
+ * Run `git` with args, resolving stdout/exit code. Never uses a shell. By
+ * default stdout is trimmed (single-line callers); multi-line output whose
+ * first column is whitespace-significant — porcelain, numstat, patches —
+ * passes `{ leadingWhitespace: true }` so the exact bytes survive (only the
+ * trailing newline is stripped). `{ raw: true }` preserves exact stdout.
  */
-function runGit(
+export function runGit(
   args: string[],
   cwd: string,
-  opts: { leadingWhitespace?: boolean } = {},
-): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+  opts: RunGitOptions = {},
+): Promise<GitRunResult> {
   return new Promise((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn("git", args, { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn("git", args, {
+        cwd,
+        windowsHide: true,
+        stdio: [opts.input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
+        ...(opts.env ? { env: opts.env } : {}),
+      });
     } catch (e) {
-      resolve({ ok: false, stdout: "", stderr: String(e) });
+      resolve({ ok: false, code: null, stdout: "", stderr: String(e) });
       return;
     }
     let out = "";
     let err = "";
     let settled = false;
-    const done = (value: { ok: boolean; stdout: string; stderr: string }) => {
+    const done = (value: GitRunResult) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -56,17 +80,23 @@ function runGit(
     };
     const timer = setTimeout(() => {
       try { child.kill(); } catch { /* already gone */ }
-      done({ ok: false, stdout: "", stderr: "git timed out" });
-    }, GIT_TIMEOUT_MS);
+      done({ ok: false, code: null, stdout: "", stderr: "git timed out" });
+    }, opts.timeoutMs ?? GIT_TIMEOUT_MS);
     child.stdout?.on("data", (chunk: Buffer) => { out += chunk.toString(); });
     child.stderr?.on("data", (chunk: Buffer) => { err += chunk.toString(); });
-    child.on("error", (e) => done({ ok: false, stdout: "", stderr: String(e) }));
-    child.on("close", (code) =>
-      done({
-        ok: code === 0,
-        stdout: opts.leadingWhitespace ? out.replace(/\r?\n$/, "") : out.trim(),
-        stderr: err.trim(),
-      }));
+    child.on("error", (e) => done({ ok: false, code: null, stdout: "", stderr: String(e) }));
+    child.on("close", (code) => {
+      let stdout: string;
+      if (opts.raw) stdout = out;
+      else if (opts.leadingWhitespace) stdout = out.replace(/\r?\n$/, "");
+      else stdout = out.trim();
+      done({ ok: code === 0, code, stdout, stderr: err.trim() });
+    });
+    if (opts.input !== undefined) {
+      try {
+        child.stdin?.end(opts.input);
+      } catch { /* child gone */ }
+    }
   });
 }
 
@@ -514,4 +544,138 @@ export async function getProjectGitDiff(rootPath: string): Promise<ProjectGitDif
   }
 
   return { isGitRepo: true, branch: info.branch, files, totalAdditions, totalDeletions, truncated };
+}
+
+// ---- Git working-tree writes: stage / unstage / commit / push ----
+// All commands go through `spawn("git", args, { cwd })` with argument arrays
+// and `--` path separators. No shell interpolation, no `--force`, no hard reset.
+
+export type GitWriteResult = { ok: true } | { ok: false; error: string };
+
+/** Validate user-supplied repo-relative paths before passing them to git. */
+export function validateGitRelPaths(paths: readonly string[] | undefined): string[] | string {
+  if (!Array.isArray(paths) || paths.length === 0) return "no paths specified";
+  if (paths.length > 500) return "too many paths (max 500)";
+  const out: string[] = [];
+  for (const raw of paths) {
+    if (typeof raw !== "string") return "invalid path";
+    const p = raw.trim();
+    if (p.length === 0) return "invalid path";
+    if (p.length > 4096) return "path too long";
+    if (p.includes("\u0000")) return "invalid path";
+    if (isAbsolute(p)) return "paths must be relative to the project root";
+    if (p.startsWith("-")) return "paths must not start with \"-\"";
+    if (p.split(/[\\/]/).includes("..")) return "paths must stay inside the project root";
+    let normalized = p.replace(/\\/g, "/");
+    while (normalized.startsWith("./")) normalized = normalized.slice(2);
+    if (!normalized) return "invalid path";
+    out.push(normalized);
+  }
+  return out;
+}
+
+/** Stage explicit paths or the whole working tree (`all: true`). */
+export async function stagePaths(rootPath: string, opts: { paths?: string[]; all?: boolean }): Promise<GitWriteResult> {
+  if (!rootPath) return { ok: false, error: "project root missing" };
+  let args: string[];
+  if (opts.all === true && (opts.paths === undefined || opts.paths.length === 0)) {
+    args = ["-C", rootPath, "add", "-A", "--", "."];
+  } else {
+    const validated = validateGitRelPaths(opts.paths);
+    if (typeof validated === "string") return { ok: false, error: validated };
+    args = ["-C", rootPath, "add", "--", ...validated];
+  }
+  const res = await runGit(args, rootPath);
+  if (!res.ok) return { ok: false, error: res.stderr.split(/\r?\n/)[0]?.trim() || "git add failed" };
+  return { ok: true };
+}
+
+/** Unstage explicit paths or everything (`all: true`). Never touches working files. */
+export async function unstagePaths(rootPath: string, opts: { paths?: string[]; all?: boolean }): Promise<GitWriteResult> {
+  if (!rootPath) return { ok: false, error: "project root missing" };
+  let pathArgs: string[];
+  if (opts.all === true && (opts.paths === undefined || opts.paths.length === 0)) {
+    pathArgs = ["--", "."];
+  } else {
+    const validated = validateGitRelPaths(opts.paths);
+    if (typeof validated === "string") return { ok: false, error: validated };
+    pathArgs = ["--", ...validated];
+  }
+  const headRes = await runGit(["-C", rootPath, "rev-parse", "--verify", "HEAD"], rootPath);
+  const res = headRes.ok
+    ? await runGit(["-C", rootPath, "reset", "-q", "HEAD", ...pathArgs], rootPath)
+    : await runGit(["-C", rootPath, "rm", "--cached", "-r", "--quiet", ...pathArgs], rootPath);
+  if (!res.ok) return { ok: false, error: res.stderr.split(/\r?\n/)[0]?.trim() || "git unstage failed" };
+  return { ok: true };
+}
+
+/** Commit already-staged changes. Rejects an empty staged set with `code: "nothing_staged"`. */
+export async function commitStaged(
+  rootPath: string,
+  message: string,
+): Promise<{ ok: true; hash: string; message: string } | { ok: false; error: string; code?: "nothing_staged" | "git_failed" }> {
+  const trimmed = typeof message === "string" ? message.trim() : "";
+  if (!trimmed) return { ok: false, error: "commit message is required", code: "git_failed" };
+  if (!rootPath) return { ok: false, error: "project root missing", code: "git_failed" };
+  const stagedRes = await runGit(["-C", rootPath, "diff", "--cached", "--name-only"], rootPath, { leadingWhitespace: true });
+  if (!stagedRes.ok) {
+    return { ok: false, error: stagedRes.stderr.split(/\r?\n/)[0]?.trim() || "git diff --cached failed", code: "git_failed" };
+  }
+  if (stagedRes.stdout.trim().length === 0) {
+    return { ok: false, error: "nothing staged to commit", code: "nothing_staged" };
+  }
+  const commitRes = await runGit(["-C", rootPath, "commit", "-m", trimmed], rootPath);
+  if (!commitRes.ok) {
+    return { ok: false, error: commitRes.stderr.split(/\r?\n/)[0]?.trim() || "git commit failed", code: "git_failed" };
+  }
+  const hashRes = await runGit(["-C", rootPath, "rev-parse", "HEAD"], rootPath);
+  if (!hashRes.ok || !hashRes.stdout) return { ok: false, error: "git rev-parse HEAD failed", code: "git_failed" };
+  return { ok: true, hash: hashRes.stdout, message: trimmed };
+}
+
+/**
+ * Plain `git push <remote> <branch>` — never `--force` / `--force-with-lease`.
+ * Missing remote/branch defaults to `origin` and the current branch (detached
+ * HEAD is rejected with a clear error).
+ */
+export async function pushBranch(
+  rootPath: string,
+  opts: { remote?: string; branch?: string } = {},
+): Promise<GitPushResult & { error?: string }> {
+  const remote = (opts.remote ?? "origin").trim();
+  let branch = (opts.branch ?? "").trim();
+  const fail = (error: string, resolvedBranch = branch): GitPushResult & { error?: string } => ({
+    ok: false, remote, branch: resolvedBranch, output: error, error,
+  });
+  if (!remote || remote.startsWith("-") || /[\s\u0000-\u001f\u007f]/.test(remote)) {
+    return fail("invalid remote name");
+  }
+  if (!branch) {
+    if (!rootPath) return fail("project root missing");
+    const headRes = await runGit(["-C", rootPath, "rev-parse", "--abbrev-ref", "HEAD"], rootPath);
+    if (!headRes.ok || !headRes.stdout) return fail("could not resolve current branch");
+    if (headRes.stdout === "HEAD") return fail("cannot push from detached HEAD; specify a branch");
+    branch = headRes.stdout;
+  }
+  const baseName = branch.startsWith("refs/heads/") ? branch.slice("refs/heads/".length) : branch;
+  const invalid = validateBranchName(baseName);
+  if (invalid) return fail(invalid);
+  if (!rootPath) return fail("project root missing");
+  const res = await runGit(["-C", rootPath, "push", remote, baseName], rootPath, { timeoutMs: 30_000 });
+  const output = [res.stderr, res.stdout].filter((s) => s.trim().length > 0).join("\n").trim();
+  if (!res.ok) {
+    return { ok: false, remote, branch: baseName, output: output || "git push failed" };
+  }
+  return { ok: true, remote, branch: baseName, output };
+}
+
+/** Commit result enriched with the post-commit status for the API response. */
+export async function commitStagedWithStatus(
+  rootPath: string,
+  message: string,
+): Promise<{ ok: true; result: GitCommitResult } | { ok: false; error: string; code?: "nothing_staged" | "git_failed" }> {
+  const res = await commitStaged(rootPath, message);
+  if (!res.ok) return res;
+  const status = await getGitStatus(rootPath);
+  return { ok: true, result: { hash: res.hash, message: res.message, status } };
 }

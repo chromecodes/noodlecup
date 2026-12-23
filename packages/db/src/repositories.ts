@@ -1,24 +1,36 @@
 import { randomUUID } from "node:crypto";
 import type {
+  AttachmentRecord,
   BrowserRecipe,
   ChecklistItem,
   CreateBrowserRecipeInput,
   CreateNoteInput,
   CreateProfileInput,
   CreateProjectInput,
+  CreateQueuedMessageInput,
   CreateThreadInput,
+  CreateTicketInput,
+  FileLockRecord,
+  HandoverRecord,
   NormalizedEvent,
   NoteRecord,
   PatchNoteInput,
   PatchProfileInput,
+  PatchPromptInput,
   PatchProjectInput,
   PatchThreadInput,
+  PatchTicketInput,
   ProfileRecord,
   ProjectRecord,
+  QueuedMessageRecord,
+  SavedPromptRecord,
   ThreadEventRecord,
   ThreadRecord,
   ThreadSessionRecord,
+  TicketRecord,
+  TicketStepRecord,
   UpdateBrowserRecipeInput,
+  WorkspaceMode,
 } from "@noodlecup/domain";
 import type { SqliteDb } from "./client.js";
 
@@ -88,6 +100,84 @@ function toThreadSession(r: any): ThreadSessionRecord {
     updatedAt: r.updated_at,
   };
 }
+function parseJsonValue(raw: unknown): unknown {
+  if (typeof raw !== "string") return raw ?? null;
+  try { return JSON.parse(raw); } catch { return raw; }
+}
+function normalizeStringList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map((v) => String(v));
+  if (typeof value === "string") return value.trim() ? [value] : [];
+  return [];
+}
+function normalizeBlockers(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (Array.isArray(value)) return value.length > 0 ? value.map((v) => String(v)).join("; ") : null;
+  const s = String(value).trim();
+  return s.length > 0 ? s : null;
+}
+function toTicket(r: any): TicketRecord {
+  return {
+    id: r.id, projectId: r.project_id, threadId: r.thread_id ?? null,
+    parentTicketId: r.parent_ticket_id ?? null, actorId: r.actor_id, task: r.task,
+    type: r.type, size: r.size ?? null, effort: r.effort ?? null,
+    etaMinutes: r.eta_minutes === null || r.eta_minutes === undefined ? null : Number(r.eta_minutes),
+    status: r.status, outcome: r.outcome ?? null,
+    criteria: normalizeStringList(parseJsonValue(r.criteria_json)),
+    scope: r.scope ?? null, blockers: r.blockers ?? null,
+    workspaceMode: (r.workspace_mode === "worktree" ? "worktree" : "shared") as WorkspaceMode,
+    branchName: r.branch_name ?? null, worktreePath: r.worktree_path ?? null,
+    attemptCount: Number(r.attempt_count ?? 0),
+    leaseHolderId: r.lease_holder_id ?? null,
+    leaseExpiresAt: r.lease_expires_at === null || r.lease_expires_at === undefined ? null : Number(r.lease_expires_at),
+    createdAt: r.created_at, updatedAt: r.updated_at,
+  };
+}
+function toTicketStep(r: any): TicketStepRecord {
+  return {
+    id: r.id, ticketId: r.ticket_id, seq: r.seq, actorId: r.actor_id,
+    role: r.role, kind: r.kind, summary: r.summary,
+    payload: parseJsonValue(r.payload_json), createdAt: r.created_at,
+  };
+}
+function toFileLock(r: any): FileLockRecord {
+  return {
+    id: r.id, projectId: r.project_id, ticketId: r.ticket_id, relPath: r.rel_path,
+    holderProfileId: r.holder_profile_id, baseBlobHash: r.base_blob_hash ?? null,
+    handoverRef: r.handover_ref ?? null, leaseExpiresAt: r.lease_expires_at,
+    acquiredAt: r.acquired_at, updatedAt: r.updated_at,
+  };
+}
+function toHandover(r: any): HandoverRecord {
+  return {
+    id: r.id, projectId: r.project_id, ticketId: r.ticket_id, relPath: r.rel_path,
+    baseBlobHash: r.base_blob_hash ?? null, handoverRef: r.handover_ref ?? null,
+    tempContent: r.temp_content, mergedContent: r.merged_content ?? null,
+    status: r.status, conflictSummary: r.conflict_summary ?? null,
+    actorId: r.actor_id, createdAt: r.created_at, resolvedAt: r.resolved_at ?? null,
+  };
+}
+function toPrompt(r: any): SavedPromptRecord {
+  return {
+    id: r.id, actorId: r.actor_id, title: r.title, content: r.content,
+    createdAt: r.created_at, updatedAt: r.updated_at,
+  };
+}
+function toAttachment(r: any): AttachmentRecord {
+  return {
+    id: r.id, threadId: r.thread_id, actorId: r.actor_id, name: r.name,
+    mimeType: r.mime_type, size: Number(r.size),
+    kind: r.kind === "image" ? "image" : "file",
+    url: `/api/threads/${r.thread_id}/attachments/${r.id}`,
+    createdAt: r.created_at,
+  };
+}
+function toQueuedMessage(r: any): QueuedMessageRecord {
+  return {
+    id: r.id, threadId: r.thread_id, actorId: r.actor_id, text: r.text,
+    attachmentIds: parseJsonArray<string>(r.attachment_ids_json),
+    position: Number(r.position), createdAt: r.created_at,
+  };
+}
 
 export class ProjectsRepository {
   constructor(private db: SqliteDb) {}
@@ -115,12 +205,22 @@ export class ProjectsRepository {
   }
   delete(id: string): boolean {
     // No cross-table join; ordered deletes inside one transaction.
+    const tQueue = this.db.prepare(`DELETE FROM thread_queue WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`);
+    const tAtt = this.db.prepare(`DELETE FROM thread_attachments WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`);
     const tSess = this.db.prepare(`DELETE FROM thread_sessions WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`);
     const tx = this.db.prepare(`DELETE FROM thread_events WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`);
     const tx2 = this.db.prepare(`DELETE FROM threads WHERE project_id=?`);
+    const hHand = this.db.prepare(`DELETE FROM handovers WHERE project_id=?`);
+    const hLocks = this.db.prepare(`DELETE FROM file_locks WHERE project_id=?`);
+    const hSteps = this.db.prepare(`DELETE FROM ticket_steps WHERE ticket_id IN (SELECT id FROM tickets WHERE project_id=?)`);
+    const hTickets = this.db.prepare(`DELETE FROM tickets WHERE project_id=?`);
     const tx3 = this.db.prepare(`DELETE FROM projects WHERE id=?`);
     this.db.exec("BEGIN IMMEDIATE");
-    try { tSess.run(id); tx.run(id); tx2.run(id); const res = tx3.run(id); this.db.exec("COMMIT"); return Number(res.changes) > 0; }
+    try {
+      tQueue.run(id); tAtt.run(id); tSess.run(id); tx.run(id); tx2.run(id);
+      hHand.run(id); hLocks.run(id); hSteps.run(id); hTickets.run(id);
+      const res = tx3.run(id); this.db.exec("COMMIT"); return Number(res.changes) > 0;
+    }
     catch (e) { this.db.exec("ROLLBACK"); throw e; }
   }
 }
@@ -159,12 +259,16 @@ export class ProfilesRepository {
       return Number(r.changes) > 0;
     }
     // No cross-table join; ordered deletes inside one transaction.
+    const tQueue = this.db.prepare(`DELETE FROM thread_queue WHERE thread_id IN (SELECT id FROM threads WHERE profile_id=?)`);
+    const tAtt = this.db.prepare(`DELETE FROM thread_attachments WHERE thread_id IN (SELECT id FROM threads WHERE profile_id=?)`);
     const tSess = this.db.prepare(`DELETE FROM thread_sessions WHERE thread_id IN (SELECT id FROM threads WHERE profile_id=?)`);
     const tx1 = this.db.prepare(`DELETE FROM thread_events WHERE thread_id IN (SELECT id FROM threads WHERE profile_id=?)`);
     const tx2 = this.db.prepare(`DELETE FROM threads WHERE profile_id=?`);
     const tx3 = this.db.prepare(`DELETE FROM profiles WHERE id=?`);
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      tQueue.run(id);
+      tAtt.run(id);
       tSess.run(id);
       tx1.run(id);
       tx2.run(id);
@@ -245,6 +349,8 @@ export class ThreadsRepository {
   delete(id: string): boolean {
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      this.db.prepare(`DELETE FROM thread_queue WHERE thread_id=?`).run(id);
+      this.db.prepare(`DELETE FROM thread_attachments WHERE thread_id=?`).run(id);
       this.db.prepare(`DELETE FROM thread_sessions WHERE thread_id=?`).run(id);
       this.db.prepare(`DELETE FROM thread_events WHERE thread_id=?`).run(id);
       const r = this.db.prepare(`DELETE FROM threads WHERE id=?`).run(id);
@@ -277,6 +383,31 @@ export class ThreadEventsRepository {
   maxSeq(threadId: string): number {
     const r = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS m FROM thread_events WHERE thread_id=?`).get(threadId) as any;
     return Number(r.m);
+  }
+  /**
+   * Honest usage aggregation over real persisted `usage` events for a thread.
+   * Each field is null when no event carried a finite non-negative number for
+   * it — never estimated or fabricated.
+   */
+  aggregateUsage(threadId: string): { inputTokens: number | null; outputTokens: number | null; costUsd: number | null } {
+    const rows = this.db.prepare(`SELECT payload_json FROM thread_events WHERE thread_id=? AND type='usage'`).all(threadId) as any[];
+    let inputTokens: number | null = null;
+    let outputTokens: number | null = null;
+    let costUsd: number | null = null;
+    for (const row of rows) {
+      let parsed: any;
+      try { parsed = JSON.parse(row.payload_json); } catch { continue; }
+      const add = (key: "inputTokens" | "outputTokens" | "costUsd", value: unknown) => {
+        if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return;
+        if (key === "inputTokens") inputTokens = (inputTokens ?? 0) + value;
+        else if (key === "outputTokens") outputTokens = (outputTokens ?? 0) + value;
+        else costUsd = (costUsd ?? 0) + value;
+      };
+      add("inputTokens", parsed?.inputTokens);
+      add("outputTokens", parsed?.outputTokens);
+      add("costUsd", parsed?.costUsd);
+    }
+    return { inputTokens, outputTokens, costUsd };
   }
 }
 
@@ -466,6 +597,447 @@ export class NotesRepository {
   }
 }
 
+// ---- M0 orchestration repositories (Track A blueprint §4) ----
+
+export class TicketsRepository {
+  constructor(private db: SqliteDb) {}
+  private normalizeCriteria(value: unknown): string[] {
+    if (Array.isArray(value)) return value.map((v) => String(v));
+    if (typeof value === "string") {
+      return value
+        .split(/\r?\n|;/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+    }
+    return [];
+  }
+  create(input: CreateTicketInput): TicketRecord {
+    const ts = now();
+    const rec: TicketRecord = {
+      id: uid(),
+      projectId: input.projectId,
+      threadId: input.threadId ?? null,
+      parentTicketId: input.parentTicketId ?? null,
+      actorId: input.actorId ?? DEFAULT_ACTOR,
+      task: input.task,
+      type: input.type,
+      size: input.size ?? null,
+      effort: input.effort ?? null,
+      etaMinutes: input.etaMinutes ?? null,
+      status: "open",
+      outcome: null,
+      criteria: this.normalizeCriteria(input.criteria ?? []),
+      scope: input.scope ?? null,
+      blockers: null,
+      workspaceMode: input.workspaceMode ?? "shared",
+      branchName: null,
+      worktreePath: null,
+      attemptCount: 0,
+      leaseHolderId: null,
+      leaseExpiresAt: null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    this.db.prepare(
+      `INSERT INTO tickets (id,project_id,thread_id,parent_ticket_id,actor_id,task,type,size,effort,eta_minutes,status,outcome,criteria_json,scope,blockers,workspace_mode,branch_name,worktree_path,attempt_count,lease_holder_id,lease_expires_at,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      rec.id, rec.projectId, rec.threadId, rec.parentTicketId, rec.actorId, rec.task, rec.type,
+      rec.size, rec.effort, rec.etaMinutes, rec.status, rec.outcome, JSON.stringify(rec.criteria),
+      rec.scope, rec.blockers, rec.workspaceMode, rec.branchName, rec.worktreePath, rec.attemptCount,
+      rec.leaseHolderId, rec.leaseExpiresAt, rec.createdAt, rec.updatedAt,
+    );
+    return rec;
+  }
+  list(filter: { projectId?: string; status?: string } = {}): TicketRecord[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (filter.projectId !== undefined) { clauses.push("project_id=?"); params.push(filter.projectId); }
+    if (filter.status !== undefined) { clauses.push("status=?"); params.push(filter.status); }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    return (this.db.prepare(`SELECT * FROM tickets ${where} ORDER BY created_at ASC`).all(...params) as any[]).map(toTicket);
+  }
+  get(id: string): TicketRecord | null {
+    const r = this.db.prepare(`SELECT * FROM tickets WHERE id=?`).get(id) as any;
+    return r ? toTicket(r) : null;
+  }
+  private writePatch(id: string, patch: Partial<TicketRecord>): TicketRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    const next: TicketRecord = { ...cur, ...patch, updatedAt: now() };
+    this.db.prepare(
+      `UPDATE tickets SET thread_id=?, parent_ticket_id=?, status=?, outcome=?, criteria_json=?, scope=?, blockers=?, workspace_mode=?, branch_name=?, worktree_path=?, attempt_count=?, lease_holder_id=?, lease_expires_at=?, updated_at=? WHERE id=?`,
+    ).run(
+      next.threadId, next.parentTicketId, next.status, next.outcome, JSON.stringify(next.criteria),
+      next.scope, next.blockers, next.workspaceMode, next.branchName, next.worktreePath,
+      next.attemptCount, next.leaseHolderId, next.leaseExpiresAt, next.updatedAt, id,
+    );
+    return this.get(id);
+  }
+  patch(id: string, input: PatchTicketInput): TicketRecord | null {
+    const patch: Partial<TicketRecord> = {};
+    if (input.status !== undefined) patch.status = input.status;
+    if (input.outcome !== undefined) patch.outcome = input.outcome ?? null;
+    if (input.blockers !== undefined) patch.blockers = normalizeBlockers(input.blockers);
+    if (input.scope !== undefined) patch.scope = input.scope ?? null;
+    if (input.criteria !== undefined) patch.criteria = this.normalizeCriteria(input.criteria);
+    return this.writePatch(id, patch);
+  }
+  /** Internal typed mutation used by orchestration engines (keeps actor/type/name immutable). */
+  updateAssigned(id: string, ownerId: string, input: Partial<Pick<TicketRecord, "threadId" | "workspaceMode" | "branchName" | "worktreePath">>): TicketRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    if (cur.actorId !== ownerId) return null;
+    return this.writePatch(id, input);
+  }
+  update(id: string, patch: Partial<Pick<TicketRecord,
+    "threadId" | "parentTicketId" | "status" | "outcome" | "criteria" | "scope" | "blockers" |
+    "workspaceMode" | "branchName" | "worktreePath" | "attemptCount" | "leaseHolderId" | "leaseExpiresAt"
+  >>): TicketRecord | null {
+    return this.writePatch(id, patch);
+  }
+  setLease(id: string, holderId: string | null, expiresAt: number | null): TicketRecord | null {
+    return this.writePatch(id, { leaseHolderId: holderId, leaseExpiresAt: expiresAt });
+  }
+  listWithExpiredLeases(at: number): TicketRecord[] {
+    return (this.db.prepare(
+      `SELECT * FROM tickets WHERE lease_holder_id IS NOT NULL AND lease_expires_at IS NOT NULL AND lease_expires_at <= ? ORDER BY created_at ASC`,
+    ).all(at) as any[]).map(toTicket);
+  }
+}
+
+export class TicketStepsRepository {
+  constructor(private db: SqliteDb) {}
+  /** Atomic append with monotonic per-ticket seq (safe under concurrent writers). */
+  append(input: {
+    ticketId: string;
+    actorId?: string;
+    role: string;
+    kind: string;
+    summary: string;
+    payload?: unknown;
+  }): TicketStepRecord {
+    const ts = now();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS m FROM ticket_steps WHERE ticket_id=?`).get(input.ticketId) as any;
+      const seq = Number(row.m) + 1;
+      const rec: TicketStepRecord = {
+        id: uid(),
+        ticketId: input.ticketId,
+        seq,
+        actorId: input.actorId ?? DEFAULT_ACTOR,
+        role: input.role,
+        kind: input.kind,
+        summary: input.summary,
+        payload: input.payload ?? {},
+        createdAt: ts,
+      };
+      this.db.prepare(
+        `INSERT INTO ticket_steps (id,ticket_id,seq,actor_id,role,kind,summary,payload_json,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+      ).run(rec.id, rec.ticketId, rec.seq, rec.actorId, rec.role, rec.kind, rec.summary, JSON.stringify(rec.payload), rec.createdAt);
+      this.db.prepare(`UPDATE tickets SET updated_at=? WHERE id=?`).run(ts, input.ticketId);
+      this.db.exec("COMMIT");
+      return rec;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+  listByTicket(ticketId: string): TicketStepRecord[] {
+    return (this.db.prepare(`SELECT * FROM ticket_steps WHERE ticket_id=? ORDER BY seq ASC`).all(ticketId) as any[]).map(toTicketStep);
+  }
+  latest(ticketId: string): TicketStepRecord | null {
+    const r = this.db.prepare(`SELECT * FROM ticket_steps WHERE ticket_id=? ORDER BY seq DESC LIMIT 1`).get(ticketId) as any;
+    return r ? toTicketStep(r) : null;
+  }
+}
+
+export type LockAcquireResult =
+  | { acquired: true; lock: FileLockRecord }
+  | { acquired: false; lock: FileLockRecord };
+
+export class FileLocksRepository {
+  constructor(private db: SqliteDb) {}
+  listByProject(projectId: string): FileLockRecord[] {
+    return (this.db.prepare(`SELECT * FROM file_locks WHERE project_id=? ORDER BY acquired_at ASC`).all(projectId) as any[]).map(toFileLock);
+  }
+  listByTicket(ticketId: string): FileLockRecord[] {
+    return (this.db.prepare(`SELECT * FROM file_locks WHERE ticket_id=? ORDER BY acquired_at ASC`).all(ticketId) as any[]).map(toFileLock);
+  }
+  listAll(): FileLockRecord[] {
+    return (this.db.prepare(`SELECT * FROM file_locks ORDER BY acquired_at ASC`).all() as any[]).map(toFileLock);
+  }
+  get(id: string): FileLockRecord | null {
+    const r = this.db.prepare(`SELECT * FROM file_locks WHERE id=?`).get(id) as any;
+    return r ? toFileLock(r) : null;
+  }
+  getByPath(projectId: string, relPath: string): FileLockRecord | null {
+    const r = this.db.prepare(`SELECT * FROM file_locks WHERE project_id=? AND rel_path=?`).get(projectId, relPath) as any;
+    return r ? toFileLock(r) : null;
+  }
+  /**
+   * Atomic acquire: an active lock held by someone else conflicts; an expired
+   * lock is reclaimable; re-acquiring the same ticket/holder refreshes lease.
+   */
+  tryAcquire(input: {
+    projectId: string;
+    ticketId: string;
+    relPath: string;
+    holderProfileId: string;
+    leaseExpiresAt: number;
+    baseBlobHash?: string | null;
+    handoverRef?: string | null;
+    at?: number;
+  }): LockAcquireResult {
+    const ts = input.at ?? now();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const existingRow = this.db.prepare(`SELECT * FROM file_locks WHERE project_id=? AND rel_path=?`).get(input.projectId, input.relPath) as any;
+      const existing = existingRow ? toFileLock(existingRow) : null;
+      const active = existing !== null && existing.leaseExpiresAt > ts;
+      const sameOwner = existing !== null && existing.ticketId === input.ticketId && existing.holderProfileId === input.holderProfileId;
+      if (existing && active && !sameOwner) {
+        this.db.exec("COMMIT");
+        return { acquired: false, lock: existing };
+      }
+      if (existing) {
+        this.db.prepare(
+          `UPDATE file_locks SET ticket_id=?, holder_profile_id=?, base_blob_hash=?, handover_ref=?, lease_expires_at=?, acquired_at=?, updated_at=? WHERE id=?`,
+        ).run(
+          input.ticketId, input.holderProfileId, input.baseBlobHash ?? null, input.handoverRef ?? null,
+          input.leaseExpiresAt, sameOwner ? existing.acquiredAt : ts, ts, existing.id,
+        );
+        const fresh = this.get(existing.id)!;
+        this.db.exec("COMMIT");
+        return { acquired: true, lock: fresh };
+      }
+      const rec: FileLockRecord = {
+        id: uid(),
+        projectId: input.projectId,
+        ticketId: input.ticketId,
+        relPath: input.relPath,
+        holderProfileId: input.holderProfileId,
+        baseBlobHash: input.baseBlobHash ?? null,
+        handoverRef: input.handoverRef ?? null,
+        leaseExpiresAt: input.leaseExpiresAt,
+        acquiredAt: ts,
+        updatedAt: ts,
+      };
+      this.db.prepare(
+        `INSERT INTO file_locks (id,project_id,ticket_id,rel_path,holder_profile_id,base_blob_hash,handover_ref,lease_expires_at,acquired_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      ).run(rec.id, rec.projectId, rec.ticketId, rec.relPath, rec.holderProfileId, rec.baseBlobHash, rec.handoverRef, rec.leaseExpiresAt, rec.acquiredAt, rec.updatedAt);
+      this.db.exec("COMMIT");
+      return { acquired: true, lock: rec };
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+  renew(id: string, leaseExpiresAt: number): FileLockRecord | null {
+    this.db.prepare(`UPDATE file_locks SET lease_expires_at=?, updated_at=? WHERE id=?`).run(leaseExpiresAt, now(), id);
+    return this.get(id);
+  }
+  /** Deletes the lock row and returns the released record (or null if absent). */
+  release(id: string): FileLockRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    this.db.prepare(`DELETE FROM file_locks WHERE id=?`).run(id);
+    return cur;
+  }
+  deleteByTicket(ticketId: string): FileLockRecord[] {
+    const locks = this.listByTicket(ticketId);
+    if (locks.length > 0) this.db.prepare(`DELETE FROM file_locks WHERE ticket_id=?`).run(ticketId);
+    return locks;
+  }
+  listExpired(at: number): FileLockRecord[] {
+    return (this.db.prepare(`SELECT * FROM file_locks WHERE lease_expires_at <= ? ORDER BY acquired_at ASC`).all(at) as any[]).map(toFileLock);
+  }
+}
+
+export class HandoversRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: {
+    projectId: string;
+    ticketId: string;
+    relPath: string;
+    baseBlobHash?: string | null;
+    handoverRef?: string | null;
+    tempContent: string;
+    mergedContent?: string | null;
+    status?: HandoverRecord["status"];
+    conflictSummary?: string | null;
+    actorId?: string;
+    resolvedAt?: number | null;
+  }): HandoverRecord {
+    const ts = now();
+    const rec: HandoverRecord = {
+      id: uid(),
+      projectId: input.projectId,
+      ticketId: input.ticketId,
+      relPath: input.relPath,
+      baseBlobHash: input.baseBlobHash ?? null,
+      handoverRef: input.handoverRef ?? null,
+      tempContent: input.tempContent,
+      mergedContent: input.mergedContent ?? null,
+      status: input.status ?? "pending",
+      conflictSummary: input.conflictSummary ?? null,
+      actorId: input.actorId ?? DEFAULT_ACTOR,
+      createdAt: ts,
+      resolvedAt: input.resolvedAt ?? null,
+    };
+    this.db.prepare(
+      `INSERT INTO handovers (id,project_id,ticket_id,rel_path,base_blob_hash,handover_ref,temp_content,merged_content,status,conflict_summary,actor_id,created_at,resolved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      rec.id, rec.projectId, rec.ticketId, rec.relPath, rec.baseBlobHash, rec.handoverRef,
+      rec.tempContent, rec.mergedContent, rec.status, rec.conflictSummary, rec.actorId,
+      rec.createdAt, rec.resolvedAt,
+    );
+    return rec;
+  }
+  get(id: string): HandoverRecord | null {
+    const r = this.db.prepare(`SELECT * FROM handovers WHERE id=?`).get(id) as any;
+    return r ? toHandover(r) : null;
+  }
+  list(filter: { projectId?: string; ticketId?: string; status?: string } = {}): HandoverRecord[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (filter.projectId !== undefined) { clauses.push("project_id=?"); params.push(filter.projectId); }
+    if (filter.ticketId !== undefined) { clauses.push("ticket_id=?"); params.push(filter.ticketId); }
+    if (filter.status !== undefined) { clauses.push("status=?"); params.push(filter.status); }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    return (this.db.prepare(`SELECT * FROM handovers ${where} ORDER BY created_at ASC`).all(...params) as any[]).map(toHandover);
+  }
+  update(id: string, patch: Partial<Pick<HandoverRecord, "status" | "mergedContent" | "conflictSummary" | "resolvedAt" | "handoverRef">>): HandoverRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    const next: HandoverRecord = { ...cur, ...patch };
+    this.db.prepare(
+      `UPDATE handovers SET status=?, merged_content=?, conflict_summary=?, resolved_at=?, handover_ref=? WHERE id=?`,
+    ).run(next.status, next.mergedContent, next.conflictSummary, next.resolvedAt, next.handoverRef, id);
+    return this.get(id);
+  }
+  listResolvedBefore(before: number): HandoverRecord[] {
+    return (this.db.prepare(
+      `SELECT * FROM handovers WHERE resolved_at IS NOT NULL AND resolved_at < ? ORDER BY resolved_at ASC`,
+    ).all(before) as any[]).map(toHandover);
+  }
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM handovers WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
+export class PromptsRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: { title: string; content: string; actorId?: string }): SavedPromptRecord {
+    const ts = now();
+    const rec: SavedPromptRecord = {
+      id: uid(), actorId: input.actorId ?? DEFAULT_ACTOR, title: input.title, content: input.content,
+      createdAt: ts, updatedAt: ts,
+    };
+    this.db.prepare(`INSERT INTO prompts (id,actor_id,title,content,created_at,updated_at) VALUES (?,?,?,?,?,?)`)
+      .run(rec.id, rec.actorId, rec.title, rec.content, rec.createdAt, rec.updatedAt);
+    return rec;
+  }
+  list(): SavedPromptRecord[] {
+    return (this.db.prepare(`SELECT * FROM prompts ORDER BY updated_at DESC`).all() as any[]).map(toPrompt);
+  }
+  get(id: string): SavedPromptRecord | null {
+    const r = this.db.prepare(`SELECT * FROM prompts WHERE id=?`).get(id) as any;
+    return r ? toPrompt(r) : null;
+  }
+  patch(id: string, input: PatchPromptInput): SavedPromptRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    const next: SavedPromptRecord = {
+      ...cur,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.content !== undefined ? { content: input.content } : {}),
+      updatedAt: now(),
+    };
+    this.db.prepare(`UPDATE prompts SET title=?, content=?, updated_at=? WHERE id=?`)
+      .run(next.title, next.content, next.updatedAt, id);
+    return this.get(id);
+  }
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM prompts WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
+export class ThreadAttachmentsRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: {
+    threadId: string;
+    actorId?: string;
+    name: string;
+    mimeType: string;
+    size: number;
+    kind: "image" | "file";
+    storageName: string;
+  }): AttachmentRecord {
+    const ts = now();
+    const id = uid();
+    this.db.prepare(
+      `INSERT INTO thread_attachments (id,thread_id,actor_id,name,mime_type,size,kind,storage_name,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+    ).run(id, input.threadId, input.actorId ?? DEFAULT_ACTOR, input.name, input.mimeType, input.size, input.kind, input.storageName, ts);
+    return this.get(id)!;
+  }
+  get(id: string): AttachmentRecord | null {
+    const r = this.db.prepare(`SELECT * FROM thread_attachments WHERE id=?`).get(id) as any;
+    return r ? toAttachment(r) : null;
+  }
+  storageName(id: string): string | null {
+    const r = this.db.prepare(`SELECT storage_name FROM thread_attachments WHERE id=?`).get(id) as any;
+    return r ? String(r.storage_name) : null;
+  }
+  listByThread(threadId: string): AttachmentRecord[] {
+    return (this.db.prepare(`SELECT * FROM thread_attachments WHERE thread_id=? ORDER BY created_at ASC`).all(threadId) as any[]).map(toAttachment);
+  }
+  delete(id: string): AttachmentRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    this.db.prepare(`DELETE FROM thread_attachments WHERE id=?`).run(id);
+    return cur;
+  }
+}
+
+export class ThreadQueueRepository {
+  constructor(private db: SqliteDb) {}
+  enqueue(input: { threadId: string; actorId?: string; text: string; attachmentIds?: string[] }): QueuedMessageRecord {
+    const ts = now();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db.prepare(`SELECT COALESCE(MAX(position),0) AS m FROM thread_queue WHERE thread_id=?`).get(input.threadId) as any;
+      const position = Number(row.m) + 1;
+      const rec: QueuedMessageRecord = {
+        id: uid(), threadId: input.threadId, actorId: input.actorId ?? DEFAULT_ACTOR,
+        text: input.text, attachmentIds: input.attachmentIds ?? [], position, createdAt: ts,
+      };
+      this.db.prepare(
+        `INSERT INTO thread_queue (id,thread_id,actor_id,text,attachment_ids_json,position,created_at) VALUES (?,?,?,?,?,?,?)`,
+      ).run(rec.id, rec.threadId, rec.actorId, rec.text, JSON.stringify(rec.attachmentIds), rec.position, rec.createdAt);
+      this.db.exec("COMMIT");
+      return rec;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+  listByThread(threadId: string): QueuedMessageRecord[] {
+    return (this.db.prepare(`SELECT * FROM thread_queue WHERE thread_id=? ORDER BY position ASC`).all(threadId) as any[]).map(toQueuedMessage);
+  }
+  get(id: string): QueuedMessageRecord | null {
+    const r = this.db.prepare(`SELECT * FROM thread_queue WHERE id=?`).get(id) as any;
+    return r ? toQueuedMessage(r) : null;
+  }
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM thread_queue WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
 export interface Repositories {
   projects: ProjectsRepository;
   profiles: ProfilesRepository;
@@ -474,6 +1046,13 @@ export interface Repositories {
   threadSessions: ThreadSessionsRepository;
   browserRecipes: BrowserRecipesRepository;
   notes: NotesRepository;
+  tickets: TicketsRepository;
+  ticketSteps: TicketStepsRepository;
+  fileLocks: FileLocksRepository;
+  handovers: HandoversRepository;
+  prompts: PromptsRepository;
+  threadAttachments: ThreadAttachmentsRepository;
+  threadQueue: ThreadQueueRepository;
 }
 export function createRepositories(db: SqliteDb): Repositories {
   return {
@@ -484,5 +1063,12 @@ export function createRepositories(db: SqliteDb): Repositories {
     threadSessions: new ThreadSessionsRepository(db),
     browserRecipes: new BrowserRecipesRepository(db),
     notes: new NotesRepository(db),
+    tickets: new TicketsRepository(db),
+    ticketSteps: new TicketStepsRepository(db),
+    fileLocks: new FileLocksRepository(db),
+    handovers: new HandoversRepository(db),
+    prompts: new PromptsRepository(db),
+    threadAttachments: new ThreadAttachmentsRepository(db),
+    threadQueue: new ThreadQueueRepository(db),
   };
 }

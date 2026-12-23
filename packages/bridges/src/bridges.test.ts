@@ -160,6 +160,51 @@ describe("ACP client (fake ACP server)", () => {
     expect(events.filter((e) => e.type === "assistant_delta").map((e: any) => e.text).join("")).toContain("Hello");
     await session.close();
   });
+
+  it("emits real usage from ACP usage payloads and emits nothing when absent", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-usage-"));
+    const script = join(dir, "fake-acp-usage.mjs");
+    writeFileSync(script, `
+      import { createInterface } from "node:readline";
+      const rl = createInterface({ input: process.stdin });
+      const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+      let promptCount = 0;
+      rl.on("line", (line) => {
+        let m; try { m = JSON.parse(line); } catch { return; }
+        if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1 } });
+        else if (m.method === "session/new") send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "usage-1" } });
+        else if (m.method === "session/prompt") {
+          promptCount++;
+          if (promptCount === 1) {
+            send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "usage-1", update: {
+              sessionUpdate: "agent_message_chunk", content: { type: "text", text: "one" },
+              usage: { inputTokens: 120, outputTokens: 30, costUsd: 0.0042 },
+            } } });
+            // Repeated identical cumulative usage must dedupe.
+            send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "usage-1", update: {
+              sessionUpdate: "agent_message_chunk", content: { type: "text", text: "!" },
+              usage: { inputTokens: 120, outputTokens: 30, costUsd: 0.0042 },
+            } } });
+          } else {
+            // No usage fields at all → emits no usage event.
+            send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "usage-1", update: {
+              sessionUpdate: "agent_message_chunk", content: { type: "text", text: "two" },
+            } } });
+          }
+          send({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+        }
+      });
+    `);
+    const client = AcpClient.spawn(process.execPath, [script], {});
+    const session = await openAcpSession(client, { profile: profile(dir), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+    const events = collect(session);
+    await session.sendMessage("first");
+    const usageEvents = events.filter((e) => e.type === "usage");
+    expect(usageEvents).toEqual([{ type: "usage", inputTokens: 120, outputTokens: 30, costUsd: 0.0042 }]);
+    await session.sendMessage("second");
+    expect(events.filter((e) => e.type === "usage")).toHaveLength(1);
+    await session.close();
+  });
 });
 
 // ---- Effort propagation: fake ACP server that logs every request ----
@@ -644,6 +689,89 @@ rl.on("close", () => process.exit(0));
       if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
     }
 
+  });
+
+  it("emits real usage deltas from get_session_stats and nothing when tokens/cost are absent", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-pi-usage-"));
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir);
+    const script = join(binDir, "pi");
+    writeFileSync(script, `#!${process.execPath}
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let input = 0, output = 0, cost = 0;
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "get_state") send({ id: m.id, type: "response", command: "get_state", success: true, data: { sessionId: "pi-u", model: { id: "m", contextWindow: 1000 } } });
+  else if (m.type === "get_session_stats") send({ id: m.id, type: "response", command: "get_session_stats", success: true, data: {
+    sessionId: "pi-u",
+    tokens: { input, output, cacheRead: 0, cacheWrite: 0, total: input + output },
+    cost,
+    contextUsage: { tokens: input + output, contextWindow: 1000, percent: 50 },
+  } });
+  else if (m.type === "prompt") {
+    input += 100; output += 25; cost = Math.round((cost + 0.01) * 10000) / 10000;
+    send({ type: "agent_start" });
+    send({ type: "agent_end", messages: [] });
+    send({ id: m.id, type: "response", command: "prompt", success: true, data: {} });
+  }
+});
+rl.on("close", () => process.exit(0));
+`);
+    chmodSync(script, 0o755);
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const session = await new PiBridge().openSession({ profile: profile(join(dir, "p"), "pi"), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+      const events = collect(session);
+      await session.sendMessage("one");
+      await waitFor(() => events.some((e) => e.type === "usage"));
+      const first = events.filter((e) => e.type === "usage");
+      expect(first).toEqual([{ type: "usage", inputTokens: 100, outputTokens: 25, costUsd: 0.01 }]);
+      await session.sendMessage("two");
+      await waitFor(() => events.filter((e) => e.type === "usage").length >= 2);
+      expect(events.filter((e) => e.type === "usage")[1]).toEqual({ type: "usage", inputTokens: 100, outputTokens: 25, costUsd: 0.01 });
+      await session.close();
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+  });
+
+  it("emits no usage event when pi reports only context_usage without tokens/cost", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-pi-nousage-"));
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir);
+    const script = join(binDir, "pi");
+    writeFileSync(script, `#!${process.execPath}
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "get_state") send({ id: m.id, type: "response", command: "get_state", success: true, data: { sessionId: "pi-n", model: { id: "m", contextWindow: 1000 } } });
+  else if (m.type === "get_session_stats") send({ id: m.id, type: "response", command: "get_session_stats", success: true, data: { sessionId: "pi-n", contextUsage: { tokens: 250, contextWindow: 1000, percent: 25 } } });
+  else if (m.type === "prompt") {
+    send({ type: "agent_start" });
+    send({ type: "agent_end", messages: [] });
+    send({ id: m.id, type: "response", command: "prompt", success: true, data: {} });
+  }
+});
+rl.on("close", () => process.exit(0));
+`);
+    chmodSync(script, 0o755);
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const session = await new PiBridge().openSession({ profile: profile(join(dir, "p"), "pi"), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+      const events = collect(session);
+      await session.sendMessage("hi");
+      await waitFor(() => events.some((e) => e.type === "context_usage"));
+      expect(events.some((e) => e.type === "usage")).toBe(false);
+      await session.close();
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
   });
 });
 

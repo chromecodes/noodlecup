@@ -541,4 +541,170 @@ describe("db repositories", () => {
     expect(createRepositories(db2).notes.list()).toHaveLength(1);
     db2.close();
   });
+
+  it("ticket_steps append atomically with monotonic per-ticket seq", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "Orch", rootPath: "/tmp/orch" });
+    const t = repos.tickets.create({
+      projectId: proj.id, task: "Build M0", type: "feature", effort: "high",
+      criteria: ["tests pass", "lint clean"], actorId: "local-user",
+    });
+    expect(t.status).toBe("open");
+    expect(t.actorId).toBe("local-user");
+    expect(t.criteria).toEqual(["tests pass", "lint clean"]);
+    expect(t.workspaceMode).toBe("shared");
+    const s1 = repos.ticketSteps.append({ ticketId: t.id, role: "orchestrator", kind: "plan", summary: "one" });
+    const s2 = repos.ticketSteps.append({ ticketId: t.id, role: "orchestrator", kind: "dispatch", summary: "two", payload: { x: 1 } });
+    const other = repos.tickets.create({ projectId: proj.id, task: "Other", type: "bug" });
+    const o1 = repos.ticketSteps.append({ ticketId: other.id, role: "user", kind: "note", summary: "other" });
+    expect(s1.seq).toBe(1);
+    expect(s2.seq).toBe(2);
+    expect(o1.seq).toBe(1);
+    expect(repos.ticketSteps.listByTicket(t.id).map((s) => s.summary)).toEqual(["one", "two"]);
+    expect(repos.ticketSteps.listByTicket(t.id)[1]?.payload).toEqual({ x: 1 });
+    expect(repos.ticketSteps.latest(t.id)?.seq).toBe(2);
+    db.close();
+  });
+
+  it("file_locks acquire/conflict atomically, release and expiry lookup", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "Locks", rootPath: "/tmp/locks" });
+    const t1 = repos.tickets.create({ projectId: proj.id, task: "A", type: "feature" });
+    const t2 = repos.tickets.create({ projectId: proj.id, task: "B", type: "feature" });
+    const at = 1_000_000;
+    const first = repos.fileLocks.tryAcquire({
+      projectId: proj.id, ticketId: t1.id, relPath: "src/a.ts", holderProfileId: "prof-1",
+      leaseExpiresAt: at + 30_000, baseBlobHash: "abc", at,
+    });
+    expect(first.acquired).toBe(true);
+    if (!first.acquired) throw new Error("expected acquire");
+
+    // Contending ticket/holder is rejected while active.
+    const conflict = repos.fileLocks.tryAcquire({
+      projectId: proj.id, ticketId: t2.id, relPath: "src/a.ts", holderProfileId: "prof-2",
+      leaseExpiresAt: at + 40_000, at: at + 5_000,
+    });
+    expect(conflict.acquired).toBe(false);
+    expect(conflict.lock.ticketId).toBe(t1.id);
+
+    expect(repos.fileLocks.listByProject(proj.id)).toHaveLength(1);
+    expect(repos.fileLocks.listExpired(at + 29_999)).toEqual([]);
+    expect(repos.fileLocks.listExpired(at + 30_000).map((l) => l.id)).toEqual([first.lock.id]);
+
+    // Same owner refreshes lease.
+    const refreshed = repos.fileLocks.tryAcquire({
+      projectId: proj.id, ticketId: t1.id, relPath: "src/a.ts", holderProfileId: "prof-1",
+      leaseExpiresAt: at + 60_000, at: at + 10_000,
+    });
+    expect(refreshed.acquired).toBe(true);
+    expect(refreshed.lock.id).toBe(first.lock.id);
+    expect(refreshed.lock.leaseExpiresAt).toBe(at + 60_000);
+
+    // Expired lock is reclaimable by another ticket.
+    const reclaimed = repos.fileLocks.tryAcquire({
+      projectId: proj.id, ticketId: t2.id, relPath: "src/a.ts", holderProfileId: "prof-2",
+      leaseExpiresAt: at + 120_000, at: at + 60_000,
+    });
+    expect(reclaimed.acquired).toBe(true);
+    expect(reclaimed.lock.ticketId).toBe(t2.id);
+
+    const released = repos.fileLocks.release(reclaimed.lock.id);
+    expect(released?.id).toBe(reclaimed.lock.id);
+    expect(repos.fileLocks.listByProject(proj.id)).toEqual([]);
+    expect(repos.fileLocks.release("missing")).toBeNull();
+    db.close();
+  });
+
+  it("tickets lease expiry lookup and patch/update", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "Lease", rootPath: "/tmp/lease" });
+    const t = repos.tickets.create({ projectId: proj.id, task: "x", type: "feature" });
+    expect(repos.tickets.listWithExpiredLeases(1000)).toEqual([]);
+    repos.tickets.setLease(t.id, "holder-1", 5000);
+    expect(repos.tickets.listWithExpiredLeases(4999)).toEqual([]);
+    expect(repos.tickets.listWithExpiredLeases(5000).map((x) => x.id)).toEqual([t.id]);
+    const blocked = repos.tickets.patch(t.id, { status: "blocked", blockers: ["lease expired"], outcome: "waiting" });
+    expect(blocked?.status).toBe("blocked");
+    expect(blocked?.blockers).toBe("lease expired");
+    expect(repos.tickets.list({ projectId: proj.id, status: "blocked" })).toHaveLength(1);
+    expect(repos.tickets.get(t.id)?.leaseHolderId).toBe("holder-1");
+    db.close();
+  });
+
+  it("handovers lifecycle: pending -> conflict -> applied/rejected", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "Handover", rootPath: "/tmp/handover" });
+    const t = repos.tickets.create({ projectId: proj.id, task: "h", type: "feature" });
+    const h = repos.handovers.create({
+      projectId: proj.id, ticketId: t.id, relPath: "src/a.ts", baseBlobHash: "base",
+      tempContent: "ours", mergedContent: "<<<<<<< ours\nx\n=======\ny\n>>>>>>> theirs",
+      status: "conflict", conflictSummary: "line 1", actorId: "local-user",
+    });
+    expect(h.status).toBe("conflict");
+    expect(repos.handovers.list({ projectId: proj.id, status: "conflict" })).toHaveLength(1);
+    const applied = repos.handovers.update(h.id, { status: "applied", mergedContent: "resolved", resolvedAt: 12345 });
+    expect(applied?.status).toBe("applied");
+    expect(applied?.mergedContent).toBe("resolved");
+    expect(applied?.resolvedAt).toBe(12345);
+    expect(repos.handovers.list({ status: "pending" })).toEqual([]);
+    const rejected = repos.handovers.create({
+      projectId: proj.id, ticketId: t.id, relPath: "src/b.ts", tempContent: "x", status: "pending",
+    });
+    expect(repos.handovers.update(rejected.id, { status: "rejected", resolvedAt: 999 })?.status).toBe("rejected");
+    expect(repos.handovers.listResolvedBefore(1000).map((r) => r.id)).toEqual([rejected.id]);
+    expect(repos.handovers.delete(rejected.id)).toBe(true);
+    expect(repos.handovers.get(rejected.id)).toBeNull();
+    db.close();
+  });
+
+  it("prompts CRUD", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const p = repos.prompts.create({ title: "Review", content: "Review the diff" });
+    expect(p.actorId).toBe("local-user");
+    expect(repos.prompts.list().map((x) => x.id)).toEqual([p.id]);
+    const patched = repos.prompts.patch(p.id, { title: "Review v2" });
+    expect(patched?.title).toBe("Review v2");
+    expect(patched?.content).toBe("Review the diff");
+    expect(patched!.updatedAt).toBeGreaterThanOrEqual(p.updatedAt);
+    expect(repos.prompts.patch("missing", { title: "x" })).toBeNull();
+    expect(repos.prompts.delete(p.id)).toBe(true);
+    expect(repos.prompts.delete(p.id)).toBe(false);
+    db.close();
+  });
+
+  it("thread_attachments and thread_queue CRUD with cascade on thread/project delete", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "Chat", rootPath: "/tmp/chat" });
+    const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: dir });
+    const thr = repos.threads.create({ projectId: proj.id, profileId: prof.id });
+    const att = repos.threadAttachments.create({
+      threadId: thr.id, name: "pic.png", mimeType: "image/png", size: 42, kind: "image", storageName: "stored.png",
+    });
+    expect(att.url).toBe(`/api/threads/${thr.id}/attachments/${att.id}`);
+    expect(repos.threadAttachments.listByThread(thr.id)).toHaveLength(1);
+    expect(repos.threadAttachments.storageName(att.id)).toBe("stored.png");
+
+    const q1 = repos.threadQueue.enqueue({ threadId: thr.id, text: "first", attachmentIds: [att.id] });
+    const q2 = repos.threadQueue.enqueue({ threadId: thr.id, text: "second" });
+    expect(q1.position).toBe(1);
+    expect(q2.position).toBe(2);
+    expect(repos.threadQueue.listByThread(thr.id).map((q) => q.text)).toEqual(["first", "second"]);
+    expect(repos.threadQueue.get(q1.id)?.attachmentIds).toEqual([att.id]);
+    expect(repos.threadQueue.delete(q1.id)).toBe(true);
+    expect(repos.threadQueue.delete(q1.id)).toBe(false);
+
+    // Project delete cascades through threads to attachments and queue.
+    expect(repos.projects.delete(proj.id)).toBe(true);
+    expect(repos.threadAttachments.listByThread(thr.id)).toEqual([]);
+    expect(repos.threadQueue.listByThread(thr.id)).toEqual([]);
+    db.close();
+
+    // Reopen keeps MIGRATION_005 idempotent.
+    const db2 = openDb(dbPath);
+    createRepositories(db2).prompts.create({ title: "persisted", content: "x" });
+    db2.close();
+    const db3 = openDb(dbPath);
+    expect(createRepositories(db3).prompts.list().length).toBeGreaterThan(0);
+    db3.close();
+  });
 });
