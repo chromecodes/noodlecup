@@ -1,4 +1,4 @@
-import { Gauge, GitBranch, Home, LayoutDashboard, MessageSquare, Settings } from "lucide-react";
+import { Gauge, GitBranch, Home, LayoutDashboard, MessageSquare, Settings, StickyNote } from "lucide-react";
 import { parseQuota } from "../api.js";
 import { DashboardView } from "../components/modules/DashboardView.js";
 import { GitView } from "../components/modules/GitView.js";
@@ -10,6 +10,16 @@ import {
   SettingsWorkspaceHeaderSlot,
   SettingsWorkspaceSlot,
 } from "../components/modules/SettingsModule.js";
+import {
+  NotesModuleProvider,
+  NotesNavFooterSlot,
+  NotesNavHeaderSlot,
+  NotesNavSlot,
+  NotesSubActionsHeaderSlot,
+  NotesSubActionsSlot,
+  NotesWorkspaceHeaderSlot,
+  NotesWorkspaceSlot,
+} from "../components/modules/NotesView.js";
 import { UsageView } from "../components/modules/UsageView.js";
 import { isRunning, isUnread } from "../lib/sidebar.js";
 import type { ModuleBadge, NoodlecupModule } from "./types.js";
@@ -154,6 +164,28 @@ registerModule({
       onError={ctx.onError}
     />
   ),
+});
+
+registerModule({
+  id: "notes",
+  label: "Notes",
+  description: "Quick text and checklist notes",
+  icon: StickyNote,
+  category: "builtin",
+  defaultPinned: true,
+  defaultOrder: 6,
+  removable: true,
+  hasThreadSidebar: false,
+  shortcut: "6",
+  wrapSlots: (children, ctx) => <NotesModuleProvider ctx={ctx}>{children}</NotesModuleProvider>,
+  renderNav: () => <NotesNavSlot />,
+  navHeader: () => <NotesNavHeaderSlot />,
+  navFooter: () => <NotesNavFooterSlot />,
+  workspaceHeader: () => <NotesWorkspaceHeaderSlot />,
+  renderWorkspace: (ctx) => <NotesWorkspaceSlot ctx={ctx} />,
+  renderSubActions: (ctx) => <NotesSubActionsSlot ctx={ctx} />,
+  subActionsHeader: () => <NotesSubActionsHeaderSlot />,
+  render: (ctx) => <NotesWorkspaceSlot ctx={ctx} />,
 });
 
 registerModule({
