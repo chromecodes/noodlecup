@@ -1,8 +1,7 @@
 import { useEffect, useState } from "react";
-import { AppWindow, Code, FolderOpen, MousePointerClick, PanelRight, Zap } from "lucide-react";
+import { AppWindow, Code, FolderOpen, MousePointerClick, Zap } from "lucide-react";
 import type { OpenInAppInput, PatchThreadInput, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
 import { cn } from "../lib/cn.js";
-import { Button } from "./ui/button.js";
 import { Input } from "./ui/input.js";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "./ui/menu.js";
 import { ThreadMenu } from "./ThreadMenu.js";
@@ -17,15 +16,15 @@ const OPEN_IN_APPS: Array<{ app: OpenInAppInput["app"]; label: string; icon: typ
 /**
  * Minimal IDE-grade workspace top bar (blueprint §4.1): the active thread
  * title (double-click to rename inline) with the exact existing `<ThreadMenu>`
- * behind the `⋯` trigger, plus the safe server-backed "Open in App" launcher
- * and the docked right panel toggle. Reuses every shared piece — no new
- * menu, button, or icon language.
+ * behind the `⋯` trigger, plus the safe server-backed "Open in App" launcher.
+ * The `PanelRight` Sub Actions toggle lives in the shell headers (right end
+ * of the Sub Actions Top Bar, falling back here) — this bar keeps the fixed
+ * `h-10` height shared by every column top bar. Reuses every shared piece —
+ * no new menu, button, or icon language.
  */
 export function WorkspaceTopBar({
   thread,
   project,
-  rightPanelOpen,
-  onToggleRightPanel,
   onPatch,
   onRegenerate,
   onDelete,
@@ -34,8 +33,6 @@ export function WorkspaceTopBar({
 }: {
   thread: ThreadRecord;
   project: ProjectRecord | null;
-  rightPanelOpen: boolean;
-  onToggleRightPanel: () => void;
   onPatch: (patch: PatchThreadInput) => void;
   onRegenerate: () => void;
   onDelete: () => void;
@@ -65,7 +62,7 @@ export function WorkspaceTopBar({
   };
 
   return (
-    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--background)] pl-3 pr-2">
+    <div className="flex h-10 min-w-0 flex-1 shrink-0 items-center gap-2 bg-[var(--background)] pl-3 pr-2">
       {/* Left: thread title + the existing ThreadMenu */}
       <div className="flex min-w-0 flex-1 items-center gap-1">
         {renaming ? (
@@ -104,7 +101,7 @@ export function WorkspaceTopBar({
         </span>
       </div>
 
-      {/* Right: Open in App + right panel toggle */}
+      {/* Right: Open in App (the PanelRight toggle is shell-owned, right after this bar) */}
       <div className="flex shrink-0 items-center gap-1">
         <Menu>
           <MenuTrigger
@@ -128,18 +125,6 @@ export function WorkspaceTopBar({
             ))}
           </MenuContent>
         </Menu>
-
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          onClick={onToggleRightPanel}
-          aria-pressed={rightPanelOpen}
-          aria-label="Toggle right panel"
-          title="Toggle right panel (Ctrl+J)"
-          className={cn(rightPanelOpen && "bg-[var(--state-active)] text-[var(--foreground)]")}
-        >
-          <PanelRight className="h-4 w-4" />
-        </Button>
       </div>
     </div>
   );
