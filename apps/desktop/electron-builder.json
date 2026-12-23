@@ -17,6 +17,7 @@
     }
   ],
   "linux": {
+    "icon": "assets/icon.png",
     "target": ["AppImage", "dir"],
     "category": "Development",
     "artifactName": "${productName}-${version}-${arch}.${ext}"
