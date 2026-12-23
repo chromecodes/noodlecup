@@ -15,5 +15,7 @@ export function ModuleTab({ moduleId, moduleContext }: { moduleId: string; modul
       </div>
     );
   }
-  return <div className="flex h-full min-h-0 flex-col overflow-hidden">{mod.render(moduleContext)}</div>;
+  const body = mod.renderWorkspace?.(moduleContext) ?? mod.render(moduleContext);
+  const wrapped = mod.wrapSlots ? mod.wrapSlots(body, moduleContext) : body;
+  return <div className="flex h-full min-h-0 flex-col overflow-hidden">{wrapped}</div>;
 }

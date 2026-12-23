@@ -1,7 +1,15 @@
-import { Gauge, GitBranch, Home, LayoutDashboard, MessageSquare } from "lucide-react";
+import { Gauge, GitBranch, Home, LayoutDashboard, MessageSquare, Settings } from "lucide-react";
 import { parseQuota } from "../api.js";
 import { DashboardView } from "../components/modules/DashboardView.js";
 import { GitView } from "../components/modules/GitView.js";
+import {
+  SettingsModuleProvider,
+  SettingsNavHeaderSlot,
+  SettingsNavSlot,
+  SettingsSubActionsSlot,
+  SettingsWorkspaceHeaderSlot,
+  SettingsWorkspaceSlot,
+} from "../components/modules/SettingsModule.js";
 import { UsageView } from "../components/modules/UsageView.js";
 import { isRunning, isUnread } from "../lib/sidebar.js";
 import type { ModuleBadge, NoodlecupModule } from "./types.js";
@@ -146,6 +154,27 @@ registerModule({
       onError={ctx.onError}
     />
   ),
+});
+
+registerModule({
+  id: "settings",
+  label: "Settings",
+  description: "App settings inside the 4-column shell",
+  icon: Settings,
+  category: "builtin",
+  // Reached via the Module Column footer Settings icon (and the overflow);
+  // not pinned mid-rail so the everyday modules stay one glance away.
+  defaultPinned: false,
+  defaultOrder: 9,
+  removable: true,
+  hasThreadSidebar: false,
+  shortcut: "9",
+  wrapSlots: (children) => <SettingsModuleProvider>{children}</SettingsModuleProvider>,
+  renderNav: () => <SettingsNavSlot />,
+  navHeader: () => <SettingsNavHeaderSlot />,
+  workspaceHeader: () => <SettingsWorkspaceHeaderSlot />,
+  renderSubActions: (ctx) => <SettingsSubActionsSlot ctx={ctx} />,
+  render: (ctx) => <SettingsWorkspaceSlot ctx={ctx} />,
 });
 
 registerModule({

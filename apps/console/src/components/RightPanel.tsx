@@ -77,11 +77,19 @@ export function RightPanel({
   onChange,
   moduleContext,
   deps,
+  embedded = false,
 }: {
   state: RightPanelState;
   onChange: (next: RightPanelState) => void;
   moduleContext: ModuleContext;
   deps: RightPanelDeps;
+  /**
+   * Embedded in the canonical Module Sub Actions Column: the shell owns the
+   * column width + resize handle, so this panel fills its container and
+   * skips its own drag handle. Per-thread tab memory (`rightPanelPrefs`)
+   * and the BrowserTab ResizeObserver bounds sync are unchanged.
+   */
+  embedded?: boolean;
 }) {
   // Live width during a drag; committed (and persisted) on pointerup.
   const [dragWidth, setDragWidth] = useState<number | null>(null);
@@ -190,20 +198,22 @@ export function RightPanel({
 
   return (
     <div
-      className="relative flex h-full shrink-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--background)]"
-      style={{ width }}
+      className="relative flex h-full min-w-0 flex-1 flex-col bg-[var(--background)]"
+      style={embedded ? undefined : { width }}
     >
-      {/* Drag-resize handle (left edge) */}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize right panel"
-        onPointerDown={onHandlePointerDown}
-        onPointerMove={onHandlePointerMove}
-        onPointerUp={onHandlePointerUp}
-        onPointerCancel={onHandlePointerUp}
-        className="absolute inset-y-0 left-0 z-10 w-1 cursor-col-resize transition hover:bg-[var(--state-active)]"
-      />
+      {/* Drag-resize handle (left edge) — shell owns resizing when embedded */}
+      {embedded ? null : (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize right panel"
+          onPointerDown={onHandlePointerDown}
+          onPointerMove={onHandlePointerMove}
+          onPointerUp={onHandlePointerUp}
+          onPointerCancel={onHandlePointerUp}
+          className="absolute inset-y-0 left-0 z-10 w-1 cursor-col-resize transition hover:bg-[var(--state-active)]"
+        />
+      )}
 
       {/* Tab bar */}
       <div className="flex h-10 shrink-0 items-center gap-0.5 border-b border-[var(--border-hairline)] px-1.5">

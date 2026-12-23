@@ -1,0 +1,167 @@
+import type { ReactNode } from "react";
+import {
+  MODULE_COLUMN_WIDTH,
+  NAV_MAX_WIDTH,
+  NAV_MIN_WIDTH,
+  SUB_ACTIONS_MAX_WIDTH,
+  SUB_ACTIONS_MIN_WIDTH,
+  type ModuleShellLayout,
+} from "../../lib/shellLayoutPrefs.js";
+import { ColumnFooter } from "./ColumnFooter.js";
+import { ColumnHeader } from "./ColumnHeader.js";
+import { ColumnResizeHandle } from "./ColumnResizeHandle.js";
+
+/** Canonical slot ids for the permanent 4-column shell. */
+export const SHELL_SLOTS = {
+  moduleColumn: "module-column",
+  moduleNav: "module-nav",
+  moduleWorkspace: "module-workspace",
+  moduleSubActions: "module-sub-actions",
+} as const;
+
+export const SHELL_COLUMN_NAMES = {
+  moduleColumn: "Module Column",
+  moduleNav: "Module Nav Column",
+  moduleWorkspace: "Module Workspace Column",
+  moduleSubActions: "Module Sub Actions Column",
+} as const;
+
+export interface FourColumnShellProps {
+  /** Module Column content (the activity rail; fixed 48px, always visible). */
+  moduleColumn: ReactNode;
+  /** Module Column Top Bar slot (optional brand/status). */
+  moduleColumnHeader?: ReactNode;
+  /** Module Column Footer Bar slot (Settings, Theme toggle live in the rail itself). */
+  moduleColumnFooter?: ReactNode;
+  /** Module Nav Column body (`renderNav` slot). Hidden when null or nav closed. */
+  nav?: ReactNode;
+  navHeader?: ReactNode;
+  navFooter?: ReactNode;
+  /** Module Workspace Column body (`renderWorkspace`/`render` slot). */
+  workspace: ReactNode;
+  workspaceHeader?: ReactNode;
+  workspaceFooter?: ReactNode;
+  /** Module Sub Actions Column body (`renderSubActions` slot / RightPanel). Hidden when null or closed. */
+  subActions?: ReactNode;
+  subActionsHeader?: ReactNode;
+  subActionsFooter?: ReactNode;
+  /** Effective per-module layout (widths clamped by shell prefs). */
+  layout: ModuleShellLayout;
+  /** Persist a layout patch for the active module. */
+  onLayoutChange: (patch: Partial<ModuleShellLayout>) => void;
+}
+
+/**
+ * The one canonical Noodlecup shell: Module Column (fixed 48px) ·
+ * Module Nav Column (Ctrl/Cmd+B, drag-resizable 180–420px, per module) ·
+ * Module Workspace Column (flexible) · Module Sub Actions Column
+ * (Ctrl/Cmd+J, drag-resizable 280–760px, per module). Every module renders
+ * through this shell; each column owns a Top Bar and Footer Bar slot.
+ * Resizing any column reflows the workspace, which automatically resyncs
+ * the native `WebContentsView` bounds inside Chat's Sub Actions via the
+ * existing `ResizeObserver` in `BrowserTab`.
+ */
+export function FourColumnShell({
+  moduleColumn,
+  moduleColumnHeader,
+  moduleColumnFooter,
+  nav,
+  navHeader,
+  navFooter,
+  workspace,
+  workspaceHeader,
+  workspaceFooter,
+  subActions,
+  subActionsHeader,
+  subActionsFooter,
+  layout,
+  onLayoutChange,
+}: FourColumnShellProps) {
+  const showNav = layout.navOpen && nav !== null && nav !== undefined;
+  const showSubActions = layout.subActionsOpen && subActions !== null && subActions !== undefined;
+
+  return (
+    <div className="flex h-full min-w-0 flex-1 text-[var(--foreground)]">
+      {/* 1 · Module Column — fixed 48px, always visible */}
+      <section
+        data-slot={SHELL_SLOTS.moduleColumn}
+        data-column={SHELL_COLUMN_NAMES.moduleColumn}
+        aria-label={SHELL_COLUMN_NAMES.moduleColumn}
+        className="flex shrink-0 flex-col bg-[var(--sidebar)]"
+        style={{ width: MODULE_COLUMN_WIDTH }}
+      >
+        {moduleColumnHeader ? (
+          <ColumnHeader label="Module Column top bar">{moduleColumnHeader}</ColumnHeader>
+        ) : null}
+        <div className="flex min-h-0 flex-1 flex-col">{moduleColumn}</div>
+        <ColumnFooter label="Module Column footer bar">{moduleColumnFooter}</ColumnFooter>
+      </section>
+
+      {/* 2 · Module Nav Column — Ctrl/Cmd+B, drag-resizable, persisted per module */}
+      {showNav ? (
+        <section
+          data-slot={SHELL_SLOTS.moduleNav}
+          data-column={SHELL_COLUMN_NAMES.moduleNav}
+          aria-label={SHELL_COLUMN_NAMES.moduleNav}
+          className="relative flex shrink-0 flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar)]"
+          style={{ width: layout.navWidth }}
+        >
+          {navHeader ? (
+            <ColumnHeader label="Module Nav Column top bar">{navHeader}</ColumnHeader>
+          ) : null}
+          <div className="flex min-h-0 flex-1 flex-col">{nav}</div>
+          <ColumnFooter label="Module Nav Column footer bar">{navFooter}</ColumnFooter>
+          <ColumnResizeHandle
+            side="nav"
+            width={layout.navWidth}
+            min={NAV_MIN_WIDTH}
+            max={NAV_MAX_WIDTH}
+            ariaLabel="Resize Module Nav Column"
+            onChange={(navWidth) => onLayoutChange({ navWidth })}
+          />
+        </section>
+      ) : null}
+
+      {/* 3 · Module Workspace Column — flexible main area (min 320px) */}
+      <section
+        data-slot={SHELL_SLOTS.moduleWorkspace}
+        data-column={SHELL_COLUMN_NAMES.moduleWorkspace}
+        aria-label={SHELL_COLUMN_NAMES.moduleWorkspace}
+        className="flex min-w-[320px] flex-1 flex-col bg-[var(--background)]"
+      >
+        {workspaceHeader ? (
+          <ColumnHeader label="Module Workspace Column top bar" className="px-0 py-0">
+            {workspaceHeader}
+          </ColumnHeader>
+        ) : null}
+        <div className="flex min-h-0 flex-1 flex-col">{workspace}</div>
+        <ColumnFooter label="Module Workspace Column footer bar">{workspaceFooter}</ColumnFooter>
+      </section>
+
+      {/* 4 · Module Sub Actions Column — Ctrl/Cmd+J, drag-resizable, persisted per module */}
+      {showSubActions ? (
+        <section
+          data-slot={SHELL_SLOTS.moduleSubActions}
+          data-column={SHELL_COLUMN_NAMES.moduleSubActions}
+          aria-label={SHELL_COLUMN_NAMES.moduleSubActions}
+          className="relative flex shrink-0 flex-col border-l border-[var(--border-hairline)] bg-[var(--background)]"
+          style={{ width: layout.subActionsWidth }}
+        >
+          <ColumnResizeHandle
+            side="sub-actions"
+            width={layout.subActionsWidth}
+            min={SUB_ACTIONS_MIN_WIDTH}
+            max={SUB_ACTIONS_MAX_WIDTH}
+            ariaLabel="Resize Module Sub Actions Column"
+            onChange={(subActionsWidth) => onLayoutChange({ subActionsWidth })}
+          />
+          {subActionsHeader ? (
+            <ColumnHeader label="Module Sub Actions Column top bar">{subActionsHeader}</ColumnHeader>
+          ) : null}
+          <div className="flex min-h-0 flex-1 flex-col">{subActions}</div>
+          <ColumnFooter label="Module Sub Actions Column footer bar">{subActionsFooter}</ColumnFooter>
+        </section>
+      ) : null}
+    </div>
+  );
+}

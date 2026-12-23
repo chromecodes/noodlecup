@@ -12,8 +12,8 @@ import { FolderBrowserDialog } from "./components/FolderBrowserDialog.js";
 import { GitBranchSelector } from "./components/GitBranchSelector.js";
 import { ManageProjectsDialog } from "./components/ManageProjectsDialog.js";
 import { NewThreadView, type NewThreadDraft } from "./components/NewThreadView.js";
-import { ProvidersView } from "./components/ProvidersView.js";
 import { RightPanel, type RightPanelDeps } from "./components/RightPanel.js";
+import { FourColumnShell } from "./components/shell/FourColumnShell.js";
 import { Sidebar } from "./components/Sidebar.js";
 import { Timeline } from "./components/Timeline.js";
 import { WorkspaceTopBar } from "./components/WorkspaceTopBar.js";
@@ -46,6 +46,14 @@ import {
   writeRailPrefs,
   type RailPrefs,
 } from "./lib/railPrefs.js";
+import {
+  getModuleShellLayout,
+  readShellLayoutPrefs,
+  updateModuleShellLayout,
+  writeShellLayoutPrefs,
+  type ModuleShellLayout,
+  type ShellLayoutPrefs,
+} from "./lib/shellLayoutPrefs.js";
 import { builtinModules, getModule } from "./modules/registry.js";
 import type { ModuleContext } from "./modules/types.js";
 import { useWorkspace } from "./state/useWorkspace.js";
@@ -62,8 +70,8 @@ const initialDraft = (): NewThreadDraft => ({
 export function App() {
   const ws = useWorkspace();
   const [theme, setTheme] = useState<ThemeMode>(readThemePref);
-  const [view, setView] = useState<"chat" | "providers">("chat");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  // Canonical 4-column shell layout, persisted per module (`noodlecup:shell-layout`).
+  const [shellPrefs, setShellPrefs] = useState<ShellLayoutPrefs>(() => readShellLayoutPrefs());
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => readRailPrefs(builtinModules));
   const [customizeOpen, setCustomizeOpen] = useState(false);
   /** Explicitly chosen module; `null` means "resolve from startup prefs". */
@@ -186,15 +194,82 @@ export function App() {
     });
   };
 
+  // --- Canonical 4-column shell layout (per module) ---
+  const storedLayout = getModuleShellLayout(shellPrefs, activeModuleId);
+  // Chat's Sub Actions width/open stay synced with the right-panel state so
+  // per-thread tab memory (`rightPanelPrefs`) keeps working untouched.
+  const activeLayout: ModuleShellLayout =
+    activeModuleId === "chat"
+      ? { ...storedLayout, subActionsOpen: rightPanel.open, subActionsWidth: rightPanel.width }
+      : storedLayout;
+
+  const updateShellLayout = useCallback((moduleId: string, patch: Partial<ModuleShellLayout>) => {
+    setShellPrefs((cur) => {
+      const next = updateModuleShellLayout(cur, moduleId, patch);
+      writeShellLayoutPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const handleShellLayoutChange = useCallback(
+    (patch: Partial<ModuleShellLayout>) => {
+      updateShellLayout(activeModuleId, patch);
+      if (
+        activeModuleId === "chat" &&
+        (patch.subActionsOpen !== undefined || patch.subActionsWidth !== undefined)
+      ) {
+        const cur = rightPanelRef.current;
+        applyRightPanel({
+          ...cur,
+          open: patch.subActionsOpen ?? cur.open,
+          width: patch.subActionsWidth ?? cur.width,
+        });
+      }
+    },
+    [activeModuleId, applyRightPanel, updateShellLayout],
+  );
+
+  // Sync Chat shell width/open into prefs whenever the right panel changes
+  // elsewhere (WorkspaceTopBar toggle, parallel-tab creation, Ctrl/Cmd+J).
+  useEffect(() => {
+    if (activeModuleId !== "chat") return;
+    setShellPrefs((cur) => {
+      const stored = getModuleShellLayout(cur, "chat");
+      if (stored.subActionsOpen === rightPanel.open && stored.subActionsWidth === rightPanel.width) return cur;
+      const next = updateModuleShellLayout(cur, "chat", {
+        subActionsOpen: rightPanel.open,
+        subActionsWidth: rightPanel.width,
+      });
+      writeShellLayoutPrefs(next);
+      return next;
+    });
+  }, [activeModuleId, rightPanel.open, rightPanel.width]);
+
+  const hasModuleNav = !!activeModule?.hasThreadSidebar || !!activeModule?.renderNav;
+
+  /** Ctrl/Cmd+B: toggle the Module Nav Column for the active module. */
   const handleToggleSidebar = () => {
-    if (!activeModule?.hasThreadSidebar) {
-      // No thread sidebar on this module: jump to Chat and open it there.
+    if (!hasModuleNav) {
+      // No Module Nav Column on this module: jump to Chat and open it there.
       selectModule("chat");
-      setSidebarOpen(true);
+      updateShellLayout("chat", { navOpen: true });
       return;
     }
-    setSidebarOpen((v) => !v);
+    updateShellLayout(activeModuleId, { navOpen: !activeLayout.navOpen });
   };
+
+  /** Ctrl/Cmd+J: toggle the Module Sub Actions Column (Chat keeps right-panel state). */
+  const toggleSubActionsColumn = useCallback(() => {
+    if (activeModuleId === "chat") {
+      toggleRightPanel();
+      return;
+    }
+    updateShellLayout(activeModuleId, { subActionsOpen: !activeLayout.subActionsOpen });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeModuleId, activeLayout.subActionsOpen, toggleRightPanel, updateShellLayout]);
+
+  /** Settings is a shell module, never a separate page. */
+  const openSettings = () => selectModule("settings");
 
   // Live git status (branch, dirty state, ahead/behind, worktree) for the active thread's project.
   const activeProjectId = ws.activeThread?.projectId ?? null;
@@ -227,11 +302,10 @@ export function App() {
     return () => { cancelled = true; };
   }, [ws.projects, handleGitStatusChange]);
 
-  // Ctrl/Cmd+1..5 → Nth visible rail module; Ctrl/Cmd+B → thread sidebar;
-  // Ctrl/Cmd+J → docked right panel (IDE muscle memory).
+  // Ctrl/Cmd+1..9 → Nth visible rail module; Ctrl/Cmd+B → Module Nav Column;
+  // Ctrl/Cmd+J → Module Sub Actions Column (IDE muscle memory).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (view === "providers") return;
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest("input, textarea, select, [contenteditable=\"true\"]")) return;
@@ -242,10 +316,10 @@ export function App() {
       }
       if (e.key.toLowerCase() === "j") {
         e.preventDefault();
-        toggleRightPanel();
+        toggleSubActionsColumn();
         return;
       }
-      if (/^[1-5]$/.test(e.key)) {
+      if (/^[1-9]$/.test(e.key)) {
         const mod = visibleModules[Number(e.key) - 1];
         if (mod) {
           e.preventDefault();
@@ -256,29 +330,26 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, visibleModules, activeModuleId, toggleRightPanel]);
+  }, [visibleModules, activeModuleId, toggleSubActionsColumn]);
 
   // Electron native WebContentsView focus bypasses window keydown: main
   // forwards app shortcuts over the preload bridge, dispatched with the same
   // handlers as the browser keydown listener above.
   const desktopShortcutRef = useRef<{
-    view: typeof view;
     visibleModules: typeof visibleModules;
     toggleSidebar: () => void;
     toggleRightPanel: () => void;
     selectModule: (id: string) => void;
   }>({
-    view,
     visibleModules,
     toggleSidebar: handleToggleSidebar,
-    toggleRightPanel,
+    toggleRightPanel: toggleSubActionsColumn,
     selectModule,
   });
   desktopShortcutRef.current = {
-    view,
     visibleModules,
     toggleSidebar: handleToggleSidebar,
-    toggleRightPanel,
+    toggleRightPanel: toggleSubActionsColumn,
     selectModule,
   };
   useEffect(() => {
@@ -286,7 +357,6 @@ export function App() {
     if (!bridge) return;
     return bridge.window.onShortcut((shortcut) => {
       const actions = desktopShortcutRef.current;
-      if (actions.view === "providers") return;
       if (shortcut === "toggle-sidebar") {
         actions.toggleSidebar();
         return;
@@ -295,7 +365,7 @@ export function App() {
         actions.toggleRightPanel();
         return;
       }
-      const match = /^module-([1-5])$/.exec(shortcut);
+      const match = /^module-([1-9])$/.exec(shortcut);
       if (match) {
         const mod = actions.visibleModules[Number(match[1]) - 1];
         if (mod) actions.selectModule(mod.id);
@@ -308,7 +378,7 @@ export function App() {
     const profile = ws.profiles.find((p) => p.status === "ready") ?? ws.profiles[0];
     if (!profile) {
       ws.setError("Add a provider profile first to start a thread.");
-      setView("providers");
+      openSettings();
       return;
     }
     const initialProject = projectId !== undefined ? projectId : readSelectedProjectPref();
@@ -347,7 +417,7 @@ export function App() {
       ws.profiles[0];
     if (!profile) {
       ws.setError("Add a provider profile first to start a thread.");
-      setView("providers");
+      openSettings();
       return false;
     }
     try {
@@ -490,7 +560,7 @@ export function App() {
         <span>Noodlecup</span>
       </div>
       <p className="text-sm">Add a provider account or API key first to get started.</p>
-      <Button variant="default" size="lg" onClick={() => setView("providers")}>
+      <Button variant="default" size="lg" onClick={() => openSettings()}>
         <SlidersHorizontal className="h-3.5 w-3.5" />
         <span>Providers &amp; Accounts</span>
       </Button>
@@ -597,13 +667,25 @@ export function App() {
     gitStatuses,
     openThread: handleSelectThread,
     startNewThread,
-    openProviders: () => setView("providers"),
+    openProviders: () => openSettings(),
     refreshAll: ws.refreshAll,
     threadContexts: seededThreadContexts,
     onError: (m) => ws.setError(m),
     onGitStatusChange: handleGitStatusChange,
     renderHome: renderStartPage,
     renderChat: renderChatSurface,
+    insertComposerText: (text: string) => {
+      setComposer((cur) => (cur.trim().length > 0 ? `${cur}\n\n${text}` : text));
+    },
+    hasActiveThread: ws.activeThreadId !== null,
+    harnesses: ws.harnesses,
+    secretBackend: ws.secretBackend,
+    theme,
+    onToggleTheme: toggleTheme,
+    settingsNotice: ws.error,
+    onDismissSettingsNotice: () => ws.setError(null),
+    onSettingsChanged: ws.refreshAll,
+    openSettings,
   };
 
   const moduleBadges = Object.fromEntries(
@@ -633,63 +715,119 @@ export function App() {
     },
   };
 
-  if (view === "providers") {
-    return (
-      <ProvidersView
-        harnesses={ws.harnesses}
-        profiles={ws.profiles}
-        secretBackend={ws.secretBackend}
-        notice={ws.error}
-        onDismissNotice={() => ws.setError(null)}
-        onBack={() => setView("chat")}
-        onChanged={ws.refreshAll}
-        theme={theme}
-        onToggleTheme={toggleTheme}
+  // --- Canonical 4-column shell composition ---
+  const errorBanner = ws.error ? (
+    <div className="flex items-center gap-2 border-b border-[var(--surface-destructive-border)] bg-[var(--surface-destructive)] px-4 py-1.5 text-xs text-[var(--destructive-text)]">
+      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+      <span className="flex-1">{ws.error}</span>
+      <button type="button" className="cursor-pointer rounded p-0.5 hover:bg-[var(--state-hover)]" onClick={() => ws.setError(null)} aria-label="Dismiss error">
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  ) : null;
+
+  const navNode = activeModule?.hasThreadSidebar ? (
+    <Sidebar
+      collapsed={false}
+      onToggleCollapse={handleToggleSidebar}
+      projects={ws.projects}
+      profiles={ws.profiles}
+      threads={ws.threads}
+      activeThreadId={ws.activeThreadId}
+      onSelectThread={handleSelectThread}
+      onNewThread={() => startNewThread()}
+      onNewThreadForProject={(projectId) => startNewThread(projectId)}
+      onAddProject={() => setBrowseOpen(true)}
+      onManageProjects={() => setManageOpen(true)}
+      onDeleteProject={handleDeleteProject}
+      onOpenProviders={() => openSettings()}
+      onPatchThread={(id, patch) => void ws.patchThread(id, patch)}
+      onDeleteThread={handleDeleteThread}
+      onRegenerateTitle={(id) => void ws.regenerateThreadTitle(id)}
+      theme={theme}
+      onToggleTheme={toggleTheme}
+      hideFooter
+      width={activeLayout.navWidth}
+    />
+  ) : (
+    activeModule?.renderNav?.(moduleContext) ?? null
+  );
+
+  const chatTopBar =
+    activeModuleId === "chat" && ws.activeThread && !composingNew ? (
+      <WorkspaceTopBar
+        thread={ws.activeThread}
+        project={ws.activeProject}
+        rightPanelOpen={rightPanel.open}
+        onToggleRightPanel={toggleRightPanel}
+        onPatch={(patch) => void ws.patchActive(patch)}
+        onRegenerate={() => void ws.regenerateThreadTitle(ws.activeThread!.id)}
+        onDelete={() => void ws.deleteThread(ws.activeThread!.id)}
+        onRenameCommit={(title) => void ws.patchActive({ title })}
+        onOpenInApp={(app) => void handleOpenInApp(app)}
       />
-    );
-  }
+    ) : null;
+
+  const workspaceHeaderNode = (
+    <>
+      {errorBanner}
+      {chatTopBar ?? activeModule?.workspaceHeader?.(moduleContext) ?? null}
+    </>
+  );
+
+  const workspaceNode = activeModule ? (
+    activeModule.renderWorkspace?.(moduleContext) ?? activeModule.render(moduleContext)
+  ) : (
+    renderStartPage()
+  );
+
+  const subActionsNode = activeModule?.renderSubActions ? (
+    activeModule.renderSubActions(moduleContext)
+  ) : activeModuleId === "chat" ? (
+    <RightPanel
+      key={ws.activeThreadId ?? "__global__"}
+      embedded
+      state={rightPanel}
+      onChange={updateRightPanel}
+      moduleContext={moduleContext}
+      deps={rightPanelDeps}
+    />
+  ) : null;
+
+  const shell = (
+    <FourColumnShell
+      layout={activeLayout}
+      onLayoutChange={handleShellLayoutChange}
+      moduleColumn={
+        <ActivityRail
+          modules={visibleModules}
+          hiddenModules={hiddenModules}
+          activeModuleId={activeModuleId}
+          onSelectModule={selectModule}
+          badges={moduleBadges}
+          showBadges={normalizedPrefs.showBadges}
+          sidebarOpen={activeLayout.navOpen && hasModuleNav}
+          onToggleSidebar={handleToggleSidebar}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onOpenProviders={() => openSettings()}
+          onCustomizeRail={() => setCustomizeOpen(true)}
+        />
+      }
+      nav={navNode}
+      navHeader={activeModule?.hasThreadSidebar ? undefined : activeModule?.navHeader?.(moduleContext)}
+      navFooter={activeModule?.navFooter?.(moduleContext)}
+      workspace={workspaceNode}
+      workspaceHeader={workspaceHeaderNode}
+      workspaceFooter={activeModule?.workspaceFooter?.(moduleContext)}
+      subActions={subActionsNode}
+      subActionsHeader={activeModule?.subActionsHeader?.(moduleContext)}
+      subActionsFooter={activeModule?.subActionsFooter?.(moduleContext)}
+    />
+  );
 
   return (
     <div className="flex h-full bg-[var(--canvas)] text-[var(--foreground)]">
-      <ActivityRail
-        modules={visibleModules}
-        hiddenModules={hiddenModules}
-        activeModuleId={activeModuleId}
-        onSelectModule={selectModule}
-        badges={moduleBadges}
-        showBadges={normalizedPrefs.showBadges}
-        sidebarOpen={sidebarOpen && !!activeModule?.hasThreadSidebar}
-        onToggleSidebar={handleToggleSidebar}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onOpenProviders={() => setView("providers")}
-        onCustomizeRail={() => setCustomizeOpen(true)}
-      />
-
-      {activeModule?.hasThreadSidebar && sidebarOpen ? (
-        <Sidebar
-          collapsed={false}
-          onToggleCollapse={handleToggleSidebar}
-          projects={ws.projects}
-          profiles={ws.profiles}
-          threads={ws.threads}
-          activeThreadId={ws.activeThreadId}
-          onSelectThread={handleSelectThread}
-          onNewThread={() => startNewThread()}
-          onNewThreadForProject={(projectId) => startNewThread(projectId)}
-          onAddProject={() => setBrowseOpen(true)}
-          onManageProjects={() => setManageOpen(true)}
-          onDeleteProject={handleDeleteProject}
-          onOpenProviders={() => setView("providers")}
-          onPatchThread={(id, patch) => void ws.patchThread(id, patch)}
-          onDeleteThread={handleDeleteThread}
-          onRegenerateTitle={(id) => void ws.regenerateThreadTitle(id)}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-          hideFooter
-        />
-      ) : null}
-
       <FolderBrowserDialog
         open={browseOpen}
         onClose={() => setBrowseOpen(false)}
@@ -712,50 +850,7 @@ export function App() {
         onChange={updateRailPrefs}
         onReset={() => updateRailPrefs(defaultRailPrefs(builtinModules))}
       />
-
-      <main className="flex min-w-0 flex-1 flex-col bg-[var(--background)]">
-        {ws.error ? (
-          <div className="flex items-center gap-2 border-b border-[var(--surface-destructive-border)] bg-[var(--surface-destructive)] px-4 py-1.5 text-xs text-[var(--destructive-text)]">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-            <span className="flex-1">{ws.error}</span>
-            <button type="button" className="cursor-pointer rounded p-0.5 hover:bg-[var(--state-hover)]" onClick={() => ws.setError(null)} aria-label="Dismiss error">
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ) : null}
-
-        {/* Workspace top bar: only in Chat with a live thread — Home/Dashboard/
-            Usage/Git stay clean (blueprint §5). */}
-        {activeModuleId === "chat" && ws.activeThread && !composingNew ? (
-          <WorkspaceTopBar
-            thread={ws.activeThread}
-            project={ws.activeProject}
-            rightPanelOpen={rightPanel.open}
-            onToggleRightPanel={toggleRightPanel}
-            onPatch={(patch) => void ws.patchActive(patch)}
-            onRegenerate={() => void ws.regenerateThreadTitle(ws.activeThread!.id)}
-            onDelete={() => void ws.deleteThread(ws.activeThread!.id)}
-            onRenameCommit={(title) => void ws.patchActive({ title })}
-            onOpenInApp={(app) => void handleOpenInApp(app)}
-          />
-        ) : null}
-
-        {/* Active module view beside the docked right panel (when open). */}
-        <div className="flex min-h-0 flex-1">
-          <div className="flex min-w-0 flex-1 flex-col">
-            {activeModule ? activeModule.render(moduleContext) : renderStartPage()}
-          </div>
-          {rightPanel.open ? (
-            <RightPanel
-              key={ws.activeThreadId ?? "__global__"}
-              state={rightPanel}
-              onChange={updateRightPanel}
-              moduleContext={moduleContext}
-              deps={rightPanelDeps}
-            />
-          ) : null}
-        </div>
-      </main>
+      {activeModule?.wrapSlots ? activeModule.wrapSlots(shell, moduleContext) : shell}
     </div>
   );
 }

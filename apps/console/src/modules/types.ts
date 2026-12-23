@@ -1,7 +1,9 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { GitStatus, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
-import type { ThreadContext } from "../api.js";
+import type { HarnessInfo, ThreadContext } from "../api.js";
+import type { ThemeMode } from "../lib/prefs.js";
+import type { SettingsSectionId } from "../components/settings/sections.js";
 
 /** Where a rail module comes from: always-present core, built-in extra, or external plugin. */
 export type ModuleCategory = "core" | "builtin" | "plugin";
@@ -44,6 +46,21 @@ export interface ModuleContext {
   renderHome?: () => ReactNode;
   /** App-owned Chat surface (Timeline + Composer + status bar / start page). */
   renderChat?: () => ReactNode;
+  /** Insert text into the active Chat composer (e.g. Notes "send to chat"). */
+  insertComposerText?: (text: string) => void;
+  /** True when a Chat thread is active (send-to-chat targets the composer). */
+  hasActiveThread?: boolean;
+  // Settings seams: Settings is a regular `settings` module inside the
+  // 4-column shell (Module Column stays visible), never a separate page.
+  harnesses?: HarnessInfo[];
+  secretBackend?: string;
+  theme?: ThemeMode;
+  onToggleTheme?: () => void;
+  settingsNotice?: string | null;
+  onDismissSettingsNotice?: () => void;
+  onSettingsChanged?: () => Promise<void>;
+  /** Open the Settings module at a specific section. */
+  openSettings?: (section?: SettingsSectionId) => void;
 }
 
 export interface NoodlecupModule {
@@ -63,4 +80,25 @@ export interface NoodlecupModule {
   shortcut?: string;
   getBadge?: (ctx: ModuleContext) => ModuleBadge | null;
   render: (ctx: ModuleContext) => ReactNode;
+  /**
+   * Canonical 4-column shell slots (blueprint §2). All optional: legacy
+   * modules keep using `render` for the Module Workspace Column, while
+   * slot-based modules fill the Module Nav / Sub Actions columns and each
+   * column's Top Bar / Footer Bar through these seams.
+   */
+  renderNav?: (ctx: ModuleContext) => ReactNode;
+  renderWorkspace?: (ctx: ModuleContext) => ReactNode;
+  renderSubActions?: (ctx: ModuleContext) => ReactNode;
+  navHeader?: (ctx: ModuleContext) => ReactNode;
+  navFooter?: (ctx: ModuleContext) => ReactNode;
+  workspaceHeader?: (ctx: ModuleContext) => ReactNode;
+  workspaceFooter?: (ctx: ModuleContext) => ReactNode;
+  subActionsHeader?: (ctx: ModuleContext) => ReactNode;
+  subActionsFooter?: (ctx: ModuleContext) => ReactNode;
+  /**
+   * Optional provider wrapping the whole shell for this module, so slot
+   * components (Nav/Workspace/Sub Actions) can share state via context
+   * without prop drilling through the shell.
+   */
+  wrapSlots?: (children: ReactNode, ctx: ModuleContext) => ReactNode;
 }

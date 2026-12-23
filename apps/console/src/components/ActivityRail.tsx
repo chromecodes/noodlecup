@@ -219,11 +219,14 @@ export function ActivityRail({
         <button
           type="button"
           onClick={onOpenProviders}
-          aria-label="Providers & Settings"
-          title="Providers & Settings"
+          aria-label="Settings"
+          title="Settings (inside the 4-column shell)"
+          aria-current={activeModuleId === "settings" ? "page" : undefined}
           className={cn(
             railButtonClass,
-            "text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+            activeModuleId === "settings"
+              ? "bg-[var(--state-active)] text-[var(--foreground)]"
+              : "text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
           )}
         >
           <SlidersHorizontal className="h-4 w-4" aria-hidden />
