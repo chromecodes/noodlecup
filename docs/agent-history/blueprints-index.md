@@ -1,5 +1,7 @@
 # Noodlecup — Blueprints Index
 
+> **Layout note (2026-12-24):** shipped/superseded blueprints listed below now live under **`docs/archive/`**, while active/living docs remain at **`docs/`**. Non-active reference folders moved to **`notes/{concepts,research,pitch}/`**. See root [`AGENTS.md`](../../AGENTS.md) for the routing table.
+
 Every `docs/*.md` blueprint/plan mapped to purpose, implementing thread(s),
 commit SHA(s), and status. Sources: the blueprint files themselves,
 `git log`, `git branch -vv`, and `bb thread list` (see [README.md](README.md)).

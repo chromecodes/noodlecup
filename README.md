@@ -23,9 +23,9 @@ noodlecup/
 │   ├── db/          # Drizzle SQLite (WAL) schema, migrations, repositories
 │   ├── bridges/     # Shared ACP client + Pi / Antigravity / OpenCode / mock bridges
 │   └── browser/     # Clean-room browser agent core (CDP, Playwright MCP)
-├── concepts/        # Concept archive (org model, orchestration, distribution)
-├── docs/            # Blueprints, architecture decisions, agent history
-└── research/        # Research archive (category landscape, stack decisions, risks)
+├── AGENTS.md        # Compact agent rules + progressive-loading doc router (CLAUDE.md symlink)
+├── docs/            # Active blueprints, living ADRs, agent-history/, and archive/ (shipped)
+└── notes/           # Non-active reference library: concepts/, research/, pitch/ (keep separate)
 ```
 
 ---
@@ -116,7 +116,7 @@ See [`docs/project-overview.md`](docs/project-overview.md) for the full project 
 
 ## Contributing
 
-This is an active project with a documented concept phase (all 119 grill-me questions resolved in [`concepts/decision-brief.md`](concepts/decision-brief.md)). Blueprints live in [`docs/`](docs/), and the agent thread history is in [`docs/agent-history/`](docs/agent-history/).
+This is an active project with a documented concept phase (all 119 grill-me questions resolved in [`notes/concepts/decision-brief.md`](notes/concepts/decision-brief.md)). Active blueprints live in [`docs/`](docs/), shipped blueprints in [`docs/archive/`](docs/archive/), reference notes in [`notes/`](notes/), agent rules in [`AGENTS.md`](AGENTS.md), and thread history in [`docs/agent-history/`](docs/agent-history/).
 
 Before building a feature, check the relevant blueprint and decision doc first. The project follows a blueprint-before-code discipline.
 

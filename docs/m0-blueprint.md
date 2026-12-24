@@ -304,7 +304,7 @@ All three initial harnesses are installed locally (`agy`, `pi`, `opencode`):
 
 ## 10. Addendum — T3 Code Patterns Adopted into M0/M1 (2026-12-23)
 
-> Informed by [`research/t3code-orchestration.md`](../research/t3code-orchestration.md). Adds four high-ROI primitives inspired by `pingdotgg/t3code` directly on top of Noodlecup's existing switch locks, 3-way handovers, and heartbeat leases — **without replacing them** and without adding a vendor cloud.
+> Informed by [`notes/research/t3code-orchestration.md`](../notes/research/t3code-orchestration.md). Adds four high-ROI primitives inspired by `pingdotgg/t3code` directly on top of Noodlecup's existing switch locks, 3-way handovers, and heartbeat leases — **without replacing them** and without adding a vendor cloud.
 
 ### 10.1 `delegate_task` MCP Tool (Cross-Profile / Cross-Project Child Dispatch)
 Expose `delegate_task` alongside `lock_*` tools in Noodlecup's orchestration MCP server so any orchestrator/parent thread can spawn focused child tasks cleanly across harnesses or profiles:
