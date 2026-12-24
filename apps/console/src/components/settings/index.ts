@@ -3,6 +3,8 @@ export type { SettingsViewProps } from "./SettingsView.js";
 export { DEFAULT_SETTINGS_SECTION, SETTINGS_SECTIONS } from "./sections.js";
 export type { SettingsSectionId, SettingsSectionMeta } from "./sections.js";
 export { GeneralSection } from "./GeneralSection.js";
+export { ProfileSection } from "./ProfileSection.js";
+export type { ProfileSectionProps } from "./ProfileSection.js";
 export { ProvidersSection } from "./ProvidersSection.js";
 export { AppearanceSection } from "./AppearanceSection.js";
 export { KeyboardSection } from "./KeyboardSection.js";

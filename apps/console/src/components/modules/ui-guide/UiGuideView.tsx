@@ -390,8 +390,8 @@ export function UiGuideWorkspaceSlot() {
             <div>
               <h2 className="text-lg font-semibold tracking-tight text-[var(--foreground)]">The permanent 4-column shell</h2>
               <p className="mt-1 max-w-2xl text-[13px] leading-relaxed text-[var(--muted-foreground)]">
-                Every module — Home, Chat, Settings, Dashboard, Usage, Git, Notes, Vault, UI Guide — renders inside
-                one unified shell. These exact names are the shared vocabulary between you and your agents.
+                Every module — Home, Chat, Settings, Dashboard, Usage, Git, Notes, Vault, About, UI Guide — renders
+                inside one unified shell. These exact names are the shared vocabulary between you and your agents.
               </p>
             </div>
             <Card className="p-4">
@@ -408,7 +408,7 @@ export function UiGuideWorkspaceSlot() {
                   stays visible, the Module Nav Column lists the six Settings sections, and the Module Workspace
                   Column renders the active section.
                 </li>
-                <li>Nav/Sub Actions widths and open state persist <strong className="text-[var(--foreground)]">per module</strong> (key <span className="font-mono">noodlecup:shell-layout</span>).</li>
+                <li>Nav/Sub Actions open state persists <strong className="text-[var(--foreground)]">per module</strong> while widths are <strong className="text-[var(--foreground)]">shared across modules</strong> and lockable from the resize borders (key <span className="font-mono">noodlecup:shell-layout</span>).</li>
                 <li>Chat keeps per-thread Sub Actions tab memory; native browser views resync via ResizeObserver as columns resize.</li>
               </ul>
             </Card>

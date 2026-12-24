@@ -51,7 +51,7 @@ export function SettingsNavHeaderSlot() {
 
 /** Module Workspace Column slot: the active Settings section (`max-w-3xl` content). */
 export function SettingsWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
-  const { active } = useSettingsModule();
+  const { active, setActive } = useSettingsModule();
   const activeMeta = SETTINGS_SECTIONS.find((s) => s.id === active) ?? SETTINGS_SECTIONS[0];
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -74,6 +74,7 @@ export function SettingsWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
           onChanged={ctx.onSettingsChanged ?? (async () => { await ctx.refreshAll(); })}
           theme={ctx.theme ?? "dark"}
           onToggleTheme={ctx.onToggleTheme ?? (() => {})}
+          onNavigate={setActive}
         />
       </div>
     </div>
@@ -143,7 +144,7 @@ export function SettingsSubActionsSlot({ ctx }: { ctx: ModuleContext }) {
         </div>
       </div>
       <p className="text-[11px] leading-relaxed text-[var(--subtle-foreground)]">
-        Press Ctrl/Cmd+J to open or collapse this Module Sub Actions Column. Width is remembered per module.
+        Press Ctrl/Cmd+J to open or collapse this Module Sub Actions Column. Open state is remembered per module; width is shared across modules.
       </p>
     </div>
   );

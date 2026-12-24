@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, PanelLeft, PanelRight, SlidersHorizontal, X } from "lucide-react";
 import type { GitStatus, OpenInAppInput, PatchThreadInput, ThreadRecord, ThreadStatus } from "@noodlecup/domain";
 import { api, ApiError, isMissingEndpoint } from "./api.js";
-import { ActivityRail } from "./components/ActivityRail.js";
+import { ActivityRail, ModuleColumnLogoButton } from "./components/ActivityRail.js";
 import { BrandMark } from "./components/BrandMark.js";
 import { CommandPalette, type CommandPaletteAction } from "./components/CommandPalette.js";
 import { Composer } from "./components/Composer.js";
@@ -69,14 +69,14 @@ import {
 import {
   getModuleShellLayout,
   readShellLayoutPrefs,
+  setNavLocked,
+  setSubActionsLocked,
   updateModuleShellLayout,
   writeShellLayoutPrefs,
   type ModuleShellLayout,
   type ShellLayoutPrefs,
 } from "./lib/shellLayoutPrefs.js";
 import { builtinModules, getModule } from "./modules/registry.js";
-// Exact Noodlecup logo (same asset as the rail button / MV3 extension icon).
-import noodlecupLogoUrl from "../../extension/assets/icon128.png";
 import type { ModuleContext } from "./modules/types.js";
 import { useWorkspace } from "./state/useWorkspace.js";
 
@@ -100,8 +100,6 @@ export function App() {
   const [selectedModuleId, setSelectedModuleId] = useState<string | null>(null);
   const [gitStatuses, setGitStatuses] = useState<Record<string, GitStatus>>({});
   const [browseOpen, setBrowseOpen] = useState(false);
-  /** In-app landing page overlay (rail logo); Escape closes back to the shell. */
-  const [landingOpen, setLandingOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [composer, setComposer] = useState("");
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
@@ -210,19 +208,6 @@ export function App() {
     writeThemePref(theme);
   }, [theme]);
 
-  // Landing overlay: Escape returns cleanly to the shell.
-  useEffect(() => {
-    if (!landingOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setLandingOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [landingOpen]);
-
   // Fall back to "No project" when the drafted project no longer exists.
   useEffect(() => {
     if (draft.projectId !== null && ws.projects.length > 0 && !ws.projects.some((p) => p.id === draft.projectId)) {
@@ -283,6 +268,24 @@ export function App() {
     });
   }, []);
 
+  /** Lock/unlock the Module Nav Column resize border (freezes the shared width). */
+  const toggleNavLock = useCallback(() => {
+    setShellPrefs((cur) => {
+      const next = setNavLocked(cur, !cur.navLocked);
+      writeShellLayoutPrefs(next);
+      return next;
+    });
+  }, []);
+
+  /** Lock/unlock the Module Sub Actions Column resize border (freezes the shared width). */
+  const toggleSubActionsLock = useCallback(() => {
+    setShellPrefs((cur) => {
+      const next = setSubActionsLocked(cur, !cur.subActionsLocked);
+      writeShellLayoutPrefs(next);
+      return next;
+    });
+  }, []);
+
   const handleShellLayoutChange = useCallback(
     (patch: Partial<ModuleShellLayout>) => {
       updateShellLayout(activeModuleId, patch);
@@ -303,15 +306,19 @@ export function App() {
 
   // Sync Chat shell width/open into prefs whenever the right panel changes
   // elsewhere (WorkspaceTopBar toggle, parallel-tab creation, Ctrl/Cmd+J).
+  // `force: true`: the right panel owns its own width drag, so its width is
+  // the source of truth for Chat even while the shell border is locked.
   useEffect(() => {
     if (activeModuleId !== "chat") return;
     setShellPrefs((cur) => {
       const stored = getModuleShellLayout(cur, "chat");
       if (stored.subActionsOpen === rightPanel.open && stored.subActionsWidth === rightPanel.width) return cur;
-      const next = updateModuleShellLayout(cur, "chat", {
-        subActionsOpen: rightPanel.open,
-        subActionsWidth: rightPanel.width,
-      });
+      const next = updateModuleShellLayout(
+        cur,
+        "chat",
+        { subActionsOpen: rightPanel.open, subActionsWidth: rightPanel.width },
+        { force: true },
+      );
       writeShellLayoutPrefs(next);
       return next;
     });
@@ -1170,6 +1177,10 @@ export function App() {
     <FourColumnShell
       layout={activeLayout}
       onLayoutChange={handleShellLayoutChange}
+      navLocked={shellPrefs.navLocked}
+      subActionsLocked={shellPrefs.subActionsLocked}
+      onToggleNavLock={toggleNavLock}
+      onToggleSubActionsLock={toggleSubActionsLock}
       moduleColumnHeader={navToggleButton}
       moduleColumn={
         <ActivityRail
@@ -1179,13 +1190,12 @@ export function App() {
           onSelectModule={selectModule}
           badges={moduleBadges}
           showBadges={normalizedPrefs.showBadges}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-          onOpenProviders={() => openSettings()}
+          onOpenSettings={() => openSettings()}
           onCustomizeRail={() => setCustomizeOpen(true)}
-          profiles={ws.profiles}
-          onOpenLanding={() => setLandingOpen(true)}
         />
+      }
+      moduleColumnFooter={
+        <ModuleColumnLogoButton active={activeModuleId === "about"} onClick={() => selectModule("about")} />
       }
       nav={navNode}
       navHeader={activeModule?.hasThreadSidebar ? undefined : activeModule?.navHeader?.(moduleContext)}
@@ -1232,71 +1242,6 @@ export function App() {
       <div className="flex min-h-0 flex-1 flex-col">
         {activeModule?.wrapSlots ? activeModule.wrapSlots(shell, moduleContext) : shell}
       </div>
-
-      {/* In-app landing page: bundled overlay (works offline everywhere;
-          the same page also builds standalone in `apps/web/` and is served
-          by the server at `/site` when built). Escape / backdrop closes. */}
-      {landingOpen ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--surface-scrim)] p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="About Noodlecup"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setLandingOpen(false);
-          }}
-        >
-          <div className="flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--background)] shadow-2xl">
-            <div className="flex items-center gap-3 border-b border-[var(--border-hairline)] px-5 py-4">
-              <img src={noodlecupLogoUrl} alt="" className="h-9 w-9 rounded-lg" draggable={false} />
-              <div className="min-w-0">
-                <p className="text-sm font-semibold tracking-tight text-[var(--foreground)]">Noodlecup</p>
-                <p className="text-xs text-[var(--muted-foreground)]">Local-first agent workspace</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLandingOpen(false)}
-                aria-label="Close landing page"
-                className="ml-auto inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] transition outline-none hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
-              >
-                <X className="h-4 w-4" aria-hidden />
-              </button>
-            </div>
-            <div className="min-h-0 overflow-y-auto px-5 py-5">
-              <p className="text-sm leading-relaxed text-[var(--foreground)]">
-                One calm shell for every coding harness — switch providers, browse the live web, run a real
-                terminal, and keep notes and vault docs beside the work. Everything runs on your machine.
-              </p>
-              <div className="mt-5 grid gap-3 sm:grid-cols-2">
-                {[
-                  ["Multi-harness switching", "Pi, Antigravity, and OpenCode profiles in one place — same threads, same history."],
-                  ["Native browser views", "Real WebContentsView pages with desktop, mobile, and fullscreen viewports."],
-                  ["Real terminal", "xterm.js backed by a genuine PTY, docked beside your chat."],
-                  ["4-column keyboard-first shell", "Frameless window, fixed top bars, Ctrl/Cmd+B and Ctrl/Cmd+J columns."],
-                  ["Notes & Vault", "Quick notes that auto-save, plus a local markdown vault you own."],
-                  ["UI Guide & optional extension", "A living reference for the shell, and an opt-in MV3 browser bridge."],
-                ].map(([title, body]) => (
-                  <div key={title} className="rounded-xl border border-[var(--border-hairline)] p-3.5">
-                    <p className="text-xs font-semibold text-[var(--foreground)]">{title}</p>
-                    <p className="mt-1 text-xs leading-relaxed text-[var(--muted-foreground)]">{body}</p>
-                  </div>
-                ))}
-              </div>
-              <p className="mt-5 text-xs leading-relaxed text-[var(--muted-foreground)]">
-                Desktop window keys: <span className="font-mono text-[var(--foreground)]">Ctrl+Shift+M</span> minimize ·{" "}
-                <span className="font-mono text-[var(--foreground)]">F11</span> maximize ·{" "}
-                <span className="font-mono text-[var(--foreground)]">Ctrl+Shift+Q</span> close.
-              </p>
-            </div>
-            <div className="flex items-center justify-between gap-3 border-t border-[var(--border-hairline)] px-5 py-3">
-              <span className="text-[11px] text-[var(--muted-foreground)]">Press Esc to return</span>
-              <Button variant="default" size="sm" onClick={() => setLandingOpen(false)}>
-                Back to Noodlecup
-              </Button>
-            </div>
-          </div>
-        </div>
-      ) : null}
     </div>
   );
 }
