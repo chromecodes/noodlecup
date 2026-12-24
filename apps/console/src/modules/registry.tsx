@@ -1,5 +1,13 @@
-import { BookOpen, Gauge, GitBranch, Home, LayoutDashboard, MessageSquare, Settings, StickyNote, Vault } from "lucide-react";
+import { BookOpen, Gauge, GitBranch, Home, Info, LayoutDashboard, MessageSquare, Settings, StickyNote, Vault } from "lucide-react";
 import { parseQuota } from "../api.js";
+import {
+  AboutModuleProvider,
+  AboutNavSlot,
+  AboutSubActionsHeaderSlot,
+  AboutSubActionsSlot,
+  AboutWorkspaceHeaderSlot,
+  AboutWorkspaceSlot,
+} from "../components/modules/AboutView.js";
 import { DashboardView } from "../components/modules/DashboardView.js";
 import { GitView } from "../components/modules/GitView.js";
 import {
@@ -147,7 +155,8 @@ registerModule({
   defaultPinned: true,
   defaultOrder: 3,
   removable: true,
-  hasThreadSidebar: false,
+  // Thread view nav keeps the 4-column layout intact (even when empty).
+  hasThreadSidebar: true,
   shortcut: "3",
   getBadge: dashboardBadge,
   render: (ctx) => (
@@ -171,7 +180,8 @@ registerModule({
   defaultPinned: true,
   defaultOrder: 4,
   removable: true,
-  hasThreadSidebar: false,
+  // Thread view nav keeps the 4-column layout intact (even when empty).
+  hasThreadSidebar: true,
   shortcut: "4",
   getBadge: usageBadge,
   render: (ctx) => (
@@ -282,7 +292,8 @@ registerModule({
   defaultPinned: true,
   defaultOrder: 5,
   removable: true,
-  hasThreadSidebar: false,
+  // Thread view nav keeps the 4-column layout intact (even when empty).
+  hasThreadSidebar: true,
   shortcut: "5",
   getBadge: gitBadge,
   render: (ctx) => (
@@ -295,6 +306,28 @@ registerModule({
       onError={ctx.onError}
     />
   ),
+});
+
+// Full-screen About workspace (blueprint §2.1): the Noodlecup logo in the
+// Module Column footer opens this regular 4-column module — never a popup
+// modal. Not pinned mid-rail; reached from the footer logo (and overflow).
+registerModule({
+  id: "about",
+  label: "About",
+  description: "Noodlecup concept, philosophy, and shortcuts",
+  icon: Info,
+  category: "builtin",
+  defaultPinned: false,
+  defaultOrder: 10,
+  removable: true,
+  hasThreadSidebar: false,
+  wrapSlots: (children) => <AboutModuleProvider>{children}</AboutModuleProvider>,
+  renderNav: () => <AboutNavSlot />,
+  workspaceHeader: () => <AboutWorkspaceHeaderSlot />,
+  renderWorkspace: () => <AboutWorkspaceSlot />,
+  renderSubActions: () => <AboutSubActionsSlot />,
+  subActionsHeader: () => <AboutSubActionsHeaderSlot />,
+  render: () => <AboutWorkspaceSlot />,
 });
 
 export default builtinModules;

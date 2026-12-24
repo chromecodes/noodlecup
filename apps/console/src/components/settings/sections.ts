@@ -1,9 +1,10 @@
-import { KeyRound, Keyboard, LifeBuoy, Package, Palette, SlidersHorizontal } from "lucide-react";
+import { KeyRound, Keyboard, LifeBuoy, Package, Palette, SlidersHorizontal, User } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
-/** The six settings sections, identified by their sidebar navigation id. */
+/** The settings sections, identified by their sidebar navigation id. */
 export type SettingsSectionId =
   | "general"
+  | "profile"
   | "providers"
   | "appearance"
   | "keyboard"
@@ -32,6 +33,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: "General",
     description: "Startup module, text-to-speech, and secret storage.",
     icon: SlidersHorizontal,
+  },
+  {
+    // Profile & Theme moved here from the activity rail (blueprint §2.3):
+    // an honest provider-account summary with a one-click jump to Providers.
+    id: "profile",
+    label: "Profile",
+    description: "Provider account sign-in status and quick jump to Providers.",
+    icon: User,
   },
   {
     id: "providers",

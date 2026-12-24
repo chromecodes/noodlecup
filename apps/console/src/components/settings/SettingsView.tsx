@@ -11,6 +11,7 @@ import { AppearanceSection } from "./AppearanceSection.js";
 import { GeneralSection } from "./GeneralSection.js";
 import { HelpSection } from "./HelpSection.js";
 import { KeyboardSection } from "./KeyboardSection.js";
+import { ProfileSection } from "./ProfileSection.js";
 import { ProvidersSection } from "./ProvidersSection.js";
 import { UpdatesSection } from "./UpdatesSection.js";
 import { DEFAULT_SETTINGS_SECTION, SETTINGS_SECTIONS } from "./sections.js";
@@ -41,6 +42,8 @@ export interface SettingsSectionContentProps {
   onChanged: () => Promise<void>;
   theme: ThemeMode;
   onToggleTheme: () => void;
+  /** Jump to another section (used by Profile → Providers / Appearance). */
+  onNavigate?: (section: SettingsSectionId) => void;
 }
 
 /** Renders exactly one settings section (data-driven switch, zero duplication). */
@@ -48,6 +51,8 @@ export function SettingsSectionContent(props: SettingsSectionContentProps): Reac
   switch (props.active) {
     case "general":
       return <GeneralSection secretBackend={props.secretBackend} />;
+    case "profile":
+      return <ProfileSection profiles={props.profiles} onNavigate={props.onNavigate} />;
     case "providers":
       return (
         <ProvidersSection
@@ -155,7 +160,7 @@ export function SettingsView(props: SettingsViewProps) {
               <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">{activeMeta.description}</p>
             ) : null}
           </header>
-          <SettingsSectionContent {...props} active={active} />
+          <SettingsSectionContent {...props} active={active} onNavigate={setActive} />
         </div>
       </main>
     </div>
