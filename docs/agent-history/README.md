@@ -7,13 +7,15 @@ milestone. Companion docs:
 - [blueprints-index.md](blueprints-index.md) — every `docs/*.md` blueprint mapped to thread, commit, status
 - [key-decisions-and-gotchas.md](key-decisions-and-gotchas.md) — ADR digest and troubleshooting gotchas
 
-All data below was collected directly from `bb thread list --project
-proj_3u84kkfke6 --include-archived --json`, `git log`, `git branch -vv`, and
-the repo's own `docs/*.md` blueprints. Nothing is fabricated; where a fact
-could not be verified it is marked as such.
+All data below was collected directly from `bb thread list`
+(`--project proj_3u84kkfke6 --include-archived --json` and
+`--parent-thread thr_hdgsmff7s7 --json`), `git log`, `git branch -vv`,
+`pnpm test` runs, and the repo's own `docs/*.md` blueprints. Nothing is
+fabricated; where a fact could not be verified it is marked as such.
 
 - **Repo:** https://github.com/chromecodes/noodlecup.git (`origin`)
-- **Snapshot date:** 2026-12-23 (thread catalog, 131 commits on the current history)
+- **Snapshot date:** 2026-12-24 (thread catalog, 158 commits on `main`;
+  `origin/main` === `main` === `b8e3395`, pushed and in sync)
 - **Thread statuses** are BB-reported (`idle` / `error` / `active`) at snapshot time.
 
 ---
@@ -210,16 +212,44 @@ Four attempts shared one worktree branch (`bb/build-workspace-top-bar-docked-rig
 
 Post-merge chore on `main`: `0291a3a` — "chore(desktop): add Noodlecup app icon for launcher & electron-builder" (`apps/desktop/assets/icon.png`, `electron-builder.json`).
 
+## Milestone: 4-Column Shell, Notes & Vault (2026-12-23)
+
+| Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
+|---|---|---|---|---|---|
+| `thr_w53b66fvr3` | Build 4-Column Shell, UI Guide, Notes & Vault (opencode/muse) | acp-opencode | idle | `bb/build-4-column-shell-ui-guide-notes-vault-openco-thr_w53b66fvr3` @ `094b9e7` | Implemented `docs/four-column-shell-ui-guide-notes-vault-blueprint.md` (blueprint itself written earlier at `1a0c084`, before the previous archive snapshot): native menu bar removal + shortcuts extended to 1–9 (`6f63013`), notes persistence/REST + safe vault service with routes (`8d61a01`, incl. `MIGRATION_004_SQL` notes table), canonical 4-column shell with per-module layout prefs and Settings folded in (`d76cfb8`), Google-Keep-style Notes module (`9240d32`), Obsidian-style Vault module with preview/split/edit + file inspector (`84f1af3`), interactive UI Guide catalog (`016ddac`, copy fix `094b9e7`). Merged via `9024426`. |
+
+## Milestone: Global Frameless UI & apps/web Landing — Dispatches A/B (2026-12-23)
+
+Blueprint `docs/global-ui-landing-and-notes-ux-blueprint.md` (orchestrator, `ba3c99b`), split into zero-overlap **Dispatch A** (`acp-opencode/muse`) and **Dispatch B** (`pi/qwen`).
+
+| Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
+|---|---|---|---|---|---|
+| `thr_ffeinjigvf` | Global Frameless UI, Shortcuts, Footer Order & apps/web Landing Page (Dispatch A) | acp-opencode | idle | `bb/global-frameless-ui-shortcuts-footer-order-apps-thr_ffeinjigvf` @ `0820005` | Frameless Electron window with keyboard-only window controls (`95c4036`), uniform `h-10` top bars + rail footer order + universal Sub Actions (`2dd9b00`), `@noodlecup/web` Vite landing page + Vercel config + server `/site/` mount (`0820005`). Merged via `32c168b`. |
+| `thr_uxkmkkxjba` | Module UI Updates: Universal Workspace Title & Frictionless Notes UX (Dispatch B) | pi | idle | `bb/module-ui-updates-universal-workspace-title-fric-thr_uxkmkkxjba` @ `de04176` | Universal workspace title rule (module titles moved onto Workspace column headers; Nav header slots render null, `h-10` uniformity kept), Notes Nav-footer search, frictionless Notes canvas with silent 700 ms-debounce autosave (`de04176`). Merged via `df64b82`. |
+
+## Milestone: M0 Orchestration Core & Chat UI Upgrades — Parallel Tracks A/B (2026-12-23 → 12-24)
+
+Orchestrator wrote both master blueprints in `14b5148` ("docs: add parallel master blueprints for M0+chat backend and chat UI upgrades"): **Track A** `docs/m0-and-chat-backend-master-blueprint.md` (backend/domain/db/bridges/server only) and **Track B** `docs/chat-ui-upgrades-master-blueprint.md` (`apps/console/**` only) — zero overlap.
+
+| Thread ID | Title | Provider | Status | Branch / Commit | Summary / Outcome |
+|---|---|---|---|---|---|
+| `thr_axqmvzupcx` | Track A: M0 Orchestration Core & Chat Backend (DeepSeek) | acp-opencode | **error** | `bb/track-a-m0-orchestration-core-chat-backend-deeps-thr_axqmvzupcx` @ `f0e5b8e` | Wrote the full Track A implementation (41 files, +7615/−52: orchestration core, §10 T3 upgrades, chat P0–P2 backend) but hit **HTTP 429 (`provider.free-limit`) 3× after ~95% written** (429 confirmed by the thread's BB-reported fallback; count/progress orchestrator-reported); thread ended in `error`. The parent finished tests & verification and merged `f0e5b8e` via `01ea8a6`. |
+| `thr_df2mvn22vi` | Track A Finish: M0 Orchestration Tests, Verify & Commit (Pi Qwen) | pi | idle (stopped cleanly — orchestrator-reported) | same shared branch/env, tip still `f0e5b8e` | Spawned as finisher for the 429'd DeepSeek thread; stopped cleanly while idle — **no edits, no new commits** (worktree verified clean, branch tip unchanged). |
+| `thr_w9pm4wbuwx` | Track B: Chat UI Upgrades & Power-User Workbench (Grok Qwen) | acp-grok | idle (stopped cleanly — orchestrator-reported) | `bb/track-b-chat-ui-upgrades-power-user-workbench-gr-thr_w9pm4wbuwx` @ `459aac7` | Stopped cleanly after writing `api.ts` + `draftStore` + `messageQueue` (stopped for moving too slowly, per the thread's own fallback text); remaining Track B scope completed by the finisher below on the same branch/env. |
+| `thr_5ds9jvhsaw` | Track B Finish: Chat UI Upgrades & Power-User Workbench (Pi Qwen) | pi | idle | same shared branch @ `459aac7` | Completed Track B (34 files, +3682/−160): 8 pure lib helpers with Vitest suites, draft persistence, steer-while-streaming queue, composer palette, thread search/filter, timeline Ctrl+F search, retry/export, GitDiffTab stage/unstage/commit/push, Ctrl+K command palette, graceful 404/501 degradation of all Track A routes. Committed `459aac7`, merged via `dc239a8`. |
+
+Post-merge, the orchestrator committed `b8e3395` ("docs(web+pitch+m0): minimal ARPG landing + waitlist seam, pitches, T3 research & §10 addendum") directly on `main` — 12 files, +1209/−130: root `README.md`, `apps/web` landing trimmed to the minimal ARPG pitch with the `submitWaitlistEmail()` localStorage seam, `docs/landing-page-copy-and-concept-blueprint.md`, `docs/landing-page-marketing.md`, `docs/project-overview.md`, `docs/what-is-it.md`, `docs/m0-blueprint.md` §10 addendum, `pitch/01-arpg-freeloader-pitch.md`, `pitch/02-full-product-pitch.md`, `research/t3code-orchestration.md`. No dedicated thread.
+
 ---
 
 ## Unmerged branches at snapshot time (`git branch --no-merged main`)
 
 | Branch | Tip | State |
 |---|---|---|
-| `mobile` | `c2cf985` | **HELD, UNMERGED** — v3 blueprints/roadmap docs + onboarding sync; confirmed unmerged at the 2026-12-23 snapshot. |
-| `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` | `e4d1c47` | **HELD, UNMERGED** — v3 Mobile Connect phases 0–4 on top of `mobile`; confirmed unmerged at the 2026-12-23 snapshot. |
+| `mobile` | `c2cf985` | **HELD, UNMERGED** — v3 blueprints/roadmap docs + onboarding sync; confirmed unmerged at the 2026-12-24 snapshot. |
+| `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` | `e4d1c47` | **HELD, UNMERGED** — v3 Mobile Connect phases 0–4 on top of `mobile`; confirmed unmerged at the 2026-12-24 snapshot. |
 
-Note: the `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` branch listed in the 2026-12-22 snapshot has since been deleted; its code remains in `main` (`36aadb3`). Every worker branch in `159da4f..main` is merged; these two HELD branches are the only unmerged refs.
+Note: the `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` branch listed in the 2026-12-22 snapshot has since been deleted; its code remains in `main` (`36aadb3`). Every worker branch in `dba539a..b8e3395` is merged (4-column shell `9024426`, Dispatch A `32c168b`, Dispatch B `df64b82`, Track A `01ea8a6`, Track B `dc239a8`); these two HELD branches are the only unmerged refs, and `origin/main` === `main` === `b8e3395` (pushed).
 
 ## Merged feature branches (for reference)
 
