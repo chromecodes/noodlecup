@@ -4,6 +4,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import type {
+  A11yAuditOptions,
+  A11yAuditReport,
   BrowserDriver,
   BrowserPolicy,
   BrowserTabInfo,
@@ -21,6 +23,9 @@ import type {
   NetworkErrorsOptions,
   OpenOptions,
   PressKeyOptions,
+  PreviewVerifyCapture,
+  PreviewVerifyOptions,
+  PreviewVerifyReport,
   ScreenshotOptions,
   ScreenshotResult,
   ScreencastHandle,
@@ -42,6 +47,7 @@ import { detectChromePath, describeChromeSearch, isExecutableFile } from "./chro
 import { detectTakeoverGate } from "./policy.js";
 import { htmlToMarkdown } from "./html.js";
 import { extractHtml } from "./extract.js";
+import { A11Y_AUDIT_PAGE_FN, buildA11yAuditReport, PREVIEW_VIEWPORT_PRESETS } from "./audits.js";
 
 export const MAX_SNAPSHOT_NODES = 500;
 export const MAX_SNAPSHOT_DEPTH = 20;
@@ -945,6 +951,93 @@ ${script}
 })();`,
     );
     return runner(page, context, browser, playwright);
+  }
+
+  async previewVerify(opts: PreviewVerifyOptions = {}): Promise<PreviewVerifyReport> {
+    const viewports = opts.viewports && opts.viewports.length > 0 ? opts.viewports : (["desktop", "mobile"] as const);
+    const themes = opts.themes && opts.themes.length > 0 ? opts.themes : (["dark", "light"] as const);
+    const waitMs = Math.min(MAX_WAIT_MS, Math.max(0, Math.floor(opts.waitMs ?? 250)));
+
+    let page = await this.requirePage(opts.tabId);
+    if (opts.url) {
+      const normalized = normalizeNavigationUrl(opts.url);
+      assertUrlAllowed(normalized, this.policy);
+      await page.goto(normalized, {
+        waitUntil: "domcontentloaded",
+        ...(this.options.navigationTimeoutMs ? { timeout: this.options.navigationTimeoutMs } : {}),
+      });
+    } else if (opts.reload !== false) {
+      await page.reload({
+        waitUntil: "domcontentloaded",
+        ...(this.options.navigationTimeoutMs ? { timeout: this.options.navigationTimeoutMs } : {}),
+      });
+    }
+    if (waitMs > 0) await page.waitForTimeout(waitMs);
+
+    const prevViewport = page.viewportSize();
+    const captures: PreviewVerifyCapture[] = [];
+    const tabId = this.pageIds.get(page);
+
+    try {
+      for (const vp of viewports) {
+        const preset = PREVIEW_VIEWPORT_PRESETS[vp];
+        await page.setViewportSize({ width: preset.width, height: preset.height });
+        for (const theme of themes) {
+          try {
+            await page.emulateMedia({ colorScheme: theme });
+            await page.waitForTimeout(100);
+            const metrics = await page.evaluate(() => ({
+              scrollWidth: Math.round(document.documentElement?.scrollWidth ?? 0),
+              innerWidth: Math.round(window.innerWidth ?? 0),
+            }));
+            const overflowPx = Math.max(0, metrics.scrollWidth - metrics.innerWidth);
+            const shot = await this.screenshot({ tabId, format: "png", save: true });
+            captures.push({
+              viewport: vp,
+              theme,
+              width: preset.width,
+              height: preset.height,
+              overflow: overflowPx > 1,
+              overflowPx,
+              ...(shot.path ? { screenshotPath: shot.path } : {}),
+            });
+          } catch (e) {
+            captures.push({
+              viewport: vp,
+              theme,
+              width: preset.width,
+              height: preset.height,
+              overflow: false,
+              overflowPx: 0,
+              error: e instanceof Error ? e.message : String(e),
+            });
+          }
+        }
+      }
+    } finally {
+      await page.emulateMedia({ colorScheme: null }).catch(() => {});
+      if (prevViewport) await page.setViewportSize(prevViewport).catch(() => {});
+    }
+
+    const buf = this.diagnostics.get(page);
+    const consoleErrors = (buf?.logs ?? []).filter((l) => l.level === "error").slice(-20);
+    const networkErrors = (buf?.errors ?? []).slice(-20);
+    let title = "";
+    try { title = await page.title(); } catch { /* noop */ }
+
+    return {
+      url: page.url(),
+      title,
+      captures,
+      consoleErrors,
+      networkErrors,
+    };
+  }
+
+  async a11yAudit(opts: A11yAuditOptions = {}): Promise<A11yAuditReport> {
+    const page = await this.requirePage(opts.tabId);
+    const raw = await page.evaluate(A11Y_AUDIT_PAGE_FN);
+    return buildA11yAuditReport(page.url(), raw);
   }
 
   async requestTakeover(req: TakeoverRequest = {}): Promise<TakeoverEvent> {

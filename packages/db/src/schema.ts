@@ -247,3 +247,43 @@ export const threadQueue = sqliteTable("thread_queue", {
   position: integer("position").notNull(),
   createdAt: integer("created_at").notNull(),
 });
+
+// ---- Unified MCP Gateway (Phase T1 blueprint) ----
+
+/**
+ * Registered MCP servers shared across harnesses. Raw secret values are NEVER
+ * stored in SQLite — `env_names_json` stores env var key names only, while
+ * values live exclusively in SecretStore under `mcp:<id>:env:<KEY>`.
+ */
+export const mcpServers = sqliteTable("mcp_servers", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  name: text("name").notNull().unique(),
+  transport: text("transport").notNull(),
+  command: text("command"),
+  argsJson: text("args_json").notNull().default("[]"),
+  url: text("url"),
+  envNamesJson: text("env_names_json").notNull().default("[]"),
+  enabled: integer("enabled").notNull().default(1),
+  scope: text("scope").notNull().default("global"),
+  projectId: text("project_id"),
+  builtinId: text("builtin_id"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+// ---- Persistent Project Memory (Phase T3 blueprint §2.2) ----
+
+export const projectMemories = sqliteTable("project_memories", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  scope: text("scope").notNull().default("project"),
+  projectId: text("project_id"),
+  title: text("title").notNull(),
+  summary: text("summary").notNull(),
+  body: text("body").notNull(),
+  tagsJson: text("tags_json").notNull().default("[]"),
+  sourceThreadId: text("source_thread_id"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});

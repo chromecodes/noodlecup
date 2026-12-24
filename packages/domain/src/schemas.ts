@@ -840,7 +840,7 @@ export const SkillRecordSchema = z.object({
   name: z.string(),
   description: z.string(),
   path: z.string(),
-  source: z.enum(["project", "user"]),
+  source: z.enum(["builtin", "project", "user"]),
 });
 export type SkillRecord = z.infer<typeof SkillRecordSchema>;
 
@@ -923,3 +923,140 @@ export const GitCommitResultSchema = z.object({
   status: GitStatusSchema,
 });
 export type GitCommitResult = z.infer<typeof GitCommitResultSchema>;
+
+// ---- Unified MCP Gateway (Phase T1 blueprint) ----
+
+export const McpTransportSchema = z.enum(["stdio", "http"]);
+export type McpTransport = z.infer<typeof McpTransportSchema>;
+
+export const McpScopeSchema = z.enum(["global", "project"]);
+export type McpScope = z.infer<typeof McpScopeSchema>;
+
+/**
+ * Persisted MCP server definition. Raw secret env values are NEVER stored in
+ * SQLite or returned by the API — `envNames` contains key names only; values
+ * live exclusively in SecretStore under `mcp:<serverId>:env:<KEY>`.
+ */
+export const McpServerRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  name: z.string(),
+  transport: McpTransportSchema,
+  command: z.string().nullable(),
+  args: z.array(z.string()),
+  url: z.string().nullable(),
+  envNames: z.array(z.string()),
+  enabled: z.boolean(),
+  scope: McpScopeSchema,
+  projectId: z.string().nullable(),
+  builtinId: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type McpServerRecord = z.infer<typeof McpServerRecordSchema>;
+
+export const CreateMcpServerSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  transport: McpTransportSchema,
+  command: z.string().trim().min(1).max(1024).nullable().optional(),
+  args: z.array(z.string().max(4096)).max(100).optional(),
+  url: z.string().trim().min(1).max(2048).nullable().optional(),
+  envNames: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
+  /** Write-only secret values stored in SecretStore; never persisted in SQLite. */
+  envValues: z.record(z.string().min(1).max(128), z.string().max(16_384)).optional(),
+  enabled: z.boolean().optional(),
+  scope: McpScopeSchema.optional(),
+  projectId: z.string().min(1).nullable().optional(),
+});
+export type CreateMcpServerInput = z.infer<typeof CreateMcpServerSchema>;
+
+export const PatchMcpServerSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  transport: McpTransportSchema.optional(),
+  command: z.string().trim().min(1).max(1024).nullable().optional(),
+  args: z.array(z.string().max(4096)).max(100).optional(),
+  url: z.string().trim().min(1).max(2048).nullable().optional(),
+  envNames: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
+  /** Write-only secret values stored in SecretStore (empty string deletes a ref). */
+  envValues: z.record(z.string().min(1).max(128), z.string().max(16_384)).optional(),
+  enabled: z.boolean().optional(),
+  scope: McpScopeSchema.optional(),
+  projectId: z.string().min(1).nullable().optional(),
+});
+export type PatchMcpServerInput = z.infer<typeof PatchMcpServerSchema>;
+
+export const McpGatewayServerEntrySchema = z.union([
+  z.object({
+    command: z.string().min(1),
+    args: z.array(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
+  }),
+  z.object({
+    url: z.string().min(1),
+    headers: z.record(z.string(), z.string()).optional(),
+  }),
+]);
+export type McpGatewayServerEntry = z.infer<typeof McpGatewayServerEntrySchema>;
+
+export const McpGatewayConfigSchema = z.object({
+  mcpServers: z.record(z.string(), McpGatewayServerEntrySchema),
+});
+export type McpGatewayConfig = z.infer<typeof McpGatewayConfigSchema>;
+
+export const McpDiscoveredToolSchema = z.object({
+  name: z.string(),
+  description: z.string().optional(),
+});
+export type McpDiscoveredTool = z.infer<typeof McpDiscoveredToolSchema>;
+
+export const McpServerTestResultSchema = z.object({
+  ok: z.boolean(),
+  serverId: z.string(),
+  name: z.string(),
+  toolCount: z.number().int().nonnegative().nullable(),
+  tools: z.array(McpDiscoveredToolSchema),
+  error: z.string().nullable(),
+  durationMs: z.number().nonnegative(),
+});
+export type McpServerTestResult = z.infer<typeof McpServerTestResultSchema>;
+
+// ---- Persistent Project Memory (Phase T3 blueprint §2.2) ----
+
+export const MemoryScopeSchema = z.enum(["project", "global"]);
+export type MemoryScope = z.infer<typeof MemoryScopeSchema>;
+
+export const ProjectMemoryRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  scope: MemoryScopeSchema,
+  projectId: z.string().nullable(),
+  title: z.string(),
+  summary: z.string(),
+  body: z.string(),
+  tags: z.array(z.string()),
+  sourceThreadId: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type ProjectMemoryRecord = z.infer<typeof ProjectMemoryRecordSchema>;
+
+export const CreateMemorySchema = z.object({
+  scope: MemoryScopeSchema.optional(),
+  projectId: z.string().min(1).nullable().optional(),
+  title: z.string().trim().min(1).max(200),
+  summary: z.string().trim().min(1).max(500),
+  body: z.string().min(1).max(100_000),
+  tags: z.array(z.string().trim().min(1).max(60)).max(32).optional(),
+  sourceThreadId: z.string().min(1).nullable().optional(),
+});
+export type CreateMemoryInput = z.infer<typeof CreateMemorySchema>;
+
+export const PatchMemorySchema = z.object({
+  scope: MemoryScopeSchema.optional(),
+  projectId: z.string().min(1).nullable().optional(),
+  title: z.string().trim().min(1).max(200).optional(),
+  summary: z.string().trim().min(1).max(500).optional(),
+  body: z.string().min(1).max(100_000).optional(),
+  tags: z.array(z.string().trim().min(1).max(60)).max(32).optional(),
+});
+export type PatchMemoryInput = z.infer<typeof PatchMemorySchema>;

@@ -1,4 +1,4 @@
-import { KeyRound, Keyboard, LifeBuoy, Package, Palette, SlidersHorizontal, User } from "lucide-react";
+import { BookOpen, KeyRound, Keyboard, LifeBuoy, Package, Palette, SlidersHorizontal, User, Wrench } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 /** The settings sections, identified by their sidebar navigation id. */
@@ -6,6 +6,8 @@ export type SettingsSectionId =
   | "general"
   | "profile"
   | "providers"
+  | "tools"
+  | "memory"
   | "appearance"
   | "keyboard"
   | "updates"
@@ -47,6 +49,18 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: "Providers",
     description: "Provider profiles, API keys, default models, and quotas.",
     icon: KeyRound,
+  },
+  {
+    id: "tools",
+    label: "Tools",
+    description: "Built-in and custom MCP servers shared across all harnesses.",
+    icon: Wrench,
+  },
+  {
+    id: "memory",
+    label: "Memory",
+    description: "Persistent project and global learnings (secret-guarded).",
+    icon: BookOpen,
   },
   {
     id: "appearance",

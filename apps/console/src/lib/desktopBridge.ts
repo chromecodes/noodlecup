@@ -85,6 +85,7 @@ export interface DesktopBridge {
     setPartition(id: string, partition: string): Promise<DesktopBrowserViewState | null>;
     clearPartition(partition: string): Promise<void>;
     toggleDevTools(id: string): Promise<boolean>;
+    pickElement?(id: string): Promise<Record<string, unknown> | null>;
     getState(id: string): Promise<DesktopBrowserViewState | null>;
     onState(callback: (state: DesktopBrowserViewState) => void): () => void;
   };

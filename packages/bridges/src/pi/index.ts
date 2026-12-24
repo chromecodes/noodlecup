@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
-import { chmodSync, copyFileSync, existsSync, readFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginFlowHandle, NormalizedEvent, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
 import { childEnv, ensureDir, runCommand, spawnLogin } from "../util.js";
@@ -83,6 +83,66 @@ export function seedPiCatalogIfEmpty(agentDir: string, hostAgentDir?: string): v
       }
     }
   }
+}
+
+/**
+ * Syncs Noodlecup's per-session MCP gateway config into Pi's isolated
+ * `--agent-dir/mcp.json` (mode 0o600). Pi reads `<agent-dir>/mcp.json`
+ * natively with standard `{ mcpServers: { ... } }` format.
+ *
+ * Security rules:
+ * - Writes ONLY `<agentDir>/mcp.json`; NEVER copies host `mcp-auth.json`,
+ *   `mcp.json`, `auth.json`, or `settings.json`.
+ * - Missing/malformed `mcpConfigPath` clears any stale `<agentDir>/mcp.json`
+ *   to `{ mcpServers: {} }` so disabled servers never linger across turns.
+ */
+export function syncPiMcpConfig(agentDir: string, mcpConfigPath?: string): void {
+  const target = join(agentDir, "mcp.json");
+  const normalized: Record<string, Record<string, unknown>> = {};
+  if (mcpConfigPath && existsSync(mcpConfigPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(mcpConfigPath, "utf8")) as Record<string, unknown>;
+      const raw = (parsed?.mcpServers ?? parsed?.servers) as unknown;
+      const entries: Array<[string, unknown]> = Array.isArray(raw)
+        ? raw
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object" && typeof (item as Record<string, unknown>).name === "string"))
+            .map((item) => [String(item.name), item])
+        : raw && typeof raw === "object"
+          ? Object.entries(raw as Record<string, unknown>)
+          : [];
+      for (const [name, cfg] of entries) {
+        if (!name.trim() || !cfg || typeof cfg !== "object") continue;
+        const obj = cfg as Record<string, unknown>;
+        if (typeof obj.command === "string" && obj.command.trim().length > 0) {
+          const entry: Record<string, unknown> = { command: obj.command };
+          if (Array.isArray(obj.args)) entry.args = obj.args.map((a) => String(a));
+          if (obj.env && typeof obj.env === "object" && !Array.isArray(obj.env)) {
+            const env: Record<string, string> = {};
+            for (const [k, v] of Object.entries(obj.env as Record<string, unknown>)) {
+              if (typeof v === "string") env[k] = v;
+            }
+            if (Object.keys(env).length > 0) entry.env = env;
+          }
+          normalized[name] = entry;
+        } else if (typeof obj.url === "string" && obj.url.trim().length > 0) {
+          const entry: Record<string, unknown> = { url: obj.url };
+          if (obj.headers && typeof obj.headers === "object" && !Array.isArray(obj.headers)) {
+            const headers: Record<string, string> = {};
+            for (const [k, v] of Object.entries(obj.headers as Record<string, unknown>)) {
+              if (typeof v === "string") headers[k] = v;
+            }
+            if (Object.keys(headers).length > 0) entry.headers = headers;
+          }
+          normalized[name] = entry;
+        }
+      }
+    } catch {
+      /* malformed config: write empty mcpServers so stale entries are cleared */
+    }
+  }
+  if (!mcpConfigPath && !existsSync(target)) return;
+  writeFileSync(target, JSON.stringify({ mcpServers: normalized }, null, 2) + "\n", { mode: 0o600 });
+  try { chmodSync(target, 0o600); } catch { /* noop on platforms without POSIX modes */ }
 }
 
 /** Parses pi's human context column ("1.0M", "262.1K", "128K") into a token count. */
@@ -374,6 +434,8 @@ export class PiBridge implements HarnessBridge {
     await ensureDir(agentDir); await ensureDir(sessionDir);
     // Seed non-secret catalogs before the RPC server starts resolving models.
     try { seedPiCatalogIfEmpty(agentDir); } catch { /* harmless */ }
+    // Sync per-session MCP gateway config into the isolated agent dir (never copies host mcp-auth.json).
+    try { syncPiMcpConfig(agentDir, opts.mcpConfigPath); } catch { /* never fail session launch on MCP config */ }
     const args = ["--mode", "rpc", "--agent-dir", agentDir, "--session-dir", sessionDir];
     if (opts.model) args.push("--model", opts.model);
     if (opts.effort) args.push("--thinking", opts.effort);

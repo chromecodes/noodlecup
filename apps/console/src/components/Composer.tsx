@@ -146,7 +146,7 @@ export function Composer({
       .listSkills(projectId)
       .then((res) => {
         if (cancelled || !res.ok || !res.data) return;
-        setServerSkills(res.data.map((s) => ({ id: s.id, name: s.name, ...(s.description ? { description: s.description } : {}) })));
+        setServerSkills(res.data.map((s) => ({ id: s.name, name: s.name, ...(s.description ? { description: s.description } : {}) })));
       })
       .catch(() => { /* fallback stays */ });
     return () => { cancelled = true; };
@@ -561,6 +561,7 @@ export function Composer({
       />
       <SkillsDialog
         open={skillsOpen}
+        projectId={projectId}
         onClose={() => setSkillsOpen(false)}
         onInsert={insertSnippet}
       />

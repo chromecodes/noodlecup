@@ -10,6 +10,7 @@ export * from "./chrome-detect.js";
 export * from "./web/search.js";
 export * from "./web/fetch.js";
 export * from "./extract.js";
+export * from "./audits.js";
 export * from "./managed-driver.js";
 export * from "./driver-registry.js";
 export * from "./extension-protocol.js";

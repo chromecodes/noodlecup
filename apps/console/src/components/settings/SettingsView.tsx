@@ -12,7 +12,9 @@ import { GeneralSection } from "./GeneralSection.js";
 import { HelpSection } from "./HelpSection.js";
 import { KeyboardSection } from "./KeyboardSection.js";
 import { ProfileSection } from "./ProfileSection.js";
+import { MemorySection } from "./MemorySection.js";
 import { ProvidersSection } from "./ProvidersSection.js";
+import { ToolsSection } from "./ToolsSection.js";
 import { UpdatesSection } from "./UpdatesSection.js";
 import { DEFAULT_SETTINGS_SECTION, SETTINGS_SECTIONS } from "./sections.js";
 import type { SettingsSectionId } from "./sections.js";
@@ -63,6 +65,10 @@ export function SettingsSectionContent(props: SettingsSectionContentProps): Reac
           onChanged={props.onChanged}
         />
       );
+    case "tools":
+      return <ToolsSection />;
+    case "memory":
+      return <MemorySection />;
     case "appearance":
       return <AppearanceSection theme={props.theme} onToggleTheme={props.onToggleTheme} />;
     case "keyboard":

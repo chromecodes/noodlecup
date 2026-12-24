@@ -274,6 +274,10 @@ function registerIpc(): void {
     if (!browserHost || typeof id !== "string") return false;
     return browserHost.toggleDevTools(id);
   });
+  ipcMain.handle("desktop:browser-pick-element", (_event, id: unknown) => {
+    if (!browserHost || typeof id !== "string") return null;
+    return browserHost.pickElement(id);
+  });
   ipcMain.handle("desktop:browser-get-state", (_event, id: unknown) => {
     if (!browserHost || typeof id !== "string") return null;
     return browserHost.getState(id);

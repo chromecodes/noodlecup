@@ -20,6 +20,8 @@ import {
   BrowserViewportInputSchema,
   CreateAttachmentSchema,
   CreateBrowserRecipeSchema,
+  CreateMcpServerSchema,
+  CreateMemorySchema,
   CreateNoteSchema,
   CreateProfileSchema,
   CreateProjectSchema,
@@ -36,6 +38,8 @@ import {
   GitStageInputSchema,
   LoginStartSchema,
   OpenInAppInputSchema,
+  PatchMcpServerSchema,
+  PatchMemorySchema,
   PatchNoteSchema,
   PatchProfileSchema,
   PatchProjectSchema,
@@ -90,6 +94,13 @@ import {
   formatAttachmentContext,
 } from "./runtime/attachment-store.js";
 import { listProjectFiles } from "./runtime/project-files.js";
+import { McpGateway } from "./runtime/mcp-gateway.js";
+import {
+  ensureHttpMcpToken,
+  handleHttpMcpRequest,
+  verifyBearerToken,
+} from "./runtime/mcp-http.js";
+import { assertMemoryHasNoSecrets } from "./runtime/memory-guard.js";
 import { scanSkills } from "./runtime/skill-scanner.js";
 import {
   resolveOrchestrationConfig,
@@ -129,12 +140,25 @@ export interface BuildAppOptions {
   browserService?: BrowserService;
   /**
    * Auto-attach the noodlecup-browser MCP server to harness sessions via the
-   * `mcpConfigPath` seam. Defaults to enabled only when NOODLECUP_BROWSER_MCP=1;
-   * cliPath defaults to NOODLECUP_BROWSER_MCP_CLI or the workspace
-   * packages/browser/dist/cli.js. Disabled by default so tests never spawn a
-   * browser.
+   * unified MCP Gateway. Defaults to enabled unless NOODLECUP_BROWSER_MCP=0.
    */
-  browserMcp?: { enabled?: boolean; cliPath?: string };
+  browserMcp?: { enabled?: boolean; cliPath?: string; extraArgs?: string[] };
+  /**
+   * Auto-attach the noodlecup-orchestration MCP server to harness sessions via
+   * the unified MCP Gateway. Defaults to enabled unless NOODLECUP_ORCHESTRATION_MCP=0.
+   */
+  orchestrationMcp?: { enabled?: boolean; cliPath?: string };
+  /**
+   * Auto-attach the noodlecup-devtools MCP server to harness sessions via the
+   * unified MCP Gateway. Defaults to enabled unless NOODLECUP_DEVTOOLS_MCP=0.
+   */
+  devtoolsMcp?: { enabled?: boolean; cliPath?: string };
+  /** Optional SQLite DB path forwarded to spawned orchestration MCP server. */
+  dbPath?: string;
+  /** Opt-in loopback `POST /mcp` endpoint (defaults to NOODLECUP_EXPOSE_MCP=1). */
+  exposeMcp?: boolean;
+  /** Override built-in skill directories scanned by GET /api/skills. */
+  skillBuiltinRoots?: string[];
   /** Optional MV3 extension bridge limits (loopback-only by default). */
   extensionBridge?: { allowNonLoopback?: boolean };
   /**
@@ -163,6 +187,7 @@ export interface BuiltApp {
   sessionManager: SessionManager;
   loginRunner: LoginRunner;
   secretStore: SecretStore;
+  mcpGateway: McpGateway;
   bridges: Record<string, HarnessBridge>;
   browserService: BrowserService;
   extensionBridgeHub: ExtensionBridgeHub;
@@ -178,9 +203,12 @@ export interface BuiltApp {
   close: () => Promise<void>;
 }
 
-/** Workspace default for the noodlecup-browser CLI (dist output of packages/browser). */
-function defaultBrowserMcpCliPath(): string {
-  return fileURLToPath(new URL("../../../packages/browser/dist/cli.js", import.meta.url));
+/** Workspace defaults for built-in SKILL.md playbooks (Phase T1 blueprint). */
+function defaultBuiltinSkillRoots(): string[] {
+  return [
+    fileURLToPath(new URL("../../../packages/browser/skills", import.meta.url)),
+    fileURLToPath(new URL("../skills", import.meta.url)),
+  ];
 }
 
 function bridgeList(bridges: Record<string, HarnessBridge>) {
@@ -367,7 +395,14 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   let broadcastAll: (payload: unknown) => void = () => {};
   const gitDiffTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  const browserMcpEnabled = opts.browserMcp?.enabled ?? process.env.NOODLECUP_BROWSER_MCP === "1";
+  const mcpGateway = new McpGateway(repos, secretStore, {
+    home,
+    ...(opts.dbPath ? { dbPath: opts.dbPath } : {}),
+    ...(opts.browserMcp ? { browserMcp: opts.browserMcp } : {}),
+    ...(opts.orchestrationMcp ? { orchestrationMcp: opts.orchestrationMcp } : {}),
+    ...(opts.devtoolsMcp ? { devtoolsMcp: opts.devtoolsMcp } : {}),
+  });
+  const exposeMcp = opts.exposeMcp ?? process.env.NOODLECUP_EXPOSE_MCP === "1";
   const attachmentStore = new AttachmentStore(repos, { home });
   const switches = new SwitchEngine(repos, orchestrationConfig);
   const handovers = new HandoverEngine(repos, orchestrationConfig, switches);
@@ -399,13 +434,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   }, (profileId) => resolveSecrets(profileId), broadcastThread, {
     noodlecupHome: home,
     ...(opts.sessionIdleMs !== undefined ? { idleMs: opts.sessionIdleMs } : {}),
-    ...(browserMcpEnabled
-      ? {
-          browserMcp: {
-            cliPath: opts.browserMcp?.cliPath ?? process.env.NOODLECUP_BROWSER_MCP_CLI ?? defaultBrowserMcpCliPath(),
-          },
-        }
-      : {}),
+    mcpGateway,
     onWorkspaceChanged: (threadId) => onWorkspaceChangedHandler(threadId),
     beforeTurn: (threadId, cwd) => beforeTurnHandler(threadId, cwd),
     afterTurn: (threadId, cwd) => afterTurnHandler(threadId, cwd),
@@ -1637,7 +1666,212 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     return scanSkills({
       projectRoot,
       ...(opts.skillHome !== undefined ? { home: opts.skillHome } : {}),
+      builtinRoots: opts.skillBuiltinRoots ?? defaultBuiltinSkillRoots(),
     });
+  });
+
+  // ---- Unified MCP Gateway (Phase T1 blueprint) ----
+  app.get("/api/mcp/servers", async (req, reply) => {
+    const q = req.query as { projectId?: string };
+    if (q.projectId && !repos.projects.get(q.projectId)) {
+      return reply.code(404).send(bad(404, "project not found"));
+    }
+    return mcpGateway.listServers(q.projectId ?? null);
+  });
+  app.post("/api/mcp/servers", async (req, reply) => {
+    const p = parse(CreateMcpServerSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid MCP server payload"));
+    const data = p.data!;
+    if (data.transport === "stdio" && !data.command) {
+      return reply.code(400).send(bad(400, "stdio MCP server requires a command"));
+    }
+    if (data.transport === "http" && !data.url) {
+      return reply.code(400).send(bad(400, "http MCP server requires a url"));
+    }
+    const scope = data.scope ?? (data.projectId ? "project" : "global");
+    if (scope === "project" && (!data.projectId || !repos.projects.get(data.projectId))) {
+      return reply.code(400).send(bad(400, "project-scoped MCP server requires an existing projectId"));
+    }
+    const envNames = [
+      ...new Set([
+        ...(data.envNames ?? []).map((k) => k.trim()).filter(Boolean),
+        ...Object.entries(data.envValues ?? {})
+          .filter(([k, v]) => k.trim().length > 0 && v.length > 0)
+          .map(([k]) => k.trim()),
+      ]),
+    ];
+    let created;
+    try {
+      created = repos.mcpServers.create({
+        name: data.name,
+        transport: data.transport,
+        command: data.transport === "stdio" ? (data.command ?? null) : null,
+        args: data.transport === "stdio" ? (data.args ?? []) : [],
+        url: data.transport === "http" ? (data.url ?? null) : null,
+        envNames,
+        enabled: data.enabled ?? true,
+        scope,
+        projectId: scope === "project" ? (data.projectId ?? null) : null,
+      });
+    } catch {
+      return reply.code(409).send(bad(409, "MCP server name already exists"));
+    }
+    if (data.envValues) {
+      await mcpGateway.saveEnvSecrets(created.id, data.envValues);
+    }
+    return reply.code(201).send(created);
+  });
+  app.patch("/api/mcp/servers/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(PatchMcpServerSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid MCP server payload"));
+    const data = p.data!;
+    if (mcpGateway.isBuiltin(id)) {
+      if (data.enabled === undefined) {
+        return reply.code(400).send(bad(400, "built-in MCP servers only support toggling enabled"));
+      }
+      const updated = mcpGateway.setBuiltinEnabled(id, data.enabled);
+      return updated ? updated : reply.code(404).send(bad(404, "MCP server not found"));
+    }
+    const existing = repos.mcpServers.get(id);
+    if (!existing) return reply.code(404).send(bad(404, "MCP server not found"));
+    const nextScope = data.scope ?? existing.scope;
+    const nextProjectId = nextScope === "project" ? (data.projectId !== undefined ? data.projectId : existing.projectId) : null;
+    if (nextScope === "project" && (!nextProjectId || !repos.projects.get(nextProjectId))) {
+      return reply.code(400).send(bad(400, "project-scoped MCP server requires an existing projectId"));
+    }
+    let nextEnvNames = data.envNames ?? existing.envNames;
+    if (data.envValues) {
+      const nameSet = new Set(nextEnvNames.map((k) => k.trim()).filter(Boolean));
+      for (const [rawKey, value] of Object.entries(data.envValues)) {
+        const key = rawKey.trim();
+        if (!key) continue;
+        if (value.length === 0) nameSet.delete(key);
+        else nameSet.add(key);
+      }
+      nextEnvNames = [...nameSet];
+      await mcpGateway.saveEnvSecrets(id, data.envValues);
+    }
+    try {
+      const updated = repos.mcpServers.patch(id, {
+        ...(data.name !== undefined ? { name: data.name } : {}),
+        ...(data.transport !== undefined ? { transport: data.transport } : {}),
+        ...(data.command !== undefined ? { command: data.command } : {}),
+        ...(data.args !== undefined ? { args: data.args } : {}),
+        ...(data.url !== undefined ? { url: data.url } : {}),
+        envNames: nextEnvNames,
+        ...(data.enabled !== undefined ? { enabled: data.enabled } : {}),
+        scope: nextScope,
+        projectId: nextProjectId,
+      });
+      return updated ? updated : reply.code(404).send(bad(404, "MCP server not found"));
+    } catch {
+      return reply.code(409).send(bad(409, "MCP server name already exists"));
+    }
+  });
+  app.delete("/api/mcp/servers/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (mcpGateway.isBuiltin(id)) {
+      return reply.code(400).send(bad(400, "built-in MCP servers cannot be deleted; disable them instead"));
+    }
+    const existing = repos.mcpServers.get(id);
+    if (!existing) return reply.code(404).send(bad(404, "MCP server not found"));
+    await mcpGateway.deleteEnvSecrets(existing.id, existing.envNames);
+    repos.mcpServers.delete(existing.id);
+    return reply.code(204).send();
+  });
+  app.post("/api/mcp/servers/:id/test", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!mcpGateway.getServer(id)) return reply.code(404).send(bad(404, "MCP server not found"));
+    return mcpGateway.testServer(id);
+  });
+
+  // Opt-in loopback-only HTTP MCP server (disabled by default; CSPRNG bearer token).
+  app.post("/mcp", async (req, reply) => {
+    if (!exposeMcp) return reply.code(404).send(bad(404, "MCP HTTP endpoint is disabled"));
+    if (!isLoopbackRemoteAddress(req.raw.socket.remoteAddress)) {
+      return reply.code(403).send(bad(403, "MCP HTTP endpoint accepts loopback connections only"));
+    }
+    const expectedToken = await ensureHttpMcpToken(secretStore);
+    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+    if (!verifyBearerToken(authHeader, expectedToken)) {
+      return reply.code(401).send(bad(401, "unauthorized"));
+    }
+    const res = await handleHttpMcpRequest({ repos, sessionManager }, req.body);
+    if (res.body === null) return reply.code(res.status).send();
+    return reply.code(res.status).send(res.body);
+  });
+
+  // ---- Persistent Project Memory (Phase T3 blueprint §2.2) ----
+  app.get("/api/memories", async (req) => {
+    const q = req.query as { projectId?: string; q?: string; limit?: string };
+    const limit = q.limit ? Number(q.limit) : undefined;
+    return repos.projectMemories.list({
+      projectId: q.projectId || null,
+      ...(q.q ? { q: q.q } : {}),
+      ...(limit && Number.isFinite(limit) ? { limit } : {}),
+    });
+  });
+  app.post("/api/memories", async (req, reply) => {
+    const p = parse(CreateMemorySchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid memory payload"));
+    const data = p.data!;
+    try {
+      assertMemoryHasNoSecrets(data);
+    } catch (e) {
+      return reply.code(400).send(bad(400, e instanceof Error ? e.message : String(e)));
+    }
+    const created = repos.projectMemories.create({
+      scope: data.scope ?? (data.projectId ? "project" : "global"),
+      projectId: data.projectId ?? null,
+      title: data.title,
+      summary: data.summary,
+      body: data.body,
+      tags: data.tags ?? [],
+      sourceThreadId: data.sourceThreadId ?? null,
+    });
+    return reply.code(201).send(created);
+  });
+  app.get("/api/memories/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const mem = repos.projectMemories.get(id);
+    return mem ? mem : reply.code(404).send(bad(404, "memory not found"));
+  });
+  app.patch("/api/memories/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(PatchMemorySchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid memory payload"));
+    const data = p.data!;
+    try {
+      assertMemoryHasNoSecrets(data);
+    } catch (e) {
+      return reply.code(400).send(bad(400, e instanceof Error ? e.message : String(e)));
+    }
+    const updated = repos.projectMemories.patch(id, data);
+    return updated ? updated : reply.code(404).send(bad(404, "memory not found"));
+  });
+  app.delete("/api/memories/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return repos.projectMemories.delete(id)
+      ? reply.code(204).send()
+      : reply.code(404).send(bad(404, "memory not found"));
+  });
+
+  // ---- Loopback Layout Command Seam (Phase T3 3-primitive CLI) ----
+  const layoutState = { module: "chat", nav: "open", sub: "open" };
+  app.get("/api/layout", async () => layoutState);
+  app.post("/api/layout", async (req, reply) => {
+    if (!isLoopbackRemoteAddress(req.raw.socket.remoteAddress)) {
+      return reply.code(403).send(bad(403, "loopback only"));
+    }
+    const body = (req.body ?? {}) as { module?: unknown; nav?: unknown; sub?: unknown };
+    if (typeof body.module === "string" && body.module.trim()) layoutState.module = body.module.trim();
+    if (body.nav === "open" || body.nav === "close") layoutState.nav = body.nav;
+    else if (body.nav === "toggle") layoutState.nav = layoutState.nav === "open" ? "close" : "open";
+    if (body.sub === "open" || body.sub === "close") layoutState.sub = body.sub;
+    else if (body.sub === "toggle") layoutState.sub = layoutState.sub === "open" ? "close" : "open";
+    broadcastAll({ type: "layout_updated", layout: layoutState });
+    return layoutState;
   });
   app.get("/api/prompts", async () => repos.prompts.list());
   app.post("/api/prompts", async (req, reply) => {
@@ -2141,6 +2375,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     sessionManager,
     loginRunner,
     secretStore,
+    mcpGateway,
     bridges,
     browserService,
     extensionBridgeHub,

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { parseSkillFrontmatter, scanSkills } from "./skill-scanner.js";
 
 const dirs: string[] = [];
@@ -113,6 +114,26 @@ describe("scanSkills", () => {
     const home = tempDir("nc-skill-empty-");
     expect(scanSkills({ projectRoot: "/nonexistent/nc-project-xyz", home })).toEqual([]);
     expect(scanSkills({ projectRoot: null, home })).toEqual([]);
+  });
+
+  it("discovers both built-in Noodlecup SKILL.md playbooks as source builtin", () => {
+    const home = tempDir("nc-skill-builtin-");
+    const browserSkills = fileURLToPath(new URL("../../../../packages/browser/skills", import.meta.url));
+    const serverSkills = fileURLToPath(new URL("../../skills", import.meta.url));
+    const skills = scanSkills({
+      projectRoot: null,
+      home,
+      builtinRoots: [browserSkills, serverSkills],
+    });
+    expect(skills.map((s) => s.name).sort()).toEqual([
+      "noodlecup-browser",
+      "noodlecup-devtools",
+      "noodlecup-orchestration",
+    ]);
+    for (const s of skills) {
+      expect(s.source).toBe("builtin");
+      expect(s.description.length).toBeGreaterThan(10);
+    }
   });
 });
 

@@ -1,6 +1,6 @@
 # Phase T2 — Frontend UI Feedback Loop & Code Review Blueprint
 
-**Status:** Plan — ready after Phase T1 (P1; beats T3 Code on CDP forensics + Orca on inline diff feedback)
+**Status:** Implemented & verified — P1 complete (`browser_preview_verify`, `browser_a11y_audit`, Element Picker IPC + `#10366`/`#29664`/`#23139` guards, inline Diff Annotator, Multi-Model Review Gate)
 **Sources:** `notes/research/tool_and_mcp.md`, `notes/research/pre-electron-browser-architecture.md`, T3 Code issues `#10366` / `#29664` / `#23139`.
 
 ---

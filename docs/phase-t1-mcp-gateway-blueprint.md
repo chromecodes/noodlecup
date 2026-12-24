@@ -1,13 +1,13 @@
 # Phase T1 — Unified MCP Gateway, Pi `mcpConfigPath` & Built-in Skills Blueprint
 
-**Status:** Plan — ready for execution (P0; unlocks **26 MCP tools already built** in this repo)
+**Status:** Shipped — P0 implemented & verified (unlocks **30 MCP tools** across `@noodlecup/browser` + `orchestration/mcp-server.ts` after Phase T2)
 **Sources:** `notes/research/tool_and_mcp.md`, `apps/server/src/runtime/session-manager.ts:133-152`, `apps/server/src/app.ts:370`, `packages/bridges/src/pi/index.ts`, `packages/bridges/src/acp/client.ts:687-740`.
 
 ---
 
 ## 1. Goal
 
-Make every coding harness (**Pi**, **Antigravity `agy`**, **OpenCode**) automatically see and use Noodlecup's built-in MCP servers (`@noodlecup/browser` — 20 tools; `orchestration/mcp-server.ts` — 6 tools) plus user-registered external MCP servers through **one central gateway** (T3 Code strength), paired with crisp built-in `SKILL.md` playbooks (bb strength) so models know *when* to reach for them without context bloat.
+Make every coding harness (**Pi**, **Antigravity `agy`**, **OpenCode**) automatically see and use Noodlecup's built-in MCP servers (`@noodlecup/browser` — 22 tools: `web_search`, `web_fetch`, and 20 `browser_*` tools; `orchestration/mcp-server.ts` — 6 tools) plus user-registered external MCP servers through **one central gateway** (T3 Code strength), paired with crisp built-in `SKILL.md` playbooks (bb strength) so models know *when* to reach for them without context bloat.
 
 ---
 

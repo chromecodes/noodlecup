@@ -65,7 +65,7 @@ function isInside(rootReal: string, candidateReal: string): boolean {
 
 function scanRoot(
   rootDir: string,
-  source: "project" | "user",
+  source: "builtin" | "project" | "user",
   seen: Set<string>,
   out: SkillRecord[],
   allowedBase: string | null,
@@ -134,13 +134,25 @@ function scanRoot(
 
 /**
  * Scan allowlisted skill roots:
+ * - Optional built-in roots (source "builtin")
  * - `<projectRoot>/{.agents,.claude,.pi,.opencode}/skills/**\/SKILL.md` (source "project")
  * - `~/.agents/skills/**\/SKILL.md` (source "user")
  * Read-only; symlink escapes and unreadable/missing dirs are skipped.
  */
-export function scanSkills(opts: { projectRoot?: string | null; home?: string } = {}): SkillRecord[] {
+export function scanSkills(
+  opts: { projectRoot?: string | null; home?: string; builtinRoots?: string[] } = {},
+): SkillRecord[] {
   const out: SkillRecord[] = [];
   const seen = new Set<string>();
+  for (const builtinRoot of opts.builtinRoots ?? []) {
+    let baseReal: string | null = null;
+    try {
+      baseReal = realpathSync(builtinRoot);
+    } catch {
+      continue;
+    }
+    scanRoot(builtinRoot, "builtin", seen, out, baseReal);
+  }
   const home = opts.home ?? homedir();
   let homeReal: string | null = null;
   try {
@@ -161,8 +173,9 @@ export function scanSkills(opts: { projectRoot?: string | null; home?: string } 
       scanRoot(join(opts.projectRoot, tool, "skills"), "project", seen, out, projectReal);
     }
   }
+  const order: Record<SkillRecord["source"], number> = { project: 0, builtin: 1, user: 2 };
   out.sort((a, b) => {
-    if (a.source !== b.source) return a.source === "project" ? -1 : 1;
+    if (a.source !== b.source) return order[a.source] - order[b.source];
     return a.name.localeCompare(b.name) || a.path.localeCompare(b.path);
   });
   return out;

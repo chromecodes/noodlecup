@@ -155,7 +155,16 @@ export function RightPanel({
           />
         );
       case "diff":
-        return <GitDiffTab projectId={deps.project?.id ?? null} onError={deps.onError} refreshTick={deps.gitDiffTick} />;
+        return (
+          <GitDiffTab
+            projectId={deps.project?.id ?? null}
+            profiles={deps.profiles}
+            activeProfileId={deps.profile?.id ?? null}
+            onInsertComposerText={deps.onInsertComposerText}
+            onError={deps.onError}
+            refreshTick={deps.gitDiffTick}
+          />
+        );
       case "terminal":
         return <TerminalTab projectId={deps.project?.id ?? null} threadId={deps.thread?.id ?? null} onError={deps.onError} />;
       case "browser":

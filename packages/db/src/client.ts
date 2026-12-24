@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { MIGRATION_001_SQL, MIGRATION_002_SQL, MIGRATION_003_SQL, MIGRATION_004_SQL, MIGRATION_005_SQL } from "./migrations.js";
+import { MIGRATION_001_SQL, MIGRATION_002_SQL, MIGRATION_003_SQL, MIGRATION_004_SQL, MIGRATION_005_SQL, MIGRATION_006_SQL, MIGRATION_007_SQL } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
 
@@ -129,6 +129,8 @@ export function migrate(db: SqliteDb): void {
   db.exec(MIGRATION_003_SQL);
   db.exec(MIGRATION_004_SQL);
   db.exec(MIGRATION_005_SQL);
+  db.exec(MIGRATION_006_SQL);
+  db.exec(MIGRATION_007_SQL);
   if (threadsProjectIdIsNotNull(db)) {
     rebuildThreadsTable(db);
   } else if (!threadsHasBranchName(db)) {

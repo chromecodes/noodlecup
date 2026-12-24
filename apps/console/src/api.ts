@@ -10,6 +10,8 @@ import type {
   BrowserTakeoverEvent,
   BrowserUsageSummary,
   CreateBrowserRecipeInput,
+  CreateMcpServerInput,
+  CreateMemoryInput,
   CreateNoteInput,
   CreateProfileInput,
   CreateProjectInput,
@@ -18,8 +20,11 @@ import type {
   FsListResponse,
   FsMkdirInput,
   GitStatus,
+  McpServerRecord,
+  McpServerTestResult,
   NoteRecord,
   OpenInAppInput,
+  PatchMcpServerInput,
   PatchNoteInput,
   PatchProfileInput,
   PatchProjectInput,
@@ -29,7 +34,9 @@ import type {
   ProjectGitDiff,
   ProjectGitInfo,
   ProjectGitBranches,
+  ProjectMemoryRecord,
   ProjectRecord,
+  SkillRecord,
   ThreadEventRecord,
   ThreadRecord,
   ThreadStats,
@@ -316,10 +323,36 @@ export const api = {
 
   /** Skills discoverable by the harnesses, optionally project-scoped. */
   listSkills: (projectId?: string | null) =>
-    optionalReq<SkillSummary[]>(
+    optionalReq<SkillRecord[]>(
       "GET",
       projectId ? `/api/skills?projectId=${encodeURIComponent(projectId)}` : "/api/skills",
     ),
+
+  // ---- Unified MCP Gateway (Phase T1 blueprint) ----
+  listMcpServers: (projectId?: string | null) =>
+    req<McpServerRecord[]>(
+      "GET",
+      projectId ? `/api/mcp/servers?projectId=${encodeURIComponent(projectId)}` : "/api/mcp/servers",
+    ),
+  createMcpServer: (b: CreateMcpServerInput) =>
+    req<McpServerRecord>("POST", "/api/mcp/servers", b),
+  patchMcpServer: (id: string, b: PatchMcpServerInput) =>
+    req<McpServerRecord>("PATCH", `/api/mcp/servers/${encodeURIComponent(id)}`, b),
+  deleteMcpServer: (id: string) =>
+    req<void>("DELETE", `/api/mcp/servers/${encodeURIComponent(id)}`),
+  testMcpServer: (id: string) =>
+    req<McpServerTestResult>("POST", `/api/mcp/servers/${encodeURIComponent(id)}/test`, {}),
+
+  // ---- Persistent Project Memory (Phase T3 blueprint §2.2) ----
+  listMemories: (opts: { projectId?: string | null; q?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.projectId) params.set("projectId", opts.projectId);
+    if (opts.q?.trim()) params.set("q", opts.q.trim());
+    const qs = params.toString();
+    return req<ProjectMemoryRecord[]>("GET", qs ? `/api/memories?${qs}` : "/api/memories");
+  },
+  createMemory: (b: CreateMemoryInput) => req<ProjectMemoryRecord>("POST", "/api/memories", b),
+  deleteMemory: (id: string) => req<void>("DELETE", `/api/memories/${encodeURIComponent(id)}`),
   /** Server-backed saved prompts (falls back to local storage when unavailable). */
   listPrompts: () => optionalReq<PromptRecord[]>("GET", "/api/prompts"),
   createPrompt: (b: { title: string; content: string }) =>

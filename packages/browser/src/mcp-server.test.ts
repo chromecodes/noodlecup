@@ -163,7 +163,7 @@ describe("BrowserMcpServer protocol", () => {
     const listed = await rpc(server, "tools/list");
     expect(listed.result.tools).toEqual(TOOL_DEFINITIONS);
     expect(listed.result.tools.map((t: any) => t.name)).toEqual([...TOOL_NAMES]);
-    expect(listed.result.tools).toHaveLength(22);
+    expect(listed.result.tools).toHaveLength(24);
     const waitSchema = listed.result.tools.find((t: any) => t.name === "browser_wait").inputSchema;
     expect(waitSchema.properties.timeoutMs.maximum).toBe(15_000);
     const takeover = listed.result.tools.find((t: any) => t.name === "browser_request_takeover");

@@ -1648,8 +1648,17 @@ describe("browser agent routes + policy guard (fake driver)", () => {
     };
 
     try {
-      // Disabled (the default): no mcpConfigPath is ever passed to bridges.
-      const appOff = await buildApp({ repos: createRepositories(db), secretStore: ss, bridges: { mock: spyBridge }, noodlecupHome: d, allowMock: true });
+      // Explicitly disabled: no mcpConfigPath is passed to bridges.
+      const appOff = await buildApp({
+        repos: createRepositories(db),
+        secretStore: ss,
+        bridges: { mock: spyBridge },
+        noodlecupHome: d,
+        allowMock: true,
+        browserMcp: { enabled: false },
+        orchestrationMcp: { enabled: false },
+        devtoolsMcp: { enabled: false },
+      });
       try {
         const repos = createRepositories(db);
         const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", envVarName: "MOCK_API_KEY", credentialDir: d });
@@ -1661,8 +1670,16 @@ describe("browser agent routes + policy guard (fake driver)", () => {
         await appOff.close();
       }
 
-      // Enabled: the bridge receives a per-thread config registering noodlecup-browser.
-      const appOn = await buildApp({ repos: createRepositories(db), secretStore: ss, bridges: { mock: spyBridge }, noodlecupHome: d, allowMock: true, browserMcp: { enabled: true, cliPath } });
+      // Enabled (also default ON): the bridge receives a per-thread config registering built-ins.
+      const appOn = await buildApp({
+        repos: createRepositories(db),
+        secretStore: ss,
+        bridges: { mock: spyBridge },
+        noodlecupHome: d,
+        dbPath: join(d, "app.db"),
+        allowMock: true,
+        browserMcp: { enabled: true, cliPath },
+      });
       try {
         const repos = createRepositories(db);
         const prof = repos.profiles.create({ harnessId: "mock", name: "m2", authMethod: "api_key", envVarName: "MOCK_API_KEY", credentialDir: d });
@@ -1677,10 +1694,132 @@ describe("browser agent routes + policy guard (fake driver)", () => {
         expect(server.args).toContain("--profile");
         // Projectless threads get their thread id as the isolated profile key.
         expect(server.args[server.args.indexOf("--profile") + 1]).toBe(thr.id);
+        // Orchestration MCP is auto-attached by default too.
+        expect(cfg.mcpServers["noodlecup-orchestration"]).toBeDefined();
       } finally {
         await appOn.close();
       }
     } finally {
+      db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it("exposes /api/mcp/servers CRUD without leaking secrets and guards opt-in POST /mcp", async () => {
+    const d = mkdtempSync(join(tmpdir(), "nc-mcp-http-"));
+    const dbPath = join(d, "app.db");
+    const db = openDb(dbPath);
+    const ss = await createSecretStore({ backend: "encrypted-file", homeDir: d });
+    const appDisabled = await buildApp({ repos: createRepositories(db), secretStore: ss, noodlecupHome: d, dbPath, allowMock: true });
+    try {
+      // Disabled by default: POST /mcp returns 404.
+      const rOff = await appDisabled.app.inject({ method: "POST", url: "/mcp", payload: { jsonrpc: "2.0", id: 1, method: "ping" } });
+      expect(rOff.statusCode).toBe(404);
+
+      // List returns built-ins immediately.
+      const list = (await appDisabled.app.inject({ method: "GET", url: "/api/mcp/servers" })).json();
+      expect(list.map((s: any) => s.builtinId)).toEqual(["noodlecup-browser", "noodlecup-orchestration", "noodlecup-devtools"]);
+
+      // Create custom server with write-only secret envValues: response never contains secret value.
+      const createRes = await appDisabled.app.inject({
+        method: "POST",
+        url: "/api/mcp/servers",
+        payload: {
+          name: "custom-tool",
+          transport: "stdio",
+          command: process.execPath,
+          args: ["-e", "process.exit(0)"],
+          envValues: { TOOL_TOKEN: "top-secret-xyz" },
+        },
+      });
+      expect(createRes.statusCode).toBe(201);
+      const created = createRes.json();
+      expect(created.envNames).toEqual(["TOOL_TOKEN"]);
+      expect(JSON.stringify(created)).not.toContain("top-secret-xyz");
+
+      // Built-in cannot be deleted, only toggled.
+      const delBuiltin = await appDisabled.app.inject({ method: "DELETE", url: "/api/mcp/servers/builtin:noodlecup-browser" });
+      expect(delBuiltin.statusCode).toBe(400);
+      const patchBuiltin = await appDisabled.app.inject({
+        method: "PATCH",
+        url: "/api/mcp/servers/builtin:noodlecup-browser",
+        payload: { enabled: false },
+      });
+      expect(patchBuiltin.statusCode).toBe(200);
+      expect(patchBuiltin.json().enabled).toBe(false);
+
+      // Delete custom server removes row and secret.
+      const delCustom = await appDisabled.app.inject({ method: "DELETE", url: `/api/mcp/servers/${created.id}` });
+      expect(delCustom.statusCode).toBe(204);
+      expect(await ss.get(`mcp:${created.id}:env:TOOL_TOKEN`)).toBeNull();
+    } finally {
+      await appDisabled.close();
+    }
+
+    // Opt-in POST /mcp enforces CSPRNG bearer token via constant-time compare.
+    const appEnabled = await buildApp({ repos: createRepositories(db), secretStore: ss, noodlecupHome: d, dbPath, allowMock: true, exposeMcp: true });
+    try {
+      const noAuth = await appEnabled.app.inject({
+        method: "POST",
+        url: "/mcp",
+        payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      });
+      expect(noAuth.statusCode).toBe(401);
+
+      // Provision token via first bad call or ensure helper.
+      const badAuth = await appEnabled.app.inject({
+        method: "POST",
+        url: "/mcp",
+        headers: { authorization: "Bearer wrong-token" },
+        payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      });
+      expect(badAuth.statusCode).toBe(401);
+
+      const token = await ss.get("mcp:http:bearer_token");
+      expect(typeof token).toBe("string");
+      const toolsRes = await appEnabled.app.inject({
+        method: "POST",
+        url: "/mcp",
+        headers: { authorization: `Bearer ${token}` },
+        payload: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      });
+      expect(toolsRes.statusCode).toBe(200);
+      const toolNames = toolsRes.json().result.tools.map((t: any) => t.name).sort();
+      expect(toolNames).toEqual(["launch_thread", "list_threads", "read_thread", "send_message"]);
+
+      // Create profile and call launch_thread + list_threads + read_thread.
+      const prof = createRepositories(db).profiles.create({ harnessId: "mock", name: "hm", authMethod: "api_key", credentialDir: d });
+      const launchRes = await appEnabled.app.inject({
+        method: "POST",
+        url: "/mcp",
+        headers: { authorization: `Bearer ${token}` },
+        payload: {
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: { name: "launch_thread", arguments: { profileId: prof.id, title: "MCP Thread" } },
+        },
+      });
+      expect(launchRes.statusCode).toBe(200);
+      const launched = JSON.parse(launchRes.json().result.content[0].text);
+      expect(launched.thread.title).toBe("MCP Thread");
+
+      const readRes = await appEnabled.app.inject({
+        method: "POST",
+        url: "/mcp",
+        headers: { authorization: `Bearer ${token}` },
+        payload: {
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "read_thread", arguments: { threadId: launched.thread.id } },
+        },
+      });
+      expect(readRes.statusCode).toBe(200);
+      const readData = JSON.parse(readRes.json().result.content[0].text);
+      expect(readData.thread.id).toBe(launched.thread.id);
+    } finally {
+      await appEnabled.close();
       db.close();
       rmSync(d, { recursive: true, force: true });
     }

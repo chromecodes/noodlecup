@@ -238,3 +238,50 @@ CREATE TABLE IF NOT EXISTS thread_queue (
 );
 CREATE INDEX IF NOT EXISTS idx_thread_queue_thread ON thread_queue(thread_id, position);
 `;
+
+/**
+ * Unified MCP Gateway registry (Phase T1 blueprint). Stores key names only in
+ * `env_names_json` — raw secret values live exclusively in SecretStore.
+ * Append-only: MIGRATION_001_SQL..005_SQL are never rewritten.
+ */
+export const MIGRATION_006_SQL = `
+CREATE TABLE IF NOT EXISTS mcp_servers (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  name TEXT NOT NULL UNIQUE,
+  transport TEXT NOT NULL,
+  command TEXT,
+  args_json TEXT NOT NULL DEFAULT '[]',
+  url TEXT,
+  env_names_json TEXT NOT NULL DEFAULT '[]',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  scope TEXT NOT NULL DEFAULT 'global',
+  project_id TEXT,
+  builtin_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_servers_scope ON mcp_servers(scope, project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_mcp_servers_builtin ON mcp_servers(builtin_id) WHERE builtin_id IS NOT NULL;
+`;
+
+/**
+ * Persistent project memory (Phase T3 blueprint §2.2).
+ * Append-only: MIGRATION_001_SQL..006_SQL are never rewritten.
+ */
+export const MIGRATION_007_SQL = `
+CREATE TABLE IF NOT EXISTS project_memories (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'project',
+  project_id TEXT,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  body TEXT NOT NULL,
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  source_thread_id TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_project_memories_scope ON project_memories(scope, project_id, updated_at DESC);
+`;

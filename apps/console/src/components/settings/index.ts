@@ -6,6 +6,8 @@ export { GeneralSection } from "./GeneralSection.js";
 export { ProfileSection } from "./ProfileSection.js";
 export type { ProfileSectionProps } from "./ProfileSection.js";
 export { ProvidersSection } from "./ProvidersSection.js";
+export { ToolsSection } from "./ToolsSection.js";
+export { MemorySection } from "./MemorySection.js";
 export { AppearanceSection } from "./AppearanceSection.js";
 export { KeyboardSection } from "./KeyboardSection.js";
 export { UpdatesSection } from "./UpdatesSection.js";

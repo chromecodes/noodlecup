@@ -1,0 +1,192 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { createServer, type Server } from "node:http";
+import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { createRepositories, openDb } from "@noodlecup/db";
+import { createSecretStore } from "../secrets/store.js";
+import {
+  BUILTIN_BROWSER_MCP_ID,
+  BUILTIN_ORCHESTRATION_MCP_ID,
+  defaultBrowserMcpCliPath,
+  defaultOrchestrationMcpCliPath,
+  McpGateway,
+  mcpEnvSecretRef,
+} from "./mcp-gateway.js";
+
+const dirs: string[] = [];
+const servers: Server[] = [];
+
+function tempDir(prefix = "nc-gw-"): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(d);
+  return d;
+}
+
+afterEach(async () => {
+  while (servers.length > 0) {
+    const s = servers.pop()!;
+    await new Promise<void>((resolve) => s.close(() => resolve()));
+  }
+  while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+describe("McpGateway", () => {
+  it("merges built-in, global, and project-scoped servers, respects toggles, skips missing CLIs, and never writes secret values to disk", async () => {
+    const d = tempDir();
+    const db = openDb(join(d, "app.db"));
+    try {
+      const repos = createRepositories(db);
+      const ss = await createSecretStore({ backend: "encrypted-file", homeDir: d });
+      const browserCli = join(d, "browser-cli.js");
+      writeFileSync(browserCli, "#!/usr/bin/env node\n");
+      const missingOrchCli = join(d, "missing-orch.js");
+
+      const projA = repos.projects.create({ name: "A", rootPath: join(d, "a") });
+      const projB = repos.projects.create({ name: "B", rootPath: join(d, "b") });
+      const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: d });
+      const thrA = repos.threads.create({ projectId: projA.id, profileId: prof.id });
+      const thrB = repos.threads.create({ projectId: projB.id, profileId: prof.id });
+
+      const gw = new McpGateway(repos, ss, {
+        home: d,
+        dbPath: join(d, "app.db"),
+        browserMcp: { enabled: true, cliPath: browserCli },
+        orchestrationMcp: { enabled: true, cliPath: missingOrchCli },
+        devtoolsMcp: { enabled: false },
+      });
+
+      const globalSrv = repos.mcpServers.create({
+        name: "global-stdio",
+        transport: "stdio",
+        command: process.execPath,
+        args: ["-e", "process.exit(0)"],
+        envNames: ["MY_API_SECRET"],
+        scope: "global",
+      });
+      await gw.saveEnvSecrets(globalSrv.id, { MY_API_SECRET: "super-secret-value-123" });
+
+      repos.mcpServers.create({
+        name: "proj-a-http",
+        transport: "http",
+        url: "http://127.0.0.1:9999/mcp",
+        scope: "project",
+        projectId: projA.id,
+      });
+      repos.mcpServers.create({
+        name: "disabled-global",
+        transport: "http",
+        url: "http://127.0.0.1:9998/mcp",
+        enabled: false,
+        scope: "global",
+      });
+
+      // Thread A gets browser + global-stdio + proj-a-http (missing orch CLI omitted; disabled omitted).
+      const builtA = gw.buildSessionConfig(thrA);
+      expect(builtA.mcpConfigPath).toBeTruthy();
+      expect(builtA.serverNames.sort()).toEqual(["global-stdio", BUILTIN_BROWSER_MCP_ID, "proj-a-http"]);
+      expect(lstatSync(builtA.mcpConfigPath!).mode & 0o777).toBe(0o600);
+      const rawJson = readFileSync(builtA.mcpConfigPath!, "utf8");
+      expect(rawJson).not.toContain("super-secret-value-123");
+      const parsedA = JSON.parse(rawJson);
+      expect(parsedA.mcpServers["global-stdio"].env).toEqual({ MY_API_SECRET: "${MY_API_SECRET}" });
+
+      // Secrets resolve strictly in memory for child env injection.
+      const envSecrets = await gw.resolveEnvSecretsForThread(thrA);
+      expect(envSecrets).toEqual({ MY_API_SECRET: "super-secret-value-123" });
+      expect(await ss.get(mcpEnvSecretRef(globalSrv.id, "MY_API_SECRET"))).toBe("super-secret-value-123");
+
+      // Thread B does NOT see project A's server.
+      const builtB = gw.buildSessionConfig(thrB);
+      expect(builtB.serverNames.sort()).toEqual(["global-stdio", BUILTIN_BROWSER_MCP_ID]);
+
+      // Toggling built-in browser OFF persists in DB and removes it from config.
+      const toggled = gw.setBuiltinEnabled(BUILTIN_BROWSER_MCP_ID, false);
+      expect(toggled?.enabled).toBe(false);
+      const builtAfterToggle = gw.buildSessionConfig(thrB);
+      expect(builtAfterToggle.serverNames).toEqual(["global-stdio"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("discovers real tools from @noodlecup/browser and orchestration/mcp-server.ts", async () => {
+    const d = tempDir();
+    const dbPath = join(d, "app.db");
+    const db = openDb(dbPath);
+    try {
+      const repos = createRepositories(db);
+      const ss = await createSecretStore({ backend: "encrypted-file", homeDir: d });
+      const gw = new McpGateway(repos, ss, {
+        home: d,
+        dbPath,
+        browserMcp: { enabled: true, cliPath: defaultBrowserMcpCliPath() },
+        orchestrationMcp: { enabled: true, cliPath: defaultOrchestrationMcpCliPath() },
+        testTimeoutMs: 10_000,
+      });
+
+      const browserRes = await gw.testServer(BUILTIN_BROWSER_MCP_ID);
+      expect(browserRes.ok).toBe(true);
+      expect(browserRes.toolCount).toBeGreaterThanOrEqual(20);
+      expect(browserRes.tools.map((t) => t.name)).toContain("browser_snapshot");
+      expect(browserRes.tools.map((t) => t.name)).toContain("web_search");
+
+      const orchRes = await gw.testServer(BUILTIN_ORCHESTRATION_MCP_ID);
+      expect(orchRes.ok).toBe(true);
+      expect(orchRes.toolCount).toBe(6);
+      expect(orchRes.tools.map((t) => t.name).sort()).toEqual([
+        "delegate_task",
+        "lock_acquire",
+        "lock_edit_temp",
+        "lock_read",
+        "lock_release",
+        "worktree_handoff",
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("probes HTTP MCP servers (JSON and SSE responses) honestly", async () => {
+    const srv = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => { body += c.toString("utf8"); });
+      req.on("end", () => {
+        const msg = JSON.parse(body || "{}");
+        if (msg.method === "initialize") {
+          res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "s1" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05" } }));
+        } else if (msg.method === "tools/list") {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.end(`data: ${JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "ping_remote", description: "Remote ping" }] } })}\n\n`);
+        } else {
+          res.writeHead(404);
+          res.end();
+        }
+      });
+    });
+    servers.push(srv);
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const addr = srv.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    const d = tempDir();
+    const db = openDb(join(d, "app.db"));
+    try {
+      const repos = createRepositories(db);
+      const ss = await createSecretStore({ backend: "encrypted-file", homeDir: d });
+      const gw = new McpGateway(repos, ss, { home: d, dbPath: join(d, "app.db") });
+      const created = repos.mcpServers.create({
+        name: "http-probe",
+        transport: "http",
+        url: `http://127.0.0.1:${port}/mcp`,
+      });
+      const res = await gw.testServer(created.id);
+      expect(res.ok).toBe(true);
+      expect(res.toolCount).toBe(1);
+      expect(res.tools).toEqual([{ name: "ping_remote", description: "Remote ping" }]);
+    } finally {
+      db.close();
+    }
+  });
+});

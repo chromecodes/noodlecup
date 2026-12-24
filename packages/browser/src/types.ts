@@ -283,6 +283,56 @@ export interface ComputedStylesOptions {
   tabId?: string;
 }
 
+export type PreviewTheme = "dark" | "light";
+export type PreviewViewport = "desktop" | "mobile";
+
+export interface PreviewVerifyOptions {
+  tabId?: string;
+  url?: string;
+  reload?: boolean;
+  viewports?: PreviewViewport[];
+  themes?: PreviewTheme[];
+  waitMs?: number;
+}
+
+export interface PreviewVerifyCapture {
+  viewport: PreviewViewport;
+  theme: PreviewTheme;
+  width: number;
+  height: number;
+  overflow: boolean;
+  overflowPx: number;
+  screenshotPath?: string;
+  error?: string;
+}
+
+export interface PreviewVerifyReport {
+  url: string;
+  title: string;
+  captures: PreviewVerifyCapture[];
+  consoleErrors: ConsoleLogEntry[];
+  networkErrors: NetworkErrorEntry[];
+}
+
+export interface A11yAuditOptions {
+  tabId?: string;
+}
+
+export interface A11yIssue {
+  rule: "missing-title" | "missing-lang" | "horizontal-overflow" | "missing-alt" | "unlabeled-control" | "duplicate-id" | "tiny-tap-target";
+  severity: "error" | "warning";
+  selector?: string;
+  message: string;
+}
+
+export interface A11yAuditReport {
+  url: string;
+  viewport: { width: number; overflow: boolean; overflowPx: number };
+  errorCount: number;
+  warningCount: number;
+  issues: A11yIssue[];
+}
+
 export interface ScreencastFrame {
   data: string;
   mimeType: "image/jpeg";
@@ -359,6 +409,10 @@ export interface BrowserDriver {
   computedStyles?(selector: string, properties?: string[], opts?: ComputedStylesOptions): Promise<ComputedStylesResult>;
   /** Permission-gated Playwright script execution (eval tier). */
   runPlaywright?(script: string, opts?: { tabId?: string }): Promise<unknown>;
+  /** 1-call multi-viewport/theme visual + error + overflow verification report. */
+  previewVerify?(opts?: PreviewVerifyOptions): Promise<PreviewVerifyReport>;
+  /** Lightweight in-page accessibility & responsive quick audit. */
+  a11yAudit?(opts?: A11yAuditOptions): Promise<A11yAuditReport>;
   requestTakeover(req?: TakeoverRequest): Promise<TakeoverEvent>;
   close(): Promise<void>;
 }

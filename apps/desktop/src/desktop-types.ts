@@ -92,6 +92,7 @@ export interface NoodlecupDesktopApi {
     setPartition(id: string, partition: string): Promise<BrowserViewState | null>;
     clearPartition(partition: string): Promise<void>;
     toggleDevTools(id: string): Promise<boolean>;
+    pickElement(id: string): Promise<unknown | null>;
     getState(id: string): Promise<BrowserViewState | null>;
     onState(callback: (state: BrowserViewState) => void): () => void;
   };

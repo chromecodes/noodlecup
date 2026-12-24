@@ -1,7 +1,6 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { sanitizeProfileKey } from "@noodlecup/browser";
 import type {
   HarnessBridge,
   HarnessSession,
@@ -14,20 +13,7 @@ import type {
 import type { Repositories } from "@noodlecup/db";
 import { estimateTokensFromEvents, knownContextWindow } from "./context-estimate.js";
 import { buildHandoffPrompt, type HandoffOptions } from "./handoff.js";
-
-/**
- * Opt-in noodlecup-browser MCP attachment (browser-agent blueprint §4).
- * When present, every harness session receives an `mcpConfigPath` pointing at
- * a generated config that registers the `noodlecup-browser` stdio MCP server
- * (command: the current node binary, arg: the browser CLI). Disabled unless
- * explicitly configured — existing tests never spawn an unintended browser.
- */
-export interface BrowserMcpOptions {
-  /** Absolute path to the noodlecup-browser CLI (packages/browser/dist/cli.js). */
-  cliPath: string;
-  /** Extra CLI flags appended verbatim (e.g. policy opt-ins). */
-  extraArgs?: string[];
-}
+import type { McpGateway } from "./mcp-gateway.js";
 
 export type PersistedListener = (record: ThreadEventRecord) => void;
 
@@ -95,8 +81,8 @@ export class SessionManager {
       noodlecupHome?: string;
       cwdForThread?: (projectId: string) => string;
       handoff?: HandoffOptions;
-      /** Opt-in noodlecup-browser MCP attachment (see BrowserMcpOptions). */
-      browserMcp?: BrowserMcpOptions;
+      /** Unified MCP Gateway (built-ins + custom servers). */
+      mcpGateway?: McpGateway;
       /** Fired when a turn event suggests workspace edits (debounced by caller). */
       onWorkspaceChanged?: (threadId: string) => void;
       /** Pre-turn hook (e.g. diff-guard baseline capture). */
@@ -125,30 +111,13 @@ export class SessionManager {
   }
 
   /**
-   * Generates the noodlecup-browser MCP config for a thread (isolated profile
-   * per project/thread) and returns its file path for the bridge's
-   * `mcpConfigPath` seam.
-   * Best-effort by design: a missing CLI or write failure attaches nothing
-   * and never prevents a harness session from opening.
+   * Builds the merged per-thread MCP gateway config (built-in browser &
+   * orchestration servers + enabled user servers) and returns its file path.
    */
-  private ensureBrowserMcpConfig(thread: ThreadRecord): string | null {
-    const cfg = this.opts.browserMcp;
-    if (!cfg) return null;
+  private buildMcpConfig(thread: ThreadRecord): string | null {
+    if (!this.opts.mcpGateway) return null;
     try {
-      if (!existsSync(cfg.cliPath)) return null; // CLI not built: attach nothing
-      const home = this.opts.noodlecupHome ?? process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
-      const dir = join(home, "mcp");
-      mkdirSync(dir, { recursive: true });
-      // Per-thread profile keeps browsing state isolated across threads.
-      const profile = sanitizeProfileKey(thread.projectId ?? thread.id);
-      const args = [cfg.cliPath, "--profile", profile, ...(cfg.extraArgs ?? [])];
-      const file = join(dir, `noodlecup-browser-${profile}.json`);
-      writeFileSync(
-        file,
-        JSON.stringify({ mcpServers: { "noodlecup-browser": { command: process.execPath, args } } }, null, 2),
-        { mode: 0o600 },
-      );
-      return file;
+      return this.opts.mcpGateway.buildSessionConfig(thread).mcpConfigPath;
     } catch {
       return null;
     }
@@ -324,10 +293,19 @@ export class SessionManager {
     const cwd = this.cwdFor(thread);
     const bridge = this.resolveBridge(profile.harnessId);
     const resumeSessionId = this.resumeSessionIdFor(thread);
-    const mcpConfigPath = this.ensureBrowserMcpConfig(thread);
+    const mcpConfigPath = this.buildMcpConfig(thread);
+    const profileSecrets = this.resolveSecrets(profile.id);
+    let mcpSecrets: Record<string, string> = {};
+    if (this.opts.mcpGateway) {
+      try {
+        mcpSecrets = await this.opts.mcpGateway.resolveEnvSecretsForThread(thread);
+      } catch {
+        mcpSecrets = {};
+      }
+    }
     const session = await bridge.openSession({
       profile,
-      resolvedSecrets: this.resolveSecrets(profile.id),
+      resolvedSecrets: { ...mcpSecrets, ...profileSecrets },
       cwd,
       ...(thread.model ? { model: thread.model } : {}),
       ...(thread.effort ? { effort: thread.effort } : {}),

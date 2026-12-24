@@ -44,6 +44,8 @@ const TOOL_RISKS: Readonly<Record<string, ActionRisk>> = {
   browser_close: "interact",
   browser_snapshot: "read",
   browser_screenshot: "read",
+  browser_preview_verify: "read",
+  browser_a11y_audit: "read",
   browser_read_markdown: "read",
   browser_extract_table: "read",
   browser_click: "interact",

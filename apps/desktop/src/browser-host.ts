@@ -18,6 +18,7 @@ import {
   normalizePartition,
 } from "./browser-host-core.js";
 import { OffscreenPool } from "./offscreen-pool.js";
+import { buildPickResultWithScreenshot, ELEMENT_PICKER_SCRIPT, type PickedElementBundle, type RawPickedElementPayload } from "./element-picker.js";
 import { guardNavigationUrl } from "./policy.js";
 import type {
   AppShortcut,
@@ -280,6 +281,32 @@ export class BrowserHost {
     }
     this.emitState(entry);
     return entry.devtoolsOpen;
+  }
+
+  /**
+   * Injects the isolated hover picker into one native WebContentsView and
+   * returns a partial-safe UI context bundle (avoids T3 #10366/#29664/#23139).
+   */
+  async pickElement(id: string): Promise<PickedElementBundle | null> {
+    const entry = this.lru.get(id);
+    if (!entry || entry.destroyed) return null;
+    const wc = entry.view.webContents;
+    let raw: RawPickedElementPayload | null = null;
+    try {
+      raw = (await wc.executeJavaScript(ELEMENT_PICKER_SCRIPT, true)) as RawPickedElementPayload | null;
+    } catch {
+      return null;
+    }
+    if (!raw || typeof raw.selector !== "string") return null;
+    const visible = entry.visible && !this.window.isDestroyed() && this.window.isVisible() && !this.window.isMinimized();
+    return buildPickResultWithScreenshot(raw, {
+      visible,
+      timeoutMs: 4_000,
+      captureFn: async () => {
+        const img = await wc.capturePage(raw!.rect);
+        return img.isEmpty() ? null : img.toDataURL();
+      },
+    });
   }
 
   getState(id: string): BrowserViewState | null {

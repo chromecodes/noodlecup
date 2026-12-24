@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import type { NormalizedEvent, ProfileRecord } from "@noodlecup/domain";
-import { createBridge, MockBridge, PiBridge, AntigravityBridge, OpencodeBridge, binaryExists, runCommand, seedPiCatalogIfEmpty, probeProviderModelsEndpoint } from "./index.js";
+import { createBridge, MockBridge, PiBridge, AntigravityBridge, OpencodeBridge, binaryExists, runCommand, seedPiCatalogIfEmpty, syncPiMcpConfig, probeProviderModelsEndpoint } from "./index.js";
 import { opencodeEnv, opencodeDbPath, seedOpencodeWebSearchIfUnset } from "./opencode/index.js";
 import { agyEnv, agySlotHome, antigravityDirs } from "./antigravity/index.js";
 import { childEnv } from "./util.js";
@@ -1366,6 +1366,99 @@ if (args.includes("acp")) {
       const checkSess = new DatabaseSync(sessionDb, { readOnly: true });
       expect((checkSess.prepare("SELECT value FROM kv WHERE key = ?").get("websearch:provider") as any)?.value).toBe('"random"');
       checkSess.close();
+      await session.close();
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+  });
+});
+
+describe("Pi mcpConfigPath sync", () => {
+  it("writes 0600 mcp.json into isolated agentDir, clears when omitted, and never copies host mcp-auth.json", async () => {
+    const base = mkdtempSync(join(tmpdir(), "nc-pi-mcp-"));
+    const agentDir = join(base, "agent");
+    mkdirSync(agentDir, { recursive: true });
+    const hostDir = join(base, "host");
+    mkdirSync(hostDir, { recursive: true });
+    writeFileSync(join(hostDir, "mcp-auth.json"), JSON.stringify({ secret: "must-not-copy" }));
+    writeFileSync(join(hostDir, "mcp.json"), JSON.stringify({ mcpServers: { hostOnly: { command: "echo" } } }));
+
+    // seedPiCatalogIfEmpty must never copy mcp-auth.json or host mcp.json.
+    seedPiCatalogIfEmpty(agentDir, hostDir);
+    expect(existsSync(join(agentDir, "mcp-auth.json"))).toBe(false);
+    expect(existsSync(join(agentDir, "mcp.json"))).toBe(false);
+
+    // syncPiMcpConfig writes normalized servers with 0600 mode.
+    const gwFile = join(base, "gateway.json");
+    writeFileSync(
+      gwFile,
+      JSON.stringify({
+        mcpServers: {
+          "noodlecup-browser": { command: process.execPath, args: ["/tmp/cli.js", "--profile", "p1"] },
+          "remote-http": { url: "http://127.0.0.1:4317/mcp", headers: { Authorization: "Bearer ${NOODLECUP_MCP_TOKEN}" } },
+          "invalid-entry": { broken: true },
+        },
+      }),
+    );
+    syncPiMcpConfig(agentDir, gwFile);
+    const writtenPath = join(agentDir, "mcp.json");
+    expect(existsSync(writtenPath)).toBe(true);
+    expect(lstatSync(writtenPath).mode & 0o777).toBe(0o600);
+    const written = JSON.parse(readFileSync(writtenPath, "utf8"));
+    expect(Object.keys(written.mcpServers).sort()).toEqual(["noodlecup-browser", "remote-http"]);
+    expect(written.mcpServers["noodlecup-browser"]).toEqual({
+      command: process.execPath,
+      args: ["/tmp/cli.js", "--profile", "p1"],
+    });
+    expect(written.mcpServers["remote-http"]).toEqual({
+      url: "http://127.0.0.1:4317/mcp",
+      headers: { Authorization: "Bearer ${NOODLECUP_MCP_TOKEN}" },
+    });
+
+    // Omitting mcpConfigPath clears stale mcp.json instead of leaving servers behind.
+    syncPiMcpConfig(agentDir, undefined);
+    expect(JSON.parse(readFileSync(writtenPath, "utf8"))).toEqual({ mcpServers: {} });
+  });
+
+  it("PiBridge.openSession forwards mcpConfigPath to the isolated agentDir", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-pi-open-mcp-"));
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir);
+    const script = join(binDir, "pi");
+    writeFileSync(script, `#!${process.execPath}
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "get_state") send({ id: m.id, type: "response", command: "get_state", success: true, data: { sessionId: "pi-mcp-1" } });
+});
+rl.on("close", () => process.exit(0));
+`);
+    chmodSync(script, 0o755);
+    const gwFile = join(dir, "gateway.json");
+    writeFileSync(
+      gwFile,
+      JSON.stringify({ mcpServers: { "noodlecup-orchestration": { command: process.execPath, args: ["/tmp/orch.js"] } } }),
+    );
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const agentDir = join(dir, "prof");
+      const session = await new PiBridge().openSession({
+        profile: profile(agentDir, "pi"),
+        resolvedSecrets: {},
+        cwd: dir,
+        mcpConfigPath: gwFile,
+        permissionMode: "auto",
+      });
+      await waitFor(() => session.sessionId === "pi-mcp-1");
+      const mcpJson = JSON.parse(readFileSync(join(agentDir, "mcp.json"), "utf8"));
+      expect(mcpJson.mcpServers["noodlecup-orchestration"]).toEqual({
+        command: process.execPath,
+        args: ["/tmp/orch.js"],
+      });
+      expect(existsSync(join(agentDir, "mcp-auth.json"))).toBe(false);
       await session.close();
     } finally {
       if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;

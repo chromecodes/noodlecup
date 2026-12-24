@@ -25,6 +25,7 @@ import type { BrowserExtensionStatus, BrowserPolicy, BrowserSessionState, Browse
 import { api, wsUrl, type BrowserWsMessage } from "../../api.js";
 import { mapClientPointToViewport, playwrightKey } from "../../lib/browserPointer.js";
 import { normalizePreviewUrl } from "../../lib/browserUrl.js";
+import { formatUiContextPrompt, normalizeUiContextChip } from "../../lib/uiContextChip.js";
 import { cn } from "../../lib/cn.js";
 import {
   getDesktopBridge,
@@ -542,6 +543,35 @@ function NativeAgentBrowser({
       .catch((e: unknown) => setHint(errText(e)));
   };
 
+  const pickElement = () => {
+    if (!viewRef.current) {
+      setHint("Open a URL before picking an element.");
+      return;
+    }
+    if (typeof bridge.browser.pickElement !== "function") {
+      setHint("Element picker is unavailable in this desktop build.");
+      return;
+    }
+    setHint("Click an element in the preview (Esc to cancel)…");
+    void bridge.browser
+      .pickElement(viewId)
+      .then((raw) => {
+        if (!raw) {
+          setHint("Element pick cancelled.");
+          return;
+        }
+        const chip = normalizeUiContextChip(raw);
+        const prompt = formatUiContextPrompt(chip);
+        if (onInsertComposerText) {
+          onInsertComposerText(prompt);
+          setHint(`Inserted ${chip.selector}${chip.reactSource ? ` (${chip.reactSource.file}:${chip.reactSource.line})` : ""} into composer.`);
+        } else {
+          setHint(`Picked ${chip.selector}, but no composer is active.`);
+        }
+      })
+      .catch((e: unknown) => setHint(errText(e)));
+  };
+
   const runRecipePrompt = (prompt: string) => {
     if (onInsertComposerText) {
       onInsertComposerText(prompt);
@@ -608,6 +638,18 @@ function NativeAgentBrowser({
           />
         </form>
         <ViewportSwitcher mode={viewportMode} onChange={changeViewport} />
+        {typeof bridge.browser.pickElement === "function" ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            disabled={!hasView}
+            onClick={pickElement}
+            aria-label="Pick UI element for composer"
+            title="Pick UI element (React file:line + CSS + screenshot)"
+          >
+            <MousePointerClick className="h-3.5 w-3.5" />
+          </Button>
+        ) : null}
         <Button
           variant="ghost"
           size="icon-sm"

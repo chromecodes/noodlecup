@@ -27,6 +27,8 @@ export const TOOL_NAMES = [
   "browser_close",
   "browser_snapshot",
   "browser_screenshot",
+  "browser_preview_verify",
+  "browser_a11y_audit",
   "browser_read_markdown",
   "browser_extract_table",
   "browser_click",
@@ -130,6 +132,33 @@ export const TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze([
     inputSchema: objectSchema({
       tabId: TAB_ID_SCHEMA,
       fullPage: { type: "boolean", description: "Capture the full scrollable page instead of the viewport." },
+    }),
+  },
+  {
+    name: "browser_preview_verify",
+    description: "Reload (optional) and verify desktop/mobile + dark/light screenshots, horizontal overflow, console errors, and network errors in one call.",
+    inputSchema: objectSchema({
+      url: { type: "string", description: "Optional HTTP(S) URL to open before verifying." },
+      reload: { type: "boolean", description: "Reload the current page before capturing (default true when url is omitted)." },
+      viewports: {
+        type: "array",
+        items: { type: "string", enum: ["desktop", "mobile"] },
+        description: "Viewports to capture (default: ['desktop', 'mobile']).",
+      },
+      themes: {
+        type: "array",
+        items: { type: "string", enum: ["dark", "light"] },
+        description: "Color schemes to capture (default: ['dark', 'light']).",
+      },
+      waitMs: { type: "integer", minimum: 0, maximum: MAX_WAIT_MS, description: "Optional settle delay in ms after load/reload." },
+      tabId: TAB_ID_SCHEMA,
+    }),
+  },
+  {
+    name: "browser_a11y_audit",
+    description: "Run a lightweight in-page accessibility and responsive audit (missing alt, unlabeled controls, duplicate IDs, title/lang, overflow, tiny tap targets).",
+    inputSchema: objectSchema({
+      tabId: TAB_ID_SCHEMA,
     }),
   },
   {
@@ -729,6 +758,38 @@ export class BrowserMcpServer {
             throw new Error("Playwright script execution is not supported by the current browser driver");
           }
           return driver.runPlaywright(script, tabId ? { tabId } : {});
+        });
+        return toolOk(result);
+      }
+      case "browser_preview_verify": {
+        const url = optionalString(args, "url");
+        const reload = optionalBoolean(args, "reload");
+        const viewports = optionalStringArray(args, "viewports") as Array<"desktop" | "mobile"> | undefined;
+        const themes = optionalStringArray(args, "themes") as Array<"dark" | "light"> | undefined;
+        const waitMs = optionalInt(args, "waitMs", 0, MAX_WAIT_MS);
+        const tabId = optionalString(args, "tabId");
+        const result = await this.useDriver((driver) => {
+          if (typeof driver.previewVerify !== "function") {
+            throw new Error("preview verification is not supported by the current browser driver");
+          }
+          return driver.previewVerify({
+            ...(tabId ? { tabId } : {}),
+            ...(url ? { url } : {}),
+            ...(reload !== undefined ? { reload } : {}),
+            ...(viewports ? { viewports } : {}),
+            ...(themes ? { themes } : {}),
+            ...(waitMs !== undefined ? { waitMs } : {}),
+          });
+        });
+        return toolOk(result);
+      }
+      case "browser_a11y_audit": {
+        const tabId = optionalString(args, "tabId");
+        const result = await this.useDriver((driver) => {
+          if (typeof driver.a11yAudit !== "function") {
+            throw new Error("accessibility audit is not supported by the current browser driver");
+          }
+          return driver.a11yAudit({ ...(tabId ? { tabId } : {}) });
         });
         return toolOk(result);
       }

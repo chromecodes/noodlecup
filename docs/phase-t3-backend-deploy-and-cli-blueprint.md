@@ -1,6 +1,6 @@
 # Phase T3 — Backend, Deploy, Memory & 3-Primitive CLI Blueprint
 
-**Status:** Plan — ready after Phase T1/T2 (P2; closes Backend, Deploy & Herdr/bb scriptability gaps)
+**Status:** Implemented & verified — P2 complete (`noodlecup-devtools` 12-tool MCP, `MIGRATION_007_SQL` `project_memories` + secret guard + Settings → Memory UI, 3-primitive `apps/cli` `noodlecup` CLI)
 **Sources:** `notes/research/tool_and_mcp.md`, `AGENTS.md`.
 
 ---

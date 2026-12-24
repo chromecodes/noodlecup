@@ -12,6 +12,10 @@ import type {
   CreateTicketInput,
   FileLockRecord,
   HandoverRecord,
+  McpScope,
+  McpServerRecord,
+  McpTransport,
+  MemoryScope,
   NormalizedEvent,
   NoteRecord,
   PatchNoteInput,
@@ -21,6 +25,7 @@ import type {
   PatchThreadInput,
   PatchTicketInput,
   ProfileRecord,
+  ProjectMemoryRecord,
   ProjectRecord,
   QueuedMessageRecord,
   SavedPromptRecord,
@@ -160,6 +165,39 @@ function toPrompt(r: any): SavedPromptRecord {
   return {
     id: r.id, actorId: r.actor_id, title: r.title, content: r.content,
     createdAt: r.created_at, updatedAt: r.updated_at,
+  };
+}
+function toMcpServer(r: any): McpServerRecord {
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    name: r.name,
+    transport: (r.transport === "http" ? "http" : "stdio") as McpTransport,
+    command: r.command ?? null,
+    args: parseJsonArray<string>(r.args_json),
+    url: r.url ?? null,
+    envNames: parseJsonArray<string>(r.env_names_json),
+    enabled: Number(r.enabled ?? 1) !== 0,
+    scope: (r.scope === "project" ? "project" : "global") as McpScope,
+    projectId: r.project_id ?? null,
+    builtinId: r.builtin_id ?? null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+function toProjectMemory(r: any): ProjectMemoryRecord {
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    scope: (r.scope === "global" ? "global" : "project") as MemoryScope,
+    projectId: r.project_id ?? null,
+    title: r.title,
+    summary: r.summary,
+    body: r.body,
+    tags: parseJsonArray<string>(r.tags_json),
+    sourceThreadId: r.source_thread_id ?? null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
   };
 }
 function toAttachment(r: any): AttachmentRecord {
@@ -1038,6 +1076,272 @@ export class ThreadQueueRepository {
   }
 }
 
+export class McpServersRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: {
+    id?: string;
+    actorId?: string;
+    name: string;
+    transport: McpTransport;
+    command?: string | null;
+    args?: string[];
+    url?: string | null;
+    envNames?: string[];
+    enabled?: boolean;
+    scope?: McpScope;
+    projectId?: string | null;
+    builtinId?: string | null;
+  }): McpServerRecord {
+    const ts = now();
+    const id = input.id ?? uid();
+    const args = input.args ?? [];
+    const envNames = [...new Set((input.envNames ?? []).map((n) => n.trim()).filter(Boolean))];
+    const scope: McpScope = input.scope ?? (input.projectId ? "project" : "global");
+    this.db.prepare(
+      `INSERT INTO mcp_servers (id,actor_id,name,transport,command,args_json,url,env_names_json,enabled,scope,project_id,builtin_id,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      id,
+      input.actorId ?? DEFAULT_ACTOR,
+      input.name,
+      input.transport,
+      input.command ?? null,
+      JSON.stringify(args),
+      input.url ?? null,
+      JSON.stringify(envNames),
+      input.enabled === false ? 0 : 1,
+      scope,
+      scope === "project" ? (input.projectId ?? null) : null,
+      input.builtinId ?? null,
+      ts,
+      ts,
+    );
+    return this.get(id)!;
+  }
+  get(id: string): McpServerRecord | null {
+    const r = this.db.prepare(`SELECT * FROM mcp_servers WHERE id=?`).get(id) as any;
+    return r ? toMcpServer(r) : null;
+  }
+  getByName(name: string): McpServerRecord | null {
+    const r = this.db.prepare(`SELECT * FROM mcp_servers WHERE name=?`).get(name) as any;
+    return r ? toMcpServer(r) : null;
+  }
+  getByBuiltinId(builtinId: string): McpServerRecord | null {
+    const r = this.db.prepare(`SELECT * FROM mcp_servers WHERE builtin_id=?`).get(builtinId) as any;
+    return r ? toMcpServer(r) : null;
+  }
+  list(projectId?: string | null): McpServerRecord[] {
+    if (projectId) {
+      return (
+        this.db.prepare(
+          `SELECT * FROM mcp_servers WHERE scope='global' OR (scope='project' AND project_id=?) ORDER BY (builtin_id IS NULL), name ASC`,
+        ).all(projectId) as any[]
+      ).map(toMcpServer);
+    }
+    return (
+      this.db.prepare(
+        `SELECT * FROM mcp_servers ORDER BY (builtin_id IS NULL), name ASC`,
+      ).all() as any[]
+    ).map(toMcpServer);
+  }
+  patch(
+    id: string,
+    input: {
+      name?: string;
+      transport?: McpTransport;
+      command?: string | null;
+      args?: string[];
+      url?: string | null;
+      envNames?: string[];
+      enabled?: boolean;
+      scope?: McpScope;
+      projectId?: string | null;
+    },
+  ): McpServerRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    const nextScope: McpScope = input.scope ?? cur.scope;
+    const nextProjectId = nextScope === "project" ? (input.projectId !== undefined ? input.projectId : cur.projectId) : null;
+    const nextEnvNames =
+      input.envNames !== undefined
+        ? [...new Set(input.envNames.map((n) => n.trim()).filter(Boolean))]
+        : cur.envNames;
+    const next: McpServerRecord = {
+      ...cur,
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.transport !== undefined ? { transport: input.transport } : {}),
+      ...(input.command !== undefined ? { command: input.command } : {}),
+      ...(input.args !== undefined ? { args: input.args } : {}),
+      ...(input.url !== undefined ? { url: input.url } : {}),
+      envNames: nextEnvNames,
+      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      scope: nextScope,
+      projectId: nextProjectId,
+      updatedAt: now(),
+    };
+    this.db.prepare(
+      `UPDATE mcp_servers
+       SET name=?, transport=?, command=?, args_json=?, url=?, env_names_json=?, enabled=?, scope=?, project_id=?, updated_at=?
+       WHERE id=?`,
+    ).run(
+      next.name,
+      next.transport,
+      next.command,
+      JSON.stringify(next.args),
+      next.url,
+      JSON.stringify(next.envNames),
+      next.enabled ? 1 : 0,
+      next.scope,
+      next.projectId,
+      next.updatedAt,
+      id,
+    );
+    return this.get(id);
+  }
+  upsertBuiltin(input: {
+    builtinId: string;
+    name: string;
+    command: string;
+    args: string[];
+    enabled: boolean;
+  }): McpServerRecord {
+    const existing = this.getByBuiltinId(input.builtinId);
+    if (existing) {
+      return this.patch(existing.id, {
+        command: input.command,
+        args: input.args,
+        enabled: input.enabled,
+      })!;
+    }
+    return this.create({
+      id: `builtin:${input.builtinId}`,
+      name: input.name,
+      transport: "stdio",
+      command: input.command,
+      args: input.args,
+      envNames: [],
+      enabled: input.enabled,
+      scope: "global",
+      projectId: null,
+      builtinId: input.builtinId,
+    });
+  }
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM mcp_servers WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
+export class ProjectMemoriesRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: {
+    actorId?: string;
+    scope?: MemoryScope;
+    projectId?: string | null;
+    title: string;
+    summary: string;
+    body: string;
+    tags?: string[];
+    sourceThreadId?: string | null;
+  }): ProjectMemoryRecord {
+    const ts = now();
+    const id = uid();
+    const scope: MemoryScope = input.scope ?? (input.projectId ? "project" : "global");
+    const tags = [...new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean))];
+    this.db.prepare(
+      `INSERT INTO project_memories (id,actor_id,scope,project_id,title,summary,body,tags_json,source_thread_id,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      id,
+      input.actorId ?? DEFAULT_ACTOR,
+      scope,
+      scope === "project" ? (input.projectId ?? null) : null,
+      input.title,
+      input.summary,
+      input.body,
+      JSON.stringify(tags),
+      input.sourceThreadId ?? null,
+      ts,
+      ts,
+    );
+    return this.get(id)!;
+  }
+  get(id: string): ProjectMemoryRecord | null {
+    const r = this.db.prepare(`SELECT * FROM project_memories WHERE id=?`).get(id) as any;
+    return r ? toProjectMemory(r) : null;
+  }
+  list(filter: { projectId?: string | null; q?: string; limit?: number } = {}): ProjectMemoryRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.projectId) {
+      clauses.push("(scope='global' OR (scope='project' AND project_id=?))");
+      params.push(filter.projectId);
+    }
+    const q = filter.q?.trim();
+    if (q) {
+      const like = `%${q}%`;
+      clauses.push("(title LIKE ? OR summary LIKE ? OR body LIKE ? OR tags_json LIKE ?)");
+      params.push(like, like, like, like);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(200, Math.max(1, Math.floor(filter.limit ?? 50)));
+    params.push(limit);
+    return (
+      this.db.prepare(
+        `SELECT * FROM project_memories ${where} ORDER BY updated_at DESC LIMIT ?`,
+      ).all(...params) as any[]
+    ).map(toProjectMemory);
+  }
+  patch(
+    id: string,
+    input: {
+      scope?: MemoryScope;
+      projectId?: string | null;
+      title?: string;
+      summary?: string;
+      body?: string;
+      tags?: string[];
+    },
+  ): ProjectMemoryRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    const nextScope: MemoryScope = input.scope ?? cur.scope;
+    const nextProjectId =
+      nextScope === "project" ? (input.projectId !== undefined ? input.projectId : cur.projectId) : null;
+    const nextTags =
+      input.tags !== undefined
+        ? [...new Set(input.tags.map((t) => t.trim()).filter(Boolean))]
+        : cur.tags;
+    const next: ProjectMemoryRecord = {
+      ...cur,
+      scope: nextScope,
+      projectId: nextProjectId,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.summary !== undefined ? { summary: input.summary } : {}),
+      ...(input.body !== undefined ? { body: input.body } : {}),
+      tags: nextTags,
+      updatedAt: now(),
+    };
+    this.db.prepare(
+      `UPDATE project_memories SET scope=?, project_id=?, title=?, summary=?, body=?, tags_json=?, updated_at=? WHERE id=?`,
+    ).run(
+      next.scope,
+      next.projectId,
+      next.title,
+      next.summary,
+      next.body,
+      JSON.stringify(next.tags),
+      next.updatedAt,
+      id,
+    );
+    return this.get(id);
+  }
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM project_memories WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
 export interface Repositories {
   projects: ProjectsRepository;
   profiles: ProfilesRepository;
@@ -1053,6 +1357,8 @@ export interface Repositories {
   prompts: PromptsRepository;
   threadAttachments: ThreadAttachmentsRepository;
   threadQueue: ThreadQueueRepository;
+  mcpServers: McpServersRepository;
+  projectMemories: ProjectMemoriesRepository;
 }
 export function createRepositories(db: SqliteDb): Repositories {
   return {
@@ -1070,5 +1376,7 @@ export function createRepositories(db: SqliteDb): Repositories {
     prompts: new PromptsRepository(db),
     threadAttachments: new ThreadAttachmentsRepository(db),
     threadQueue: new ThreadQueueRepository(db),
+    mcpServers: new McpServersRepository(db),
+    projectMemories: new ProjectMemoriesRepository(db),
   };
 }

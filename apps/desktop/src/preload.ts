@@ -52,6 +52,8 @@ const api: NoodlecupDesktopApi = {
       ipcRenderer.invoke("desktop:browser-clear-partition", partition) as Promise<void>,
     toggleDevTools: (id: string) =>
       ipcRenderer.invoke("desktop:browser-toggle-devtools", id) as Promise<boolean>,
+    pickElement: (id: string) =>
+      ipcRenderer.invoke("desktop:browser-pick-element", id) as Promise<unknown | null>,
     getState: (id: string) =>
       ipcRenderer.invoke("desktop:browser-get-state", id) as Promise<BrowserViewState | null>,
     onState: (callback: (state: BrowserViewState) => void) =>
