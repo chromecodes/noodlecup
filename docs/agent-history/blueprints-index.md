@@ -23,7 +23,7 @@ not yet started · `Living` = continuously updated reference doc.
 | File | Purpose | Thread(s) | Commits | Status |
 |---|---|---|---|---|
 | `v1-blueprint.md` | Active v1.0 blueprint: bb-style chat UI + Pi/Antigravity/OpenCode + multi-login/API-key profiles. | `thr_a5w2wshrny` (acp-opencode) | phases `eaaa663`, `8be68c0`, `05fe663`, `c817161`, `13855ea`; merged `1bd402d` | Shipped |
-| `m0-blueprint.md` | v1.1 orchestration/switch/handover engine layered on v1.0 (resolves 119 grill-me questions from `concepts/decision-brief.md`). | — | — | Plan (scheduled v1.1, not started) |
+| `m0-blueprint.md` | v1.1 orchestration/switch/handover engine layered on v1.0 (resolves 119 grill-me questions from `concepts/decision-brief.md`). Gains a **§10 addendum** (2026-12-24, `b8e3395`): T3 Code patterns adopted into M0/M1 (`delegate_task` MCP tool, hidden checkpoint refs, `worktree_handoff`, `git merge-tree --write-tree` conflict radar, config knobs). | orchestrator (§10); Track A implemented the §10 primitives | `b8e3395` (+64 lines §10); §10 primitives shipped in `f0e5b8e` | §1–§9 Plan; §10 addendum written & its primitives Shipped via Track A |
 | `architecture-decisions.md` | Living ADR doc: `node:sqlite` + Drizzle split, mock harness gating, OpenCode `--standalone` rejection, agy auth isolation, Pi permission gating, SecretStore, harness capability declarations. | multiple (phases 1–3 + context mgmt) | updated across `8be68c0`…`183b27c` era | Living |
 | `v2-fixes-blueprint.md` | v2 stabilization: 6 queued code-review/launch bugs across db, secrets, bridges, server; avoids mobile-phase files. | — (branch work, no dedicated tracked thread) | `f62e2aa` on `v2-fixes` (merged) | Shipped |
 | `v2-chat-onboarding-fix.md` | Fix `+ New Thread` silently jumping to Providers when only a project is missing; separate missing-project vs missing-profile onboarding. | `thr_wrfcvbbw7g` (branch tip) | `a1e1b7d` on `fix/chat-onboarding`; merged `23ff01c` | Shipped |
@@ -109,6 +109,40 @@ not yet started · `Living` = continuously updated reference doc.
 | File | Purpose | Thread(s) | Commits | Status |
 |---|---|---|---|---|
 | `electron-desktop-and-webview-blueprint.md` | Thin Electron desktop shell (`apps/desktop/`) with one Chromium engine via native `WebContentsView` (zero-latency browsing, no duplicate Playwright Chromium), Mobile/Desktop/Fullscreen viewport switcher, CDP bridge, Sitegeist+ inspection + Playwright MCP tools, electron-builder packaging. | `thr_6ancgcie9w` (acp-opencode, error — 429 free limit); `thr_hg3rjk74jj` (acp-opencode, attempt 2) | `fb05d30` + `a41fbcd` (blueprint), `34ff264` (D1), `2c51c16` (D2), `9faaadf` (D3), `6bdbad4` (D4-lite); merged `af384c5` | Shipped (D1–D4-lite) |
+
+## 4-Column Shell, Notes & Vault (2026-12-23)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `four-column-shell-ui-guide-notes-vault-blueprint.md` | Permanent 4-column shell architecture + shared terminology; remove the native Electron menu bar; fold Settings into the shell (never a separate page); 3 first-class modules: UI Guide, Notes (Google-Keep-simple), Vault (Obsidian-style markdown tree + preview + archive/delete). | `thr_w53b66fvr3` (acp-opencode/muse) | blueprint `1a0c084` (predates the 2026-12-23 archive snapshot but was never indexed until now); impl `6f63013`, `8d61a01`, `d76cfb8`, `9240d32`, `84f1af3`, `016ddac`, `094b9e7`; merged `9024426` | Shipped |
+
+## Global frameless UI, landing page & Notes UX (2026-12-23)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `global-ui-landing-and-notes-ux-blueprint.md` | Keyboard-first frameless shell for tiling WMs (Arch/Omarchy), universal 4-column uniformity, self-hosted + Vercel-ready `apps/web/` landing, frictionless Notes UX; locked-in decisions + zero-overlap Dispatch A/B split. | orchestrator (blueprint `ba3c99b`); Dispatch A: `thr_ffeinjigvf` (acp-opencode/muse); Dispatch B: `thr_uxkmkkxjba` (pi) | `95c4036` + `2dd9b00` + `0820005` (A, merged `32c168b`); `de04176` (B, merged `df64b82`) | Shipped |
+
+## M0 Orchestration & Chat Backend — parallel master blueprints (2026-12-23 → 12-24)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `m0-and-chat-backend-master-blueprint.md` | Track A master blueprint: M0 orchestration core (switch/handover/diff-guard/lease/checkpoint/conflict-radar + §10 T3 primitives) and chat P0–P2 backend; strict backend/domain/db/bridges/server scope, zero overlap with Track B. | `thr_axqmvzupcx` (acp-opencode/deepseek, **error** — 3× HTTP 429 after ~95% written); finisher `thr_df2mvn22vi` (pi, stopped cleanly, no edits); parent finished tests & merged | `14b5148` (blueprint), `f0e5b8e` (impl, 41 files +7615/−52); merged `01ea8a6` | Shipped |
+| `chat-ui-upgrades-master-blueprint.md` | Track B master blueprint: power-user chat workbench, `apps/console/**` only — drafts, steer-while-streaming queue, composer palette, thread search/filter, timeline search, retry/export, GitDiffTab, command palette; zero overlap with Track A. | `thr_w9pm4wbuwx` (acp-grok, stopped cleanly after `api.ts` + `draftStore` + `messageQueue`); finisher `thr_5ds9jvhsaw` (pi) completed & committed | `14b5148` (blueprint), `459aac7` (impl, 34 files +3682/−160); merged `dc239a8` | Shipped |
+
+## Landing page, pitches & M0 §10 addendum (2026-12-24, orchestrator `b8e3395`)
+
+All rows below landed in the single orchestrator commit `b8e3395` (12 files, +1209/−130) — no dedicated worker thread.
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `landing-page-copy-and-concept-blueprint.md` | Minimal ARPG pitch landing for `apps/web/` + waitlist email input with a one-function swap-ready DB seam (`submitWaitlistEmail()`); blueprint **and** its execution shipped in the same commit. | orchestrator | `b8e3395` (blueprint + `apps/web` trim + seam) | Shipped |
+| `landing-page-marketing.md` | Founder-voice ARPG/Freeloader marketing copy ("ARPG — WORKSPACE. Not an action game. It's agentic."). | orchestrator | `b8e3395` | Living (reference copy) |
+| `project-overview.md` | Project overview: local-first agentic orchestration console, pnpm monorepo (9 workspaces), v1 console shipped / M0–M1 next, domain `noodlecup.app`. | orchestrator | `b8e3395` | Living |
+| `what-is-it.md` | Plain-language explainer: "command center for AI agents", not an IDE; verified code reaches main only after verification. | orchestrator | `b8e3395` | Living |
+| `README.md` (repo root) | Repo front page: one-liner ("Orchestrate coding agents. Never break main."), what's in the repo, workspace map, quick start. | orchestrator | `b8e3395` | Living |
+| `pitch/01-arpg-freeloader-pitch.md` | ARPG/Freeloader/MMORPG pitch — one-liner + pitch points; primary voice source for the landing page (cross-reference). | orchestrator | `b8e3395` | Reference |
+| `pitch/02-full-product-pitch.md` | Full product pitch, concept & architecture edition — local-first anchor; cross-references `docs/agent-history/handover-and-architecture.md` and `docs/global-ui-landing-and-notes-ux-blueprint.md`. | orchestrator | `b8e3395` | Reference |
+| `research/t3code-orchestration.md` | Research comparison of `pingdotgg/t3code` multi-agent orchestration (delegate_task, orchestrator V2, checkpoints, conflict radar) vs Noodlecup's shipped codebase; source of the `m0-blueprint.md` §10 addendum (cross-reference). | orchestrator | `b8e3395` | Reference |
 
 ## Held (mobile branch only — not in `main`'s `docs/`)
 

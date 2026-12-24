@@ -131,9 +131,13 @@ commit history, and project memory. Verified against code where noted.
   - agy 1.6.1: no compaction surface → all flags false until live probing
     proves otherwise; the shared ACP client maps compaction notifications
     defensively so a future agy version works without bridge changes.
-- **Honest stats:** `GET /api/threads/:id/stats` returns every field `null`
-  (no harness bridge emits token-usage or cost events yet). It is the stable
-  seam to fill once bridges report real usage — do not fabricate.
+- **Honest stats:** `GET /api/threads/:id/stats` aggregates only real
+  persisted `usage` events (`repos.threadEvents.aggregateUsage` over
+  `thread_events`; bridges such as pi/agy/opencode emit them) and reads
+  `contextUsedPct`/`contextUsedTokens`/`contextLimitTokens` from the active
+  profile's persisted `thread_sessions` row; every absent field stays `null`
+  — never estimated or fabricated (Track A, `f0e5b8e`). It remains the
+  stable seam — do not fabricate.
 - **Honest estimates:** context UI must include `estimated: boolean` and
   prefix estimated values with `~` (never claim an estimate is
   harness-reported).
@@ -312,3 +316,70 @@ commit history, and project memory. Verified against code where noted.
   `theme.css` consumed by the respective component trees. Settings sections
   are data-driven (`FontSettingsSection.tsx`); add new font knobs as
   `--nc-*` vars, never per-component inline styles.
+
+## 10. Frameless shell, M0 orchestration & Track A/B seams (2026-12-23 → 12-24)
+
+### Frameless Electron window, keyboard-only controls (`95c4036`, `6f63013`)
+- `apps/desktop/src/main.ts` creates the window with **`frame: false`** and
+  the native menu bar removed (`Menu.setApplicationMenu(null)`); window
+  control is **keyboard-only by design** — clickable window buttons were
+  deliberately deferred.
+- Shortcuts are handled in `before-input-event` on **every** `webContents`,
+  including native `WebContentsView`s, so focus inside a live browser tab
+  never strands them: `Ctrl+Shift+M` minimize, `F11` toggle
+  maximize/fullscreen, `Ctrl+Shift+Q` close. Chosen to avoid Arch/Hyprland/
+  Omarchy `Super+Q` / `Super+F` / `Alt+F4` WM conflicts; app shortcuts
+  (`B`/`J`/`1–9`) keep passing through.
+- Every column top bar shares one **`h-10`** height (`WorkspaceTopBar.tsx`).
+  **Gotcha:** after Dispatch B moved module titles into the Workspace column
+  headers, the Module Nav column header slots intentionally render `null` —
+  the empty Nav strip is by design, keeping `h-10` uniformity via
+  `ColumnHeader`. Do not "fix" it by adding content.
+
+### M0 orchestration core + §10 T3-inspired primitives (`f0e5b8e`)
+All live in `apps/server/src/runtime/orchestration/` (each module with a
+colocated `*.test.ts`; blueprint `docs/m0-blueprint.md` §10 addendum,
+informed by `research/t3code-orchestration.md`):
+- `switch-engine` — per-project switch locks; `handover-engine` — 3-way
+  handover summaries; `diff-guard` — pre-merge diff checks;
+  `lease-watchdog` — heartbeat leases for dispatched work.
+- `checkpoint-service` — per-turn checkpoint refs via `git` using a
+  **temporary `GIT_INDEX_FILE`** so the user's real index is never touched
+  (`refs/noodlecup/checkpoints/...`, §10.2).
+- `worktree-handoff` — escalation from shared workspace to isolated
+  worktree (§10.3).
+- `conflict-radar` — in-memory **`git merge-tree --write-tree --name-only
+  <a> <b>`** between branches; never touches disk or index (§10.4).
+- `mcp-server` — stdio MCP server exposing **`delegate_task`**
+  (cross-profile/cross-project child dispatch; requires an explicit
+  `projectId` or `parentTicketId`) alongside the lock tools (§10.1).
+- `orchestrator-loop` — **stateless**: dispatch/verify/now/lease callbacks
+  are injected; no hidden scheduler state.
+- Server surfaces: `/api/tickets*` (+ `/run`, `/worktree-handoff`),
+  `/api/locks*` (+ `force-release`), `/api/handovers*` (+ `resolve`),
+  `/api/threads/:id/checkpoints*` (+ `restore`),
+  `/api/projects/:id/git/conflicts`; WS broadcasts `ticket_updated`,
+  `lock_updated`, `handover_updated`, `conflicts_updated`,
+  `git_diff_changed`, `queue_updated`.
+
+### Track B degradation & `apps/web` seam
+- Every Track A route is consumed in `apps/console` through
+  `optional()`/`isMissingEndpoint` guards: **404/501 degrade quietly**
+  (hidden badges/sections, honest inline notes) — zero crashes or toast
+  spam on mount. Keep new Track A consumers behind the same guards.
+- **8 pure helpers** in `apps/console/src/lib/`, each with a Vitest suite:
+  `draftStore`, `messageQueue`, `composerPalette`, `threadFilter`,
+  `timelineSearch`, `commandPalette`, `notifications`, `threadExport` —
+  zero React/DOM/API per the pinned no-duplication rule.
+- `apps/web/src/main.ts` `submitWaitlistEmail()` is a **local-only** seam:
+  a deduplicated `localStorage["noodlecup:waitlist"]` array with honest
+  status copy ("waitlist DB connects later"); swapping in
+  `POST /api/waitlist` is a one-function change (blueprint
+  `docs/landing-page-copy-and-concept-blueprint.md` §4, `TODO(db)` marker).
+- **Gotcha (Vite `crossorigin` + `file://`):** Vite's built
+  `apps/web/dist/index.html` tags its module script and stylesheet with
+  `crossorigin` (verified in the built output). Module scripts carrying
+  `crossorigin` fail under the `file://` protocol (opaque origin), so never
+  load `dist/` via `file://` — it ships over HTTP (server `/site/` mount or
+  Vercel), and the in-app experience is a bundled React overlay in the
+  console, not a `file://` load.

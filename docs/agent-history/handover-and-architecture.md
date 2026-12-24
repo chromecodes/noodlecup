@@ -62,8 +62,9 @@ apps/desktop/release/linux-unpacked/@noodlecupdesktop
 #   chrome://extensions → Developer mode → Load unpacked → apps/extension/dist
 ```
 
-Test baseline at this snapshot: **57/57 files, 683/683 tests passing**
-(`pnpm build` first in fresh worktrees, then `pnpm test`).
+Test baseline at this snapshot: **84/84 files, 855/855 tests passing**
+(verified 2026-12-24 by running `pnpm test` at `b8e3395`, exit 0;
+`pnpm build` first in fresh worktrees, then `pnpm test`).
 
 Gotcha: after installing new dependencies, **restart the Vite dev server**
 (it does not always pick up new deps hot). See gotchas doc.
@@ -73,31 +74,24 @@ Gotcha: after installing new dependencies, **restart the Vite dev server**
 | Package / App | Role |
 |---|---|
 | `packages/domain` | Zod schemas & contracts (`CreateProjectSchema`, `PatchThreadSchema`, `SendMessageSchema`, `ForkThreadSchema`, `HarnessId`, `ProfileRecord`, `ThreadEventRecord`, …). Single source of truth for API payload shapes. |
-| `packages/db` | Drizzle-modeled schema (`src/schema.ts`) + hand-written migration SQL + synchronous repositories on `node:sqlite` `DatabaseSync`. **Zero SQL anywhere else in the repo.** |
+| `packages/db` | Drizzle-modeled schema (`src/schema.ts`) + hand-written migration SQL + synchronous repositories on `node:sqlite` `DatabaseSync`. **Zero SQL anywhere else in the repo.** Migrations run through **`MIGRATION_005_SQL`**: 001 `projects`/`profiles`/`threads`/`thread_events` · 002 `thread_sessions` · 003 `browser_recipes` · 004 `notes` · 005 `tickets`, `ticket_steps`, `file_locks`, `handovers`, `prompts`, `thread_attachments`, `thread_queue` (all idempotent `CREATE TABLE IF NOT EXISTS`, append-only — earlier migrations are never rewritten). |
 | `packages/bridges` | Harness bridges: `pi` (RPC), `antigravity` (agy ACP), `opencode` (ACP), `mock` (test-only). Includes shared ACP client (with elicitation/`ask()` handling) and provider-key probe helpers. |
 | `packages/browser` | Browser-agent core: managed Chromium driver (CDP), extension bridge protocol (`extension-protocol.ts`), policy, recipes, extraction, Playwright MCP server, event-driven screencast (`Page.startScreencast`). |
-| `apps/server` | Fastify HTTP + `ws` WebSocket server, `SessionManager` (lazy sessions, per-(thread,profile) keys), `LoginRunner`, `SecretStore` (keychain → AES-256-GCM encrypted-file fallback), fs directory browser, git-info runtime, browser service + `/ws/browser-bridge` extension hub, PTY terminal runtime (`pty-bridge.py`), thread title derivation. Entry: `src/main.ts`, app factory: `src/app.ts`. |
+| `apps/server` | Fastify HTTP + `ws` WebSocket server, `SessionManager` (lazy sessions, per-(thread,profile) keys), `LoginRunner`, `SecretStore` (keychain → AES-256-GCM encrypted-file fallback), fs directory browser, git-info runtime, browser service + `/ws/browser-bridge` extension hub, PTY terminal runtime (`pty-bridge.py`), notes + vault services, **M0 orchestration runtime** (`src/runtime/orchestration/`: switch-engine, handover-engine, diff-guard, lease-watchdog, checkpoint-service, worktree-handoff, conflict-radar, mcp-server, orchestrator-loop), `/site/` static mount for `apps/web/dist`, chat power-user routes (attachments, skills, prompts, queue, retry, export, project files, git stage/unstage/commit/push), thread title derivation. Entry: `src/main.ts`, app factory: `src/app.ts`. |
 | `apps/console` | React 19-style Vite SPA, Tailwind v4 via `@tailwindcss/vite`, BB OKLCH CSS tokens in `src/theme.css`, feature-slice components in `src/components/` (incl. `markdown/` renderers), pure helpers in `src/lib/`, barrel exports. |
 | `apps/extension` | Optional Chrome/Edge MV3 extension bridge (pair with the server's `/api/browser/extension/*` + `/ws/browser-bridge`); built to `apps/extension/dist`, loaded unpacked via `chrome://extensions`. |
-| `apps/desktop` | Thin Electron shell (`@noodlecup/desktop`): native `WebContentsView` browser host on the same Chromium engine, viewport modes, loopback ephemeral CDP, electron-builder packaging (`release/linux-unpacked`). |
+| `apps/desktop` | Thin Electron shell (`@noodlecup/desktop`): **frameless** window (`frame: false`, native menu bar removed) with keyboard-only window controls (`Ctrl+Shift+M` / `F11` / `Ctrl+Shift+Q` via `before-input-event` on every `webContents`), native `WebContentsView` browser host on the same Chromium engine, viewport modes, loopback ephemeral CDP, electron-builder packaging (`release/linux-unpacked`). |
+| `apps/web` | `@noodlecup/web` — static Vite landing page (minimal ARPG pitch + waitlist seam with local-only `submitWaitlistEmail()`): relative `base: "./"` so one build works at a Vercel root **and** under the server's `/site/` mount; `vercel.json` for 1-click deploy; bundled in-app React overlay mirrors it offline inside the console. |
 
-## 4. Branch & release state (at snapshot 2026-12-23)
+## 4. Branch & release state (at snapshot 2026-12-24)
 
-- `origin/main` @ `af384c5` — pushed through the Electron desktop shell /
-  native WebContentsView / viewport modes / Sitegeist+ CDP merge (D1–D4).
-  Remote: `https://github.com/chromecodes/noodlecup.git`.
-- Local `main` @ `0291a3a` — **1 commit ahead of `origin/main`** (app icon
-  for launcher & electron-builder; unpushed at snapshot time).
-- `mobile` @ `c2cf985` — **HELD, unmerged.** v3 mobile roadmap/blueprint docs
-  + chat-onboarding sync merge.
-- `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` @ `e4d1c47`
-  — **HELD, unmerged.** v3 Mobile Connect phases 0–4 (migrations, device
-  pairing/auth, Web Push/VAPID, single-port static serving + discovery, PWA
-  shell) built on `mobile`.
+- **`origin/main` === `main` === `b8e3395`** — pushed and in sync ("docs(web+pitch+m0): minimal ARPG landing + waitlist seam, pitches, T3 research & §10 addendum"). 158 commits on `main`. Remote: `https://github.com/chromecodes/noodlecup.git`.
+- **Desktop repacked 2026-12-24** from `b8e3395` (includes frameless window + menu-bar removal): `apps/desktop/release/linux-unpacked/@noodlecupdesktop` binary is **225M** (whole `linux-unpacked` dir ≈ 327M; `release/` is gitignored). Launcher `~/.local/bin/noodlecup` unchanged (`--no-sandbox`, see gotchas).
+- `mobile` @ `c2cf985` — **HELD, UNMERGED** (confirmed at the 2026-12-24 snapshot). v3 mobile roadmap/blueprint docs + chat-onboarding sync merge.
+- `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` @ `e4d1c47` — **HELD, UNMERGED** (confirmed). v3 Mobile Connect phases 0–4 (migrations, device pairing/auth, Web Push/VAPID, single-port static serving + discovery, PWA shell) built on `mobile`.
+- Every other worker branch is merged into `main`: 4-column shell (`9024426`), Dispatch A frameless/landing (`32c168b`), Dispatch B workspace headers/Notes (`df64b82`), Track A M0 + chat backend (`01ea8a6`), Track B chat UI (`dc239a8`), plus all earlier feature branches.
 - Mermaid/chart polish chain (`8badeeb`…`d4426c8`, fullscreen viewer,
-  monochrome transparent fills, flicker fixes, compact charts) is **not in
-  `main`**; its former branch ref is gone locally (commits only reachable
-  while referenced). Treat as dormant unless re-branched.
+  monochrome transparent fills, flicker fixes, compact charts) is still **not in `main`** (verified 2026-12-24); its former branch ref is gone locally (commits only reachable while referenced). Treat as dormant unless re-branched.
 - Odd/even roadmap convention (from mobile-branch docs): odd = features,
   even = stabilization. v1.0 shipped; v2 stabilization merged; v3 mobile held.
 
@@ -121,8 +115,10 @@ Gotcha: after installing new dependencies, **restart the Vite dev server**
    `NOODLECUP_HOME`) and per-profile credential dirs. Secrets never enter
    docs, logs, or thread transcripts.
 6. **Honest metrics.** Never fabricate token counts, costs, or context
-   figures. `GET /api/threads/:id/stats` deliberately returns all `null`
-   until bridges emit real usage; UI estimates are prefixed `~` with an
+   figures. `GET /api/threads/:id/stats` aggregates only real persisted
+   `usage` events (`thread_events`) and reads `contextUsed*` from the
+   persisted `thread_sessions` context snapshot — fields stay `null` when
+   absent, never estimated; UI estimates are prefixed `~` with an
    `estimated: boolean` flag.
 7. **Git safety.** Only plain `checkout` — never force/reset/rebase/merge via
    API; dirty working tree → 409. Always `spawn("git", args, { cwd })`, never
@@ -214,7 +210,7 @@ validation via `@noodlecup/domain` Zod schemas; errors as
 | GET / PATCH / DELETE | `/api/threads/:id` | Delete closes session first. |
 | POST | `/api/threads/:id/fork` | `ForkThreadSchema` (`upToSeq`, optional title); out-of-range → 400. |
 | POST | `/api/threads/:id/regenerate-title` | Derives title from event history. |
-| GET | `/api/threads/:id/stats` | **All-null honest stats** (no bridge emits usage yet). |
+| GET | `/api/threads/:id/stats` | **Honest stats seam:** aggregates only real persisted `usage` events (`aggregateUsage` over `thread_events`); `contextUsedPct`/`contextUsedTokens`/`contextLimitTokens` from the active profile's persisted `thread_sessions` row; absent fields stay `null` — never estimated. |
 | GET | `/api/threads/:id/events` | `?afterSeq=` replay. |
 | POST | `/api/threads/:id/messages` | 409 when profile `needs_auth` or auth/eligibility failures (maps profile to `needs_auth`/`error`); 502 on other bridge failures. |
 | POST | `/api/threads/:id/cancel` | Cancels in-flight turn. |
@@ -226,6 +222,51 @@ validation via `@noodlecup/domain` Zod schemas; errors as
 | GET | `/api/threads/:id/context` | Live context info from session manager. |
 | POST | `/api/threads/:id/compact` | Manual compaction where harness capability allows (409 conflict / 400 unsupported). |
 | POST | `/api/threads/:id/reset-context` | `{ withHandoff?: true }` cross-profile handoff summaries. |
+
+### Notes & Vault (4-column shell modules, 2026-12-23)
+| Method | Path | Notes |
+|---|---|---|
+| GET / POST | `/api/notes` | Google-Keep-style notes. List filters: `archived` (absent → unarchived only; `true` → archived only; `false`/`all` → everything), `tag`, `q` (search), `projectId`. Create validates `CreateNoteSchema` (404 on unknown `projectId`). |
+| PATCH / DELETE | `/api/notes/:id` | `PatchNoteSchema` patch; delete → 204. Silent autosave client-side (700 ms debounce, flush on blur/switch/unmount). |
+| GET | `/api/vault/tree` | Obsidian-style markdown vault tree — **allowlisted vault roots only** (`parseVaultSource`); `?source=&projectId=&includeArchived=`. |
+| GET / PUT / DELETE | `/api/vault/file` | Read (`?source=&path=&projectId=`) / write (`PutVaultFileSchema`) / delete a vault file; destructive ops require `confirm`. |
+| POST | `/api/vault/archive` / `restore` | Soft-delete + restore of vault files (both take a `confirm` flag). |
+
+### Marketing site mount (`apps/web`)
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/site` | 302 → `/site/`. |
+| GET | `/welcome` | 302 → `/site/` (bottom-left rail logo opens the landing). |
+| GET | `/site/*` | Serves `apps/web/dist` when built (explicit traversal-safe routes; only mounted when the dist exists; existing API/WS routes untouched). |
+
+### M0 orchestration — tickets, locks, handovers, checkpoints, conflicts (Track A)
+| Method | Path | Notes |
+|---|---|---|
+| GET / POST | `/api/tickets` | Ticket ledger (M0); list + create. |
+| GET / PATCH | `/api/tickets/:id` | Read / update a ticket. |
+| POST | `/api/tickets/:id/run` | Run the stateless orchestrator loop attempt for a ticket. |
+| POST | `/api/tickets/:id/worktree-handoff` | Escalate a ticket from shared workspace to isolated worktree (§10.3). |
+| GET | `/api/locks` | Active switch/file locks per project. |
+| POST | `/api/locks/:id/force-release` | Force-release a stale lock. |
+| GET | `/api/handovers` | 3-way handover summaries. |
+| POST | `/api/handovers/:id/resolve` | Resolve a handover. |
+| GET | `/api/threads/:id/checkpoints` | Per-turn hidden checkpoint refs (`refs/noodlecup/checkpoints/...`, built via temp `GIT_INDEX_FILE` — user index untouched). |
+| POST | `/api/threads/:id/checkpoints/:turn/restore` | Restore a checkpoint turn. |
+| GET | `/api/projects/:id/git/conflicts` | In-memory `git merge-tree --write-tree` conflict radar between branches (never touches disk/index). |
+
+### Chat power-user backend (Track B surfaces, Track A routes)
+| Method | Path | Notes |
+|---|---|---|
+| POST / GET | `/api/threads/:id/attachments` | Upload / list thread attachments; `GET …/attachments/:attId` serves one. Console degrades honestly on 404/501. |
+| GET | `/api/skills` | Skills list (console composer palette; `BUILTIN_SKILLS` client fallback). |
+| GET / POST / PATCH / DELETE | `/api/prompts[/:id]` | Saved prompts (console dialog syncs with localStorage fallback). |
+| GET / POST | `/api/threads/:id/queue` | Server-side steer-while-streaming message queue; `DELETE …/queue/:itemId` drops an item. |
+| POST | `/api/threads/:id/messages/retry` | Retry a failed turn (console falls back to client re-send). |
+| GET | `/api/threads/:id/export` | Server-side Markdown/JSON thread export (client builders are the fallback). |
+| GET | `/api/projects/:id/files` | Project file listing for `@file` autocomplete. |
+| POST | `/api/projects/:id/git/stage` / `unstage` | Per-file + bulk stage/unstage (GitDiffTab). |
+| POST | `/api/projects/:id/git/commit` | Commit staged changes. |
+| POST | `/api/projects/:id/git/push` | Plain push only — never `--force`. |
 
 ### WebSocket — `ws://<host>:<port>/ws`
 Client → server messages (JSON):
@@ -239,13 +280,17 @@ Client → server messages (JSON):
   threadId?, cols?, rows? }`, `terminal_input { termId, data }`,
   `terminal_resize { termId, cols, rows }` (clamped bounds),
   `terminal_close { termId }`.
+- Browser screencast/input: `browser_subscribe`, `browser_input`.
 
 Server → client messages: `{ type: "event", record }` (thread events),
-`{ type: "login_event", loginId, event }`, and terminal
+`{ type: "error" }` / `{ type: "browser_error" }`,
+`{ type: "login_event", loginId, event }`, terminal
 `terminal_output { termId, data, stream }` / `terminal_exit { termId, code }`
-/ `terminal_error`. Terminal sessions are owned by the socket that opened
-them and killed when it closes. The Vite dev server proxies `/ws` with
-`ws: true`.
+/ `terminal_error`, and the M0/Track B broadcasts: `ticket_updated { ticket }`,
+`lock_updated { projectId, locks }`, `handover_updated { handover }`,
+`git_diff_changed { projectId }`, `conflicts_updated`, `queue_updated`.
+Terminal sessions are owned by the socket that opened them and killed when it
+closes. The Vite dev server proxies `/ws` with `ws: true`.
 
 ### WebSocket — `ws://<host>:<port>/ws/browser-bridge`
 Optional MV3 extension bridge (Phase 5): the Chrome/Edge extension connects
@@ -255,17 +300,26 @@ relays driver traffic. `ExtensionBridgeHub` on the server keeps one active
 extension connection and the browser service falls back to the managed
 Chromium driver when no extension is paired.
 
-## 8. Open / in-progress work (at snapshot)
+## 8. Open / in-progress work (at snapshot 2026-12-24)
 
 1. **Held `mobile` branch + v3 phases 0–4 (`e4d1c47`):** complete but
    intentionally unmerged pending a decision; contains PWA shell, pairing,
    VAPID push, discovery. Merge requires reconciling with `main` drift.
-2. **`main` unpushed commit:** `0291a3a` (app icon) sits ahead of
-   `origin/main` at `af384c5`.
+2. **`main` is fully pushed:** `origin/main` === `main` === `b8e3395` —
+   the earlier "unpushed `0291a3a`" gap is resolved (both refs advanced and
+   pushed together).
 3. **Dormant mermaid/chart polish chain** (`8badeeb`…`d4426c8`): fullscreen
    Mermaid viewer, monochrome transparent fills, flicker fixes, compact
-   charts — not in `main`, branch ref gone locally (see §4).
-4. Workspace Top Bar & Docked Right Panel (`thr_3kr82p5psn`) **merged**
+   charts — still not in `main`, branch ref gone locally (see §4).
+4. **Waitlist DB hookup pending:** `apps/web/src/main.ts`
+   `submitWaitlistEmail()` is a local-only localStorage seam with a
+   `TODO(db)` marker; connecting `POST /api/waitlist` is a one-function
+   swap (blueprint `docs/landing-page-copy-and-concept-blueprint.md` §4).
+5. **M0 orchestration core shipped; M1+ still planned:** Track A
+   (`f0e5b8e`) landed the engines, §10 T3 primitives and ticket routes;
+   the full auto-orchestration loop wiring and `delegate_task` consumer UX
+   remain per `docs/m0-blueprint.md` §1–§9 (Plan).
+6. Workspace Top Bar & Docked Right Panel (`thr_3kr82p5psn`) **merged**
    (`10cd2bc`, `a001fb8` via `ea6d009`) — no longer in progress.
 
 ## 9. How to work here (process)
