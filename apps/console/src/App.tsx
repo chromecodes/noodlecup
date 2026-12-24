@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, PanelLeft, PanelRight, SlidersHorizontal, X } from "lucide-react";
-import type { GitStatus, OpenInAppInput } from "@noodlecup/domain";
-import { api, ApiError } from "./api.js";
+import type { GitStatus, OpenInAppInput, PatchThreadInput, ThreadRecord, ThreadStatus } from "@noodlecup/domain";
+import { api, ApiError, isMissingEndpoint } from "./api.js";
 import { ActivityRail } from "./components/ActivityRail.js";
 import { BrandMark } from "./components/BrandMark.js";
+import { CommandPalette, type CommandPaletteAction } from "./components/CommandPalette.js";
 import { Composer } from "./components/Composer.js";
 import { ComposerStatusBar } from "./components/ComposerStatusBar.js";
 import { CustomizeRailDialog } from "./components/CustomizeRailDialog.js";
@@ -11,6 +12,7 @@ import { ContextMeter } from "./components/ContextMeter.js";
 import { FolderBrowserDialog } from "./components/FolderBrowserDialog.js";
 import { GitBranchSelector } from "./components/GitBranchSelector.js";
 import { ManageProjectsDialog } from "./components/ManageProjectsDialog.js";
+import { MessageQueueBar } from "./components/MessageQueueBar.js";
 import { NewThreadView, type NewThreadDraft } from "./components/NewThreadView.js";
 import { RightPanel, UniversalSubActions, type RightPanelDeps } from "./components/RightPanel.js";
 import { FourColumnShell } from "./components/shell/FourColumnShell.js";
@@ -20,7 +22,16 @@ import { WorkspaceTopBar } from "./components/WorkspaceTopBar.js";
 import { Button } from "./components/ui/button.js";
 import { formatMessageWithAttachments, type DraftAttachment } from "./lib/attachments.js";
 import { getDesktopBridge } from "./lib/desktopBridge.js";
+import { clearDraft, loadDraft, saveDraft } from "./lib/draftStore.js";
+import { triggerDownload } from "./lib/exportData.js";
 import { deriveThreadTitle } from "./lib/format.js";
+import { dequeue, editQueueItem, enqueue, reorderQueueItem, shiftNext, type QueuedItem } from "./lib/messageQueue.js";
+import {
+  requestNotificationPermission,
+  shouldNotify,
+  showAgentNotification,
+  type AgentNotificationKind,
+} from "./lib/notifications.js";
 import { readThemePref, writeThemePref, type ThemeMode } from "./lib/prefs.js";
 import { readSelectedProjectPref, writeSelectedProjectPref } from "./lib/projects.js";
 import {
@@ -34,7 +45,16 @@ import {
   writeRightPanelState,
   type PerThreadRightPanelStates,
   type RightPanelState,
+  type RightPanelTabKind,
 } from "./lib/rightPanelPrefs.js";
+import { foldTimeline, type TimelineItem } from "./lib/timeline.js";
+import {
+  exportFileName,
+  exportMimeType,
+  timelineToJson,
+  timelineToMarkdown,
+  type ThreadExportFormat,
+} from "./lib/threadExport.js";
 import {
   defaultRailPrefs,
   normalizeRailPrefs,
@@ -87,6 +107,41 @@ export function App() {
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   const [gitLoading, setGitLoading] = useState(false);
+  // Queue/steer-while-streaming (blueprint §4.2.2) + Ctrl+K palette + focus.
+  const [queue, setQueue] = useState<QueuedItem[]>([]);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [focusToken, setFocusToken] = useState(0);
+  const [searchRequestToken, setSearchRequestToken] = useState(0);
+
+  // --- Per-thread composer draft persistence (blueprint §4.2.1) ---
+  // Restore on thread switch, debounced save on change, clear on send. The
+  // dirty flag stops the save effect from re-writing the previous thread's
+  // text under the new thread's key in the same commit as a switch.
+  const composerDirtyRef = useRef(false);
+  const draftThreadRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (draftThreadRef.current === ws.activeThreadId) return;
+    draftThreadRef.current = ws.activeThreadId;
+    composerDirtyRef.current = false;
+    setQueue([]); // the queue belonged to the previous thread
+    const key = ws.activeThreadId;
+    const saved = key !== null ? loadDraft(key) : null;
+    setComposer(saved?.text ?? "");
+  }, [ws.activeThreadId]);
+
+  useEffect(() => {
+    const key = ws.activeThreadId;
+    if (!key || !composerDirtyRef.current) return;
+    const timer = setTimeout(() => {
+      saveDraft(key, composer);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [composer, ws.activeThreadId]);
+
+  const handleComposerChange = useCallback((next: string) => {
+    composerDirtyRef.current = true;
+    setComposer(next);
+  }, []);
 
   // Fresh new-thread start page: draft configuration only exists in memory —
   // no thread row is created until the user hits Send.
@@ -349,6 +404,101 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibleModules, activeModuleId, toggleSubActionsColumn]);
 
+  // Ctrl/Cmd+K → global command palette (blueprint §4.6). Works even inside
+  // inputs/textareas — the palette owns its own Escape/Arrow/Enter keys.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // --- Queue / steer while streaming (blueprint §4.2.2) ---
+  const queueRef = useRef<QueuedItem[]>([]);
+  queueRef.current = queue;
+  const wasRunningRef = useRef(ws.isRunning);
+  useEffect(() => {
+    const wasRunning = wasRunningRef.current;
+    wasRunningRef.current = ws.isRunning;
+    if (!wasRunning || ws.isRunning) return; // only on the running → idle transition
+    const threadId = ws.activeThreadId;
+    if (!threadId) return;
+    const next = shiftNext(queueRef.current);
+    if (!next) return;
+    setQueue(next.rest);
+    void api
+      .sendMessage(threadId, next.item.text)
+      .then(() => ws.refreshAll())
+      .catch((e: unknown) => {
+        ws.setError(e instanceof Error ? e.message : String(e));
+        setQueue((cur) => enqueue(cur, next.item.text)); // put it back on failure
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ws.isRunning]);
+
+  const handleQueueMessage = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setQueue((cur) => enqueue(cur, trimmed));
+    composerDirtyRef.current = false;
+    setComposer("");
+    const threadId = ws.activeThreadId;
+    if (threadId) {
+      // The queued text replaces the draft — never restore it on reload.
+      clearDraft(threadId);
+      // Best-effort server sync; the local queue stays the source of truth.
+      void api.enqueueMessage(threadId, { text: trimmed }).catch(() => { /* offline-safe */ });
+    }
+  };
+
+  const handleSendNow = async (id: string) => {
+    const threadId = ws.activeThreadId;
+    const item = queueRef.current.find((q) => q.id === id);
+    if (!threadId || !item) return;
+    setQueue((cur) => dequeue(cur, id));
+    try {
+      if (ws.isRunning) await api.cancel(threadId);
+      await api.sendMessage(threadId, item.text);
+      void ws.refreshAll();
+    } catch (e: unknown) {
+      ws.setError(e instanceof Error ? e.message : String(e));
+      setQueue((cur) => enqueue(cur, item.text)); // put it back on failure
+    }
+  };
+
+  // --- Notifications (blueprint §4.7) ---
+  // Background threads that finish or error while the user is elsewhere
+  // notify per each thread's `notificationLevel`. Permission is requested
+  // ONLY on an explicit user action (choosing a notifying level in ThreadMenu).
+  const threadStatusRef = useRef<Map<string, ThreadStatus>>(new Map());
+  useEffect(() => {
+    const prev = threadStatusRef.current;
+    for (const t of ws.threads) {
+      const before = prev.get(t.id);
+      prev.set(t.id, t.status);
+      if (before !== "running" || t.status === "running") continue;
+      if (t.id === ws.activeThreadId && document.hasFocus()) continue;
+      const kind: AgentNotificationKind = t.status === "error" ? "errored" : "completed";
+      if (!shouldNotify(t.notificationLevel, kind)) continue;
+      showAgentNotification(
+        t.status === "error" ? `Thread errored — ${t.title}` : `Thread finished — ${t.title}`,
+        t.status === "error" ? (t.lastError ?? "The last turn ended in error.") : "Open Noodlecup to see the result.",
+      );
+    }
+  }, [ws.threads, ws.activeThreadId]);
+
+  /** Patch a thread; choosing a notifying level is the explicit permission gesture. */
+  const patchThreadWithNotifications = (id: string, patch: PatchThreadInput) => {
+    if (patch.notificationLevel === "all" || patch.notificationLevel === "input-only") {
+      void requestNotificationPermission();
+    }
+    void ws.patchThread(id, patch);
+  };
+
   // Electron native WebContentsView focus bypasses window keydown: main
   // forwards app shortcuts over the preload bridge, dispatched with the same
   // handlers as the browser keydown listener above.
@@ -552,13 +702,16 @@ export function App() {
 
   const handleSend = async () => {
     const payload = formatMessageWithAttachments(composer, attachments);
-    if (!payload || !ws.activeThreadId) return;
+    const threadId = ws.activeThreadId;
+    if (!payload || !threadId) return;
     const prevComposer = composer;
     const prevAttachments = attachments;
     setComposer("");
     setAttachments([]);
+    composerDirtyRef.current = false;
     try {
-      await api.sendMessage(ws.activeThreadId, payload);
+      await api.sendMessage(threadId, payload);
+      clearDraft(threadId);
       for (const att of prevAttachments) {
         if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
       }
@@ -567,7 +720,90 @@ export function App() {
       ws.setError(e instanceof Error ? e.message : String(e));
       setComposer(prevComposer);
       setAttachments(prevAttachments);
+      composerDirtyRef.current = true;
     }
+  };
+
+  /**
+   * Thread export (blueprint §4.4.6): the server-rendered file when the
+   * Track A endpoint exists, otherwise a client-side build from the loaded
+   * timeline (active thread) or a fresh events fetch (any thread).
+   */
+  const exportThread = async (thread: ThreadRecord, format: ThreadExportFormat) => {
+    try {
+      const server = await api.exportThread(thread.id, format);
+      if (server.ok && server.data && server.data.trim().length > 0) {
+        triggerDownload(exportFileName(thread.title, format), server.data, exportMimeType(format));
+        return;
+      }
+      const items =
+        thread.id === ws.activeThreadId
+          ? ws.timeline
+          : foldTimeline(await api.events(thread.id, 0), false);
+      const content =
+        format === "md" ? timelineToMarkdown(thread.title, items) : timelineToJson(thread.id, thread.title, items);
+      if (!triggerDownload(exportFileName(thread.title, format), content, exportMimeType(format))) {
+        ws.setError("Export failed: this environment cannot download files.");
+      }
+    } catch (e: unknown) {
+      reportApiError(e);
+    }
+  };
+
+  /** Retry the failed turn: server endpoint when present, else re-send the last user message. */
+  const handleRetryTurn = async () => {
+    const threadId = ws.activeThreadId;
+    if (!threadId) return;
+    try {
+      await api.retryThread(threadId);
+    } catch (e: unknown) {
+      if (!isMissingEndpoint(e)) {
+        reportApiError(e);
+        return;
+      }
+      const lastUser = [...ws.timeline].reverse().find((i): i is Extract<TimelineItem, { kind: "user" }> => i.kind === "user");
+      if (!lastUser) {
+        ws.setError("Nothing to retry — no user message in this thread yet.");
+        return;
+      }
+      try {
+        await api.sendMessage(threadId, lastUser.text);
+      } catch (e2: unknown) {
+        reportApiError(e2);
+        return;
+      }
+    }
+    void ws.refreshAll();
+  };
+
+  /** Edit & resend on a user message: load its text back into the composer. */
+  const handleEditUserMessage = (text: string) => {
+    handleComposerChange(text);
+    setFocusToken((n) => n + 1);
+  };
+
+  /** Composer `/` palette actions that need the active thread. */
+  const handleComposerCommand = async (command: "compact" | "reset" | "export") => {
+    const threadId = ws.activeThreadId;
+    if (!threadId || !ws.activeThread) return;
+    try {
+      if (command === "compact") {
+        await api.compactThread(threadId);
+        void ws.refreshThreadContext(threadId);
+      } else if (command === "reset") {
+        await api.resetThreadContext(threadId);
+        void ws.refreshThreadContext(threadId);
+      } else {
+        await exportThread(ws.activeThread, "md");
+      }
+    } catch (e: unknown) {
+      reportApiError(e);
+    }
+  };
+
+  /** Open (or focus) a right-panel tab of a built-in kind. */
+  const openPanelTab = (kind: RightPanelTabKind, title: string) => {
+    applyRightPanel(addPanelTab(rightPanelRef.current, { id: newTabId(), kind, title }));
   };
 
   const renderNoProfiles = () => (
@@ -615,12 +851,25 @@ export function App() {
           onForkThread={(upToSeq) => {
             if (ws.activeThreadId) void ws.forkThread(ws.activeThreadId, upToSeq);
           }}
-          onAskAI={(prompt) => setComposer(prompt)}
+          onAskAI={(prompt) => handleComposerChange(prompt)}
+          onEditUserMessage={handleEditUserMessage}
+          onRetry={() => void handleRetryTurn()}
+          openSearchRequest={searchRequestToken}
+          threadTitle={ws.activeThread.title}
+        />
+        <MessageQueueBar
+          items={queue}
+          onRemove={(id) => setQueue((cur) => dequeue(cur, id))}
+          onReorder={(id, direction) => setQueue((cur) => reorderQueueItem(cur, id, direction))}
+          onSendNow={(id) => void handleSendNow(id)}
+          onEdit={(id, text) => setQueue((cur) => editQueueItem(cur, id, text))}
+          onClear={() => setQueue([])}
         />
         <Composer
           value={composer}
-          onChange={setComposer}
+          onChange={handleComposerChange}
           onSend={() => void handleSend()}
+          onQueue={handleQueueMessage}
           onStop={() => {
             if (ws.activeThreadId) void api.cancel(ws.activeThreadId).then(ws.refreshAll);
           }}
@@ -636,6 +885,11 @@ export function App() {
           onEffortChange={(effort) => { void ws.patchActive({ effort }); }}
           attachments={attachments}
           onAttachmentsChange={setAttachments}
+          threadId={ws.activeThreadId}
+          threads={ws.threads}
+          projectId={ws.activeThread.projectId}
+          onRunCommand={(command) => void handleComposerCommand(command)}
+          focusToken={focusToken}
         />
         <ComposerStatusBar
           thread={ws.activeThread}
@@ -692,6 +946,7 @@ export function App() {
     renderHome: renderStartPage,
     renderChat: renderChatSurface,
     insertComposerText: (text: string) => {
+      composerDirtyRef.current = true;
       setComposer((cur) => (cur.trim().length > 0 ? `${cur}\n\n${text}` : text));
     },
     hasActiveThread: ws.activeThreadId !== null,
@@ -722,15 +977,56 @@ export function App() {
     discoveries: ws.discoveries,
     discoverLoading: ws.discoverLoading,
     gitStatuses,
+    gitDiffTick: ws.gitDiffTick,
     ensureAllDiscovered: () => { void ws.ensureAllDiscovered(); },
     createParallelThread,
     activeModuleId,
     onError: (message) => ws.setError(message),
     // Browser recipes "Run in chat": append the prompt to the composer draft.
     onInsertComposerText: (text: string) => {
+      composerDirtyRef.current = true;
       setComposer((cur) => (cur.trim().length > 0 ? `${cur}\n\n${text}` : text));
     },
   };
+
+  // Ctrl+K palette entries: threads, modules, and shell actions (blueprint §4.6).
+  const commandEntries: CommandPaletteAction[] = [
+    ...ws.threads.map((t) => ({
+      id: `thread:${t.id}`,
+      kind: "thread" as const,
+      label: t.title,
+      ...(t.archivedAt != null ? { hint: "archived" } : {}),
+      run: () => handleSelectThread(t.id),
+    })),
+    ...visibleModules.map((m) => ({
+      id: `module:${m.id}`,
+      kind: "module" as const,
+      label: `Go to ${m.label}`,
+      run: () => selectModule(m.id),
+    })),
+    { id: "action:new-thread", kind: "action" as const, label: "New thread", run: () => startNewThread() },
+    { id: "action:toggle-nav", kind: "action" as const, label: "Toggle Module Nav", hint: "Ctrl+B", run: handleToggleSidebar },
+    { id: "action:toggle-sub-actions", kind: "action" as const, label: "Toggle Sub Actions", hint: "Ctrl+J", run: toggleSubActionsColumn },
+    { id: "action:toggle-theme", kind: "action" as const, label: "Toggle theme", run: toggleTheme },
+    {
+      id: "action:search-thread",
+      kind: "action" as const,
+      label: "Search in thread",
+      hint: "Ctrl+F",
+      run: () => setSearchRequestToken((n) => n + 1),
+    },
+    {
+      id: "action:export-thread",
+      kind: "action" as const,
+      label: "Export current thread (Markdown)",
+      run: () => {
+        if (ws.activeThread) void exportThread(ws.activeThread, "md");
+      },
+    },
+    { id: "action:open-diff", kind: "action" as const, label: "Open Git Diff", run: () => openPanelTab("diff", "Git Diff") },
+    { id: "action:open-terminal", kind: "action" as const, label: "Open Terminal", run: () => openPanelTab("terminal", "Terminal") },
+    { id: "action:open-browser", kind: "action" as const, label: "Open Browser", run: () => openPanelTab("browser", "Browser") },
+  ];
 
   // --- Canonical 4-column shell composition ---
   const errorBanner = ws.error ? (
@@ -758,9 +1054,10 @@ export function App() {
       onManageProjects={() => setManageOpen(true)}
       onDeleteProject={handleDeleteProject}
       onOpenProviders={() => openSettings()}
-      onPatchThread={(id, patch) => void ws.patchThread(id, patch)}
+      onPatchThread={patchThreadWithNotifications}
       onDeleteThread={handleDeleteThread}
       onRegenerateTitle={(id) => void ws.regenerateThreadTitle(id)}
+      onExportThread={(thread, format) => void exportThread(thread, format)}
       theme={theme}
       onToggleTheme={toggleTheme}
       hideFooter
@@ -775,11 +1072,14 @@ export function App() {
       <WorkspaceTopBar
         thread={ws.activeThread}
         project={ws.activeProject}
-        onPatch={(patch) => void ws.patchActive(patch)}
+        onPatch={(patch) => patchThreadWithNotifications(ws.activeThread!.id, patch)}
         onRegenerate={() => void ws.regenerateThreadTitle(ws.activeThread!.id)}
         onDelete={() => void ws.deleteThread(ws.activeThread!.id)}
         onRenameCommit={(title) => void ws.patchActive({ title })}
         onOpenInApp={(app) => void handleOpenInApp(app)}
+        onExport={(format) => {
+          if (ws.activeThread) void exportThread(ws.activeThread, format);
+        }}
       />
     ) : null;
 
@@ -923,6 +1223,11 @@ export function App() {
         prefs={normalizedPrefs}
         onChange={updateRailPrefs}
         onReset={() => updateRailPrefs(defaultRailPrefs(builtinModules))}
+      />
+      <CommandPalette
+        open={commandOpen}
+        entries={commandEntries}
+        onClose={() => setCommandOpen(false)}
       />
       <div className="flex min-h-0 flex-1 flex-col">
         {activeModule?.wrapSlots ? activeModule.wrapSlots(shell, moduleContext) : shell}

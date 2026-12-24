@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { BookmarkPlus, Search, Trash2, Wand2 } from "lucide-react";
+import { api } from "../api.js";
 import {
   BUILTIN_SKILLS,
   filterPrompts,
@@ -24,25 +25,75 @@ export function SavedPromptsDialog({
   onInsert: (text: string) => void;
 }) {
   const [prompts, setPrompts] = useState<SavedPrompt[]>(loadSavedPrompts);
+  /** True when the server `/api/prompts` endpoint answered; false → localStorage. */
+  const [serverBacked, setServerBacked] = useState(false);
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
 
+  // Sync with the server when the dialog opens; fall back seamlessly to the
+  // localStorage prompts when the Track A endpoint is unavailable (404/501).
   useEffect(() => {
-    if (open) {
+    if (!open) return;
+    setQuery("");
+    setCreating(false);
+    setTitle("");
+    setContent(draftText.trim());
+    let cancelled = false;
+    const useLocal = () => {
+      if (cancelled) return;
+      setServerBacked(false);
       setPrompts(loadSavedPrompts());
-      setQuery("");
-      setCreating(false);
-      setTitle("");
-      setContent(draftText.trim());
-    }
+    };
+    void api
+      .listPrompts()
+      .then((res) => {
+        if (cancelled) return;
+        if (!res.ok || !res.data) {
+          useLocal();
+          return;
+        }
+        setServerBacked(true);
+        setPrompts(
+          res.data.map((p) => ({
+            id: p.id,
+            title: p.title,
+            content: p.content,
+            createdAt: p.createdAt ?? 0,
+          })),
+        );
+      })
+      .catch(useLocal);
+    return () => {
+      cancelled = true;
+    };
   }, [open, draftText]);
+
+  const refreshFromServer = async (): Promise<boolean> => {
+    const refreshed = await api.listPrompts();
+    if (!refreshed.ok || !refreshed.data) return false;
+    setPrompts(
+      refreshed.data.map((p) => ({ id: p.id, title: p.title, content: p.content, createdAt: p.createdAt ?? 0 })),
+    );
+    return true;
+  };
 
   const filtered = filterPrompts(prompts, query);
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!title.trim() || !content.trim()) return;
+    if (serverBacked) {
+      try {
+        const created = await api.createPrompt({ title: title.trim(), content: content.trim() });
+        if (created.ok && (await refreshFromServer())) {
+          setCreating(false);
+          setTitle("");
+          setContent("");
+          return;
+        }
+      } catch { /* fall through to the local store */ }
+    }
     const next: SavedPrompt[] = [
       { id: `p-${Date.now()}`, title: title.trim(), content: content.trim(), createdAt: Date.now() },
       ...prompts,
@@ -54,7 +105,13 @@ export function SavedPromptsDialog({
     setContent("");
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
+    if (serverBacked) {
+      try {
+        const removed = await api.deletePrompt(id);
+        if (removed.ok && (await refreshFromServer())) return;
+      } catch { /* fall through to the local store */ }
+    }
     const next = prompts.filter((p) => p.id !== id);
     setPrompts(next);
     savePromptsToStorage(next);
@@ -64,7 +121,9 @@ export function SavedPromptsDialog({
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent title="Saved Prompts" onClose={onClose}>
         <DialogDescription className="mb-3">
-          Reusable prompts stored locally in your browser. Click one to insert it into the composer.
+          {serverBacked
+            ? "Reusable prompts synced from your Noodlecup server. Click one to insert it into the composer."
+            : "Reusable prompts stored locally in your browser. Click one to insert it into the composer."}
         </DialogDescription>
 
         {creating ? (

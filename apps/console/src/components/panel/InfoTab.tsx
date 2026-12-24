@@ -1,5 +1,7 @@
+import { useEffect, useState } from "react";
+import { History } from "lucide-react";
 import type { GitStatus, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
-import type { ThreadContext } from "../../api.js";
+import { api, type CheckpointRecord, type ThreadContext } from "../../api.js";
 import { compactPath } from "../../lib/projects.js";
 import { CopyButton } from "../CopyButton.js";
 import { ProviderIcon } from "../ProviderIcon.js";
@@ -47,6 +49,30 @@ export function InfoTab({
   gitStatus: GitStatus | null;
   context: ThreadContext | null;
 }) {
+  // M0 Checkpoints (blueprint §4.4.5): read-only list; the section renders
+  // nothing when the endpoint is absent (404/501) or the thread has none.
+  // Hooks stay above the early return so the order never changes.
+  const [checkpoints, setCheckpoints] = useState<CheckpointRecord[] | null>(null);
+  useEffect(() => {
+    if (!thread) {
+      setCheckpoints(null);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .threadCheckpoints(thread.id)
+      .then((res) => {
+        if (cancelled) return;
+        setCheckpoints(res.ok && res.data && res.data.length > 0 ? res.data : null);
+      })
+      .catch(() => {
+        if (!cancelled) setCheckpoints(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [thread]);
+
   if (!thread) {
     return (
       <div className="flex h-full items-center justify-center px-4 text-center text-xs text-[var(--muted-foreground)]">
@@ -160,6 +186,24 @@ export function InfoTab({
           <Dash />
         )}
       </Row>
+
+      {checkpoints ? (
+        <Row label="Checkpoints">
+          <ul className="space-y-1">
+            {checkpoints.map((cp) => (
+              <li key={cp.turn} className="flex items-center gap-1.5">
+                <History className="h-3 w-3 shrink-0 text-[var(--subtle-foreground)]" aria-hidden />
+                <span className="min-w-0 flex-1 truncate" title={cp.title ?? cp.turn}>
+                  {cp.title ?? `Turn at seq ${cp.seq}`}
+                </span>
+                <span className="shrink-0 text-[10px] text-[var(--subtle-foreground)]">
+                  {new Date(cp.createdAt).toLocaleString()}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Row>
+      ) : null}
     </div>
   );
 }

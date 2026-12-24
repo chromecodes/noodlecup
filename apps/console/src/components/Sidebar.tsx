@@ -12,10 +12,12 @@ import {
   Moon,
   PanelLeft,
   Plus,
+  Search,
   Settings2,
   SlidersHorizontal,
   Sun,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   DEFAULT_SIDEBAR_FILTERS,
@@ -27,6 +29,12 @@ import {
   type GroupActivity,
   type SidebarFilters,
 } from "../lib/sidebar.js";
+import {
+  filterThreads,
+  hasActiveThreadFilter,
+  THREAD_STATUS_FILTERS,
+  type ThreadStatusFilter,
+} from "../lib/threadFilter.js";
 import type { ThemeMode } from "../lib/prefs.js";
 import { readCollapsedProjectsPref, writeCollapsedProjectsPref } from "../lib/prefs.js";
 import { cn } from "../lib/cn.js";
@@ -42,6 +50,7 @@ function ThreadRow({
   onPatchThread,
   onDeleteThread,
   onRegenerateTitle,
+  onExportThread,
 }: {
   thread: ThreadRecord;
   profile: ProfileRecord | undefined;
@@ -50,6 +59,7 @@ function ThreadRow({
   onPatchThread: (id: string, patch: PatchThreadInput) => void;
   onDeleteThread: (id: string) => void;
   onRegenerateTitle: (id: string) => void;
+  onExportThread?: (thread: ThreadRecord, format: "md" | "json") => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -161,6 +171,7 @@ function ThreadRow({
         onRename={() => { setDraftTitle(thread.title); setRenaming(true); }}
         onRegenerate={() => onRegenerateTitle(thread.id)}
         onDelete={() => onDeleteThread(thread.id)}
+        {...(onExportThread ? { onExport: (format: "md" | "json") => onExportThread(thread, format) } : {})}
       />
     </div>
   );
@@ -254,6 +265,7 @@ export function Sidebar({
   onPatchThread,
   onDeleteThread,
   onRegenerateTitle,
+  onExportThread,
   theme,
   onToggleTheme,
   hideFooter = false,
@@ -275,6 +287,8 @@ export function Sidebar({
   onPatchThread: (id: string, patch: PatchThreadInput) => void;
   onDeleteThread: (id: string) => void;
   onRegenerateTitle: (id: string) => void;
+  /** Thread export (Markdown/JSON) from each row's `⋯` menu. */
+  onExportThread?: (thread: ThreadRecord, format: "md" | "json") => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
   /** When true, Providers + theme toggle are omitted (they live on the activity rail instead). */
@@ -286,9 +300,23 @@ export function Sidebar({
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   const [projectlessCollapsed, setProjectlessCollapsed] = useState(false);
   const [filters, setFilters] = useState<SidebarFilters>(DEFAULT_SIDEBAR_FILTERS);
+  // Search + status filter strip (blueprint §4.3): orthogonal to the lifecycle
+  // filter popover above; the empty-search state clears both.
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<ThreadStatusFilter>("all");
 
-  const grouped = useMemo(() => groupThreadsForSidebar(threads, filters), [threads, filters]);
+  const scoped = useMemo(
+    () => filterThreads(threads, { query, status: statusFilter }),
+    [threads, query, statusFilter],
+  );
+  const grouped = useMemo(() => groupThreadsForSidebar(scoped, filters), [scoped, filters]);
   const profileById = useMemo(() => new Map(profiles.map((p) => [p.id, p])), [profiles]);
+  const filtering = hasActiveThreadFilter({ query, status: statusFilter });
+  const noMatches =
+    filtering &&
+    grouped.pinned.length === 0 &&
+    grouped.general.length === 0 &&
+    Array.from(grouped.byProject.values()).every((list) => list.length === 0);
 
   const toggleProject = (id: string) => {
     setCollapsedProjects((cur) => {
@@ -310,6 +338,7 @@ export function Sidebar({
       onPatchThread={onPatchThread}
       onDeleteThread={onDeleteThread}
       onRegenerateTitle={onRegenerateTitle}
+      {...(onExportThread ? { onExportThread } : {})}
     />
   );
 
@@ -382,6 +411,49 @@ export function Sidebar({
         </button>
       </div>
 
+      {/* Search + status filter strip (blueprint §4.3) */}
+      <div className="px-2 pb-1.5">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--subtle-foreground)]" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search threads…"
+            aria-label="Search threads"
+            className="h-7 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-raised)] pl-7 pr-6 text-xs text-[var(--foreground)] placeholder:text-[var(--subtle-foreground)] outline-none transition focus:border-[var(--ring)]"
+          />
+          {query.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Clear thread search"
+              title="Clear search"
+              className="absolute right-1 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-[var(--subtle-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          ) : null}
+        </div>
+        <div className="mt-1.5 flex items-center gap-0.5" role="group" aria-label="Thread status filters">
+          {THREAD_STATUS_FILTERS.map((f) => (
+            <button
+              key={f}
+              type="button"
+              aria-pressed={statusFilter === f}
+              onClick={() => setStatusFilter(f)}
+              className={cn(
+                "cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] capitalize transition",
+                statusFilter === f
+                  ? "bg-[var(--state-active)] font-medium text-[var(--foreground)]"
+                  : "text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+              )}
+            >
+              {f}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Scrollable thread list: Pinned → Threads → Projects */}
       <div className="flex-1 overflow-y-auto px-2 pb-2">
         {grouped.pinned.length > 0 ? (
@@ -425,7 +497,8 @@ export function Sidebar({
 
         {projects.map((p) => {
           const projectThreads = grouped.byProject.get(p.id) ?? [];
-          if (!filters.showEmptyProjects && projectThreads.length === 0) return null;
+          // Empty project groups stay hidden while a search/status filter runs.
+          if (projectThreads.length === 0 && (!filters.showEmptyProjects || filtering)) return null;
           const isCollapsed = collapsedProjects.has(p.id);
           return (
             <div key={p.id} className="mb-2.5">
@@ -465,7 +538,23 @@ export function Sidebar({
           );
         })}
 
-        {projects.length === 0 && grouped.general.length === 0 && grouped.pinned.length === 0 ? (
+        {noMatches ? (
+          <div className="px-2 py-6 text-center">
+            <div className="text-xs text-[var(--muted-foreground)]">No matching threads</div>
+            <button
+              type="button"
+              onClick={() => {
+                setQuery("");
+                setStatusFilter("all");
+              }}
+              className="mt-1.5 cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium text-[var(--primary)] transition hover:bg-[var(--state-hover)]"
+            >
+              Clear filter
+            </button>
+          </div>
+        ) : null}
+
+        {!filtering && projects.length === 0 && grouped.general.length === 0 && grouped.pinned.length === 0 ? (
           <div className="px-2 py-2 text-xs text-[var(--subtle-foreground)]">
             No threads yet. Click “New thread” above or add a project below.
           </div>

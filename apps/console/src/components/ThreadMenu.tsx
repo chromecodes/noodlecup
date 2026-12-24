@@ -8,6 +8,8 @@ import {
   BellRing,
   Check,
   CircleDollarSign,
+  FileDown,
+  FileJson,
   Mail,
   MailOpen,
   MoreHorizontal,
@@ -43,6 +45,7 @@ export function ThreadMenu({
   onRename,
   onRegenerate,
   onDelete,
+  onExport,
 }: {
   thread: ThreadRecord;
   open: boolean;
@@ -51,6 +54,8 @@ export function ThreadMenu({
   onRename: () => void;
   onRegenerate: () => void;
   onDelete: () => void;
+  /** Thread export (blueprint §4.4.6): server render with client-side fallback. */
+  onExport?: (format: "md" | "json") => void;
 }) {
   const [stats, setStats] = useState<ThreadStats | null>(null);
 
@@ -141,7 +146,19 @@ export function ThreadMenu({
           </span>
         </div>
 
-        <MenuSeparator />
+        {onExport ? (
+          <>
+            <MenuItem onClick={() => onExport("md")}>
+              <FileDown className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Export as Markdown</span>
+            </MenuItem>
+            <MenuItem onClick={() => onExport("json")}>
+              <FileJson className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Export as JSON</span>
+            </MenuItem>
+            <MenuSeparator />
+          </>
+        ) : null}
 
         <MenuItem onClick={onRename}>
           <Pencil className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />

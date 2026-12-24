@@ -8,6 +8,25 @@ export interface DraftAttachment {
   previewUrl?: string;
   /** UTF-8 text content for small text/code files inlined into the prompt. */
   textContent?: string;
+  /** Original File handle — kept so the composer can upload it to the server. */
+  sourceFile?: File;
+  /** True once `POST /api/threads/:id/attachments` accepted this file. */
+  uploaded?: boolean;
+}
+
+/**
+ * Base64-encode a File for `api.uploadAttachment()` (chunked to keep the
+ * call stack safe on large binaries). Pure async — no DOM APIs beyond File.
+ */
+export async function fileToBase64(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const CHUNK = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
 }
 
 const MAX_INLINE_TEXT_BYTES = 128 * 1024;
@@ -35,6 +54,7 @@ export async function fileToDraftAttachment(file: File): Promise<DraftAttachment
     size: file.size,
     kind: isImage ? "image" : "file",
   };
+  att.sourceFile = file;
   if (isImage) {
     att.previewUrl = URL.createObjectURL(file);
   } else if (isTextLikeFile(file) && file.size <= MAX_INLINE_TEXT_BYTES) {
@@ -53,9 +73,13 @@ export function formatMessageWithAttachments(text: string, attachments: DraftAtt
       return `Attached file \`${att.name}\` (${formatBytes(att.size)}):\n\`\`\`\n${att.textContent}\n\`\`\``;
     }
     if (att.kind === "image") {
-      return `[Attached image: ${att.name} (${att.mimeType}, ${formatBytes(att.size)}) — binary upload endpoint pending]`;
+      return att.uploaded
+        ? `[Attached image: ${att.name} (${att.mimeType}, ${formatBytes(att.size)}) — uploaded to this thread]`
+        : `[Attached image: ${att.name} (${att.mimeType}, ${formatBytes(att.size)}) — binary upload unavailable, described inline]`;
     }
-    return `[Attached file: ${att.name} (${att.mimeType}, ${formatBytes(att.size)}) — binary content not inlined]`;
+    return att.uploaded
+      ? `[Attached file: ${att.name} (${att.mimeType}, ${formatBytes(att.size)}) — uploaded to this thread]`
+      : `[Attached file: ${att.name} (${att.mimeType}, ${formatBytes(att.size)}) — binary content not inlined]`;
   });
 
   return trimmed ? `${trimmed}\n\n${blocks.join("\n\n")}` : blocks.join("\n\n");

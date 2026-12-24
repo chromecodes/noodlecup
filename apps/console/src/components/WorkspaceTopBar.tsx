@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
-import { AppWindow, Code, FolderOpen, MousePointerClick, Zap } from "lucide-react";
+import { AppWindow, Code, FolderOpen, MousePointerClick, ShieldAlert, Zap } from "lucide-react";
 import type { OpenInAppInput, PatchThreadInput, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
+import { api, type GitConflictRecord } from "../api.js";
 import { cn } from "../lib/cn.js";
 import { Input } from "./ui/input.js";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "./ui/menu.js";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 import { ThreadMenu } from "./ThreadMenu.js";
 
 const OPEN_IN_APPS: Array<{ app: OpenInAppInput["app"]; label: string; icon: typeof Code }> = [
@@ -30,6 +32,7 @@ export function WorkspaceTopBar({
   onDelete,
   onRenameCommit,
   onOpenInApp,
+  onExport,
 }: {
   thread: ThreadRecord;
   project: ProjectRecord | null;
@@ -39,10 +42,35 @@ export function WorkspaceTopBar({
   /** Commit an inline rename (Enter/blur); empty titles are ignored by the bar. */
   onRenameCommit: (title: string) => void;
   onOpenInApp: (app: OpenInAppInput["app"]) => void;
+  /** Thread export (Markdown/JSON) via the `⋯` menu. */
+  onExport?: (format: "md" | "json") => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState(thread.title);
+
+  // M0 Conflict Radar (blueprint §4.4.5): read-only badge + popover. Renders
+  // nothing when the endpoint is absent (404/501) or no conflicts exist.
+  const [conflicts, setConflicts] = useState<GitConflictRecord[] | null>(null);
+  useEffect(() => {
+    if (!project) {
+      setConflicts(null);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .gitConflicts(project.id)
+      .then((res) => {
+        if (cancelled) return;
+        setConflicts(res.ok && res.data && res.data.length > 0 ? res.data : null);
+      })
+      .catch(() => {
+        if (!cancelled) setConflicts(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [project]);
 
   // A thread switch while renaming must not carry the old draft over.
   useEffect(() => {
@@ -97,12 +125,44 @@ export function WorkspaceTopBar({
             onRename={startRename}
             onRegenerate={onRegenerate}
             onDelete={onDelete}
+            {...(onExport ? { onExport } : {})}
           />
         </span>
       </div>
 
-      {/* Right: Open in App (the PanelRight toggle is shell-owned, right after this bar) */}
+      {/* Right: Conflict Radar · Open in App (the PanelRight toggle is shell-owned) */}
       <div className="flex shrink-0 items-center gap-1">
+        {conflicts ? (
+          <Popover>
+            <PopoverTrigger
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--warning-text)] transition outline-none hover:bg-[var(--state-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              title={`Conflicts with ${conflicts.length} branch${conflicts.length === 1 ? "" : "es"}`}
+              aria-label={`Conflicts with ${conflicts.length} branches`}
+            >
+              <ShieldAlert className="h-3.5 w-3.5" />
+              <span className="tabular-nums">{conflicts.length}</span>
+            </PopoverTrigger>
+            <PopoverContent side="bottom" align="end" className="w-72 p-2">
+              <div className="px-1.5 pb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">
+                Conflicts with {conflicts.length} branch{conflicts.length === 1 ? "" : "es"}
+              </div>
+              <ul className="max-h-48 space-y-1 overflow-y-auto">
+                {conflicts.map((c) => (
+                  <li key={c.path} className="rounded-lg px-1.5 py-1 text-xs">
+                    <div className="truncate font-mono text-[11px] text-[var(--foreground)]" title={c.path}>
+                      {c.path}
+                    </div>
+                    {c.branches.length > 0 ? (
+                      <div className="mt-0.5 truncate text-[10px] text-[var(--muted-foreground)]">
+                        {c.branches.join(", ")}
+                      </div>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </PopoverContent>
+          </Popover>
+        ) : null}
         <Menu>
           <MenuTrigger
             disabled={!project}
