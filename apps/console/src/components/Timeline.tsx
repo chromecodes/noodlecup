@@ -1,17 +1,47 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowLeftRight, Check, Loader2, ShieldAlert, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, ArrowDown, ArrowLeftRight, Check, Loader2, PencilLine, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { groupTimelineForDisplay, type DisplayTimelineItem, type TimelineItem } from "../lib/timeline.js";
 import { analyzeLoop, type LoopAnalysis } from "../lib/loopAnalysis.js";
+import { nextHitIndex, prevHitIndex, searchTimeline } from "../lib/timelineSearch.js";
+import { cn } from "../lib/cn.js";
 import { useSmoothStream } from "../state/useSmoothStream.js";
 import { useSpeechSynthesis } from "../state/useSpeechSynthesis.js";
 import { ProcessLoopBlock } from "./ProcessLoopBlock.js";
 import { CopyButton } from "./CopyButton.js";
 import { MessageActionBar } from "./MessageActionBar.js";
+import { TimelineSearchBar } from "./TimelineSearchBar.js";
 import { TtsPlayer } from "./TtsPlayer.js";
 import { LoopAnalysisDialog } from "./LoopAnalysisDialog.js";
 import { MarkdownRenderer } from "./markdown/MarkdownRenderer.js";
 import { Alert } from "./ui/alert.js";
 import { Button } from "./ui/button.js";
+
+/** Searchable text for one display item (tools fold their steps in). */
+function itemSearchText(item: DisplayTimelineItem): string {
+  switch (item.kind) {
+    case "user":
+    case "assistant":
+      return item.text;
+    case "error":
+      return item.message;
+    case "permission":
+      return `${item.title} ${item.description ?? ""}`;
+    case "compaction":
+      return `context compaction ${item.status}`;
+    case "handoff":
+      return `handoff to ${item.profileName}`;
+    case "process_loop":
+      return item.steps
+        .map((step) => {
+          if (step.kind === "tool") {
+            return `${step.name} ${step.input ?? ""} ${step.output ?? ""} ${step.error ?? ""}`;
+          }
+          if (step.kind === "permission") return `${step.title} ${step.description ?? ""}`;
+          return step.text;
+        })
+        .join("\n");
+  }
+}
 
 function AssistantMessage({
   item,
@@ -169,6 +199,9 @@ export function Timeline({
   onPermission,
   onForkThread,
   onAskAI,
+  onEditUserMessage,
+  onRetry,
+  openSearchRequest,
   threadTitle,
 }: {
   items: TimelineItem[];
@@ -179,6 +212,12 @@ export function Timeline({
   /** Optional fork wiring (parent passes useWorkspace.forkThread for the active thread). */
   onForkThread?: (upToSeq: number) => void;
   onAskAI?: (prompt: string) => void;
+  /** Edit & resend on user messages: loads the text back into the composer. */
+  onEditUserMessage?: (text: string) => void;
+  /** Retry the failed turn (falls back to re-sending the last user message). */
+  onRetry?: () => void;
+  /** Increment to open the in-thread search bar (Ctrl+K palette action). */
+  openSearchRequest?: number;
   /** Thread name shown in the floating TTS player. */
   threadTitle?: string;
 }) {
@@ -245,80 +284,209 @@ export function Timeline({
     scrollIfNearBottom();
   }, [items.length, recordsLength, showWaitingLoader, scrollIfNearBottom]);
 
+  // --- In-thread search (blueprint §4.4.1): Ctrl/Cmd+F opens, Escape closes ---
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchActive, setSearchActive] = useState(-1);
+  const searchTargets = useMemo(
+    () => displayItems.map((item) => ({ itemKey: item.key, text: itemSearchText(item) })),
+    [displayItems],
+  );
+  const searchTargetsRef = useRef(searchTargets);
+  searchTargetsRef.current = searchTargets;
+  const searchHits = useMemo(() => searchTimeline(searchTargets, searchQuery), [searchTargets, searchQuery]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
+      if (e.key === "Escape") setSearchOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Closing the bar always resets the query + selection.
+  useEffect(() => {
+    if (!searchOpen) {
+      setSearchQuery("");
+      setSearchActive(-1);
+    }
+  }, [searchOpen]);
+
+  // Command-palette / external open requests.
+  useEffect(() => {
+    if (openSearchRequest !== undefined && openSearchRequest > 0) setSearchOpen(true);
+  }, [openSearchRequest]);
+
+  // A new query selects the first hit.
+  useEffect(() => {
+    const hits = searchTimeline(searchTargetsRef.current, searchQuery);
+    setSearchActive(hits.length > 0 ? 0 : -1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery]);
+
+  // Smooth-scroll the active hit into view (only on navigation/query changes).
+  useEffect(() => {
+    if (!searchOpen || searchActive < 0) return;
+    const hit = searchTimeline(searchTargetsRef.current, searchQuery)[searchActive];
+    if (!hit) return;
+    const el = scrollRef.current?.querySelector(`[data-item-key="${CSS.escape(hit.itemKey)}"]`);
+    el?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [searchOpen, searchActive, searchQuery]);
+
+  const activeHitKey = searchActive >= 0 && searchActive < searchHits.length ? searchHits[searchActive]!.itemKey : null;
+
+  // --- Floating Jump-to-Bottom button (blueprint §4.4.2) ---
+  const [showJump, setShowJump] = useState(false);
+  const [atBottom, setAtBottom] = useState(true);
+  const handleScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setAtBottom(distance < 24);
+    setShowJump(distance > 160);
+  }, []);
+  const scrollToBottom = useCallback(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
+  }, []);
+
+  // Retry appears when the visible turn ended in error and nothing is running.
+  const showRetry = !isRunning && lastItem?.kind === "error" && onRetry !== undefined;
+
   return (
     <>
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-6">
-        <div className="mx-auto max-w-3xl space-y-3.5 nc-workbench-font">
-          {items.length === 0 ? (
-            <div className="py-12 text-center text-sm text-[var(--subtle-foreground)]">
-              No messages yet. Send the first prompt below.
-            </div>
-          ) : null}
-          {displayItems.map((item, idx) => {
-            switch (item.kind) {
-              case "process_loop": {
-                const next = displayItems[idx + 1];
-                return (
-                  <ProcessLoopBlock
-                    key={item.key}
-                    item={item}
-                    onAnalyze={() => openLoopAnalysis(item, next?.kind === "assistant" ? next.text : undefined)}
-                  />
-                );
-              }
-              case "user":
-                return (
-                  <div key={item.key} className="group flex flex-col items-end gap-1">
-                    <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl border border-[var(--border-hairline)] bg-[var(--secondary)] px-4 py-2 text-[14px] leading-relaxed text-[var(--foreground)]">
-                      {item.text}
-                    </div>
-                    <CopyButton
-                      text={item.text}
-                      label="Copy message"
-                      className="shrink-0 opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100"
-                    />
-                  </div>
-                );
-              case "assistant": {
-                const prev = displayItems[idx - 1];
-                const prevLoop = prev?.kind === "process_loop" ? prev : undefined;
-                return (
-                  <AssistantMessage
-                    key={item.key}
-                    item={item}
-                    onAdvance={scrollIfNearBottom}
-                    speechSupported={speech.supported}
-                    speakingKey={speech.activeKey}
-                    onSpeakToggle={handleSpeakToggle}
-                    {...(onForkThread ? { onForkThread } : {})}
-                    {...(prevLoop ? { onAnalyzeLoop: () => openLoopAnalysis(prevLoop, item.text) } : {})}
-                  />
-                );
-              }
-              case "permission":
-                // Only pending/undecided cards land here; decided ones live in loops.
-                return <PermissionCard key={item.key} item={item} onPermission={onPermission} />;
-              case "error":
-                return (
-                  <Alert key={item.key} variant="destructive" className="text-sm">
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>{item.message}</span>
-                  </Alert>
-                );
-              case "compaction":
-                return <CompactionRow key={item.key} item={item} />;
-              case "handoff":
-                return <HandoffRow key={item.key} item={item} />;
-            }
-          })}
-          {showWaitingLoader ? (
-            <div className="flex items-center gap-2 px-1.5 py-1 text-xs" role="status" aria-live="polite">
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--muted-foreground)]" />
-              <span className="nc-shimmer-text font-medium">Cooking…</span>
-            </div>
-          ) : null}
-          <LoopAnalysisDialog open={analysisOpen} onOpenChange={setAnalysisOpen} analysis={analysis} {...(onAskAI ? { onAskAI } : {})} />
+      {searchOpen ? (
+        <TimelineSearchBar
+          query={searchQuery}
+          onQueryChange={setSearchQuery}
+          hitCount={searchHits.length}
+          activeIndex={searchActive}
+          onPrev={() => setSearchActive((i) => prevHitIndex(i, searchHits.length))}
+          onNext={() => setSearchActive((i) => nextHitIndex(i, searchHits.length))}
+          onClose={() => setSearchOpen(false)}
+        />
+      ) : null}
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        <div ref={scrollRef} onScroll={handleScroll} className="flex-1 overflow-y-auto px-4 py-6">
+          <div className="mx-auto max-w-3xl space-y-3.5 nc-workbench-font">
+            {items.length === 0 ? (
+              <div className="py-12 text-center text-sm text-[var(--subtle-foreground)]">
+                No messages yet. Send the first prompt below.
+              </div>
+            ) : null}
+            {displayItems.map((item, idx) => {
+              const highlighted = activeHitKey !== null && activeHitKey === item.key;
+              return (
+                <div
+                  key={item.key}
+                  data-item-key={item.key}
+                  className={cn(highlighted && "rounded-lg ring-1 ring-[var(--ring)]")}
+                >
+                  {(() => {
+                    switch (item.kind) {
+                      case "process_loop": {
+                        const next = displayItems[idx + 1];
+                        return (
+                          <ProcessLoopBlock
+                            item={item}
+                            onAnalyze={() => openLoopAnalysis(item, next?.kind === "assistant" ? next.text : undefined)}
+                          />
+                        );
+                      }
+                      case "user":
+                        return (
+                          <div className="group flex flex-col items-end gap-1">
+                            <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl border border-[var(--border-hairline)] bg-[var(--secondary)] px-4 py-2 text-[14px] leading-relaxed text-[var(--foreground)]">
+                              {item.text}
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                              <CopyButton text={item.text} label="Copy message" />
+                              {onEditUserMessage ? (
+                                <button
+                                  type="button"
+                                  title="Edit & resend"
+                                  aria-label="Edit and resend this message"
+                                  className="inline-flex cursor-pointer items-center justify-center rounded-md border border-[var(--border-hairline)] p-1.5 text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+                                  onClick={() => onEditUserMessage(item.text)}
+                                >
+                                  <PencilLine className="h-3 w-3" />
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      case "assistant": {
+                        const prev = displayItems[idx - 1];
+                        const prevLoop = prev?.kind === "process_loop" ? prev : undefined;
+                        return (
+                          <AssistantMessage
+                            item={item}
+                            onAdvance={scrollIfNearBottom}
+                            speechSupported={speech.supported}
+                            speakingKey={speech.activeKey}
+                            onSpeakToggle={handleSpeakToggle}
+                            {...(onForkThread ? { onForkThread } : {})}
+                            {...(prevLoop ? { onAnalyzeLoop: () => openLoopAnalysis(prevLoop, item.text) } : {})}
+                          />
+                        );
+                      }
+                      case "permission":
+                        // Only pending/undecided cards land here; decided ones live in loops.
+                        return <PermissionCard item={item} onPermission={onPermission} />;
+                      case "error":
+                        return (
+                          <Alert variant="destructive" className="text-sm">
+                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                            <span>{item.message}</span>
+                          </Alert>
+                        );
+                      case "compaction":
+                        return <CompactionRow item={item} />;
+                      case "handoff":
+                        return <HandoffRow item={item} />;
+                    }
+                  })()}
+                </div>
+              );
+            })}
+            {showRetry ? (
+              <div className="flex justify-center pt-1">
+                <Button variant="secondary" size="sm" onClick={() => onRetry?.()}>
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Retry last turn</span>
+                </Button>
+              </div>
+            ) : null}
+            {showWaitingLoader ? (
+              <div className="flex items-center gap-2 px-1.5 py-1 text-xs" role="status" aria-live="polite">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--muted-foreground)]" />
+                <span className="nc-shimmer-text font-medium">Cooking…</span>
+              </div>
+            ) : null}
+            <LoopAnalysisDialog open={analysisOpen} onOpenChange={setAnalysisOpen} analysis={analysis} {...(onAskAI ? { onAskAI } : {})} />
+          </div>
         </div>
+        {showJump ? (
+          <button
+            type="button"
+            onClick={scrollToBottom}
+            className="absolute bottom-4 right-6 z-10 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--popover)] px-3 py-1.5 text-[11px] font-medium text-[var(--foreground)] shadow-lg transition hover:bg-[var(--state-hover)]"
+            aria-label="Jump to bottom"
+          >
+            {isRunning && !atBottom ? (
+              <>
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--primary)]" aria-hidden />
+                <span>New output</span>
+              </>
+            ) : (
+              <ArrowDown className="h-3.5 w-3.5" aria-hidden />
+            )}
+          </button>
+        ) : null}
       </div>
       {speech.activeKey !== null ? <TtsPlayer speech={speech} /> : null}
     </>

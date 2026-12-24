@@ -4,6 +4,7 @@ import type { PermissionMode, ProfileDiscovery, ProfileRecord, ProjectGitBranche
 import { api } from "../api.js";
 import type { DraftAttachment } from "../lib/attachments.js";
 import { cn } from "../lib/cn.js";
+import { clearDraft, loadDraft, NEW_THREAD_DRAFT_KEY, saveDraft } from "../lib/draftStore.js";
 import { compactPath, filterProjects } from "../lib/projects.js";
 import { BrandMark } from "./BrandMark.js";
 import { Composer } from "./Composer.js";
@@ -60,9 +61,18 @@ export function NewThreadView({
   onBrowseFolder,
   onSend,
 }: NewThreadViewProps) {
-  const [text, setText] = useState("");
+  // Per-thread draft persistence (blueprint §4.2.1): the start page uses the
+  // reserved `__new__` key — typed text survives reloads and thread switches.
+  const [text, setText] = useState(() => loadDraft(NEW_THREAD_DRAFT_KEY)?.text ?? "");
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      saveDraft(NEW_THREAD_DRAFT_KEY, text);
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [text]);
 
   const [projectOpen, setProjectOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
@@ -111,6 +121,7 @@ export function NewThreadView({
       }
       setText("");
       setAttachments([]);
+      clearDraft(NEW_THREAD_DRAFT_KEY);
     }
   };
 

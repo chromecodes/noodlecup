@@ -77,6 +77,55 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * True when a Track A (§3) endpoint is not implemented yet on this server:
+ * a clean 404 (unknown route → `{ error: "not found" }`), 501, or a hard
+ * network failure. Callers treat this as "graceful degradation" — local
+ * fallbacks instead of error toasts.
+ */
+export function isMissingEndpoint(e: unknown): boolean {
+  if (e instanceof ApiError) return e.status === 404 || e.status === 501;
+  return e instanceof TypeError; // fetch() rejects with TypeError on network failure
+}
+
+/** Result wrapper for optional Track A endpoints: `data` on success, `null` when unsupported. */
+export type Optional<T> = { ok: true; data: T } | { ok: false; data: null };
+
+async function optional<T>(promise: Promise<T>): Promise<Optional<T>> {
+  try {
+    return { ok: true, data: await promise };
+  } catch (e: unknown) {
+    if (isMissingEndpoint(e)) return { ok: false, data: null };
+    throw e; // genuine server errors (400/409/500…) still surface to callers
+  }
+}
+
+/** `req` wrapped in `optional()`: typed JSON calls with missing-endpoint degradation. */
+async function optionalReq<T>(method: string, path: string, body?: unknown): Promise<Optional<T>> {
+  return optional(req<T>(method, path, body));
+}
+
+/** Raw-text GET (never JSON-parses the body); same missing-endpoint degradation as `optional`. */
+async function reqTextRaw(path: string): Promise<string> {
+  const res = await fetch(path);
+  if (!res.ok) {
+    const text = await res.text();
+    let json: Record<string, unknown> | null = null;
+    try { json = JSON.parse(text) as Record<string, unknown>; } catch { /* not json */ }
+    throw new ApiError(res.status, `GET ${path}`, text, json);
+  }
+  return res.text();
+}
+
+async function optionalText(path: string): Promise<Optional<string>> {
+  try {
+    return { ok: true, data: await reqTextRaw(path) };
+  } catch (e: unknown) {
+    if (isMissingEndpoint(e)) return { ok: false, data: null };
+    throw e;
+  }
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
@@ -250,7 +299,138 @@ export const api = {
     if (opts.confirm) params.set("confirm", "1");
     return req<void>("DELETE", `/api/vault/file?${params.toString()}`);
   },
+
+  // ---- Track A chat-backend contract (m0-and-chat-backend-master-blueprint §3) ----
+  // Every helper below hits a route that may not exist yet on this server.
+  // GET/list helpers wrap `optional()` so 404/501/network failures resolve to
+  // `{ ok: false, data: null }` instead of throwing; callers fall back to
+  // local state. Mutations (queue, git writes) are used only behind explicit
+  // user actions and surface real errors.
+
+  /** Upload one attachment for a thread (base64 payload; §3 Attachments). */
+  uploadAttachment: (threadId: string, b: { name: string; mimeType: string; dataBase64: string }) =>
+    req<{ ok: true }>("POST", `/api/threads/${encodeURIComponent(threadId)}/attachments`, b),
+  /** List attachments recorded for a thread. */
+  listAttachments: (threadId: string) =>
+    optionalReq<ThreadAttachmentRecord[]>("GET", `/api/threads/${encodeURIComponent(threadId)}/attachments`),
+
+  /** Skills discoverable by the harnesses, optionally project-scoped. */
+  listSkills: (projectId?: string | null) =>
+    optionalReq<SkillSummary[]>(
+      "GET",
+      projectId ? `/api/skills?projectId=${encodeURIComponent(projectId)}` : "/api/skills",
+    ),
+  /** Server-backed saved prompts (falls back to local storage when unavailable). */
+  listPrompts: () => optionalReq<PromptRecord[]>("GET", "/api/prompts"),
+  createPrompt: (b: { title: string; content: string }) =>
+    optionalReq<PromptRecord>("POST", "/api/prompts", b),
+  updatePrompt: (id: string, b: { title?: string; content?: string }) =>
+    optionalReq<PromptRecord>("PATCH", `/api/prompts/${encodeURIComponent(id)}`, b),
+  deletePrompt: (id: string) => optionalReq<void>("DELETE", `/api/prompts/${encodeURIComponent(id)}`),
+
+  /** Queued (not yet sent) messages for a thread while a turn is running. */
+  listQueue: (threadId: string) =>
+    optionalReq<QueuedMessageRecord[]>("GET", `/api/threads/${encodeURIComponent(threadId)}/queue`),
+  enqueueMessage: (threadId: string, b: { text: string; afterSeq?: number }) =>
+    optionalReq<QueuedMessageRecord>("POST", `/api/threads/${encodeURIComponent(threadId)}/queue`, b),
+  dequeueMessage: (threadId: string, itemId: string) =>
+    optionalReq<void>("DELETE", `/api/threads/${encodeURIComponent(threadId)}/queue/${encodeURIComponent(itemId)}`),
+  /** Retry the failed turn: replays everything up to `upToSeq` (defaults to the last user message). */
+  retryThread: (threadId: string, upToSeq?: number) =>
+    req<{ ok: true }>("POST", `/api/threads/${encodeURIComponent(threadId)}/messages/retry`, upToSeq !== undefined ? { upToSeq } : {}),
+
+  /** Server-rendered thread export (Markdown or JSON); raw text, never JSON-parsed. */
+  exportThread: (threadId: string, format: "md" | "json") =>
+    optionalText(`/api/threads/${encodeURIComponent(threadId)}/export?format=${format}`),
+
+  /** Project file search (drives the `@file` composer autocomplete). */
+  projectFiles: (projectId: string, q = "", limit = 100) =>
+    optionalReq<ProjectFileEntry[]>(
+      "GET",
+      `/api/projects/${encodeURIComponent(projectId)}/files?q=${encodeURIComponent(q)}&limit=${limit}`,
+    ),
+
+  // ---- Git write actions (Track A; hidden quietly until the server supports them) ----
+  gitStage: (projectId: string, paths: string[]) =>
+    req<{ ok: true; output?: string }>("POST", `/api/projects/${encodeURIComponent(projectId)}/git/stage`, { paths }),
+  gitUnstage: (projectId: string, paths: string[]) =>
+    req<{ ok: true; output?: string }>("POST", `/api/projects/${encodeURIComponent(projectId)}/git/unstage`, { paths }),
+  gitCommit: (projectId: string, message: string) =>
+    req<{ ok: true; output?: string; sha?: string }>("POST", `/api/projects/${encodeURIComponent(projectId)}/git/commit`, { message }),
+  /** Plain push — never `--force` (blueprint §4.5 hard rule). */
+  gitPush: (projectId: string) =>
+    req<{ ok: true; output?: string }>("POST", `/api/projects/${encodeURIComponent(projectId)}/git/push`, {}),
+
+  // ---- M0 read seams (optional badges/popovers; render nothing when absent) ----
+  threadCheckpoints: (threadId: string) =>
+    optionalReq<CheckpointRecord[]>("GET", `/api/threads/${encodeURIComponent(threadId)}/checkpoints`),
+  restoreCheckpoint: (threadId: string, turn: string) =>
+    req<{ ok: true }>("POST", `/api/threads/${encodeURIComponent(threadId)}/checkpoints/${encodeURIComponent(turn)}/restore`, {}),
+  gitConflicts: (projectId: string) =>
+    optionalReq<GitConflictRecord[]>("GET", `/api/projects/${encodeURIComponent(projectId)}/git/conflicts`),
+  tickets: (projectId?: string) =>
+    optionalReq<TicketRecord[]>(
+      "GET",
+      projectId ? `/api/tickets?projectId=${encodeURIComponent(projectId)}` : "/api/tickets",
+    ),
 };
+
+// ---- Track A response record shapes (mirrors the server contract §3) ----
+
+export interface ThreadAttachmentRecord {
+  id: string;
+  threadId: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  createdAt: number;
+}
+
+export interface SkillSummary {
+  id: string;
+  name: string;
+  description?: string;
+  prompt?: string;
+}
+
+export interface PromptRecord {
+  id: string;
+  title: string;
+  content: string;
+  createdAt?: number;
+}
+
+export interface QueuedMessageRecord {
+  id: string;
+  text: string;
+  position?: number;
+  createdAt?: number;
+}
+
+export interface ProjectFileEntry {
+  path: string;
+  name: string;
+  isDirectory?: boolean;
+}
+
+export interface CheckpointRecord {
+  turn: string;
+  seq: number;
+  title?: string;
+  createdAt: number;
+}
+
+export interface GitConflictRecord {
+  path: string;
+  branches: string[];
+}
+
+export interface TicketRecord {
+  id: string;
+  title: string;
+  status?: string;
+  projectId?: string | null;
+}
 
 /** Server → client messages streamed on `/ws` for a subscribed browser session. */
 export type BrowserWsMessage =

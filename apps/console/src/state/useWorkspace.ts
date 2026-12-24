@@ -29,14 +29,23 @@ export function useWorkspace() {
   const [secretBackend, setSecretBackend] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [threadContext, setThreadContext] = useState<ThreadContext | null>(null);
+  /** Bumped whenever the WS broadcasts `git_diff_changed` (drives GitDiffTab refreshes). */
+  const [gitDiffTick, setGitDiffTick] = useState(0);
   const wsRef = useRef<WebSocket | null>(null);
   const lastSeqRef = useRef(0);
   const inflightDiscoverRef = useRef<Set<string>>(new Set());
+  const activeProjectIdRef = useRef<string | null>(null);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
   const activeProfile = profiles.find((p) => p.id === activeThread?.profileId) ?? null;
   const activeProject = projects.find((p) => p.id === activeThread?.projectId) ?? null;
   const isRunning = activeThread?.status === "running";
+
+  // Keep the active project id in a ref so the WS handler can filter
+  // `git_diff_changed` broadcasts without re-subscribing.
+  useEffect(() => {
+    activeProjectIdRef.current = activeThread?.projectId ?? null;
+  }, [activeThread?.projectId]);
   const timeline = useMemo(() => foldTimeline(records, isRunning), [records, isRunning]);
   const modelsForActive = activeThread ? (discoveries[activeThread.profileId]?.models ?? []) : [];
 
@@ -103,7 +112,18 @@ export function useWorkspace() {
       };
       ws.onmessage = (ev) => {
         try {
-          const msg = JSON.parse(String(ev.data)) as { type: string; record?: ThreadEventRecord };
+          const msg = JSON.parse(String(ev.data)) as {
+            type: string;
+            record?: ThreadEventRecord;
+            projectId?: string;
+          };
+          if (msg.type === "git_diff_changed") {
+            // Track A broadcasts repo changes; ignore other projects' repos.
+            const pid = typeof msg.projectId === "string" ? msg.projectId : null;
+            if (pid !== null && activeProjectIdRef.current !== null && pid !== activeProjectIdRef.current) return;
+            setGitDiffTick((t) => t + 1);
+            return;
+          }
           if (msg.type === "event" && msg.record) {
             const rec = msg.record;
             if (rec.seq > lastSeqRef.current) {
@@ -262,6 +282,7 @@ export function useWorkspace() {
     secretBackend,
     threadContext,
     activeCapabilities,
+    gitDiffTick,
     refreshThreadContext,
     error,
     setError,

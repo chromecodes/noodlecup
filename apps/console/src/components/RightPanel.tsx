@@ -37,6 +37,8 @@ export interface RightPanelDeps {
   discoveries: Record<string, ProfileDiscovery>;
   discoverLoading: ReadonlySet<string>;
   gitStatuses: Record<string, GitStatus>;
+  /** Bumped by the shell on WS `git_diff_changed` (auto-refreshes GitDiffTab). */
+  gitDiffTick: number;
   ensureAllDiscovered: () => void;
   /** Shell creates a fresh thread and opens it in a new chat tab; resolves its id. */
   createParallelThread: () => Promise<string | null>;
@@ -153,7 +155,7 @@ export function RightPanel({
           />
         );
       case "diff":
-        return <GitDiffTab projectId={deps.project?.id ?? null} onError={deps.onError} />;
+        return <GitDiffTab projectId={deps.project?.id ?? null} onError={deps.onError} refreshTick={deps.gitDiffTick} />;
       case "terminal":
         return <TerminalTab projectId={deps.project?.id ?? null} threadId={deps.thread?.id ?? null} onError={deps.onError} />;
       case "browser":
