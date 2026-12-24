@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Noodlecup — Local-first agent workspace</title>
+    <title>Noodlecup — The Freeloader Agent Workspace (ARPG)</title>
     <meta
       name="description"
-      content="Noodlecup is a calm, keyboard-first shell for coding agents: multi-harness switching, native browser views, a real terminal, Notes, and a local Vault — all on your machine."
+      content="ARPG — Agentic Role-Play Workspace. Build your own agent characters, run multiple subscriptions in parallel across all your machines and phones, link with your friends, and loot their tokens."
     />
     <link rel="icon" type="image/png" href="./icon128.png" />
     <link rel="stylesheet" href="./src/style.css" />
@@ -14,83 +14,92 @@
   <body>
     <div class="page">
       <header class="topbar">
-        <div class="brand">
-          <img src="./icon128.png" alt="Noodlecup logo" width="40" height="40" />
+        <a class="brand" href="#waitlist">
+          <img src="./icon128.png" alt="Noodlecup logo" width="38" height="38" />
           <div>
             <div class="brand-name">Noodlecup</div>
-            <div class="brand-sub">Local-first agent workspace</div>
+            <div class="brand-sub">ARPG Workspace</div>
           </div>
-        </div>
-        <span class="pill">Runs on your machine</span>
+        </a>
+        <a class="pill" href="#waitlist">Join waitlist</a>
       </header>
 
       <main>
-        <section class="hero">
-          <h1>Your agents,<br />one calm shell.</h1>
-          <p>
-            Noodlecup is a frameless, keyboard-first workspace for coding agents. Switch harnesses, browse the
-            live web in native views, drive a real terminal, and keep notes and vault docs beside the work —
-            without handing your threads, keys, or files to anyone else.
+        <section id="waitlist" class="hero">
+          <div class="eyebrow">ARPG · Not Action — Agentic</div>
+          <h1>The Freeloader<br />Agent Workspace.</h1>
+          <p class="lead">
+            <em>Working is already hard, and I am broke.</em> Build your own AI agent characters,
+            manage multiple subscriptions in parallel across all your computers and phones, link up
+            with your friends' machines, and <strong>loot your friends' tokens</strong> while your
+            party grinds for you.
           </p>
-          <div class="keys" aria-label="Keyboard shortcuts">
-            <span><kbd>Ctrl/Cmd</kbd><kbd>B</kbd> Nav column</span>
-            <span><kbd>Ctrl/Cmd</kbd><kbd>J</kbd> Sub Actions</span>
-            <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>M</kbd> Minimize</span>
-            <span><kbd>F11</kbd> Maximize</span>
-            <span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Q</kbd> Close</span>
-          </div>
 
-          <div class="shell" aria-hidden="true">
-            <div class="shell-bars">
-              <div style="width: 48px; justify-content: center;">N</div>
-              <div style="flex: 0 0 22%;">Module Nav</div>
-              <div style="flex: 1;">Module Workspace</div>
-              <div style="flex: 0 0 30%;">Sub Actions</div>
-            </div>
-            <div class="shell-body">Four fixed columns · one aligned 40px top bar · built for Arch &amp; tiling windows</div>
-          </div>
+          <form id="waitlist-form" class="waitlist" novalidate>
+            <label class="sr-only" for="waitlist-email">Email address</label>
+            <input
+              id="waitlist-email"
+              name="email"
+              type="email"
+              inputmode="email"
+              autocomplete="email"
+              placeholder="you@domain.com"
+              required
+            />
+            <button type="submit">Join waitlist</button>
+          </form>
+          <p id="waitlist-status" class="waitlist-status" role="status" aria-live="polite">
+            Early access waitlist — no spam. DB hookup coming next.
+          </p>
         </section>
 
-        <h2>Everything in one shell</h2>
-        <section class="grid">
+        <section class="grid" aria-label="Core pitch points">
           <article class="card">
-            <h3>Multi-harness switching</h3>
-            <p>Pi, Antigravity, and OpenCode profiles live side by side. Switch providers and models per thread — same history, same workspace.</p>
+            <div class="card-kicker">01 · Character</div>
+            <h3>Build your own agent character</h3>
+            <p>Give every agent its own provider or API key, own system prompt, own skills, and free contexts.</p>
           </article>
           <article class="card">
-            <h3>Native browser views</h3>
-            <p>Real <span>WebContentsView</span> pages on the same Chromium engine — shared logins, with desktop, mobile 390×844, and fullscreen viewports.</p>
+            <div class="card-kicker">02 · Autonomy</div>
+            <h3>Let them work for you</h3>
+            <p>Connect to remote devices, use their environments directly, and let your agents grind on their own.</p>
           </article>
           <article class="card">
-            <h3>Real terminal</h3>
-            <p>xterm.js on top of a genuine PTY. Your shells behave like shells: job control, resize, and all.</p>
+            <div class="card-kicker">03 · Parallel plans</div>
+            <h3>Multiple subscriptions together</h3>
+            <p>The best way to manage multiple subscriptions side by side — on your local machine or private servers.</p>
           </article>
           <article class="card">
-            <h3>Keyboard-first 4-column shell</h3>
-            <p>Module, Nav, Workspace, and Sub Actions columns with drag-resizable, persisted layouts — and a frameless window driven by <span>Ctrl+Shift+M</span>, <span>F11</span>, and <span>Ctrl+Shift+Q</span>.</p>
+            <div class="card-kicker">04 · Everywhere</div>
+            <h3>All your machines &amp; mobiles</h3>
+            <p>Use all your agents and all your computers together. Connected everywhere, usable from anywhere.</p>
           </article>
           <article class="card">
-            <h3>Notes</h3>
-            <p>Quick notes that auto-save as you type. No save button, no ceremony — just a clean page beside your threads.</p>
+            <div class="card-kicker">05 · Co-op</div>
+            <h3>Friend-linked chaotic workspace</h3>
+            <p>Link directly with your friend's machine and build together with both you and his agents in one raid.</p>
           </article>
           <article class="card">
-            <h3>Vault</h3>
-            <p>An Obsidian-style local markdown vault over folders you allowlist. Browse, edit, and archive on your disk, at your pace.</p>
+            <div class="card-kicker">06 · Economy</div>
+            <h3>Loot your friend's tokens</h3>
+            <p>Your plan hit a wall? Party up, borrow spare quota across friends, and keep shipping.</p>
           </article>
-          <article class="card">
-            <h3>UI Guide</h3>
-            <p>A living reference for the shell and its shared components, rendered inside the app itself.</p>
-          </article>
-          <article class="card">
-            <h3>Optional browser extension</h3>
-            <p>An opt-in MV3 companion that bridges your own Chrome tabs to Noodlecup agents over localhost — off until you pair it.</p>
-          </article>
+        </section>
+
+        <section class="mmo-band" aria-label="MMORPG positioning">
+          <div class="card-kicker">07 · The category</div>
+          <h2>It's an MMORPG — an MMO Agentic Role-Play Workspace.</h2>
+          <p>
+            Single-player prompt boxes are boring. Noodlecup turns all your agents, subscriptions,
+            devices, and friends into one party — local-first today (only code leaves your machine),
+            multiplayer chaos next.
+          </p>
         </section>
       </main>
 
       <footer>
         <img src="./icon128.png" alt="" width="20" height="20" />
-        <span>Noodlecup — local-first, self-hosted, yours.</span>
+        <span>Noodlecup — working is already hard, and I am broke.</span>
         <span class="right">© <span data-year="2026">2026</span></span>
       </footer>
     </div>

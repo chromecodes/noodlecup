@@ -299,3 +299,67 @@ All three initial harnesses are installed locally (`agy`, `pi`, `opencode`):
 3. **OpenCode (M1 — third bridge):** Validates `HarnessBridge` generality via `opencode acp` / `--standalone` + `opencode mcp` without changes to `packages/domain` or `apps/server`.
 
 *Ready for Phase 0 (`git init`, stale-doc banners, baseline commit) on your go-ahead.*
+
+---
+
+## 10. Addendum — T3 Code Patterns Adopted into M0/M1 (2026-12-23)
+
+> Informed by [`research/t3code-orchestration.md`](../research/t3code-orchestration.md). Adds four high-ROI primitives inspired by `pingdotgg/t3code` directly on top of Noodlecup's existing switch locks, 3-way handovers, and heartbeat leases — **without replacing them** and without adding a vendor cloud.
+
+### 10.1 `delegate_task` MCP Tool (Cross-Profile / Cross-Project Child Dispatch)
+Expose `delegate_task` alongside `lock_*` tools in Noodlecup's orchestration MCP server so any orchestrator/parent thread can spawn focused child tasks cleanly across harnesses or profiles:
+
+```ts
+delegate_task({
+  task: string,                           // clean, self-contained prompt (never full parent transcript)
+  profileId?: string,                     // target isolated profile (Pi / agy / OpenCode)
+  model?: string,                         // optional per-task model override
+  projectId?: string,                     // explicit target repo (defaults to parent's project)
+  workspaceMode?: "shared" | "worktree",  // defaults to "shared" per Theme 2
+  parentTicketId?: string,                // preserves lineage & wake-up routing
+  wait?: boolean,                         // true = block until child completes; false = async notify
+})
+```
+
+- **Why explicit `projectId` + `workspaceMode` from day one:** avoids T3 Code's early `makeSubagentChildThread` limitation where delegated children inherited the parent's repo/branch/worktree (or lost lineage when targeting another repo).
+- **Context boundary:** child receives *only* `task` + role instructions + explicit artifact paths — never the bloated parent history.
+- **Safety:** child inherits a `leaseHolderId` (`15s × 2 = 30s` TTL) so a crashed or wedged child never holds a checkout or file lock forever (prevents T3 Code `#52619`-style stuck locks).
+
+### 10.2 Hidden Local Checkpoint Refs (`refs/noodlecup/checkpoints/...`)
+Keep working branches (`refs/heads/*`) clean while giving every turn instant, non-destructive rollback:
+
+- **Ref format:** `refs/noodlecup/checkpoints/<threadId>/turn/<n>` — strictly local, never pushed to remotes.
+- **Separate from handover refs:** `refs/noodlecup/handovers/<id>` pins *in-flight* 3-way merge base blobs (deleted on resolve); `checkpoints/` snapshots *completed turn trees* for undo/diff/inspection.
+- **Retention & GC safety:** unlike unbounded refs that bloat `.git`, prune automatically per thread to `checkpoints.keepPerThread` (and delete refs older than `checkpoints.maxAgeDays` when unreferenced by pending handovers).
+
+### 10.3 `worktree_handoff` Escalation Tool
+One unified primitive for promoting an active task from the default `shared` checkout into an isolated `worktree` + branch (invoked manually by the user/agent **or** automatically by M1 thresholds):
+
+1. Capture current diff/untracked state for the ticket (from baseline snapshot / checkpoint).
+2. Provision worktree + branch via plain `git worktree add` (never force/reset; doc/research tickets reject promotion).
+3. Apply the ticket's scoped changes into the new worktree.
+4. Release the ticket's shared `file_locks` rows atomically and update `tickets.workspaceMode = "worktree"`, `tickets.branchName = <branch>`.
+5. Re-scope native sub-agents per Flag #3 (now allowed inside the isolated worktree).
+
+### 10.4 In-Memory `git merge-tree --write-tree` Conflict Radar
+Worktrees isolate **directories**, not **semantics**. When two or more promoted worktrees/branches are active on the same repo, run read-only in-memory merge checks before human review:
+
+- **Command:** `git merge-tree --write-tree <baseOrBranchA> <branchB>` (zero working-tree writes, zero index mutations, milliseconds per pair).
+- **Surface:** emit conflict summary (`{ otherThreadId, otherBranch, conflictingFiles[] }`) on checkpoint creation and branch switches so the UI shows *"Conflicts with N threads"* before merge time.
+- **Boundary:** advisory warning only — never auto-merges or silently resolves conflicts. Genuine conflicts still go through the 3-way handover / human gate.
+
+### 10.5 New Config Knobs (Append to §1 Defaults)
+
+| Knob | Default | Rationale |
+|---|---|---|
+| `checkpoints.enabled` | `true` | Turn-level rollback for code repos (skipped for non-git workspaces) |
+| `checkpoints.keepPerThread` | `20` | Caps local ref growth without manual `git gc` chores |
+| `checkpoints.maxAgeDays` | `14` | Auto-prunes stale refs not pinned by a pending handover |
+| `conflictRadar.enabled` | `true` | Runs read-only `git merge-tree --write-tree` when ≥2 worktrees exist |
+| `conflictRadar.debounceMs` | `1500` | Avoids running git plumbing on rapid bursts |
+
+### 10.6 Addendum Verification Criteria (Additions to §7)
+- [ ] `delegate_task` spawns a child ticket/thread with clean prompt, explicit `projectId`/`workspaceMode`, intact lineage, and working sync/async completion notification.
+- [ ] Turning checkpoints write under `refs/noodlecup/checkpoints/`, never pollute `refs/heads`, never push, and prune cleanly to `keepPerThread`.
+- [ ] `worktree_handoff` promotes a dirty shared-checkout ticket into a clean worktree, releases its `file_locks`, and keeps zero uncoordinated edits behind.
+- [ ] Conflict radar detects an overlapping edit across two sibling worktrees via `git merge-tree --write-tree` without modifying either working tree.
