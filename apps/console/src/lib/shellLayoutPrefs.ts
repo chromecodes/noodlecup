@@ -7,18 +7,20 @@
  * 3. Module Workspace Column (`module-workspace`, flexible main area)
  * 4. Module Sub Actions Column (`module-sub-actions`, Ctrl/Cmd+J, drag-resizable 280–760px)
  *
- * Nav/Sub Actions **open state** is persisted **per module** under the
- * versioned key `noodlecup:shell-layout`, while Nav/Sub Actions **widths**
- * are shared (`sharedNavWidth` / `sharedSubActionsWidth`) and carry across
- * modules when switching — resizing one module's column resizes every
- * module's column. Each border can be locked (`navLocked` /
- * `subActionsLocked`) to freeze resizing; locked width updates are ignored
- * unless the caller explicitly passes `force`. Chat's per-thread Sub Actions
- * *tab* memory stays in `rightPanelPrefs.ts` — this module only owns the
- * widths/open defaults that the shell syncs with it for Chat.
+ * Nav/Sub Actions **open state** and **width locks** (`navLocked` /
+ * `subActionsLocked`) are persisted **per module** under the versioned key
+ * `noodlecup:shell-layout`. Unlocked modules inherit and update the shared
+ * widths (`sharedNavWidth` / `sharedSubActionsWidth`) when switching; locking a
+ * column on a module captures that module's current effective width and
+ * freezes resizing on that module independently while other unlocked modules
+ * keep sharing widths without overwriting the locked module. Locked width
+ * updates are ignored unless the caller explicitly passes `force`. Chat's
+ * per-thread Sub Actions *tab* memory stays in `rightPanelPrefs.ts` — this
+ * module only owns the widths/open defaults that the shell syncs with it.
  *
  * Backwards compatible: stored `version: 1` JSON without the shared-width /
- * lock fields falls back cleanly to the defaults.
+ * lock fields (and commit `099d13a` blobs with top-level lock fields) falls
+ * back cleanly to the defaults.
  */
 
 export const SHELL_LAYOUT_STORAGE_KEY = "noodlecup:shell-layout";
@@ -38,21 +40,21 @@ export const MODULE_COLUMN_WIDTH = 48;
 export interface ModuleShellLayout {
   navOpen: boolean;
   navWidth: number;
+  /** When true, this module's Nav Column keeps its own saved `navWidth` instead of inheriting `sharedNavWidth`. */
+  navLocked: boolean;
   subActionsOpen: boolean;
   subActionsWidth: number;
+  /** When true, this module's Sub Actions Column keeps its own saved `subActionsWidth` instead of inheriting `sharedSubActionsWidth`. */
+  subActionsLocked: boolean;
 }
 
 export interface ShellLayoutPrefs {
   version: 1;
-  /** Shared Nav width carried across modules when switching. */
+  /** Shared Nav width carried across unlocked modules when switching. */
   sharedNavWidth: number;
-  /** Shared Sub Actions width carried across modules when switching. */
+  /** Shared Sub Actions width carried across unlocked modules when switching. */
   sharedSubActionsWidth: number;
-  /** When true, Module Nav Column width changes are ignored (unless forced). */
-  navLocked: boolean;
-  /** When true, Module Sub Actions Column width changes are ignored (unless forced). */
-  subActionsLocked: boolean;
-  /** Per-module open/closed state (widths inherit from sharedNavWidth/sharedSubActionsWidth). */
+  /** Per-module open/closed state, individual width locks, and locked widths. */
   modules: Record<string, ModuleShellLayout>;
 }
 
@@ -96,8 +98,10 @@ export function defaultModuleShellLayout(moduleId?: string): ModuleShellLayout {
   return {
     navOpen: known?.navOpen ?? true,
     navWidth: NAV_DEFAULT_WIDTH,
+    navLocked: false,
     subActionsOpen: known?.subActionsOpen ?? false,
     subActionsWidth: SUB_ACTIONS_DEFAULT_WIDTH,
+    subActionsLocked: false,
   };
 }
 
@@ -106,8 +110,6 @@ export function defaultShellLayoutPrefs(): ShellLayoutPrefs {
     version: SHELL_LAYOUT_VERSION,
     sharedNavWidth: NAV_DEFAULT_WIDTH,
     sharedSubActionsWidth: SUB_ACTIONS_DEFAULT_WIDTH,
-    navLocked: false,
-    subActionsLocked: false,
     modules: {},
   };
 }
@@ -119,11 +121,13 @@ function sanitizeModuleLayout(value: unknown, moduleId: string): ModuleShellLayo
   return {
     navOpen: typeof record.navOpen === "boolean" ? record.navOpen : fallback.navOpen,
     navWidth: clampNavWidth(typeof record.navWidth === "number" ? record.navWidth : fallback.navWidth),
+    navLocked: record.navLocked === true,
     subActionsOpen:
       typeof record.subActionsOpen === "boolean" ? record.subActionsOpen : fallback.subActionsOpen,
     subActionsWidth: clampSubActionsWidth(
       typeof record.subActionsWidth === "number" ? record.subActionsWidth : fallback.subActionsWidth,
     ),
+    subActionsLocked: record.subActionsLocked === true,
   };
 }
 
@@ -146,8 +150,9 @@ export function parseShellLayoutPrefs(raw: string | null): ShellLayoutPrefs {
       modules[moduleId] = sanitizeModuleLayout(value, moduleId);
     }
   }
-  // Legacy `version: 1` blobs without the shared-width / lock fields fall
-  // back cleanly to the defaults — existing installs keep working.
+  // Legacy `version: 1` blobs without shared-width fields (and commit `099d13a`
+  // blobs that held top-level global lock flags) degrade cleanly: shared widths
+  // clamp or default and per-module locks start unlocked unless set per module.
   return {
     version: SHELL_LAYOUT_VERSION,
     sharedNavWidth:
@@ -156,34 +161,38 @@ export function parseShellLayoutPrefs(raw: string | null): ShellLayoutPrefs {
       typeof record.sharedSubActionsWidth === "number"
         ? clampSubActionsWidth(record.sharedSubActionsWidth)
         : SUB_ACTIONS_DEFAULT_WIDTH,
-    navLocked: record.navLocked === true,
-    subActionsLocked: record.subActionsLocked === true,
     modules,
   };
 }
 
 /**
- * Effective layout for a module: the stored per-module open/closed state
- * (or the module default) paired with the **shared** Nav / Sub Actions
- * widths — switching modules always inherits the exact same widths.
+ * Effective layout for a module: stored per-module open/closed state and lock
+ * flags paired with either that module's saved locked width (when locked) or
+ * the shared width (when unlocked).
  */
 export function getModuleShellLayout(prefs: ShellLayoutPrefs, moduleId: string): ModuleShellLayout {
   const stored = prefs.modules[moduleId];
   const base = stored ? sanitizeModuleLayout(stored, moduleId) : defaultModuleShellLayout(moduleId);
   return {
     navOpen: base.navOpen,
-    navWidth: clampNavWidth(prefs.sharedNavWidth),
+    navWidth: base.navLocked ? clampNavWidth(base.navWidth) : clampNavWidth(prefs.sharedNavWidth),
+    navLocked: base.navLocked,
     subActionsOpen: base.subActionsOpen,
-    subActionsWidth: clampSubActionsWidth(prefs.sharedSubActionsWidth),
+    subActionsWidth: base.subActionsLocked
+      ? clampSubActionsWidth(base.subActionsWidth)
+      : clampSubActionsWidth(prefs.sharedSubActionsWidth),
+    subActionsLocked: base.subActionsLocked,
   };
 }
 
 /**
  * Return new prefs with one module's layout patched (widths clamped, input
- * untouched). Width patches update `sharedNavWidth` / `sharedSubActionsWidth`
- * globally so every module inherits them; when the matching border is
- * locked the width update is ignored unless `options.force` is explicitly
- * passed. `navOpen` / `subActionsOpen` stay per module.
+ * untouched). For unlocked borders, width patches update `sharedNavWidth` /
+ * `sharedSubActionsWidth` so every unlocked module inherits them without
+ * overwriting locked modules. When the target module's matching border is
+ * locked, width updates are ignored unless `options.force` is passed (which
+ * updates that module's saved width without mutating shared widths).
+ * `navOpen` / `subActionsOpen` always stay per module.
  */
 export function updateModuleShellLayout(
   prefs: ShellLayoutPrefs,
@@ -192,35 +201,78 @@ export function updateModuleShellLayout(
   options?: UpdateShellLayoutOptions,
 ): ShellLayoutPrefs {
   const current = getModuleShellLayout(prefs, moduleId);
+  const force = options?.force === true;
+  const nextNavLocked = typeof patch.navLocked === "boolean" ? patch.navLocked : current.navLocked;
+  const nextSubActionsLocked =
+    typeof patch.subActionsLocked === "boolean" ? patch.subActionsLocked : current.subActionsLocked;
+
+  const allowNavResize = patch.navWidth !== undefined && (force || !current.navLocked);
+  const allowSubActionsResize = patch.subActionsWidth !== undefined && (force || !current.subActionsLocked);
+
+  const nextNavWidth = allowNavResize
+    ? clampNavWidth(patch.navWidth!)
+    : nextNavLocked
+      ? current.navWidth
+      : clampNavWidth(prefs.sharedNavWidth);
+  const nextSubActionsWidth = allowSubActionsResize
+    ? clampSubActionsWidth(patch.subActionsWidth!)
+    : nextSubActionsLocked
+      ? current.subActionsWidth
+      : clampSubActionsWidth(prefs.sharedSubActionsWidth);
+
   const next: ModuleShellLayout = {
     navOpen: typeof patch.navOpen === "boolean" ? patch.navOpen : current.navOpen,
-    navWidth: patch.navWidth !== undefined ? clampNavWidth(patch.navWidth) : current.navWidth,
+    navWidth: nextNavWidth,
+    navLocked: nextNavLocked,
     subActionsOpen:
       typeof patch.subActionsOpen === "boolean" ? patch.subActionsOpen : current.subActionsOpen,
-    subActionsWidth:
-      patch.subActionsWidth !== undefined ? clampSubActionsWidth(patch.subActionsWidth) : current.subActionsWidth,
+    subActionsWidth: nextSubActionsWidth,
+    subActionsLocked: nextSubActionsLocked,
   };
-  const force = options?.force === true;
-  const shareNavWidth = patch.navWidth !== undefined && (force || !prefs.navLocked);
-  const shareSubActionsWidth = patch.subActionsWidth !== undefined && (force || !prefs.subActionsLocked);
+
+  const shareNavWidth = allowNavResize && !nextNavLocked;
+  const shareSubActionsWidth = allowSubActionsResize && !nextSubActionsLocked;
   return {
     version: SHELL_LAYOUT_VERSION,
     sharedNavWidth: shareNavWidth ? next.navWidth : prefs.sharedNavWidth,
     sharedSubActionsWidth: shareSubActionsWidth ? next.subActionsWidth : prefs.sharedSubActionsWidth,
-    navLocked: prefs.navLocked,
-    subActionsLocked: prefs.subActionsLocked,
     modules: { ...prefs.modules, [moduleId]: next },
   };
 }
 
-/** Lock (or unlock) the Module Nav Column resize border. */
-export function setNavLocked(prefs: ShellLayoutPrefs, locked: boolean): ShellLayoutPrefs {
-  return { ...prefs, navLocked: locked };
+function setColumnLocked(
+  prefs: ShellLayoutPrefs,
+  moduleId: string,
+  column: "nav" | "subActions",
+  locked: boolean,
+): ShellLayoutPrefs {
+  const current = getModuleShellLayout(prefs, moduleId);
+  const next: ModuleShellLayout =
+    column === "nav"
+      ? {
+          ...current,
+          navLocked: locked,
+          navWidth: locked ? current.navWidth : clampNavWidth(prefs.sharedNavWidth),
+        }
+      : {
+          ...current,
+          subActionsLocked: locked,
+          subActionsWidth: locked ? current.subActionsWidth : clampSubActionsWidth(prefs.sharedSubActionsWidth),
+        };
+  return {
+    ...prefs,
+    modules: { ...prefs.modules, [moduleId]: next },
+  };
 }
 
-/** Lock (or unlock) the Module Sub Actions Column resize border. */
-export function setSubActionsLocked(prefs: ShellLayoutPrefs, locked: boolean): ShellLayoutPrefs {
-  return { ...prefs, subActionsLocked: locked };
+/** Lock (or unlock) the Module Nav Column resize border for `moduleId`, capturing its current width on lock. */
+export function setNavLocked(prefs: ShellLayoutPrefs, moduleId: string, locked: boolean): ShellLayoutPrefs {
+  return setColumnLocked(prefs, moduleId, "nav", locked);
+}
+
+/** Lock (or unlock) the Module Sub Actions Column resize border for `moduleId`, capturing its current width on lock. */
+export function setSubActionsLocked(prefs: ShellLayoutPrefs, moduleId: string, locked: boolean): ShellLayoutPrefs {
+  return setColumnLocked(prefs, moduleId, "subActions", locked);
 }
 
 export function readShellLayoutPrefs(storage?: ShellLayoutStorage): ShellLayoutPrefs {

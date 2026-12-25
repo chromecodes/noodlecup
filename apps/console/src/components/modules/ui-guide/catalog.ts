@@ -33,7 +33,7 @@ export const SHELL_COLUMNS: readonly ShellColumnCatalogEntry[] = [
   {
     id: "module-nav",
     name: "Module Nav Column",
-    behavior: "Module navigation (thread sidebar in Chat/Home/Dashboard/Usage/Git, section lists elsewhere). Expandable/collapsible; open state persisted per module, width shared across modules with a Lock/Unlock border icon.",
+    behavior: "Module navigation (thread sidebar in Chat/Home/Dashboard/Usage/Git, section lists elsewhere). Expandable/collapsible; open state and width lock persisted per module, width shared across unlocked modules with a Lock/Unlock border icon.",
     width: "180–420px",
     resizeBounds: "180–420px drag-resizable",
     shortcut: "Ctrl/Cmd+B",
@@ -55,7 +55,7 @@ export const SHELL_COLUMNS: readonly ShellColumnCatalogEntry[] = [
   {
     id: "module-sub-actions",
     name: "Module Sub Actions Column",
-    behavior: "Secondary tools & inspectors for the active module (RightPanel tabs in Chat, File Inspector in Vault, Note Details in Notes). Expandable/collapsible; open state persisted per module, width shared across modules with a Lock/Unlock border icon.",
+    behavior: "Secondary tools & inspectors for the active module (RightPanel tabs in Chat, File Inspector in Vault, Note Details in Notes). Expandable/collapsible; open state and width lock persisted per module, width shared across unlocked modules with a Lock/Unlock border icon.",
     width: "280–760px",
     resizeBounds: "280–760px drag-resizable",
     shortcut: "Ctrl/Cmd+J",

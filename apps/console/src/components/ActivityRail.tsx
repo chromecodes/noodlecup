@@ -71,14 +71,14 @@ export function ActivityRail({
   return (
     <nav
       aria-label="Activity"
-      className="flex w-12 shrink-0 flex-col bg-[var(--sidebar)]"
+      className="flex min-h-0 w-full flex-1 flex-col bg-[var(--sidebar)]"
       onContextMenu={(e) => {
         e.preventDefault();
         onCustomizeRail();
       }}
     >
       {/* Top/middle scrollable customizable module list (order/badges/active indicator unchanged) */}
-      <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto px-1.5 py-2">
+      <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto px-1 py-2">
         {modules.map((mod, index) => {
           const active = mod.id === activeModuleId;
           const badge = showBadges ? badges[mod.id] : null;
@@ -137,7 +137,7 @@ export function ActivityRail({
           holds ONLY Customize (hidden-module overflow popover + Customize
           action) and the Settings gear. Profile & Theme live in Settings;
           the logo lives in the h-11 footer bar below this rail. */}
-      <div className="mt-auto flex flex-col items-center gap-1 border-t border-[var(--border-hairline)] px-1.5 py-2">
+      <div className="mt-auto flex shrink-0 flex-col items-center gap-1 border-t border-[var(--border-hairline)] px-1 py-2">
         <Popover
           open={overflowOpen}
           onOpenChange={(next) => setOverflowOpen(next)}

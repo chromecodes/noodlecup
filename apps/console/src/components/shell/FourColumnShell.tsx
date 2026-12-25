@@ -62,14 +62,14 @@ export interface FourColumnShellProps {
 /**
  * The one canonical Noodlecup shell: Module Column (fixed 48px) ·
  * Module Nav Column (Ctrl/Cmd+B, drag-resizable 180–420px, widths shared
- * across modules) · Module Workspace Column (flexible) · Module Sub Actions
- * Column (Ctrl/Cmd+J, drag-resizable 280–760px, widths shared across
- * modules). Every module renders through this shell; each column owns a Top
- * Bar and Footer Bar slot. The Top Bars are **always** rendered (even when
- * their slot content is empty) so their `border-b` hairlines form ONE
- * continuous strip across the entire window; the resize borders carry
- * Lock/Unlock icons that freeze the shared widths. Resizing any column
- * reflows the workspace, which automatically resyncs the native
+ * across unlocked modules) · Module Workspace Column (flexible) · Module Sub
+ * Actions Column (Ctrl/Cmd+J, drag-resizable 280–760px, widths shared across
+ * unlocked modules). Every module renders through this shell; each column
+ * owns a Top Bar and Footer Bar slot. The Top Bars are **always** rendered
+ * (even when their slot content is empty) so their `border-b` hairlines form
+ * ONE continuous strip across the entire window; the resize borders carry
+ * Lock/Unlock icons that freeze widths individually per module. Resizing any
+ * column reflows the workspace, which automatically resyncs the native
  * `WebContentsView` bounds inside Chat's Sub Actions via the existing
  * `ResizeObserver` in `BrowserTab`.
  */
@@ -88,13 +88,15 @@ export function FourColumnShell({
   subActionsFooter,
   layout,
   onLayoutChange,
-  navLocked = false,
-  subActionsLocked = false,
+  navLocked,
+  subActionsLocked,
   onToggleNavLock,
   onToggleSubActionsLock,
 }: FourColumnShellProps) {
   const showNav = layout.navOpen && nav !== null && nav !== undefined;
   const showSubActions = layout.subActionsOpen && subActions !== null && subActions !== undefined;
+  const isNavLocked = navLocked ?? layout.navLocked;
+  const isSubActionsLocked = subActionsLocked ?? layout.subActionsLocked;
 
   return (
     <div className="flex h-full min-w-0 flex-1 text-[var(--foreground)]">
@@ -109,16 +111,18 @@ export function FourColumnShell({
         style={{ width: MODULE_COLUMN_WIDTH }}
       >
         {/* Always rendered (h-10) so the Module Column top bar aligns with every other column. */}
-        <ColumnHeader label="Module Column top bar">{moduleColumnHeader}</ColumnHeader>
+        <ColumnHeader label="Module Column top bar" className="justify-center px-1.5">
+          {moduleColumnHeader}
+        </ColumnHeader>
         <div className="flex min-h-0 flex-1 flex-col">{moduleColumn}</div>
         {/* alwaysShow: the logo-only footer bar keeps the bottom seam unbroken;
             centered with tight padding so the 32px mark sits in the 48px column. */}
-        <ColumnFooter label="Module Column footer bar" alwaysShow className="justify-center px-2">
+        <ColumnFooter label="Module Column footer bar" alwaysShow className="justify-center px-1.5">
           {moduleColumnFooter}
         </ColumnFooter>
       </section>
 
-      {/* 2 · Module Nav Column — Ctrl/Cmd+B, drag-resizable, shared width */}
+      {/* 2 · Module Nav Column — Ctrl/Cmd+B, drag-resizable, shared unlocked width */}
       {showNav ? (
         <section
           data-slot={SHELL_SLOTS.moduleNav}
@@ -139,7 +143,7 @@ export function FourColumnShell({
             max={NAV_MAX_WIDTH}
             ariaLabel="Resize Module Nav Column"
             onChange={(navWidth) => onLayoutChange({ navWidth })}
-            locked={navLocked}
+            locked={isNavLocked}
             onToggleLock={onToggleNavLock}
           />
         </section>
@@ -162,7 +166,7 @@ export function FourColumnShell({
         <ColumnFooter label="Module Workspace Column footer bar">{workspaceFooter}</ColumnFooter>
       </section>
 
-      {/* 4 · Module Sub Actions Column — Ctrl/Cmd+J, drag-resizable, shared width */}
+      {/* 4 · Module Sub Actions Column — Ctrl/Cmd+J, drag-resizable, shared unlocked width */}
       {showSubActions ? (
         <section
           data-slot={SHELL_SLOTS.moduleSubActions}
@@ -178,7 +182,7 @@ export function FourColumnShell({
             max={SUB_ACTIONS_MAX_WIDTH}
             ariaLabel="Resize Module Sub Actions Column"
             onChange={(subActionsWidth) => onLayoutChange({ subActionsWidth })}
-            locked={subActionsLocked}
+            locked={isSubActionsLocked}
             onToggleLock={onToggleSubActionsLock}
           />
           {/* Always rendered (h-10): the Sub Actions top bar never disappears,

@@ -77,8 +77,8 @@ export function ColumnResizeHandle({
         e.stopPropagation();
         onToggleLock();
       }}
-      aria-label={ariaLabel.replace(/^Resize /, locked ? "Unlock " : "Lock ")}
-      title={locked ? "Unlock column width" : "Lock column width"}
+      aria-label={`${ariaLabel.replace(/^Resize /, locked ? "Unlock " : "Lock ")} for this module`}
+      title={locked ? "Unlock width for this module" : "Lock width for this module"}
       aria-pressed={locked}
       className={cn(
         "nc-no-drag absolute top-1/2 left-1/2 z-20 inline-flex h-5 w-5 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--sidebar)] transition outline-none focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--ring)]",

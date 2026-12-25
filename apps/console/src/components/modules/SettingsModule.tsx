@@ -144,7 +144,7 @@ export function SettingsSubActionsSlot({ ctx }: { ctx: ModuleContext }) {
         </div>
       </div>
       <p className="text-[11px] leading-relaxed text-[var(--subtle-foreground)]">
-        Press Ctrl/Cmd+J to open or collapse this Module Sub Actions Column. Open state is remembered per module; width is shared across modules.
+        Press Ctrl/Cmd+J to open or collapse this Module Sub Actions Column. Open state and width locks are remembered per module; unlocked widths are shared across modules.
       </p>
     </div>
   );

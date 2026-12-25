@@ -408,7 +408,7 @@ export function UiGuideWorkspaceSlot() {
                   stays visible, the Module Nav Column lists the six Settings sections, and the Module Workspace
                   Column renders the active section.
                 </li>
-                <li>Nav/Sub Actions open state persists <strong className="text-[var(--foreground)]">per module</strong> while widths are <strong className="text-[var(--foreground)]">shared across modules</strong> and lockable from the resize borders (key <span className="font-mono">noodlecup:shell-layout</span>).</li>
+                <li>Nav/Sub Actions open state and width locks persist <strong className="text-[var(--foreground)]">per module</strong> while unlocked widths are <strong className="text-[var(--foreground)]">shared across modules</strong> (key <span className="font-mono">noodlecup:shell-layout</span>).</li>
                 <li>Chat keeps per-thread Sub Actions tab memory; native browser views resync via ResizeObserver as columns resize.</li>
               </ul>
             </Card>

@@ -253,11 +253,12 @@ export function App() {
 
   // --- Canonical 4-column shell layout (per module) ---
   const storedLayout = getModuleShellLayout(shellPrefs, activeModuleId);
-  // Chat's Sub Actions width/open stay synced with the right-panel state so
-  // per-thread tab memory (`rightPanelPrefs`) keeps working untouched.
+  // Chat's Sub Actions open state stays synced with the right-panel state so
+  // per-thread tab memory (`rightPanelPrefs`) keeps working untouched, while
+  // width (shared or individually locked for Chat) comes from `shellPrefs`.
   const activeLayout: ModuleShellLayout =
     activeModuleId === "chat"
-      ? { ...storedLayout, subActionsOpen: rightPanel.open, subActionsWidth: rightPanel.width }
+      ? { ...storedLayout, subActionsOpen: rightPanel.open }
       : storedLayout;
 
   const updateShellLayout = useCallback((moduleId: string, patch: Partial<ModuleShellLayout>) => {
@@ -268,61 +269,62 @@ export function App() {
     });
   }, []);
 
-  /** Lock/unlock the Module Nav Column resize border (freezes the shared width). */
+  /** Lock/unlock the Module Nav Column resize border for the active module. */
   const toggleNavLock = useCallback(() => {
     setShellPrefs((cur) => {
-      const next = setNavLocked(cur, !cur.navLocked);
+      const current = getModuleShellLayout(cur, activeModuleId);
+      const next = setNavLocked(cur, activeModuleId, !current.navLocked);
       writeShellLayoutPrefs(next);
       return next;
     });
-  }, []);
+  }, [activeModuleId]);
 
-  /** Lock/unlock the Module Sub Actions Column resize border (freezes the shared width). */
+  /** Lock/unlock the Module Sub Actions Column resize border for the active module. */
   const toggleSubActionsLock = useCallback(() => {
     setShellPrefs((cur) => {
-      const next = setSubActionsLocked(cur, !cur.subActionsLocked);
+      const current = getModuleShellLayout(cur, activeModuleId);
+      const next = setSubActionsLocked(cur, activeModuleId, !current.subActionsLocked);
       writeShellLayoutPrefs(next);
       return next;
     });
-  }, []);
+  }, [activeModuleId]);
 
   const handleShellLayoutChange = useCallback(
     (patch: Partial<ModuleShellLayout>) => {
       updateShellLayout(activeModuleId, patch);
       if (
         activeModuleId === "chat" &&
-        (patch.subActionsOpen !== undefined || patch.subActionsWidth !== undefined)
+        (patch.subActionsOpen !== undefined ||
+          (patch.subActionsWidth !== undefined && !activeLayout.subActionsLocked))
       ) {
         const cur = rightPanelRef.current;
         applyRightPanel({
           ...cur,
           open: patch.subActionsOpen ?? cur.open,
-          width: patch.subActionsWidth ?? cur.width,
+          width:
+            patch.subActionsWidth !== undefined && !activeLayout.subActionsLocked
+              ? patch.subActionsWidth
+              : cur.width,
         });
       }
     },
-    [activeModuleId, applyRightPanel, updateShellLayout],
+    [activeLayout.subActionsLocked, activeModuleId, applyRightPanel, updateShellLayout],
   );
 
-  // Sync Chat shell width/open into prefs whenever the right panel changes
+  // Sync Chat shell open state into prefs whenever the right panel changes
   // elsewhere (WorkspaceTopBar toggle, parallel-tab creation, Ctrl/Cmd+J).
-  // `force: true`: the right panel owns its own width drag, so its width is
-  // the source of truth for Chat even while the shell border is locked.
+  // Width is owned by FourColumnShell (`shellPrefs`), never overwritten from
+  // `rightPanel.width`.
   useEffect(() => {
     if (activeModuleId !== "chat") return;
     setShellPrefs((cur) => {
       const stored = getModuleShellLayout(cur, "chat");
-      if (stored.subActionsOpen === rightPanel.open && stored.subActionsWidth === rightPanel.width) return cur;
-      const next = updateModuleShellLayout(
-        cur,
-        "chat",
-        { subActionsOpen: rightPanel.open, subActionsWidth: rightPanel.width },
-        { force: true },
-      );
+      if (stored.subActionsOpen === rightPanel.open) return cur;
+      const next = updateModuleShellLayout(cur, "chat", { subActionsOpen: rightPanel.open });
       writeShellLayoutPrefs(next);
       return next;
     });
-  }, [activeModuleId, rightPanel.open, rightPanel.width]);
+  }, [activeModuleId, rightPanel.open]);
 
   const hasModuleNav = !!activeModule?.hasThreadSidebar || !!activeModule?.renderNav;
 
@@ -1177,8 +1179,8 @@ export function App() {
     <FourColumnShell
       layout={activeLayout}
       onLayoutChange={handleShellLayoutChange}
-      navLocked={shellPrefs.navLocked}
-      subActionsLocked={shellPrefs.subActionsLocked}
+      navLocked={activeLayout.navLocked}
+      subActionsLocked={activeLayout.subActionsLocked}
       onToggleNavLock={toggleNavLock}
       onToggleSubActionsLock={toggleSubActionsLock}
       moduleColumnHeader={navToggleButton}
