@@ -285,3 +285,97 @@ CREATE TABLE IF NOT EXISTS project_memories (
 );
 CREATE INDEX IF NOT EXISTS idx_project_memories_scope ON project_memories(scope, project_id, updated_at DESC);
 `;
+
+/**
+ * Phase T4-T7: SSH hosts, read-only DB connections, managed services,
+ * scheduled tasks, and secret requests (name-only credentials live in
+ * SecretStore). Append-only: MIGRATION_001_SQL..007_SQL are never rewritten.
+ */
+export const MIGRATION_008_SQL = `
+CREATE TABLE IF NOT EXISTS ssh_hosts (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  label TEXT NOT NULL,
+  alias TEXT,
+  hostname TEXT NOT NULL,
+  user TEXT,
+  port INTEGER NOT NULL DEFAULT 22,
+  identity_note TEXT,
+  remote_runtime_dir TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ssh_hosts_created ON ssh_hosts(created_at ASC);
+
+CREATE TABLE IF NOT EXISTS db_connections (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  project_id TEXT,
+  label TEXT NOT NULL,
+  engine TEXT NOT NULL,
+  host TEXT,
+  port INTEGER,
+  database_name TEXT,
+  file_path TEXT,
+  ssl_mode TEXT,
+  has_secret INTEGER NOT NULL DEFAULT 0,
+  read_only INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_db_connections_project ON db_connections(project_id);
+
+CREATE TABLE IF NOT EXISTS service_instances (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  project_id TEXT,
+  name TEXT NOT NULL,
+  command TEXT NOT NULL,
+  args_json TEXT NOT NULL DEFAULT '[]',
+  cwd TEXT,
+  port INTEGER,
+  auto_restart INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'stopped',
+  pid INTEGER,
+  last_exit_code INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_service_instances_project ON service_instances(project_id);
+
+CREATE TABLE IF NOT EXISTS scheduled_tasks (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  project_id TEXT,
+  thread_id TEXT,
+  name TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  cron_expression TEXT,
+  run_at INTEGER,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_run_at INTEGER,
+  last_status TEXT,
+  last_error TEXT,
+  next_run_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_due ON scheduled_tasks(enabled, next_run_at);
+
+CREATE TABLE IF NOT EXISTS secret_requests (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  thread_id TEXT,
+  label TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  env_name TEXT,
+  target_scope TEXT NOT NULL,
+  target_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_secret_requests_status ON secret_requests(status, created_at DESC);
+`;

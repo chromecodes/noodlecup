@@ -62,6 +62,8 @@ const TOOL_RISKS: Readonly<Record<string, ActionRisk>> = {
   browser_computed_styles: "read",
   browser_eval_js: "eval",
   browser_run_playwright: "eval",
+  browser_webmcp_list: "read",
+  browser_webmcp_call: "interact",
   browser_request_takeover: "read",
 };
 

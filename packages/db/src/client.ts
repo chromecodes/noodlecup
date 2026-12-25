@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { MIGRATION_001_SQL, MIGRATION_002_SQL, MIGRATION_003_SQL, MIGRATION_004_SQL, MIGRATION_005_SQL, MIGRATION_006_SQL, MIGRATION_007_SQL } from "./migrations.js";
+import { MIGRATION_001_SQL, MIGRATION_002_SQL, MIGRATION_003_SQL, MIGRATION_004_SQL, MIGRATION_005_SQL, MIGRATION_006_SQL, MIGRATION_007_SQL, MIGRATION_008_SQL } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
 
@@ -29,6 +29,26 @@ export function ensureColumn(db: SqliteDb, table: string, column: string, ddl: s
 /** Idempotently ensure every post-release `threads` column exists. */
 export function ensureThreadColumns(db: SqliteDb): void {
   for (const col of THREADS_ADDED_COLUMNS) ensureColumn(db, "threads", col.name, col.ddl);
+}
+
+/**
+ * Columns added to `mcp_servers` for Phase T4-T7 (headers, OAuth metadata,
+ * per-tool allow/deny filters). Key names/metadata only — never secret values.
+ */
+export const MCP_SERVER_ADDED_COLUMNS: ReadonlyArray<{ name: string; ddl: string }> = [
+  { name: "header_names_json", ddl: "TEXT NOT NULL DEFAULT '[]'" },
+  { name: "oauth_client_id", ddl: "TEXT" },
+  { name: "oauth_scopes_json", ddl: "TEXT NOT NULL DEFAULT '[]'" },
+  { name: "oauth_auth_url", ddl: "TEXT" },
+  { name: "oauth_token_url", ddl: "TEXT" },
+  { name: "oauth_connected", ddl: "INTEGER NOT NULL DEFAULT 0" },
+  { name: "allowed_tools_json", ddl: "TEXT" },
+  { name: "denied_tools_json", ddl: "TEXT NOT NULL DEFAULT '[]'" },
+];
+
+/** Idempotently ensure every post-release `mcp_servers` column exists. */
+export function ensureMcpServerColumns(db: SqliteDb): void {
+  for (const col of MCP_SERVER_ADDED_COLUMNS) ensureColumn(db, "mcp_servers", col.name, col.ddl);
 }
 
 export function openDb(path: string): SqliteDb {
@@ -131,6 +151,8 @@ export function migrate(db: SqliteDb): void {
   db.exec(MIGRATION_005_SQL);
   db.exec(MIGRATION_006_SQL);
   db.exec(MIGRATION_007_SQL);
+  db.exec(MIGRATION_008_SQL);
+  ensureMcpServerColumns(db);
   if (threadsProjectIdIsNotNull(db)) {
     rebuildThreadsTable(db);
   } else if (!threadsHasBranchName(db)) {

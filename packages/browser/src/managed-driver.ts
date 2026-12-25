@@ -41,6 +41,11 @@ import type {
   ViewportOptions,
   WaitOptions,
   WaitResult,
+  WebMcpCallOptions,
+  WebMcpCallResult,
+  WebMcpListOptions,
+  WebMcpListResult,
+  WebMcpToolInfo,
 } from "./types.js";
 import { assertUrlAllowed, normalizeNavigationUrl } from "./policy.js";
 import { detectChromePath, describeChromeSearch, isExecutableFile } from "./chrome-detect.js";
@@ -130,10 +135,10 @@ function clampCoord(value: unknown): number {
   return Math.max(0, value);
 }
 
-/** Convert a snapshot ref (`e1` or `[e1]`) to a CSS selector; other values pass through. */
+/** Convert a snapshot ref (`e1`, `@e1`, or `[e1]`) to a CSS selector; other values pass through. */
 export function refToSelector(refOrSelector: string): string {
   const trimmed = refOrSelector.trim();
-  const refMatch = /^\[?(e\d+)\]?$/.exec(trimmed);
+  const refMatch = /^\[?@?(e\d+)\]?$/.exec(trimmed);
   if (refMatch?.[1]) return `[data-noodlecup-ref="${refMatch[1]}"]`;
   return refOrSelector;
 }
@@ -1038,6 +1043,119 @@ ${script}
     const page = await this.requirePage(opts.tabId);
     const raw = await page.evaluate(A11Y_AUDIT_PAGE_FN);
     return buildA11yAuditReport(page.url(), raw);
+  }
+
+  async webmcpList(opts: WebMcpListOptions = {}): Promise<WebMcpListResult> {
+    const page = await this.requirePage(opts.tabId);
+    return page.evaluate(async (): Promise<WebMcpListResult> => {
+      const scope = navigator as unknown as {
+        modelContext?: {
+          listTools?: () => unknown;
+          getTools?: () => unknown;
+          tools?: unknown;
+        };
+      };
+      const mc = scope.modelContext;
+      if (!mc) return { supported: false, tools: [] };
+      try {
+        let raw: unknown;
+        if (typeof mc.listTools === "function") raw = await mc.listTools();
+        else if (typeof mc.getTools === "function") raw = await mc.getTools();
+        else if (Array.isArray(mc.tools)) raw = mc.tools;
+        if (
+          raw &&
+          typeof raw === "object" &&
+          !Array.isArray(raw) &&
+          Array.isArray((raw as { tools?: unknown }).tools)
+        ) {
+          raw = (raw as { tools: unknown[] }).tools;
+        }
+        const list = Array.isArray(raw) ? raw : [];
+        const tools: WebMcpToolInfo[] = [];
+        for (const item of list) {
+          if (typeof item === "string" && item.trim()) {
+            tools.push({ name: item.trim() });
+            continue;
+          }
+          if (!item || typeof item !== "object") continue;
+          const rec = item as Record<string, unknown>;
+          const toolName = typeof rec.name === "string" ? rec.name.trim() : "";
+          if (!toolName) continue;
+          const description = typeof rec.description === "string" ? rec.description : undefined;
+          const schemaCandidate = rec.inputSchema ?? rec.parameters ?? rec.input_schema;
+          const inputSchema =
+            schemaCandidate && typeof schemaCandidate === "object" && !Array.isArray(schemaCandidate)
+              ? (schemaCandidate as Record<string, unknown>)
+              : undefined;
+          tools.push({
+            name: toolName,
+            ...(description ? { description } : {}),
+            ...(inputSchema ? { inputSchema } : {}),
+          });
+        }
+        return { supported: true, tools };
+      } catch (error) {
+        return {
+          supported: true,
+          tools: [],
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    });
+  }
+
+  async webmcpCall(
+    name: string,
+    args: Record<string, unknown> = {},
+    opts: WebMcpCallOptions = {},
+  ): Promise<WebMcpCallResult> {
+    const page = await this.requirePage(opts.tabId);
+    return page.evaluate(
+      async ({ toolName, toolArgs }): Promise<WebMcpCallResult> => {
+        const scope = navigator as unknown as {
+          modelContext?: {
+            callTool?: (input: { name: string; arguments: Record<string, unknown> }) => unknown;
+            executeTool?: (input: { name: string; arguments: Record<string, unknown> }) => unknown;
+            invokeTool?: (name: string, args: Record<string, unknown>) => unknown;
+          };
+        };
+        const mc = scope.modelContext;
+        if (!mc) {
+          return {
+            ok: false,
+            supported: false,
+            tool: toolName,
+            error: "WebMCP (navigator.modelContext) is not available on this page",
+          };
+        }
+        try {
+          let result: unknown;
+          if (typeof mc.callTool === "function") {
+            result = await mc.callTool({ name: toolName, arguments: toolArgs });
+          } else if (typeof mc.executeTool === "function") {
+            result = await mc.executeTool({ name: toolName, arguments: toolArgs });
+          } else if (typeof mc.invokeTool === "function") {
+            result = await mc.invokeTool(toolName, toolArgs);
+          } else {
+            return {
+              ok: false,
+              supported: true,
+              tool: toolName,
+              error: "WebMCP callTool is not available on this page",
+            };
+          }
+          return { ok: true, supported: true, tool: toolName, result };
+        } catch (error) {
+          return {
+            ok: false,
+            supported: true,
+            tool: toolName,
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      },
+      { toolName: name, toolArgs: args },
+    );
   }
 
   async requestTakeover(req: TakeoverRequest = {}): Promise<TakeoverEvent> {

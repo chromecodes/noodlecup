@@ -12,6 +12,9 @@ import {
   defaultOrchestrationMcpCliPath,
   McpGateway,
   mcpEnvSecretRef,
+  mcpHeaderSecretRef,
+  mcpOauthAccessTokenRef,
+  mcpOauthClientSecretRef,
 } from "./mcp-gateway.js";
 
 const dirs: string[] = [];
@@ -185,6 +188,113 @@ describe("McpGateway", () => {
       expect(res.ok).toBe(true);
       expect(res.toolCount).toBe(1);
       expect(res.tools).toEqual([{ name: "ping_remote", description: "Remote ping" }]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("handles HTTP header/OAuth secrets as env placeholders only and filters probe tools", async () => {
+    const seen: Array<Record<string, string | string[] | undefined>> = [];
+    const srv = createServer((req, res) => {
+      seen.push({ authorization: req.headers.authorization, "x-api-key": req.headers["x-api-key"] });
+      let body = "";
+      req.on("data", (c) => { body += c.toString("utf8"); });
+      req.on("end", () => {
+        const msg = JSON.parse(body || "{}");
+        if (msg.method === "initialize") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05" } }));
+        } else if (msg.method === "tools/list") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { tools: [{ name: "keep" }, { name: "deny" }, { name: "other" }] },
+          }));
+        } else {
+          res.writeHead(404);
+          res.end();
+        }
+      });
+    });
+    servers.push(srv);
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const addr = srv.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    const d = tempDir();
+    const db = openDb(join(d, "app.db"));
+    try {
+      const repos = createRepositories(db);
+      const ss = await createSecretStore({ backend: "encrypted-file", homeDir: d });
+      const proj = repos.projects.create({ name: "P", rootPath: join(d, "p") });
+      const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: d });
+      const thr = repos.threads.create({ projectId: proj.id, profileId: prof.id });
+      const gw = new McpGateway(repos, ss, {
+        home: d,
+        dbPath: join(d, "app.db"),
+        browserMcp: { enabled: false },
+        orchestrationMcp: { enabled: false },
+        devtoolsMcp: { enabled: false },
+      });
+      const created = repos.mcpServers.create({
+        name: "secure-http",
+        transport: "http",
+        url: `http://127.0.0.1:${port}/mcp`,
+        headerNames: ["Authorization", "X-Api-Key"],
+        allowedTools: ["keep", "deny"],
+        deniedTools: ["deny"],
+      });
+      await gw.saveHeaderSecrets(created.id, {
+        Authorization: "Bearer header-secret-value",
+        "X-Api-Key": "api-key-secret-value",
+      });
+
+      const built = gw.buildSessionConfig(thr);
+      const parsed = JSON.parse(readFileSync(built.mcpConfigPath!, "utf8"));
+      expect(parsed.mcpServers["secure-http"].headers).toEqual({
+        Authorization: "${Authorization}",
+        "X-Api-Key": "${X-Api-Key}",
+      });
+      const raw = readFileSync(built.mcpConfigPath!, "utf8");
+      expect(raw).not.toContain("header-secret-value");
+      expect(raw).not.toContain("api-key-secret-value");
+
+      const envSecrets = await gw.resolveEnvSecretsForThread(thr);
+      expect(envSecrets).toEqual({
+        Authorization: "Bearer header-secret-value",
+        "X-Api-Key": "api-key-secret-value",
+      });
+      expect(await ss.get(mcpHeaderSecretRef(created.id, "X-Api-Key"))).toBe("api-key-secret-value");
+
+      const probe = await gw.testServer(created.id);
+      expect(probe.ok).toBe(true);
+      expect(probe.toolCount).toBe(1);
+      expect(probe.tools).toEqual([{ name: "keep" }]);
+      expect(seen[0]?.authorization).toBe("Bearer header-secret-value");
+      expect(seen[0]?.["x-api-key"]).toBe("api-key-secret-value");
+
+      // OAuth access token resolves as a bearer header only when no explicit Authorization header exists.
+      const oauthSrv = repos.mcpServers.create({
+        name: "oauth-http",
+        transport: "http",
+        url: `http://127.0.0.1:${port}/oauth`,
+        oauthConnected: true,
+        headerNames: [],
+      });
+      await ss.set(mcpOauthAccessTokenRef(oauthSrv.id), "oauth-token-value");
+      const oauthHeaders = await gw.resolveHeaderSecrets(oauthSrv);
+      expect(oauthHeaders).toEqual({ Authorization: "Bearer oauth-token-value" });
+
+      await gw.saveOauthClientSecret(created.id, "client-secret-value");
+      expect(await ss.get(mcpOauthClientSecretRef(created.id))).toBe("client-secret-value");
+      await gw.deleteOauthSecrets(created.id);
+      expect(await ss.get(mcpOauthClientSecretRef(created.id))).toBeNull();
+      expect(await ss.get(mcpOauthAccessTokenRef(created.id))).toBeNull();
+
+      await gw.deleteHeaderSecrets(created.id, created.headerNames);
+      expect(await ss.get(mcpHeaderSecretRef(created.id, "Authorization"))).toBeNull();
+      expect(await ss.get(mcpHeaderSecretRef(created.id, "X-Api-Key"))).toBeNull();
     } finally {
       db.close();
     }

@@ -194,6 +194,82 @@ describe("TerminalManager", () => {
     expect(m.has("b")).toBe(false);
   });
 
+  it("tracks detached session metadata, resize updates, archived scrollback, and remove", async () => {
+    const m = makeManager();
+    const dir = mkdtempSync(join(tmpdir(), "nc-term-meta-"));
+    try {
+      expect(m.record("ghost")).toBeNull();
+      expect(m.list()).toEqual([]);
+      expect(m.remove("ghost")).toBe(false);
+
+      const before = Date.now();
+      expect(
+        m.open("meta-1", dir, {
+          shell: "/bin/sh",
+          cols: 100,
+          rows: 30,
+          projectId: "proj-1",
+          threadId: "thread-1",
+        }),
+      ).toBe(true);
+      const opened = m.record("meta-1")!;
+      expect(opened.id).toBe("meta-1");
+      expect(opened.termId).toBe("meta-1");
+      expect(opened.projectId).toBe("proj-1");
+      expect(opened.threadId).toBe("thread-1");
+      expect(opened.cols).toBe(100);
+      expect(opened.rows).toBe(30);
+      expect(opened.alive).toBe(true);
+      expect(opened.exitCode).toBeNull();
+      expect(typeof opened.pid).toBe("number");
+      expect(opened.createdAt).toBeGreaterThanOrEqual(before);
+      expect(m.list().map((r) => r.id)).toEqual(["meta-1"]);
+
+      expect(m.resize("meta-1", 120, 40)).toBe(true);
+      expect(m.record("meta-1")).toMatchObject({ cols: 120, rows: 40 });
+
+      m.write("meta-1", "echo META_SCROLLBACK_OK\n");
+      await waitFor(() => m.scrollback("meta-1").includes("META_SCROLLBACK_OK"));
+
+      const exits: Array<{ id: string; code: number | null }> = [];
+      m.onExit((id, code) => exits.push({ id, code }));
+      m.write("meta-1", "exit 4\n");
+      await waitFor(() => exits.some((e) => e.id === "meta-1"));
+      const finished = m.record("meta-1")!;
+      expect(finished.alive).toBe(false);
+      expect(finished.exitCode).toBe(4);
+      expect(finished.pid).toBeNull();
+      expect(m.has("meta-1")).toBe(false);
+      expect(m.scrollback("meta-1")).toContain("META_SCROLLBACK_OK");
+      // Finished metadata stays inspectable until explicitly removed.
+      expect(m.list().map((r) => r.id)).toContain("meta-1");
+
+      expect(m.kill("meta-1")).toBe(false);
+      expect(m.remove("meta-1")).toBe(true);
+      expect(m.record("meta-1")).toBeNull();
+      expect(m.scrollback("meta-1")).toBe("");
+      expect(m.list()).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("kill returns true for live sessions and remove forgets metadata immediately", async () => {
+    const m = makeManager();
+    expect(m.kill("ghost")).toBe(false);
+    expect(m.open("kill-me", tmpdir(), { shell: "/bin/sh" })).toBe(true);
+    expect(m.kill("kill-me")).toBe(true);
+    await waitFor(() => !m.has("kill-me"));
+    expect(m.record("kill-me")?.alive).toBe(false);
+    expect(m.list()).toHaveLength(1);
+
+    expect(m.open("remove-me", tmpdir(), { shell: "/bin/sh" })).toBe(true);
+    expect(m.remove("remove-me")).toBe(true);
+    expect(m.record("remove-me")).toBeNull();
+    expect(m.list().map((r) => r.id)).toEqual(["kill-me"]);
+    await waitFor(() => !m.has("remove-me"));
+  });
+
   it("caps scrollback at the 128 KB ring buffer", async () => {
     const m = makeManager();
     m.open("t-cap", tmpdir(), { shell: "/bin/sh" });

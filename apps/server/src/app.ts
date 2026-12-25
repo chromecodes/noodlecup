@@ -1,3 +1,4 @@
+import { randomBytes, randomUUID } from "node:crypto";
 import { join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
@@ -20,6 +21,7 @@ import {
   BrowserViewportInputSchema,
   CreateAttachmentSchema,
   CreateBrowserRecipeSchema,
+  CreateDbConnectionSchema,
   CreateMcpServerSchema,
   CreateMemorySchema,
   CreateNoteSchema,
@@ -27,8 +29,14 @@ import {
   CreateProjectSchema,
   CreatePromptSchema,
   CreateQueuedMessageSchema,
+  CreateScheduledTaskSchema,
+  CreateSecretRequestSchema,
+  CreateServiceInstanceSchema,
+  CreateSshHostSchema,
+  CreateTerminalSchema,
   CreateThreadSchema,
   CreateTicketSchema,
+  FulfillSecretRequestSchema,
   ForkThreadSchema,
   FsMkdirSchema,
   GitCheckoutInputSchema,
@@ -37,21 +45,31 @@ import {
   GitPushInputSchema,
   GitStageInputSchema,
   LoginStartSchema,
+  McpImportApplySchema,
+  McpOauthStatusInputSchema,
   OpenInAppInputSchema,
+  PatchDbConnectionSchema,
   PatchMcpServerSchema,
   PatchMemorySchema,
   PatchNoteSchema,
   PatchProfileSchema,
   PatchProjectSchema,
   PatchPromptSchema,
+  PatchScheduledTaskSchema,
+  PatchServiceInstanceSchema,
+  PatchSshHostSchema,
   PatchThreadSchema,
   PatchTicketSchema,
   PermissionResponseSchema,
   PutVaultFileSchema,
+  ResizeTerminalSchema,
   ResolveHandoverSchema,
   RetryMessageSchema,
   SecretInputSchema,
   SendMessageSchema,
+  SshExecInputSchema,
+  TailscaleServeInputSchema,
+  TerminalInputSchema,
   UpdateBrowserRecipeSchema,
   VaultArchiveInputSchema,
   VaultRestoreInputSchema,
@@ -63,7 +81,7 @@ import {
   type ThreadStats,
 } from "@noodlecup/domain";
 import { createAllBridges } from "@noodlecup/bridges";
-import { type Repositories } from "@noodlecup/db";
+import { probeDbConnection, type Repositories } from "@noodlecup/db";
 import { createSecretStore, type SecretStore } from "./secrets/store.js";
 import { ConflictError, SessionManager, UnsupportedError } from "./runtime/session-manager.js";
 import { BrowserService, DEFAULT_BROWSER_SESSION, normalizeSessionKey } from "./runtime/browser-service.js";
@@ -94,12 +112,29 @@ import {
   formatAttachmentContext,
 } from "./runtime/attachment-store.js";
 import { listProjectFiles } from "./runtime/project-files.js";
-import { McpGateway } from "./runtime/mcp-gateway.js";
+import { McpGateway, mcpOauthAccessTokenRef } from "./runtime/mcp-gateway.js";
+import { previewMcpImports } from "./runtime/mcp-importer.js";
+import { listMcpPresets } from "./runtime/mcp-presets.js";
 import {
+  HTTP_MCP_TOOLS,
+  HTTP_MCP_TOKEN_SECRET_REF,
   ensureHttpMcpToken,
   handleHttpMcpRequest,
   verifyBearerToken,
 } from "./runtime/mcp-http.js";
+import {
+  SecretRequestError,
+  SecretRequestsService,
+  dbConnectionSecretRef,
+} from "./runtime/secret-requests.js";
+import { ServiceManager } from "./runtime/service-manager.js";
+import { Scheduler } from "./runtime/scheduler.js";
+import { SshManager } from "./runtime/connections/ssh-manager.js";
+import {
+  disableTailscaleServe,
+  enableTailscaleServe,
+  getTailscaleStatus,
+} from "./runtime/connections/tailscale-service.js";
 import { assertMemoryHasNoSecrets } from "./runtime/memory-guard.js";
 import { scanSkills } from "./runtime/skill-scanner.js";
 import {
@@ -441,6 +476,69 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
   // Prime the secret cache whenever a profile is about to be used via routes.
 
+  // ---- Phase T4-T7 runtime services (tools, connections, secrets, DB, services) ----
+  const secretRequests = new SecretRequestsService({
+    repos,
+    secretStore,
+    broadcast: (payload) => broadcastAll(payload),
+  });
+  const serviceManager = new ServiceManager({ repos });
+  const sshManager = new SshManager();
+  const scheduler = new Scheduler({
+    repos,
+    broadcast: (payload) => broadcastAll(payload),
+    sessionManager: {
+      sendMessage: (threadId, text) => sessionManager.sendMessage(threadId, text),
+    },
+  });
+
+  // Detached PTY registry shared by REST `/api/terminals` and `/ws` clients.
+  // REST-created sessions have no owning socket and survive socket closes;
+  // socket-opened sessions are killed when their opener closes (unless detached).
+  const terminals = new TerminalManager();
+  const termOwners = new Map<string, Set<WebSocket>>();
+  const validTermId = (v: unknown): v is string =>
+    typeof v === "string" && v.length > 0 && v.length <= 128 && !/[\u0000-\u001f\u007f]/.test(v);
+  const clampTermDimension = (v: unknown, min: number, max: number, fallback: number): number => {
+    if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
+    return Math.min(max, Math.max(min, Math.floor(v)));
+  };
+
+  terminals.onOutput((termId, data, stream) => {
+    const owners = termOwners.get(termId);
+    if (!owners) return;
+    const payload = JSON.stringify({ type: "terminal_output", termId, data, stream });
+    for (const ws of owners) { try { if (ws.readyState === ws.OPEN) ws.send(payload); } catch { /* dropped */ } }
+  });
+  terminals.onExit((termId, code) => {
+    const owners = termOwners.get(termId);
+    if (!owners) return;
+    termOwners.delete(termId);
+    const payload = JSON.stringify({ type: "terminal_exit", termId, code });
+    for (const ws of owners) { try { if (ws.readyState === ws.OPEN) ws.send(payload); } catch { /* dropped */ } }
+  });
+
+  /**
+   * Terminal cwd from a project/thread reference: the given project's or the
+   * thread's project root. `null` when neither resolves (callers fall back to
+   * the shared scratch dir). Synchronous so a WS open can attach input written
+   * right behind `terminal_open`.
+   */
+  const resolveTerminalCwd = (msg: { projectId?: unknown; threadId?: unknown }): string | null => {
+    if (typeof msg.projectId === "string") {
+      const project = repos.projects.get(msg.projectId);
+      if (project) return project.rootPath;
+    }
+    if (typeof msg.threadId === "string") {
+      const thread = repos.threads.get(msg.threadId);
+      if (thread?.projectId) {
+        const project = repos.projects.get(thread.projectId);
+        if (project) return project.rootPath;
+      }
+    }
+    return null;
+  };
+
   const scheduleGitDiffChanged = (projectId: string): void => {
     if (!projectId || gitDiffTimers.has(projectId)) return;
     const timer = setTimeout(() => {
@@ -603,6 +701,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
 
   const bad = (code: number, message: string) => ({ statusCode: code, error: message });
   const parse = <T>(schema: { safeParse: (v: unknown) => { success: boolean; data?: T; error?: unknown } }, body: unknown) => schema.safeParse(body);
+  const sendSecretRequestError = (reply: FastifyReply, e: unknown) => {
+    if (e instanceof SecretRequestError) {
+      const code = e.code === "not_found" ? 404 : 400;
+      return reply.code(code).send(bad(code, e.message));
+    }
+    throw e;
+  };
 
   app.get("/api/harnesses", async () => bridgeList(bridges));
   app.get("/api/health", async () => ({ ok: true, secretBackend: secretStore.backend() }));
@@ -1700,6 +1805,14 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
           .map(([k]) => k.trim()),
       ]),
     ];
+    const headerNames = [
+      ...new Set([
+        ...(data.headerNames ?? []).map((k) => k.trim()).filter(Boolean),
+        ...Object.entries(data.headerValues ?? {})
+          .filter(([k, v]) => k.trim().length > 0 && v.length > 0)
+          .map(([k]) => k.trim()),
+      ]),
+    ];
     let created;
     try {
       created = repos.mcpServers.create({
@@ -1709,6 +1822,14 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         args: data.transport === "stdio" ? (data.args ?? []) : [],
         url: data.transport === "http" ? (data.url ?? null) : null,
         envNames,
+        headerNames,
+        oauthClientId: data.oauthClientId ?? null,
+        oauthScopes: data.oauthScopes ?? [],
+        oauthAuthUrl: data.oauthAuthUrl ?? null,
+        oauthTokenUrl: data.oauthTokenUrl ?? null,
+        oauthConnected: false,
+        allowedTools: data.allowedTools === undefined ? null : data.allowedTools,
+        deniedTools: data.deniedTools ?? [],
         enabled: data.enabled ?? true,
         scope,
         projectId: scope === "project" ? (data.projectId ?? null) : null,
@@ -1716,8 +1837,18 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     } catch {
       return reply.code(409).send(bad(409, "MCP server name already exists"));
     }
-    if (data.envValues) {
-      await mcpGateway.saveEnvSecrets(created.id, data.envValues);
+    try {
+      if (data.envValues) await mcpGateway.saveEnvSecrets(created.id, data.envValues);
+      if (data.headerValues) await mcpGateway.saveHeaderSecrets(created.id, data.headerValues);
+      if (data.oauthClientSecret !== undefined) {
+        await mcpGateway.saveOauthClientSecret(created.id, data.oauthClientSecret);
+      }
+    } catch {
+      await mcpGateway.deleteEnvSecrets(created.id, envNames).catch(() => {});
+      await mcpGateway.deleteHeaderSecrets(created.id, headerNames).catch(() => {});
+      await mcpGateway.deleteOauthSecrets(created.id).catch(() => {});
+      repos.mcpServers.delete(created.id);
+      return reply.code(500).send(bad(500, "failed to store MCP server secrets"));
     }
     return reply.code(201).send(created);
   });
@@ -1740,9 +1871,11 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     if (nextScope === "project" && (!nextProjectId || !repos.projects.get(nextProjectId))) {
       return reply.code(400).send(bad(400, "project-scoped MCP server requires an existing projectId"));
     }
-    let nextEnvNames = data.envNames ?? existing.envNames;
+    let nextEnvNames = [
+      ...new Set((data.envNames ?? existing.envNames).map((k) => k.trim()).filter(Boolean)),
+    ];
     if (data.envValues) {
-      const nameSet = new Set(nextEnvNames.map((k) => k.trim()).filter(Boolean));
+      const nameSet = new Set(nextEnvNames);
       for (const [rawKey, value] of Object.entries(data.envValues)) {
         const key = rawKey.trim();
         if (!key) continue;
@@ -1752,6 +1885,28 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       nextEnvNames = [...nameSet];
       await mcpGateway.saveEnvSecrets(id, data.envValues);
     }
+    const removedEnvNames = existing.envNames.filter((n) => !nextEnvNames.includes(n));
+    if (removedEnvNames.length > 0) await mcpGateway.deleteEnvSecrets(id, removedEnvNames);
+
+    let nextHeaderNames = [
+      ...new Set((data.headerNames ?? existing.headerNames).map((k) => k.trim()).filter(Boolean)),
+    ];
+    if (data.headerValues) {
+      const nameSet = new Set(nextHeaderNames);
+      for (const [rawKey, value] of Object.entries(data.headerValues)) {
+        const key = rawKey.trim();
+        if (!key) continue;
+        if (value.length === 0) nameSet.delete(key);
+        else nameSet.add(key);
+      }
+      nextHeaderNames = [...nameSet];
+      await mcpGateway.saveHeaderSecrets(id, data.headerValues);
+    }
+    const removedHeaderNames = existing.headerNames.filter((n) => !nextHeaderNames.includes(n));
+    if (removedHeaderNames.length > 0) await mcpGateway.deleteHeaderSecrets(id, removedHeaderNames);
+    if (data.oauthClientSecret !== undefined) {
+      await mcpGateway.saveOauthClientSecret(id, data.oauthClientSecret);
+    }
     try {
       const updated = repos.mcpServers.patch(id, {
         ...(data.name !== undefined ? { name: data.name } : {}),
@@ -1760,6 +1915,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         ...(data.args !== undefined ? { args: data.args } : {}),
         ...(data.url !== undefined ? { url: data.url } : {}),
         envNames: nextEnvNames,
+        headerNames: nextHeaderNames,
+        ...(data.oauthClientId !== undefined ? { oauthClientId: data.oauthClientId } : {}),
+        ...(data.oauthScopes !== undefined ? { oauthScopes: data.oauthScopes } : {}),
+        ...(data.oauthAuthUrl !== undefined ? { oauthAuthUrl: data.oauthAuthUrl } : {}),
+        ...(data.oauthTokenUrl !== undefined ? { oauthTokenUrl: data.oauthTokenUrl } : {}),
+        ...(data.allowedTools !== undefined ? { allowedTools: data.allowedTools } : {}),
+        ...(data.deniedTools !== undefined ? { deniedTools: data.deniedTools } : {}),
         ...(data.enabled !== undefined ? { enabled: data.enabled } : {}),
         scope: nextScope,
         projectId: nextProjectId,
@@ -1777,6 +1939,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const existing = repos.mcpServers.get(id);
     if (!existing) return reply.code(404).send(bad(404, "MCP server not found"));
     await mcpGateway.deleteEnvSecrets(existing.id, existing.envNames);
+    await mcpGateway.deleteHeaderSecrets(existing.id, existing.headerNames);
+    await mcpGateway.deleteOauthSecrets(existing.id);
     repos.mcpServers.delete(existing.id);
     return reply.code(204).send();
   });
@@ -1784,6 +1948,442 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const { id } = req.params as { id: string };
     if (!mcpGateway.getServer(id)) return reply.code(404).send(bad(404, "MCP server not found"));
     return mcpGateway.testServer(id);
+  });
+  app.get("/api/mcp/presets", async () => listMcpPresets());
+  app.post("/api/mcp/import-preview", async () => {
+    const existingNames = [
+      ...new Set([
+        ...mcpGateway.listServers().map((s) => s.name),
+        ...repos.mcpServers.list().map((s) => s.name),
+      ]),
+    ];
+    const preview = previewMcpImports({ existingNames });
+    return preview.candidates;
+  });
+  app.post("/api/mcp/import", async (req, reply) => {
+    const p = parse(McpImportApplySchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid MCP import payload"));
+    const data = p.data!;
+    const existingNames = new Set(
+      [...mcpGateway.listServers().map((s) => s.name), ...repos.mcpServers.list().map((s) => s.name)].map((n) =>
+        n.trim(),
+      ),
+    );
+    const created: ReturnType<Repositories["mcpServers"]["create"]>[] = [];
+    for (const candidate of data.candidates) {
+      const name = candidate.name.trim();
+      if (!name || existingNames.has(name)) continue;
+      if (candidate.transport === "stdio" && !candidate.command) continue;
+      if (candidate.transport === "http" && !candidate.url) continue;
+      const envNames = [...new Set(candidate.envNames.map((k) => k.trim()).filter(Boolean))];
+      const headerNames = [...new Set(candidate.headerNames.map((k) => k.trim()).filter(Boolean))];
+      try {
+        const row = repos.mcpServers.create({
+          name,
+          transport: candidate.transport,
+          command: candidate.transport === "stdio" ? candidate.command : null,
+          args: candidate.transport === "stdio" ? candidate.args : [],
+          url: candidate.transport === "http" ? candidate.url : null,
+          envNames,
+          headerNames,
+          enabled: true,
+          scope: "global",
+          projectId: null,
+        });
+        existingNames.add(name);
+        created.push(row);
+      } catch {
+        // Duplicate / constraint failure: skip honestly, continue with rest.
+      }
+    }
+    return {
+      ok: true as const,
+      imported: created.length,
+      created,
+      servers: mcpGateway.listServers(),
+    };
+  });
+  app.post("/api/mcp/servers/:id/oauth/status", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = repos.mcpServers.get(id);
+    if (!existing) return reply.code(404).send(bad(404, "MCP server not found"));
+    const p = parse(McpOauthStatusInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid OAuth status payload"));
+    const data = p.data!;
+    let nextConnected = existing.oauthConnected;
+    const explicit = data.oauthConnected ?? data.connected;
+    if (explicit !== undefined) nextConnected = explicit;
+    if (data.test === true) {
+      const token = await secretStore.get(mcpOauthAccessTokenRef(id));
+      nextConnected = token !== null && token.length > 0;
+    }
+    const updated = repos.mcpServers.patch(id, { oauthConnected: nextConnected });
+    return updated ? updated : reply.code(404).send(bad(404, "MCP server not found"));
+  });
+  app.delete("/api/mcp/servers/:id/oauth", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = repos.mcpServers.get(id);
+    if (!existing) return reply.code(404).send(bad(404, "MCP server not found"));
+    await mcpGateway.deleteOauthSecrets(id);
+    const updated = repos.mcpServers.patch(id, { oauthConnected: false });
+    if (!updated) return reply.code(404).send(bad(404, "MCP server not found"));
+    return { ...updated, ok: true as const };
+  });
+  app.get("/api/mcp/expose", async () => {
+    const addr = app.server.address();
+    const listenPort =
+      addr && typeof addr === "object" && typeof addr.port === "number"
+        ? addr.port
+        : Number(process.env.PORT ?? 4317) || 4317;
+    const token = await secretStore.get(HTTP_MCP_TOKEN_SECRET_REF);
+    return {
+      enabled: exposeMcp,
+      url: `http://127.0.0.1:${listenPort}/mcp`,
+      toolCount: HTTP_MCP_TOOLS.length,
+      tokenConfigured: token !== null && token.length > 0,
+    };
+  });
+  app.post("/api/mcp/expose/rotate-token", async () => {
+    const token = randomBytes(32).toString("base64url");
+    await secretStore.set(HTTP_MCP_TOKEN_SECRET_REF, token);
+    return { ok: true as const, token };
+  });
+
+  // ---- Secret requests (Phase T4-T7) ----
+  app.get("/api/secrets/requests", async (req) => {
+    const q = req.query as { status?: string };
+    return secretRequests.list(q.status ? { status: q.status } : {});
+  });
+  app.post("/api/secrets/requests", async (req, reply) => {
+    const p = parse(CreateSecretRequestSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid secret request payload"));
+    try {
+      const created = secretRequests.create(p.data!);
+      return reply.code(201).send(created);
+    } catch (e) {
+      return sendSecretRequestError(reply, e);
+    }
+  });
+  app.post("/api/secrets/requests/:id/fulfill", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(FulfillSecretRequestSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid secret request fulfillment payload"));
+    try {
+      const updated = await secretRequests.fulfill(id, p.data!.value);
+      return { ...updated, ok: true as const };
+    } catch (e) {
+      return sendSecretRequestError(reply, e);
+    }
+  });
+  app.post("/api/secrets/requests/:id/cancel", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      const updated = secretRequests.cancel(id);
+      return { ...updated, ok: true as const };
+    } catch (e) {
+      return sendSecretRequestError(reply, e);
+    }
+  });
+
+  // ---- SSH hosts, config aliases, bounded test/exec ----
+  app.get("/api/connections/ssh/config-aliases", async () => sshManager.configAliases());
+  app.get("/api/connections/ssh", async () => repos.sshHosts.list());
+  app.post("/api/connections/ssh", async (req, reply) => {
+    const p = parse(CreateSshHostSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid SSH host payload"));
+    const data = p.data!;
+    const created = repos.sshHosts.create({
+      label: data.label,
+      hostname: data.hostname,
+      ...(data.actorId !== undefined ? { actorId: data.actorId } : {}),
+      ...(data.alias !== undefined ? { alias: data.alias } : {}),
+      ...(data.user !== undefined ? { user: data.user } : {}),
+      ...(data.port !== undefined ? { port: data.port } : {}),
+      ...(data.identityNote !== undefined ? { identityNote: data.identityNote } : {}),
+      ...(data.remoteRuntimeDir !== undefined ? { remoteRuntimeDir: data.remoteRuntimeDir } : {}),
+      ...(data.enabled !== undefined ? { enabled: data.enabled } : {}),
+    });
+    return reply.code(201).send(created);
+  });
+  app.patch("/api/connections/ssh/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.sshHosts.get(id)) return reply.code(404).send(bad(404, "SSH host not found"));
+    const p = parse(PatchSshHostSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid SSH host payload"));
+    const data = p.data!;
+    const updated = repos.sshHosts.patch(id, {
+      ...(data.label !== undefined ? { label: data.label } : {}),
+      ...(data.alias !== undefined ? { alias: data.alias } : {}),
+      ...(data.hostname !== undefined ? { hostname: data.hostname } : {}),
+      ...(data.user !== undefined ? { user: data.user } : {}),
+      ...(data.port !== undefined ? { port: data.port } : {}),
+      ...(data.identityNote !== undefined ? { identityNote: data.identityNote } : {}),
+      ...(data.remoteRuntimeDir !== undefined ? { remoteRuntimeDir: data.remoteRuntimeDir } : {}),
+      ...(data.enabled !== undefined ? { enabled: data.enabled } : {}),
+    });
+    return updated ? updated : reply.code(404).send(bad(404, "SSH host not found"));
+  });
+  app.delete("/api/connections/ssh/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.sshHosts.delete(id)) return reply.code(404).send(bad(404, "SSH host not found"));
+    return reply.code(204).send();
+  });
+  app.post("/api/connections/ssh/:id/test", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const host = repos.sshHosts.get(id);
+    if (!host) return reply.code(404).send(bad(404, "SSH host not found"));
+    return sshManager.test(host);
+  });
+  app.post("/api/connections/ssh/:id/exec", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const host = repos.sshHosts.get(id);
+    if (!host) return reply.code(404).send(bad(404, "SSH host not found"));
+    const p = parse(SshExecInputSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid SSH exec payload"));
+    return sshManager.exec(host, p.data!);
+  });
+
+  // ---- Tailscale status + opt-in serve (explicit confirm) ----
+  app.get("/api/connections/tailscale/status", async () => getTailscaleStatus());
+  app.post("/api/connections/tailscale/serve", async (req, reply) => {
+    const p = parse(TailscaleServeInputSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "tailscale serve requires explicit confirm: true"));
+    const data = p.data!;
+    return enableTailscaleServe(data.port ?? 4317, true);
+  });
+  app.post("/api/connections/tailscale/serve/off", async () => disableTailscaleServe());
+
+  // ---- Read-only database connection registry ----
+  app.get("/api/connections/databases", async (req) => {
+    const q = req.query as { projectId?: string };
+    return q.projectId !== undefined && q.projectId.length > 0
+      ? repos.dbConnections.list(q.projectId)
+      : repos.dbConnections.list();
+  });
+  app.post("/api/connections/databases", async (req, reply) => {
+    const p = parse(CreateDbConnectionSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid database connection payload"));
+    const data = p.data!;
+    const hasSecret = typeof data.secretValue === "string" && data.secretValue.length > 0;
+    const created = repos.dbConnections.create({
+      label: data.label,
+      engine: data.engine,
+      ...(data.actorId !== undefined ? { actorId: data.actorId } : {}),
+      ...(data.projectId !== undefined ? { projectId: data.projectId } : {}),
+      ...(data.host !== undefined ? { host: data.host } : {}),
+      ...(data.port !== undefined ? { port: data.port } : {}),
+      ...(data.databaseName !== undefined ? { databaseName: data.databaseName } : {}),
+      ...(data.filePath !== undefined ? { filePath: data.filePath } : {}),
+      ...(data.sslMode !== undefined ? { sslMode: data.sslMode } : {}),
+      hasSecret,
+      ...(data.enabled !== undefined ? { enabled: data.enabled } : {}),
+    });
+    if (hasSecret) {
+      try {
+        await secretStore.set(dbConnectionSecretRef(created.id), data.secretValue!);
+      } catch {
+        repos.dbConnections.delete(created.id);
+        return reply.code(500).send(bad(500, "failed to store database secret"));
+      }
+    }
+    return reply.code(201).send(created);
+  });
+  app.patch("/api/connections/databases/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = repos.dbConnections.get(id);
+    if (!existing) return reply.code(404).send(bad(404, "database connection not found"));
+    const p = parse(PatchDbConnectionSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid database connection payload"));
+    const data = p.data!;
+    let hasSecret = existing.hasSecret;
+    if (data.secretValue !== undefined) {
+      hasSecret = data.secretValue.length > 0;
+      const ref = dbConnectionSecretRef(id);
+      if (hasSecret) await secretStore.set(ref, data.secretValue);
+      else await secretStore.delete(ref).catch(() => {});
+    }
+    const updated = repos.dbConnections.patch(id, {
+      ...(data.projectId !== undefined ? { projectId: data.projectId } : {}),
+      ...(data.label !== undefined ? { label: data.label } : {}),
+      ...(data.engine !== undefined ? { engine: data.engine } : {}),
+      ...(data.host !== undefined ? { host: data.host } : {}),
+      ...(data.port !== undefined ? { port: data.port } : {}),
+      ...(data.databaseName !== undefined ? { databaseName: data.databaseName } : {}),
+      ...(data.filePath !== undefined ? { filePath: data.filePath } : {}),
+      ...(data.sslMode !== undefined ? { sslMode: data.sslMode } : {}),
+      ...(data.secretValue !== undefined ? { hasSecret } : {}),
+      ...(data.enabled !== undefined ? { enabled: data.enabled } : {}),
+    });
+    return updated ? updated : reply.code(404).send(bad(404, "database connection not found"));
+  });
+  app.delete("/api/connections/databases/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.dbConnections.get(id)) return reply.code(404).send(bad(404, "database connection not found"));
+    await secretStore.delete(dbConnectionSecretRef(id)).catch(() => {});
+    repos.dbConnections.delete(id);
+    return reply.code(204).send();
+  });
+  app.post("/api/connections/databases/:id/test", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = repos.dbConnections.get(id);
+    if (!existing) return reply.code(404).send(bad(404, "database connection not found"));
+    const secret = await secretStore.get(dbConnectionSecretRef(id));
+    return probeDbConnection(existing, { secretValue: secret });
+  });
+
+  // ---- Managed local services ----
+  app.get("/api/services", async () => serviceManager.list());
+  app.post("/api/services", async (req, reply) => {
+    const p = parse(CreateServiceInstanceSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid service payload"));
+    const data = p.data!;
+    const created = repos.serviceInstances.create({
+      name: data.name,
+      command: data.command,
+      ...(data.actorId !== undefined ? { actorId: data.actorId } : {}),
+      ...(data.projectId !== undefined ? { projectId: data.projectId } : {}),
+      ...(data.args !== undefined ? { args: data.args } : {}),
+      ...(data.cwd !== undefined ? { cwd: data.cwd } : {}),
+      ...(data.port !== undefined ? { port: data.port } : {}),
+      ...(data.autoRestart !== undefined ? { autoRestart: data.autoRestart } : {}),
+    });
+    return reply.code(201).send(created);
+  });
+  app.patch("/api/services/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.serviceInstances.get(id)) return reply.code(404).send(bad(404, "service not found"));
+    const p = parse(PatchServiceInstanceSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid service payload"));
+    const data = p.data!;
+    const updated = repos.serviceInstances.patch(id, {
+      ...(data.projectId !== undefined ? { projectId: data.projectId } : {}),
+      ...(data.name !== undefined ? { name: data.name } : {}),
+      ...(data.command !== undefined ? { command: data.command } : {}),
+      ...(data.args !== undefined ? { args: data.args } : {}),
+      ...(data.cwd !== undefined ? { cwd: data.cwd } : {}),
+      ...(data.port !== undefined ? { port: data.port } : {}),
+      ...(data.autoRestart !== undefined ? { autoRestart: data.autoRestart } : {}),
+    });
+    return updated ? updated : reply.code(404).send(bad(404, "service not found"));
+  });
+  app.delete("/api/services/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const removed = await serviceManager.remove(id);
+    if (!removed) return reply.code(404).send(bad(404, "service not found"));
+    return reply.code(204).send();
+  });
+  app.post("/api/services/:id/start", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const updated = serviceManager.start(id);
+    return updated ? updated : reply.code(404).send(bad(404, "service not found"));
+  });
+  app.post("/api/services/:id/stop", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const updated = await serviceManager.stop(id);
+    return updated ? updated : reply.code(404).send(bad(404, "service not found"));
+  });
+  app.post("/api/services/:id/restart", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const updated = await serviceManager.restart(id);
+    return updated ? updated : reply.code(404).send(bad(404, "service not found"));
+  });
+  app.get("/api/services/:id/logs", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const q = req.query as { lines?: string };
+    const n = q.lines !== undefined ? Number(q.lines) : 100;
+    const logs = serviceManager.logs(id, Number.isFinite(n) ? n : 100);
+    return logs ? logs : reply.code(404).send(bad(404, "service not found"));
+  });
+
+  // ---- Scheduled tasks ----
+  app.get("/api/schedules", async () => scheduler.list());
+  app.post("/api/schedules", async (req, reply) => {
+    const p = parse(CreateScheduledTaskSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid schedule payload"));
+    try {
+      const created = scheduler.create(p.data!);
+      return reply.code(201).send(created);
+    } catch (e) {
+      return reply.code(400).send(bad(400, e instanceof Error ? e.message : String(e)));
+    }
+  });
+  app.patch("/api/schedules/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!scheduler.get(id)) return reply.code(404).send(bad(404, "schedule not found"));
+    const p = parse(PatchScheduledTaskSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid schedule payload"));
+    try {
+      const updated = scheduler.patch(id, p.data!);
+      return updated ? updated : reply.code(404).send(bad(404, "schedule not found"));
+    } catch (e) {
+      return reply.code(400).send(bad(400, e instanceof Error ? e.message : String(e)));
+    }
+  });
+  app.delete("/api/schedules/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return scheduler.remove(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "schedule not found"));
+  });
+  app.post("/api/schedules/:id/run-now", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const updated = await scheduler.runNow(id);
+    return updated ? { ...updated, ok: true as const } : reply.code(404).send(bad(404, "schedule not found"));
+  });
+
+  // ---- Detached terminals (REST; backs `@noodlecup/cli` `noodlecup pane`) ----
+  app.get("/api/terminals", async () => terminals.list());
+  app.post("/api/terminals", async (req, reply) => {
+    const p = parse(CreateTerminalSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid terminal payload"));
+    const data = p.data!;
+    const termId = data.termId ?? randomUUID();
+    if (!validTermId(termId)) return reply.code(400).send(bad(400, "invalid terminal id"));
+    if (terminals.has(termId)) return reply.code(409).send(bad(409, "terminal already open"));
+    let cwd = data.cwd ?? resolveTerminalCwd(data) ?? null;
+    if (!cwd) {
+      const scratch = join(home, "scratch");
+      await mkdir(scratch, { recursive: true }).catch(() => { /* manager falls back to tmp */ });
+      cwd = scratch;
+    }
+    const opened = terminals.open(termId, cwd, {
+      ...(data.cols !== undefined ? { cols: data.cols } : {}),
+      ...(data.rows !== undefined ? { rows: data.rows } : {}),
+      ...(data.shell !== undefined ? { shell: data.shell } : {}),
+      ...(data.projectId !== undefined ? { projectId: data.projectId } : {}),
+      ...(data.threadId !== undefined ? { threadId: data.threadId } : {}),
+    });
+    if (!opened) return reply.code(409).send(bad(409, "terminal already open"));
+    const record = terminals.record(termId);
+    if (!record) return reply.code(500).send(bad(500, "terminal record unavailable"));
+    return reply.code(201).send(record);
+  });
+  app.get("/api/terminals/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const record = terminals.record(id);
+    if (!record) return reply.code(404).send(bad(404, "terminal not found"));
+    return { ...record, scrollback: terminals.scrollback(id) };
+  });
+  app.delete("/api/terminals/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    return terminals.remove(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "terminal not found"));
+  });
+  app.post("/api/terminals/:id/input", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(TerminalInputSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid terminal input payload"));
+    if (!terminals.write(id, p.data!.data)) {
+      return reply.code(404).send(bad(404, "terminal not found or not running"));
+    }
+    return { ok: true as const };
+  });
+  app.post("/api/terminals/:id/resize", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(ResizeTerminalSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid terminal resize payload"));
+    const { cols, rows } = p.data!;
+    if (!terminals.resize(id, cols, rows)) {
+      return reply.code(404).send(bad(404, "terminal not found or not running"));
+    }
+    return { ok: true as const, cols, rows };
   });
 
   // Opt-in loopback-only HTTP MCP server (disabled by default; CSPRNG bearer token).
@@ -2167,58 +2767,15 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   }
 
   // --- Interactive terminals over /ws (blueprint §2.3) ---
-  // Client → server: `terminal_open { termId, projectId?, threadId?, cols?, rows? }`,
+  // Client → server: `terminal_open { termId, projectId?, threadId?, cols?, rows?, detached? }`,
   // `terminal_input { termId, data }`, `terminal_resize { termId, cols, rows }`,
   // `terminal_close { termId }`.
   // Server → client: `terminal_output { termId, data, stream }`,
   // `terminal_exit { termId, code }`, plus `terminal_error { termId, error }`
-  // for refused opens. Sessions are owned by the socket that opened them and
-  // are killed when that socket closes or the server shuts down.
-  const terminals = new TerminalManager();
-  const termOwners = new Map<string, Set<WebSocket>>();
-  const validTermId = (v: unknown): v is string =>
-    typeof v === "string" && v.length > 0 && v.length <= 128 && !/[\u0000-\u001f\u007f]/.test(v);
-  const clampTermDimension = (v: unknown, min: number, max: number, fallback: number): number => {
-    if (typeof v !== "number" || !Number.isFinite(v)) return fallback;
-    return Math.min(max, Math.max(min, Math.floor(v)));
-  };
-
-  terminals.onOutput((termId, data, stream) => {
-    const owners = termOwners.get(termId);
-    if (!owners) return;
-    const payload = JSON.stringify({ type: "terminal_output", termId, data, stream });
-    for (const ws of owners) { try { if (ws.readyState === ws.OPEN) ws.send(payload); } catch { /* dropped */ } }
-  });
-  terminals.onExit((termId, code) => {
-    const owners = termOwners.get(termId);
-    if (!owners) return;
-    termOwners.delete(termId);
-    const payload = JSON.stringify({ type: "terminal_exit", termId, code });
-    for (const ws of owners) { try { if (ws.readyState === ws.OPEN) ws.send(payload); } catch { /* dropped */ } }
-  });
-
-  /**
-   * Terminal cwd from a `terminal_open` message: the given project's or the
-   * thread's project root. `null` when neither resolves (caller falls back to
-   * the shared scratch dir). Synchronous on purpose — a project root never
-   * needs I/O, and a synchronous open means `terminal_input` frames sent
-   * right behind `terminal_open` always find the live session.
-   */
-  const resolveTerminalCwd = (msg: { projectId?: unknown; threadId?: unknown }): string | null => {
-    if (typeof msg.projectId === "string") {
-      const project = repos.projects.get(msg.projectId);
-      if (project) return project.rootPath;
-    }
-    if (typeof msg.threadId === "string") {
-      const thread = repos.threads.get(msg.threadId);
-      if (thread?.projectId) {
-        const project = repos.projects.get(thread.projectId);
-        if (project) return project.rootPath;
-      }
-    }
-    return null;
-  };
-
+  // for refused opens. Sessions opened by a socket are owned by it and killed
+  // on close (unless `detached: true`); sessions opened via REST `/api/terminals`
+  // (or detached) survive and may be attached to by a socket without being
+  // killed when it disconnects.
   wss.on("connection", (ws: WebSocket) => {
     // Terminals opened by *this* socket; killed on close.
     const socketTerms = new Set<string>();
@@ -2251,36 +2808,54 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         const termId: string = msg.termId;
         const cols = clampTermDimension(msg.cols, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS, 80);
         const rows = clampTermDimension(msg.rows, TERMINAL_MIN_ROWS, TERMINAL_MAX_ROWS, 24);
-        const openSession = (cwd: string) => {
-          if (ws.readyState !== ws.OPEN) return;
-          if (terminals.open(termId, cwd, { cols, rows })) {
-            socketTerms.add(termId);
-            let owners = termOwners.get(termId);
-            if (!owners) { owners = new Set(); termOwners.set(termId, owners); }
-            owners.add(ws);
-          } else {
-            ws.send(JSON.stringify({ type: "terminal_error", termId, error: "terminal already open" }));
+        // Attach to an existing unowned (REST-opened or detached) session without
+        // taking kill-on-close ownership. Already-owned sessions refuse re-opens.
+        const attachExisting = (): boolean => {
+          if (!terminals.has(termId)) return false;
+          if (ws.readyState !== ws.OPEN) return true;
+          const owners = termOwners.get(termId);
+          if (owners && owners.size > 0) {
+            try { ws.send(JSON.stringify({ type: "terminal_error", termId, error: "terminal already open" })); } catch { /* dropped */ }
+            return true;
           }
+          let nextOwners = owners;
+          if (!nextOwners) { nextOwners = new Set(); termOwners.set(termId, nextOwners); }
+          nextOwners.add(ws);
+          return true;
         };
-        const known = resolveTerminalCwd(msg);
-        if (known !== null) {
-          openSession(known);
-        } else {
-          // Projectless/threadless: the shared scratch dir (created once,
-          // best-effort — the manager degrades to the OS temp dir if missing).
-          void (async () => {
-            const scratch = join(home, "scratch");
-            await mkdir(scratch, { recursive: true }).catch(() => { /* fallback */ });
-            openSession(scratch);
-          })();
+        if (!attachExisting()) {
+          const openSession = (cwd: string) => {
+            if (ws.readyState !== ws.OPEN) return;
+            if (terminals.open(termId, cwd, { cols, rows })) {
+              if (msg.detached !== true) socketTerms.add(termId);
+              let owners = termOwners.get(termId);
+              if (!owners) { owners = new Set(); termOwners.set(termId, owners); }
+              owners.add(ws);
+            } else if (!attachExisting()) {
+              try { ws.send(JSON.stringify({ type: "terminal_error", termId, error: "terminal already open" })); } catch { /* dropped */ }
+            }
+          };
+          const known = resolveTerminalCwd(msg);
+          if (known !== null) {
+            openSession(known);
+          } else {
+            // Projectless/threadless: the shared scratch dir (created once,
+            // best-effort — the manager degrades to the OS temp dir if missing).
+            void (async () => {
+              const scratch = join(home, "scratch");
+              await mkdir(scratch, { recursive: true }).catch(() => { /* fallback */ });
+              if (!attachExisting()) openSession(scratch);
+            })();
+          }
         }
       } else if (msg.type === "terminal_input" && validTermId(msg.termId)) {
         terminals.write(msg.termId, typeof msg.data === "string" ? msg.data : "");
       } else if (msg.type === "terminal_resize" && validTermId(msg.termId)) {
         const termId: string = msg.termId;
         const { cols, rows } = msg;
+        const authorized = socketTerms.has(termId) || (termOwners.get(termId)?.has(ws) ?? false);
         if (
-          socketTerms.has(termId) &&
+          authorized &&
           typeof cols === "number" && Number.isInteger(cols) &&
           cols >= TERMINAL_MIN_COLS && cols <= TERMINAL_MAX_COLS &&
           typeof rows === "number" && Number.isInteger(rows) &&
@@ -2327,9 +2902,14 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         subs.delete(ws);
         if (subs.size === 0) loginSubs.delete(lid);
       }
-      // Every terminal this socket opened dies with it (no orphaned shells).
+      // Every terminal this socket opened dies with it (no orphaned shells);
+      // detached/REST sessions only lose this socket as an owner.
       for (const termId of socketTerms) terminals.kill(termId);
       socketTerms.clear();
+      for (const [termId, owners] of termOwners) {
+        owners.delete(ws);
+        if (owners.size === 0) termOwners.delete(termId);
+      }
       // Browser watchers detach with the socket (polling stops at zero watchers).
       for (const unsub of socketBrowserUnsubs) { try { unsub(); } catch { /* noop */ } }
       socketBrowserUnsubs.length = 0;
@@ -2345,7 +2925,9 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
 
   const close = async () => {
     stopOrchestration();
+    scheduler.close();
     terminals.closeAll();
+    await serviceManager.closeAll().catch(() => {});
     await loginRunner.cancelAll().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
     await extensionBridgeHub.close().catch(() => {});
@@ -2360,6 +2942,9 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   };
   app.addHook("onClose", async () => {
     stopOrchestration();
+    scheduler.close();
+    terminals.closeAll();
+    await serviceManager.closeAll().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
     await extensionBridgeHub.close().catch(() => {});
     await browserService.closeAll().catch(() => {});

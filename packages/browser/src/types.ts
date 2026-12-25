@@ -165,6 +165,34 @@ export interface SnapshotResult {
   text: string;
 }
 
+export interface WebMcpToolInfo {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface WebMcpListOptions {
+  tabId?: string;
+}
+
+export interface WebMcpListResult {
+  supported: boolean;
+  tools: WebMcpToolInfo[];
+  error?: string;
+}
+
+export interface WebMcpCallOptions {
+  tabId?: string;
+}
+
+export interface WebMcpCallResult {
+  ok: boolean;
+  supported: boolean;
+  tool: string;
+  result?: unknown;
+  error?: string;
+}
+
 export interface ScreenshotOptions {
   tabId?: string;
   fullPage?: boolean;
@@ -413,6 +441,14 @@ export interface BrowserDriver {
   previewVerify?(opts?: PreviewVerifyOptions): Promise<PreviewVerifyReport>;
   /** Lightweight in-page accessibility & responsive quick audit. */
   a11yAudit?(opts?: A11yAuditOptions): Promise<A11yAuditReport>;
+  /** List WebMCP tools exposed by the page via navigator.modelContext. */
+  webmcpList?(opts?: WebMcpListOptions): Promise<WebMcpListResult>;
+  /** Invoke a WebMCP tool exposed by the page via navigator.modelContext. */
+  webmcpCall?(
+    name: string,
+    args?: Record<string, unknown>,
+    opts?: WebMcpCallOptions,
+  ): Promise<WebMcpCallResult>;
   requestTakeover(req?: TakeoverRequest): Promise<TakeoverEvent>;
   close(): Promise<void>;
 }

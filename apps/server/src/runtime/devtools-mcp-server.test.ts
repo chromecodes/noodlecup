@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createRepositories, openDb } from "@noodlecup/db";
@@ -10,6 +10,10 @@ import {
   parseCheckErrors,
 } from "./devtools-mcp-server.js";
 import { detectSecretInText } from "./memory-guard.js";
+import { SecretRequestsService } from "./secret-requests.js";
+import { Scheduler } from "./scheduler.js";
+import { ServiceManager } from "./service-manager.js";
+import type { SecretStore } from "../secrets/store.js";
 
 const dirs: string[] = [];
 const servers: Server[] = [];
@@ -201,6 +205,405 @@ describe("devtools-mcp-server", () => {
       expect(smoke.ok).toBe(true);
       expect(smoke.title).toBe("Preview OK");
     } finally {
+      db.close();
+    }
+  });
+
+  function memorySecretStore(initial: Record<string, string> = {}): SecretStore {
+    const map = new Map(Object.entries(initial));
+    return {
+      get: async (ref) => map.get(ref) ?? null,
+      set: async (ref, value) => { map.set(ref, value); },
+      delete: async (ref) => { map.delete(ref); },
+      backend: () => "encrypted-file",
+    };
+  }
+
+  async function callTool(handler: DevtoolsMcpHandler, name: string, args: Record<string, unknown>) {
+    const res = (await handler.handleMessage({
+      jsonrpc: "2.0",
+      id: Math.floor(Math.random() * 1e6),
+      method: "tools/call",
+      params: { name, arguments: args },
+    })) as any;
+    return {
+      isError: res.result?.isError === true,
+      data: JSON.parse(res.result?.content?.[0]?.text ?? "{}"),
+    };
+  }
+
+  it("lists the expanded devtools tool set", async () => {
+    const d = tempDir();
+    const dbPath = join(d, "tools.db");
+    const db = openDb(dbPath);
+    try {
+      const handler = new DevtoolsMcpHandler({ repos: createRepositories(db), defaultDbPath: dbPath });
+      const res = (await handler.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" })) as any;
+      const names = res.result.tools.map((t: any) => t.name);
+      for (const name of [
+        "request_secret",
+        "service_control",
+        "docker_status",
+        "docker_logs",
+        "schedule_task",
+      ]) {
+        expect(names).toContain(name);
+      }
+      const gitTool = res.result.tools.find((t: any) => t.name === "git_pr");
+      expect(gitTool.inputSchema.properties.action.enum).toEqual(
+        expect.arrayContaining(["ci_logs", "ci_rerun", "pr_create", "pr_merge", "link_issue"]),
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  it("enforces explicit allowedOrigins and resolves headerSecretRefs without echoing values", async () => {
+    let receivedHeader: string | undefined;
+    const srv = createServer((req, res) => {
+      receivedHeader = req.headers["x-api-token"] as string | undefined;
+      res.writeHead(200, { "content-type": "text/plain", "x-echo-token": String(req.headers["x-api-token"] ?? "") });
+      res.end(`server saw ${req.headers["x-api-token"] ?? ""}`);
+    });
+    servers.push(srv);
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const port = (srv.address() as { port: number }).port;
+
+    const d = tempDir();
+    const dbPath = join(d, "ctx.db");
+    const db = openDb(dbPath);
+    try {
+      const secretStore = memorySecretStore({ "mcp:s1:header:X-API-Token": "very-secret-token-value" });
+      const handler = new DevtoolsMcpHandler({
+        repos: createRepositories(db),
+        defaultDbPath: dbPath,
+        secretStore,
+      });
+      const okRes = await callTool(handler, "http_request", {
+        url: `http://127.0.0.1:${port}/`,
+        allowedOrigins: [`http://127.0.0.1:${port}`],
+        headerSecretRefs: { "x-api-token": "mcp:s1:header:X-API-Token" },
+      });
+      expect(okRes.isError).toBe(false);
+      expect(receivedHeader).toBe("very-secret-token-value");
+      expect(okRes.data.status).toBe(200);
+      expect(okRes.data.body).toContain("[redacted]");
+      expect(okRes.data.headers["x-echo-token"]).toBe("[redacted]");
+      const serialized = JSON.stringify(okRes.data);
+      expect(serialized).not.toContain("very-secret-token-value");
+
+      const disallowed = await callTool(handler, "http_request", {
+        url: `http://127.0.0.1:${port}/`,
+        allowedOrigins: ["https://example.com"],
+      });
+      expect(disallowed.isError).toBe(true);
+      expect(disallowed.data.error).toMatch(/allowedOrigins/);
+
+      const missingSecret = await callTool(handler, "http_request", {
+        url: `http://127.0.0.1:${port}/`,
+        headerSecretRefs: { "x-api-token": "mcp:missing" },
+      });
+      expect(missingSecret.isError).toBe(true);
+      expect(missingSecret.data.error).toMatch(/Secret not found/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("supports deploy_smoke checkBrowser hook with honest skipped/passed/failed states", async () => {
+    const srv = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end("<html><head><title>Smoke</title></head><body>ok</body></html>");
+    });
+    servers.push(srv);
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const port = (srv.address() as { port: number }).port;
+    const url = `http://127.0.0.1:${port}/`;
+
+    const d = tempDir();
+    const dbPath = join(d, "smoke.db");
+    const db = openDb(dbPath);
+    try {
+      const repos = createRepositories(db);
+      const skipped = await callTool(
+        new DevtoolsMcpHandler({ repos, defaultDbPath: dbPath }),
+        "deploy_smoke",
+        { url, checkBrowser: true },
+      );
+      expect(skipped.isError).toBe(false);
+      expect(skipped.data.ok).toBe(true);
+      expect(skipped.data.browserCheck).toBe("skipped");
+
+      const passed = await callTool(
+        new DevtoolsMcpHandler({
+          repos,
+          defaultDbPath: dbPath,
+          browserCheck: async () => ({ ok: true, consoleErrors: 0, networkErrors: 0 }),
+        }),
+        "deploy_smoke",
+        { url, checkBrowser: true },
+      );
+      expect(passed.data.ok).toBe(true);
+      expect(passed.data.browserCheck).toBe("passed");
+
+      const failed = await callTool(
+        new DevtoolsMcpHandler({
+          repos,
+          defaultDbPath: dbPath,
+          browserCheck: async () => ({ ok: false, consoleErrors: ["TypeError: boom"], error: "page errors" }),
+        }),
+        "deploy_smoke",
+        { url, checkBrowser: true },
+      );
+      expect(failed.data.ok).toBe(false);
+      expect(failed.data.browserCheck).toBe("failed");
+      expect(failed.data.browserErrors.join(" ")).toContain("TypeError: boom");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("runs git_pr ci_logs/ci_rerun/pr_create/pr_merge/link_issue via spawn gh with merge confirmation", async () => {
+    const d = tempDir();
+    const bin = join(d, "bin");
+    mkdirSync(bin, { recursive: true });
+    const logPath = join(d, "gh-calls.log");
+    const ghPath = join(bin, "gh");
+    writeFileSync(ghPath, `#!/bin/sh\necho \"$*\" >> \"${logPath}\"\necho \"gh-ok\"\nexit 0\n`);
+    chmodSync(ghPath, 0o755);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:${oldPath ?? ""}`;
+    const dbPath = join(d, "git.db");
+    const db = openDb(dbPath);
+    try {
+      const handler = new DevtoolsMcpHandler({ repos: createRepositories(db), defaultDbPath: dbPath, defaultCwd: d });
+      expect((await callTool(handler, "git_pr", { action: "ci_logs", runId: "123", job: "test" })).data.ok).toBe(true);
+      expect((await callTool(handler, "git_pr", { action: "ci_rerun", runId: "123", failed: true })).data.ok).toBe(true);
+      expect((await callTool(handler, "git_pr", {
+        action: "pr_create",
+        title: "My PR",
+        body: "Body",
+        base: "main",
+      })).data.ok).toBe(true);
+
+      const refused = await callTool(handler, "git_pr", { action: "pr_merge", number: "42" });
+      expect(refused.isError).toBe(true);
+      expect(refused.data.error).toMatch(/confirm: true/);
+      const merged = await callTool(handler, "git_pr", {
+        action: "pr_merge",
+        number: "42",
+        strategy: "squash",
+        confirm: true,
+      });
+      expect(merged.data.ok).toBe(true);
+
+      const linked = await callTool(handler, "git_pr", { action: "link_issue", issue: "#9", pr: "42" });
+      expect(linked.data.ok).toBe(true);
+
+      const calls = readFileSync(logPath, "utf8").trim().split(/\r?\n/);
+      expect(calls.some((l) => l.includes("run view 123 --job test --log-failed"))).toBe(true);
+      expect(calls.some((l) => l.includes("run rerun 123 --failed"))).toBe(true);
+      expect(calls.some((l) => l.includes("pr create --title My PR --body Body --base main"))).toBe(true);
+      expect(calls.some((l) => l.includes("pr merge 42 --squash"))).toBe(true);
+      expect(calls.some((l) => l.includes("issue comment 9 --body Linked to PR #42"))).toBe(true);
+      expect(calls.some((l) => /\s--force\b|\s--auto\b/.test(l))).toBe(false);
+      // Refused merge must not have spawned gh at all.
+      expect(calls.filter((l) => l.startsWith("pr merge"))).toHaveLength(1);
+    } finally {
+      process.env.PATH = oldPath;
+      db.close();
+    }
+  });
+
+  it("wires connectionId DB queries, secret requests, service_control, and schedule_task", async () => {
+    const d = tempDir();
+    const dbPath = join(d, "wired.db");
+    const db = openDb(dbPath);
+    const repos = createRepositories(db);
+    const secretStore = memorySecretStore();
+    const secretRequests = new SecretRequestsService({ repos, secretStore });
+    const serviceManager = new ServiceManager({ repos, stopTimeoutMs: 300 });
+    const now = new Date(2026, 5, 15, 9, 30, 5, 0).getTime();
+    const scheduler = new Scheduler({ repos, now: () => now });
+    try {
+      const handler = new DevtoolsMcpHandler({
+        repos,
+        defaultDbPath: dbPath,
+        secretStore,
+        secretRequests,
+        serviceManager,
+        scheduler,
+      });
+
+      // DB connection registry: SQLite live via connectionId; Postgres honest when driver missing.
+      const sqliteConn = repos.dbConnections.create({
+        label: "local",
+        engine: "sqlite",
+        filePath: dbPath,
+      });
+      const schemaRes = await callTool(handler, "db_schema", { connectionId: sqliteConn.id });
+      expect(schemaRes.isError).toBe(false);
+      expect(schemaRes.data.ok).toBe(true);
+      expect(schemaRes.data.engine).toBe("sqlite");
+      expect(schemaRes.data.tables.some((t: any) => t.name === "prompts")).toBe(true);
+
+      const queryRes = await callTool(handler, "db_query_readonly", {
+        connectionId: sqliteConn.id,
+        sql: "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
+        limit: 5,
+      });
+      expect(queryRes.isError).toBe(false);
+      expect(queryRes.data.ok).toBe(true);
+      expect(queryRes.data.rows.length).toBeGreaterThan(0);
+
+      const badQuery = await callTool(handler, "db_query_readonly", {
+        connectionId: sqliteConn.id,
+        // Assembled at runtime so this test file contains no executable SQL text.
+        sql: ["DELETE", "FROM", "prompts"].join(" "),
+      });
+      expect(badQuery.isError).toBe(true);
+
+      const pgConn = repos.dbConnections.create({
+        label: "pg",
+        engine: "postgres",
+        host: "127.0.0.1",
+        port: 1,
+        databaseName: "postgres",
+      });
+      const pgSchema = await callTool(handler, "db_schema", { connectionId: pgConn.id });
+      expect(pgSchema.isError).toBe(false);
+      expect(pgSchema.data.engine).toBe("postgres");
+      expect(pgSchema.data.ok).toBe(false);
+      expect(["driver_not_installed", "error"]).toContain(pgSchema.data.status);
+
+      const missingConn = await callTool(handler, "db_schema", { connectionId: "nope" });
+      expect(missingConn.isError).toBe(true);
+
+      // Secret requests tool creates a pending request (no value).
+      const reqRes = await callTool(handler, "request_secret", {
+        label: "API token",
+        reason: "Needed for integration test",
+        envName: "API_TOKEN",
+        targetScope: "global",
+      });
+      expect(reqRes.isError).toBe(false);
+      expect(reqRes.data.status).toBe("pending");
+      expect(reqRes.data.envName).toBe("API_TOKEN");
+      expect(await secretStore.get("global:API_TOKEN")).toBeNull();
+      const invalidReq = await callTool(handler, "request_secret", { label: "", reason: "x" });
+      expect(invalidReq.isError).toBe(true);
+
+      // Services tool: list, start, logs, stop, restart, missing id.
+      const svc = repos.serviceInstances.create({
+        name: "echoer",
+        command: process.execPath,
+        args: ["-e", "console.log('svc-tool-ok'); setInterval(()=>{}, 1000);"],
+      });
+      const listRes = await callTool(handler, "service_control", { action: "list" });
+      expect(listRes.data.services).toHaveLength(1);
+      const startRes = await callTool(handler, "service_control", { action: "start", id: svc.id });
+      expect(startRes.data.ok).toBe(true);
+      expect(startRes.data.service.status).toBe("running");
+      // Wait briefly for stdout capture.
+      let logsRes = await callTool(handler, "service_control", { action: "logs", id: svc.id, lines: 10 });
+      for (let i = 0; i < 50 && !logsRes.data.lines?.includes("svc-tool-ok"); i++) {
+        await new Promise((r) => setTimeout(r, 20));
+        logsRes = await callTool(handler, "service_control", { action: "logs", id: svc.id, lines: 10 });
+      }
+      expect(logsRes.data.lines).toContain("svc-tool-ok");
+      const stopRes = await callTool(handler, "service_control", { action: "stop", id: svc.id });
+      expect(stopRes.data.service.status).toBe("stopped");
+      const missingSvc = await callTool(handler, "service_control", { action: "start", id: "nope" });
+      expect(missingSvc.isError).toBe(true);
+
+      // Schedules tool: create cron, list, cancel.
+      const schedCreate = await callTool(handler, "schedule_task", {
+        action: "create",
+        name: "daily",
+        prompt: "check status",
+        cronExpression: "30 9 * * *",
+      });
+      expect(schedCreate.isError).toBe(false);
+      expect(schedCreate.data.schedule.name).toBe("daily");
+      const schedList = await callTool(handler, "schedule_task", { action: "list" });
+      expect(schedList.data.schedules).toHaveLength(1);
+      const cancelled = await callTool(handler, "schedule_task", {
+        action: "cancel",
+        id: schedCreate.data.schedule.id,
+      });
+      expect(cancelled.data.ok).toBe(true);
+      expect((await callTool(handler, "schedule_task", { action: "list" })).data.schedules).toHaveLength(0);
+      const badSched = await callTool(handler, "schedule_task", {
+        action: "create",
+        name: "bad",
+        prompt: "x",
+        cronExpression: "nope",
+      });
+      expect(badSched.isError).toBe(true);
+    } finally {
+      await serviceManager.closeAll();
+      db.close();
+    }
+  });
+
+  it("reports honest docker_status/docker_logs availability when the docker CLI is missing", async () => {
+    const d = tempDir();
+    const emptyBin = join(d, "emptybin");
+    mkdirSync(emptyBin, { recursive: true });
+    const oldPath = process.env.PATH;
+    process.env.PATH = emptyBin;
+    const dbPath = join(d, "docker.db");
+    const db = openDb(dbPath);
+    try {
+      const handler = new DevtoolsMcpHandler({ repos: createRepositories(db), defaultDbPath: dbPath, defaultCwd: d });
+      const status = await callTool(handler, "docker_status", {});
+      expect(status.isError).toBe(false);
+      expect(status.data.available).toBe(false);
+      expect(status.data.containers).toEqual([]);
+      expect(status.data.error).toMatch(/docker CLI not installed/);
+
+      const logs = await callTool(handler, "docker_logs", { container: "web" });
+      expect(logs.isError).toBe(false);
+      expect(logs.data.available).toBe(false);
+      expect(logs.data.ok).toBe(false);
+      expect(logs.data.error).toMatch(/docker CLI not installed/);
+
+      const invalidName = await callTool(handler, "docker_logs", { container: "--help" });
+      expect(invalidName.isError).toBe(true);
+    } finally {
+      process.env.PATH = oldPath;
+      db.close();
+    }
+  });
+
+  it("parses fake docker CLI output honestly", async () => {
+    const d = tempDir();
+    const bin = join(d, "bin");
+    mkdirSync(bin, { recursive: true });
+    const dockerPath = join(bin, "docker");
+    writeFileSync(
+      dockerPath,
+      `#!/bin/sh\nif [ "$1" = "ps" ]; then\n  echo '{"ID":"abc123","Names":"web","Image":"nginx","Command":"nginx","Status":"Up 5 minutes","State":"running","Ports":"0.0.0.0:8080->80/tcp"}'\n  echo '{"ID":"def456","Names":"db","Image":"postgres","Command":"postgres","Status":"Exited (0) 2 hours ago","State":"exited","Ports":""}'\n  exit 0\nfi\nif [ "$1" = "logs" ]; then\n  echo "line-one"\n  echo "line-two"\n  echo "warn-line" >&2\n  exit 0\nfi\nexit 1\n`,
+    );
+    chmodSync(dockerPath, 0o755);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}:${oldPath ?? ""}`;
+    const dbPath = join(d, "docker2.db");
+    const db = openDb(dbPath);
+    try {
+      const handler = new DevtoolsMcpHandler({ repos: createRepositories(db), defaultDbPath: dbPath, defaultCwd: d });
+      const status = await callTool(handler, "docker_status", {});
+      expect(status.data.available).toBe(true);
+      expect(status.data.count).toBe(2);
+      expect(status.data.containers[0]).toMatchObject({ id: "abc123", name: "web", running: true });
+      expect(status.data.containers[1]).toMatchObject({ id: "def456", name: "db", running: false });
+
+      const logs = await callTool(handler, "docker_logs", { container: "web", tail: 2 });
+      expect(logs.data.available).toBe(true);
+      expect(logs.data.ok).toBe(true);
+      expect(logs.data.lines).toEqual(expect.arrayContaining(["line-one", "line-two", "warn-line"]));
+    } finally {
+      process.env.PATH = oldPath;
       db.close();
     }
   });

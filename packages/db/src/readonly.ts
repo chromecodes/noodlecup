@@ -1,8 +1,32 @@
 import { DatabaseSync } from "node:sqlite";
 
-const MAX_READONLY_ROWS = 100;
-const MUTATING_SQL_RE =
+export const MAX_READONLY_ROWS = 100;
+export const MUTATING_SQL_RE =
   /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|VACUUM|REINDEX|ATTACH|DETACH|GRANT|REVOKE)\b/i;
+
+/**
+ * Validates a single read-only SELECT/WITH/EXPLAIN/PRAGMA statement and
+ * returns the normalized SQL (leading/trailing whitespace and trailing
+ * semicolons stripped). Reusable for SQLite, Postgres, and MySQL checks.
+ */
+export function validateReadonlySql(sql: string): string {
+  const trimmed = String(sql ?? "").trim().replace(/;+\s*$/, "");
+  if (!trimmed) throw new Error("SQL query is required");
+  if (trimmed.includes(";")) throw new Error("Only a single read-only statement is allowed");
+  if (!/^(SELECT|WITH|EXPLAIN|PRAGMA)\b/i.test(trimmed)) {
+    throw new Error("Only SELECT/WITH/EXPLAIN/PRAGMA read-only queries are allowed");
+  }
+  if (MUTATING_SQL_RE.test(trimmed)) {
+    throw new Error("Mutating SQL statements are rejected in read-only mode");
+  }
+  return trimmed;
+}
+
+/** Clamp a caller-provided row limit to `[1, MAX_READONLY_ROWS]`. */
+export function clampReadonlyLimit(limit?: number): number {
+  if (typeof limit !== "number" || !Number.isFinite(limit)) return MAX_READONLY_ROWS;
+  return Math.min(MAX_READONLY_ROWS, Math.max(1, Math.floor(limit)));
+}
 
 export interface SqliteTableSchema {
   name: string;
@@ -52,18 +76,10 @@ export function inspectSqliteSchema(dbPath: string): { tables: SqliteTableSchema
 export function runSqliteReadonlyQuery(
   dbPath: string,
   sql: string,
-  limit = MAX_READONLY_ROWS,
+  limit?: number,
 ): { rows: Array<Record<string, unknown>>; rowCount: number; truncated: boolean } {
-  const trimmed = sql.trim().replace(/;+\s*$/, "");
-  if (!trimmed) throw new Error("SQL query is required");
-  if (trimmed.includes(";")) throw new Error("Only a single read-only statement is allowed");
-  if (!/^(SELECT|WITH|EXPLAIN|PRAGMA)\b/i.test(trimmed)) {
-    throw new Error("Only SELECT/WITH/EXPLAIN/PRAGMA read-only queries are allowed");
-  }
-  if (MUTATING_SQL_RE.test(trimmed)) {
-    throw new Error("Mutating SQL statements are rejected in read-only mode");
-  }
-  const maxRows = Math.min(MAX_READONLY_ROWS, Math.max(1, Math.floor(limit)));
+  const trimmed = validateReadonlySql(sql);
+  const maxRows = clampReadonlyLimit(limit);
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     db.exec("PRAGMA query_only = ON;");
