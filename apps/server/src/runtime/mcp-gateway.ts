@@ -54,6 +54,14 @@ export function mcpOauthAccessTokenRef(serverId: string): string {
   return `mcp:${serverId}:oauth:access_token`;
 }
 
+export function mcpOauthRefreshTokenRef(serverId: string): string {
+  return `mcp:${serverId}:oauth:refresh_token`;
+}
+
+export function mcpOauthExpiresAtRef(serverId: string): string {
+  return `mcp:${serverId}:oauth:expires_at`;
+}
+
 /** Apply per-server allowedTools / deniedTools filters to discovered tools. */
 export function filterDiscoveredTools(
   server: Pick<McpServerRecord, "allowedTools" | "deniedTools">,
@@ -83,6 +91,8 @@ export interface McpGatewayOptions {
   orchestrationMcp?: { enabled?: boolean; cliPath?: string };
   devtoolsMcp?: { enabled?: boolean; cliPath?: string };
   testTimeoutMs?: number;
+  /** Optional pre-resolution OAuth refresh hook (called safely before expiry). */
+  oauthRefresh?: (server: McpServerRecord) => Promise<unknown>;
 }
 
 interface JsonRpcResult {
@@ -150,6 +160,7 @@ export class McpGateway {
   readonly dbPath: string | undefined;
   private readonly builtins: BuiltinMcpSpec[];
   private readonly testTimeoutMs: number;
+  private readonly oauthRefresh?: (server: McpServerRecord) => Promise<unknown>;
 
   constructor(
     private readonly repos: Repositories,
@@ -159,6 +170,7 @@ export class McpGateway {
     this.home = opts.home ?? process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
     this.dbPath = opts.dbPath ?? process.env.NOODLECUP_DB ?? join(this.home, "noodlecup.db");
     this.testTimeoutMs = opts.testTimeoutMs ?? DEFAULT_TEST_TIMEOUT_MS;
+    if (opts.oauthRefresh) this.oauthRefresh = opts.oauthRefresh;
 
     const browserDefault =
       opts.browserMcp?.enabled ?? process.env.NOODLECUP_BROWSER_MCP !== "0";
@@ -337,10 +349,12 @@ export class McpGateway {
     else await this.secretStore.set(ref, value);
   }
 
-  /** Clear all OAuth secrets for one server (`oauth:client_secret` + `oauth:access_token`). */
+  /** Clear all OAuth secrets for one server (client secret, tokens, expiry). */
   async deleteOauthSecrets(serverId: string): Promise<void> {
     await this.secretStore.delete(mcpOauthClientSecretRef(serverId)).catch(() => {});
     await this.secretStore.delete(mcpOauthAccessTokenRef(serverId)).catch(() => {});
+    await this.secretStore.delete(mcpOauthRefreshTokenRef(serverId)).catch(() => {});
+    await this.secretStore.delete(mcpOauthExpiresAtRef(serverId)).catch(() => {});
   }
 
   /** Resolve header values + OAuth bearer token for one server (launch/test only). */
@@ -355,6 +369,13 @@ export class McpGateway {
       }
     }
     if (!hasAuthorization && server.oauthConnected) {
+      if (this.oauthRefresh) {
+        try {
+          await this.oauthRefresh(server);
+        } catch {
+          /* refresh is best-effort; keep any existing token */
+        }
+      }
       const token = await this.secretStore.get(mcpOauthAccessTokenRef(server.id));
       if (token !== null && token.length > 0) out.Authorization = `Bearer ${token}`;
     }

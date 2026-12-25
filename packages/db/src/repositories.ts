@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type {
   AttachmentRecord,
+  AuditEventRecord,
+  AuditOutcome,
   BrowserRecipe,
   ChecklistItem,
   CreateBrowserRecipeInput,
@@ -45,9 +47,11 @@ import type {
   TicketRecord,
   TicketStepRecord,
   UpdateBrowserRecipeInput,
+  WaitlistSignupRecord,
   WorkspaceMode,
 } from "@noodlecup/domain";
 import type { SqliteDb } from "./client.js";
+import { dbLocationPath } from "./maintenance.js";
 
 const now = () => Date.now();
 const uid = () => randomUUID();
@@ -1961,6 +1965,182 @@ export class ScheduledTasksRepository {
   }
 }
 
+function toAuditEvent(r: any): AuditEventRecord {
+  let meta: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(String(r.meta_json ?? "{}"));
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      meta = parsed as Record<string, unknown>;
+    }
+  } catch {
+    meta = {};
+  }
+  const outcome: AuditOutcome = r.outcome === "denied" || r.outcome === "error" ? r.outcome : "ok";
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    action: r.action,
+    targetType: r.target_type ?? null,
+    targetId: r.target_id ?? null,
+    outcome,
+    meta,
+    createdAt: r.created_at,
+  };
+}
+
+/** Append-only redacted security/ops audit trail. */
+export class AuditEventsRepository {
+  constructor(private db: SqliteDb) {}
+  append(input: {
+    actorId?: string;
+    action: string;
+    targetType?: string | null;
+    targetId?: string | null;
+    outcome?: AuditOutcome;
+    meta?: Record<string, unknown>;
+  }): AuditEventRecord {
+    const ts = now();
+    const rec: AuditEventRecord = {
+      id: uid(),
+      actorId: input.actorId ?? DEFAULT_ACTOR,
+      action: input.action,
+      targetType: input.targetType ?? null,
+      targetId: input.targetId ?? null,
+      outcome: input.outcome ?? "ok",
+      meta: input.meta ?? {},
+      createdAt: ts,
+    };
+    this.db.prepare(
+      `INSERT INTO audit_events (id,actor_id,action,target_type,target_id,outcome,meta_json,created_at)
+       VALUES (?,?,?,?,?,?,?,?)`,
+    ).run(
+      rec.id,
+      rec.actorId,
+      rec.action,
+      rec.targetType,
+      rec.targetId,
+      rec.outcome,
+      JSON.stringify(rec.meta),
+      rec.createdAt,
+    );
+    return rec;
+  }
+  get(id: string): AuditEventRecord | null {
+    const r = this.db.prepare(`SELECT * FROM audit_events WHERE id=?`).get(id) as any;
+    return r ? toAuditEvent(r) : null;
+  }
+  list(
+    filter: {
+      action?: string;
+      outcome?: AuditOutcome;
+      limit?: number;
+      beforeCreatedAt?: number;
+    } = {},
+  ): AuditEventRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.action) {
+      clauses.push(`action=?`);
+      params.push(filter.action);
+    }
+    if (filter.outcome) {
+      clauses.push(`outcome=?`);
+      params.push(filter.outcome);
+    }
+    if (typeof filter.beforeCreatedAt === "number" && Number.isFinite(filter.beforeCreatedAt)) {
+      clauses.push(`created_at < ?`);
+      params.push(Math.floor(filter.beforeCreatedAt));
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(500, Math.max(1, Math.floor(filter.limit ?? 100)));
+    params.push(limit);
+    return (
+      this.db
+        .prepare(`SELECT * FROM audit_events ${where} ORDER BY created_at DESC, id DESC LIMIT ?`)
+        .all(...params) as any[]
+    ).map(toAuditEvent);
+  }
+  count(): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS c FROM audit_events`).get() as { c?: unknown } | undefined;
+    return Number(row?.c ?? 0);
+  }
+  prune(opts: { maxRows?: number; maxAgeDays?: number; now?: number } = {}): number {
+    const ts = opts.now ?? now();
+    let deleted = 0;
+    if (typeof opts.maxAgeDays === "number" && Number.isFinite(opts.maxAgeDays) && opts.maxAgeDays >= 0) {
+      const cutoff = ts - Math.floor(opts.maxAgeDays * 86_400_000);
+      deleted += Number(this.db.prepare(`DELETE FROM audit_events WHERE created_at < ?`).run(cutoff).changes ?? 0);
+    }
+    if (typeof opts.maxRows === "number" && Number.isFinite(opts.maxRows) && opts.maxRows >= 0) {
+      const keep = Math.floor(opts.maxRows);
+      deleted += Number(
+        this.db
+          .prepare(
+            `DELETE FROM audit_events
+             WHERE id NOT IN (
+               SELECT id FROM audit_events ORDER BY created_at DESC, id DESC LIMIT ?
+             )`,
+          )
+          .run(keep).changes ?? 0,
+      );
+    }
+    return deleted;
+  }
+}
+
+function toWaitlistSignup(r: any): WaitlistSignupRecord {
+  return {
+    id: r.id,
+    email: r.email,
+    source: r.source,
+    createdAt: r.created_at,
+  };
+}
+
+/** Landing-page waitlist signups keyed by normalized lowercase email. */
+export class WaitlistRepository {
+  constructor(private db: SqliteDb) {}
+  add(input: { email: string; source?: string }): { record: WaitlistSignupRecord; duplicate: boolean } {
+    const email = input.email.trim().toLowerCase();
+    const existing = this.getByEmail(email);
+    if (existing) return { record: existing, duplicate: true };
+    const rec: WaitlistSignupRecord = {
+      id: uid(),
+      email,
+      source: input.source?.trim() || "web",
+      createdAt: now(),
+    };
+    try {
+      this.db
+        .prepare(`INSERT INTO waitlist_signups (id,email,source,created_at) VALUES (?,?,?,?)`)
+        .run(rec.id, rec.email, rec.source, rec.createdAt);
+    } catch (e) {
+      const raced = this.getByEmail(email);
+      if (raced) return { record: raced, duplicate: true };
+      throw e;
+    }
+    return { record: rec, duplicate: false };
+  }
+  getByEmail(email: string): WaitlistSignupRecord | null {
+    const r = this.db
+      .prepare(`SELECT * FROM waitlist_signups WHERE email=?`)
+      .get(email.trim().toLowerCase()) as any;
+    return r ? toWaitlistSignup(r) : null;
+  }
+  count(): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS c FROM waitlist_signups`).get() as { c?: unknown } | undefined;
+    return Number(row?.c ?? 0);
+  }
+  list(opts: { limit?: number } = {}): WaitlistSignupRecord[] {
+    const limit = Math.min(500, Math.max(1, Math.floor(opts.limit ?? 100)));
+    return (
+      this.db
+        .prepare(`SELECT * FROM waitlist_signups ORDER BY created_at DESC, id DESC LIMIT ?`)
+        .all(limit) as any[]
+    ).map(toWaitlistSignup);
+  }
+}
+
 export interface Repositories {
   projects: ProjectsRepository;
   profiles: ProfilesRepository;
@@ -1983,6 +2163,12 @@ export interface Repositories {
   serviceInstances: ServiceInstancesRepository;
   scheduledTasks: ScheduledTasksRepository;
   secretRequests: SecretRequestsRepository;
+  auditEvents: AuditEventsRepository;
+  waitlist: WaitlistRepository;
+  /** Live SQLite handle for DB maintenance/admin endpoints (zero SQL in server). */
+  db: SqliteDb;
+  /** Resolved on-disk path for the handle (`null` for `:memory:`). */
+  dbPath: string | null;
 }
 export function createRepositories(db: SqliteDb): Repositories {
   return {
@@ -2007,5 +2193,9 @@ export function createRepositories(db: SqliteDb): Repositories {
     serviceInstances: new ServiceInstancesRepository(db),
     scheduledTasks: new ScheduledTasksRepository(db),
     secretRequests: new SecretRequestsRepository(db),
+    auditEvents: new AuditEventsRepository(db),
+    waitlist: new WaitlistRepository(db),
+    db,
+    dbPath: dbLocationPath(db),
   };
 }

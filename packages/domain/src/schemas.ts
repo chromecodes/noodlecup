@@ -1478,3 +1478,62 @@ export const TerminalInputSchema = z.object({
   data: z.string().max(65_536),
 });
 export type TerminalInput = z.infer<typeof TerminalInputSchema>;
+
+// ---- Phase T8: Audit log, waitlist, and DB maintenance ----
+
+export const AuditOutcomeSchema = z.enum(["ok", "denied", "error"]);
+export type AuditOutcome = z.infer<typeof AuditOutcomeSchema>;
+
+/** Append-only redacted security/ops audit record (`audit_events`). */
+export const AuditEventRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  action: z.string(),
+  targetType: z.string().nullable(),
+  targetId: z.string().nullable(),
+  outcome: AuditOutcomeSchema,
+  meta: z.record(z.string(), z.unknown()),
+  createdAt: z.number(),
+});
+export type AuditEventRecord = z.infer<typeof AuditEventRecordSchema>;
+
+const WaitlistEmailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export const WaitlistSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .min(3)
+    .max(254)
+    .regex(WaitlistEmailRegex, "invalid email address"),
+  source: z.string().trim().min(1).max(64).optional(),
+});
+export type WaitlistInput = z.infer<typeof WaitlistSchema>;
+
+export const WaitlistSignupRecordSchema = z.object({
+  id: z.string(),
+  email: z.string(),
+  source: z.string(),
+  createdAt: z.number(),
+});
+export type WaitlistSignupRecord = z.infer<typeof WaitlistSignupRecordSchema>;
+
+export const AdminDbBackupInputSchema = z.object({
+  filename: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "invalid backup filename")
+    .optional(),
+  overwrite: z.boolean().optional(),
+});
+export type AdminDbBackupInput = z.infer<typeof AdminDbBackupInputSchema>;
+
+export const AdminDbPruneInputSchema = z.object({
+  maxAuditRows: z.number().int().nonnegative().optional(),
+  maxAuditAgeDays: z.number().nonnegative().optional(),
+  maxResolvedSecretAgeDays: z.number().nonnegative().optional(),
+});
+export type AdminDbPruneInput = z.infer<typeof AdminDbPruneInputSchema>;

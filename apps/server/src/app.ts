@@ -8,6 +8,9 @@ import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { WebSocketServer, type WebSocket } from "ws";
 import { BRIDGE_DEFAULT_SERVER_URL, BRIDGE_WS_PATH, BrowserPolicyError } from "@noodlecup/browser";
 import {
+  AdminDbBackupInputSchema,
+  AdminDbPruneInputSchema,
+  AuditOutcomeSchema,
   BrowserCloseInputSchema,
   BrowserComputedStylesInputSchema,
   BrowserExtensionDriverSourceInputSchema,
@@ -74,6 +77,7 @@ import {
   VaultArchiveInputSchema,
   VaultRestoreInputSchema,
   VaultSourceSchema,
+  WaitlistSchema,
   type HarnessBridge,
   type HarnessId,
   type ProfileRecord,
@@ -81,8 +85,26 @@ import {
   type ThreadStats,
 } from "@noodlecup/domain";
 import { createAllBridges } from "@noodlecup/bridges";
-import { probeDbConnection, type Repositories } from "@noodlecup/db";
+import {
+  backupSqliteDb,
+  getDbStatus,
+  probeDbConnection,
+  pruneRetentionTables,
+  runDbIntegrityCheck,
+  type Repositories,
+} from "@noodlecup/db";
 import { createSecretStore, type SecretStore } from "./secrets/store.js";
+import { installHttpGuards, SlidingWindowRateLimiter } from "./security/http-guards.js";
+import { safeErrorResponse } from "./security/redact.js";
+import { auditLog } from "./security/audit.js";
+import {
+  McpOauthStateStore,
+  exchangeMcpOauthCode,
+  refreshMcpOauthToken,
+  renderOauthCallbackHtml,
+  startMcpOauthFlow,
+  validateOauthUrl,
+} from "./runtime/mcp-oauth.js";
 import { ConflictError, SessionManager, UnsupportedError } from "./runtime/session-manager.js";
 import { BrowserService, DEFAULT_BROWSER_SESSION, normalizeSessionKey } from "./runtime/browser-service.js";
 import {
@@ -219,6 +241,7 @@ export interface BuildAppOptions {
 
 export interface BuiltApp {
   app: FastifyInstance;
+  rateLimiter: SlidingWindowRateLimiter;
   sessionManager: SessionManager;
   loginRunner: LoginRunner;
   secretStore: SecretStore;
@@ -283,6 +306,21 @@ function staticMimeType(filePath: string): string {
   return STATIC_MIME_TYPES[lower.slice(dot)] ?? "application/octet-stream";
 }
 
+/**
+ * Loopback-only guard that still permits `app.inject`/in-process calls where
+ * no socket remote address exists (same convention as extension pairing).
+ */
+function isLoopbackRequest(req: {
+  socket?: { remoteAddress?: string | null };
+  ip?: string;
+  raw?: { socket?: { remoteAddress?: string | null } };
+}): boolean {
+  const remote = req.raw?.socket?.remoteAddress ?? req.socket?.remoteAddress;
+  if (remote === undefined || remote === null) return true;
+  if (isLoopbackRemoteAddress(remote)) return true;
+  return typeof req.ip === "string" && isLoopbackRemoteAddress(req.ip);
+}
+
 export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   const home = opts.noodlecupHome ?? process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
   const secretStore = opts.secretStore ?? (await createSecretStore({ homeDir: home }));
@@ -296,6 +334,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   };
 
   const app = Fastify({ logger: opts.logger ?? false });
+  // Phase T8: security headers, Host/Origin guards, and per-bucket rate limits
+  // run before any route handler (including static mounts).
+  const rateLimiter = installHttpGuards(app);
+  app.setErrorHandler((err, _req, reply) => {
+    const payload = safeErrorResponse(err);
+    return reply.code(payload.statusCode).send(payload);
+  });
   const loginRunner = new LoginRunner();
 
   // Optional static console serving (desktop prod + single-port mobile): only
@@ -426,9 +471,11 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
 
   const repos = opts.repos;
+  const runtimeDbPath = repos.dbPath ?? opts.dbPath ?? process.env.NOODLECUP_DB ?? null;
   const orchestrationConfig = resolveOrchestrationConfig(opts.orchestrationConfig ?? {});
   let broadcastAll: (payload: unknown) => void = () => {};
   const gitDiffTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const oauthStateStore = new McpOauthStateStore();
 
   const mcpGateway = new McpGateway(repos, secretStore, {
     home,
@@ -436,6 +483,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     ...(opts.browserMcp ? { browserMcp: opts.browserMcp } : {}),
     ...(opts.orchestrationMcp ? { orchestrationMcp: opts.orchestrationMcp } : {}),
     ...(opts.devtoolsMcp ? { devtoolsMcp: opts.devtoolsMcp } : {}),
+    oauthRefresh: (server) => refreshMcpOauthToken(server, secretStore),
   });
   const exposeMcp = opts.exposeMcp ?? process.env.NOODLECUP_EXPOSE_MCP === "1";
   const attachmentStore = new AttachmentStore(repos, { home });
@@ -711,6 +759,122 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
 
   app.get("/api/harnesses", async () => bridgeList(bridges));
   app.get("/api/health", async () => ({ ok: true, secretBackend: secretStore.backend() }));
+
+  // ---- Waitlist (Phase T8) ----
+  app.post("/api/waitlist", async (req, reply) => {
+    const p = parse(WaitlistSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid waitlist signup payload"));
+    const data = p.data!;
+    const added = repos.waitlist.add({
+      email: data.email,
+      ...(data.source !== undefined ? { source: data.source } : {}),
+    });
+    return { ok: true as const, duplicate: added.duplicate };
+  });
+  app.get("/api/waitlist/count", async (req, reply) => {
+    if (!isLoopbackRequest(req)) return reply.code(403).send(bad(403, "waitlist count is loopback-only"));
+    return { count: repos.waitlist.count() };
+  });
+
+  // ---- Admin DB maintenance + audit trail (loopback-only) ----
+  const backupsDir = resolve(home, "backups");
+  app.get("/api/admin/db/status", async (req, reply) => {
+    if (!isLoopbackRequest(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
+    return getDbStatus(repos.db, runtimeDbPath);
+  });
+  app.post("/api/admin/db/integrity-check", async (req, reply) => {
+    if (!isLoopbackRequest(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
+    return runDbIntegrityCheck(repos.db);
+  });
+  app.post("/api/admin/db/backup", async (req, reply) => {
+    if (!isLoopbackRequest(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
+    const p = parse(AdminDbBackupInputSchema, req.body ?? {});
+    if (!p.success) {
+      auditLog(repos, req, "db.backup", { type: "database", id: "sqlite" }, "error", {
+        reason: "invalid_payload",
+      });
+      return reply.code(400).send(bad(400, "invalid database backup payload"));
+    }
+    const data = p.data!;
+    const filename = data.filename ?? `noodlecup-${new Date().toISOString().replace(/[:.]/g, "-")}.db`;
+    // Schema restricts to safe filename chars; belt-and-suspenders containment.
+    if (filename.includes("/") || filename.includes("\\") || filename.includes("\u0000")) {
+      auditLog(repos, req, "db.backup", { type: "database", id: "sqlite" }, "error", {
+        reason: "invalid_filename",
+      });
+      return reply.code(400).send(bad(400, "invalid backup filename"));
+    }
+    const dest = resolve(backupsDir, filename);
+    if (!dest.startsWith(backupsDir + sep)) {
+      auditLog(repos, req, "db.backup", { type: "database", id: "sqlite" }, "error", {
+        reason: "invalid_filename",
+      });
+      return reply.code(400).send(bad(400, "invalid backup filename"));
+    }
+    try {
+      const result = backupSqliteDb(repos.db, dest, { overwrite: data.overwrite === true });
+      auditLog(repos, req, "db.backup", { type: "database", id: "sqlite" }, "ok", {
+        filename,
+        sizeBytes: result.sizeBytes,
+        overwrite: data.overwrite === true,
+      });
+      return result;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const status = /already exists/i.test(msg)
+        ? 409
+        : /required|invalid|must differ|must be a file/i.test(msg)
+          ? 400
+          : 500;
+      const payload = safeErrorResponse(e, status);
+      auditLog(repos, req, "db.backup", { type: "database", id: "sqlite" }, "error", {
+        filename,
+        reason: payload.error,
+      });
+      return reply.code(status).send(payload);
+    }
+  });
+  app.post("/api/admin/db/prune", async (req, reply) => {
+    if (!isLoopbackRequest(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
+    const p = parse(AdminDbPruneInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid database prune payload"));
+    const data = p.data!;
+    const result = pruneRetentionTables(repos.db, {
+      ...(data.maxAuditRows !== undefined ? { maxAuditRows: data.maxAuditRows } : {}),
+      ...(data.maxAuditAgeDays !== undefined ? { maxAuditAgeDays: data.maxAuditAgeDays } : {}),
+      ...(data.maxResolvedSecretAgeDays !== undefined ? { maxResolvedSecretAgeDays: data.maxResolvedSecretAgeDays } : {}),
+    });
+    auditLog(repos, req, "db.prune", { type: "database", id: "sqlite" }, "ok", {
+      maxAuditRows: data.maxAuditRows ?? null,
+      maxAuditAgeDays: data.maxAuditAgeDays ?? null,
+      maxResolvedRequestAgeDays: data.maxResolvedSecretAgeDays ?? null,
+      deletedAuditEvents: result.deletedAuditEvents,
+      deletedRequests: result.deletedSecretRequests,
+    });
+    return result;
+  });
+  app.get("/api/admin/audit", async (req, reply) => {
+    if (!isLoopbackRequest(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
+    const q = req.query as { action?: string; outcome?: string; limit?: string; beforeCreatedAt?: string };
+    const filter: { action?: string; outcome?: "ok" | "denied" | "error"; limit?: number; beforeCreatedAt?: number } = {};
+    if (typeof q.action === "string" && q.action.trim().length > 0) filter.action = q.action.trim();
+    if (typeof q.outcome === "string" && q.outcome.trim().length > 0) {
+      const parsedOutcome = AuditOutcomeSchema.safeParse(q.outcome.trim());
+      if (!parsedOutcome.success) return reply.code(400).send(bad(400, "invalid audit outcome filter"));
+      filter.outcome = parsedOutcome.data;
+    }
+    if (typeof q.limit === "string" && q.limit.trim().length > 0) {
+      const n = Number(q.limit);
+      if (!Number.isFinite(n) || n <= 0) return reply.code(400).send(bad(400, "invalid audit limit"));
+      filter.limit = Math.floor(n);
+    }
+    if (typeof q.beforeCreatedAt === "string" && q.beforeCreatedAt.trim().length > 0) {
+      const n = Number(q.beforeCreatedAt);
+      if (!Number.isFinite(n)) return reply.code(400).send(bad(400, "invalid beforeCreatedAt filter"));
+      filter.beforeCreatedAt = Math.floor(n);
+    }
+    return repos.auditEvents.list(filter);
+  });
 
   // Projects
   app.get("/api/projects", async () => repos.projects.list());
@@ -1102,8 +1266,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
 
   // One-time pairing token for the optional MV3 extension (loopback-only).
   app.post("/api/browser/extension/pair", async (req, reply) => {
-    const remote = req.socket?.remoteAddress;
-    if (remote !== undefined && !isLoopbackRemoteAddress(remote) && !isLoopbackRemoteAddress(req.ip)) {
+    if (!isLoopbackRequest(req)) {
       return reply.code(403).send(bad(403, "extension pairing is loopback-only"));
     }
     const token = extensionBridgeHub.createPairingToken();
@@ -1630,7 +1793,15 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   app.post("/api/locks/:id/force-release", async (req, reply) => {
     const { id } = req.params as { id: string };
     const released = leaseWatchdog.forceReleaseLock(id, { actorId: "local-user" });
-    if (!released) return reply.code(404).send(bad(404, "lock not found"));
+    if (!released) {
+      auditLog(repos, req, "lock.force_release", { type: "file_lock", id }, "error", { reason: "not_found" });
+      return reply.code(404).send(bad(404, "lock not found"));
+    }
+    auditLog(repos, req, "lock.force_release", { type: "file_lock", id: released.id }, "ok", {
+      projectId: released.projectId,
+      ticketId: released.ticketId,
+      relPath: released.relPath,
+    });
     return { ok: true as const, ...released };
   });
   app.get("/api/handovers", async (req) => {
@@ -2003,6 +2174,110 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       servers: mcpGateway.listServers(),
     };
   });
+  const mcpOauthRedirectUri = (): string => {
+    const configured = process.env.NOODLECUP_OAUTH_REDIRECT_URI?.trim();
+    if (configured) return configured;
+    const addr = app.server.address();
+    const listenPort =
+      addr && typeof addr === "object" && typeof addr.port === "number"
+        ? addr.port
+        : Number(process.env.PORT ?? 4317) || 4317;
+    return `http://127.0.0.1:${listenPort}/api/mcp/oauth/callback`;
+  };
+  app.post("/api/mcp/servers/:id/oauth/start", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = repos.mcpServers.get(id);
+    if (!existing) {
+      auditLog(repos, req, "mcp.oauth.start", { type: "mcp_server", id }, "error", { reason: "not_found" });
+      return reply.code(404).send(bad(404, "MCP server not found"));
+    }
+    const redirectUri = mcpOauthRedirectUri();
+    const redirectCheck = validateOauthUrl(redirectUri);
+    if (!redirectCheck.ok) {
+      auditLog(repos, req, "mcp.oauth.start", { type: "mcp_server", id }, "error", {
+        reason: "invalid_redirect_uri",
+      });
+      return reply.code(500).send(bad(500, "invalid OAuth redirect URI configuration"));
+    }
+    const started = startMcpOauthFlow(existing, oauthStateStore, { redirectUri });
+    if (!started.ok) {
+      auditLog(repos, req, "mcp.oauth.start", { type: "mcp_server", id }, "error", { reason: started.error });
+      return reply.code(started.statusCode).send(bad(started.statusCode, started.error));
+    }
+    auditLog(repos, req, "mcp.oauth.start", { type: "mcp_server", id }, "ok", { serverName: existing.name });
+    return { authUrl: started.authUrl, state: started.state };
+  });
+  app.get("/api/mcp/oauth/callback", async (req, reply) => {
+    const q = req.query as { code?: unknown; state?: unknown; error?: unknown };
+    const wantsHtml =
+      typeof req.headers.accept === "string" && req.headers.accept.toLowerCase().includes("text/html");
+    const respondError = (status: number, message: string, serverName?: string | null) => {
+      if (wantsHtml) {
+        return reply
+          .code(status)
+          .type("text/html; charset=utf-8")
+          .send(renderOauthCallbackHtml({ ok: false, serverName: serverName ?? null }));
+      }
+      return reply.code(status).send(bad(status, message));
+    };
+    const state = typeof q.state === "string" ? q.state : undefined;
+    if (typeof q.error === "string" && q.error.length > 0) {
+      if (state) oauthStateStore.consume(state);
+      auditLog(repos, req, "mcp.oauth.callback", { type: "mcp_server", id: null }, "denied", {
+        reason: "authorization_denied",
+      });
+      return respondError(400, "OAuth authorization was denied");
+    }
+    const consumed = oauthStateStore.consume(state);
+    if (!consumed.ok) {
+      auditLog(repos, req, "mcp.oauth.callback", { type: "mcp_server", id: null }, "denied", {
+        reason: consumed.reason,
+      });
+      return respondError(400, `OAuth state ${consumed.reason}`);
+    }
+    const entry = consumed.entry;
+    const existing = repos.mcpServers.get(entry.serverId);
+    if (!existing) {
+      auditLog(repos, req, "mcp.oauth.callback", { type: "mcp_server", id: entry.serverId }, "error", {
+        reason: "server_not_found",
+      });
+      return respondError(404, "MCP server not found");
+    }
+    if (typeof q.code !== "string" || q.code.length === 0) {
+      auditLog(repos, req, "mcp.oauth.callback", { type: "mcp_server", id: existing.id }, "error", {
+        reason: "missing_code",
+      });
+      return respondError(400, "missing authorization code", existing.name);
+    }
+    const exchange = await exchangeMcpOauthCode(
+      { ...existing, oauthTokenUrl: existing.oauthTokenUrl ?? entry.tokenUrl },
+      { code: q.code, redirectUri: entry.redirectUri, codeVerifier: entry.codeVerifier },
+      secretStore,
+    );
+    if (!exchange.ok) {
+      auditLog(repos, req, "mcp.oauth.callback", { type: "mcp_server", id: existing.id }, "error", {
+        reason: exchange.error,
+      });
+      return respondError(400, exchange.error, existing.name);
+    }
+    const updated = repos.mcpServers.patch(existing.id, { oauthConnected: true });
+    auditLog(repos, req, "mcp.oauth.callback", { type: "mcp_server", id: existing.id }, "ok", {
+      serverName: existing.name,
+      expiresAt: exchange.expiresAt,
+      refreshIssued: exchange.hasRefreshToken,
+    });
+    if (wantsHtml) {
+      return reply
+        .code(200)
+        .type("text/html; charset=utf-8")
+        .send(renderOauthCallbackHtml({ ok: true, serverName: existing.name }));
+    }
+    return {
+      ok: true as const,
+      serverId: existing.id,
+      oauthConnected: updated?.oauthConnected ?? true,
+    };
+  });
   app.post("/api/mcp/servers/:id/oauth/status", async (req, reply) => {
     const { id } = req.params as { id: string };
     const existing = repos.mcpServers.get(id);
@@ -2023,10 +2298,14 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   app.delete("/api/mcp/servers/:id/oauth", async (req, reply) => {
     const { id } = req.params as { id: string };
     const existing = repos.mcpServers.get(id);
-    if (!existing) return reply.code(404).send(bad(404, "MCP server not found"));
+    if (!existing) {
+      auditLog(repos, req, "mcp.oauth.disconnect", { type: "mcp_server", id }, "error", { reason: "not_found" });
+      return reply.code(404).send(bad(404, "MCP server not found"));
+    }
     await mcpGateway.deleteOauthSecrets(id);
     const updated = repos.mcpServers.patch(id, { oauthConnected: false });
     if (!updated) return reply.code(404).send(bad(404, "MCP server not found"));
+    auditLog(repos, req, "mcp.oauth.disconnect", { type: "mcp_server", id }, "ok", { serverName: existing.name });
     return { ...updated, ok: true as const };
   });
   app.get("/api/mcp/expose", async () => {
@@ -2043,9 +2322,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       tokenConfigured: token !== null && token.length > 0,
     };
   });
-  app.post("/api/mcp/expose/rotate-token", async () => {
+  app.post("/api/mcp/expose/rotate-token", async (req) => {
     const token = randomBytes(32).toString("base64url");
     await secretStore.set(HTTP_MCP_TOKEN_SECRET_REF, token);
+    auditLog(repos, req, "mcp.token.rotate", { type: "http_mcp", id: "expose" }, "ok", {});
     return { ok: true as const, token };
   });
 
@@ -2067,11 +2347,23 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   app.post("/api/secrets/requests/:id/fulfill", async (req, reply) => {
     const { id } = req.params as { id: string };
     const p = parse(FulfillSecretRequestSchema, req.body);
-    if (!p.success) return reply.code(400).send(bad(400, "invalid secret request fulfillment payload"));
+    if (!p.success) {
+      auditLog(repos, req, "secret.fulfill", { type: "secret_request", id }, "error", { reason: "invalid_payload" });
+      return reply.code(400).send(bad(400, "invalid secret request fulfillment payload"));
+    }
     try {
       const updated = await secretRequests.fulfill(id, p.data!.value);
+      auditLog(repos, req, "secret.fulfill", { type: "secret_request", id }, "ok", {
+        label: updated.label,
+        envName: updated.envName,
+        targetScope: updated.targetScope,
+        targetId: updated.targetId,
+      });
       return { ...updated, ok: true as const };
     } catch (e) {
+      auditLog(repos, req, "secret.fulfill", { type: "secret_request", id }, "error", {
+        reason: e instanceof SecretRequestError ? e.code : "error",
+      });
       return sendSecretRequestError(reply, e);
     }
   });
@@ -2079,8 +2371,16 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const { id } = req.params as { id: string };
     try {
       const updated = secretRequests.cancel(id);
+      auditLog(repos, req, "secret.cancel", { type: "secret_request", id }, "ok", {
+        label: updated.label,
+        targetScope: updated.targetScope,
+        targetId: updated.targetId,
+      });
       return { ...updated, ok: true as const };
     } catch (e) {
+      auditLog(repos, req, "secret.cancel", { type: "secret_request", id }, "error", {
+        reason: e instanceof SecretRequestError ? e.code : "error",
+      });
       return sendSecretRequestError(reply, e);
     }
   });
@@ -2140,7 +2440,15 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     if (!host) return reply.code(404).send(bad(404, "SSH host not found"));
     const p = parse(SshExecInputSchema, req.body);
     if (!p.success) return reply.code(400).send(bad(400, "invalid SSH exec payload"));
-    return sshManager.exec(host, p.data!);
+    const result = await sshManager.exec(host, p.data!);
+    auditLog(repos, req, "ssh.exec", { type: "ssh_host", id }, result.ok ? "ok" : "error", {
+      label: host.label,
+      hostname: host.hostname,
+      exitCode: result.exitCode,
+      timedOut: result.timedOut,
+      durationMs: result.durationMs,
+    });
+    return result;
   });
 
   // ---- Tailscale status + opt-in serve (explicit confirm) ----
@@ -2149,9 +2457,18 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const p = parse(TailscaleServeInputSchema, req.body);
     if (!p.success) return reply.code(400).send(bad(400, "tailscale serve requires explicit confirm: true"));
     const data = p.data!;
-    return enableTailscaleServe(data.port ?? 4317, true);
+    const result = await enableTailscaleServe(data.port ?? 4317, true);
+    auditLog(repos, req, "tailscale.serve.enable", { type: "tailscale", id: "serve" }, result.ok ? "ok" : "error", {
+      port: data.port ?? 4317,
+      serveUrl: result.serveUrl,
+    });
+    return result;
   });
-  app.post("/api/connections/tailscale/serve/off", async () => disableTailscaleServe());
+  app.post("/api/connections/tailscale/serve/off", async (req) => {
+    const result = await disableTailscaleServe();
+    auditLog(repos, req, "tailscale.serve.disable", { type: "tailscale", id: "serve" }, result.ok ? "ok" : "error", {});
+    return result;
+  });
 
   // ---- Read-only database connection registry ----
   app.get("/api/connections/databases", async (req) => {
@@ -2957,6 +3274,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
 
   return {
     app,
+    rateLimiter,
     sessionManager,
     loginRunner,
     secretStore,
