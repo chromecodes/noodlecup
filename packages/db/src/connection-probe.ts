@@ -2,7 +2,14 @@ import type {
   DbConnectionEngine,
   DbTestResult,
 } from "@noodlecup/domain";
-import { inspectSqliteSchema, runSqliteReadonlyQuery, validateReadonlySql, clampReadonlyLimit } from "./readonly.js";
+import {
+  buildMysqlConfig,
+  buildPgConfig,
+  loadOptionalDriver,
+  runExternalReadonlyQuery,
+  sanitizeDbError,
+} from "./external-readonly.js";
+import { inspectSqliteSchema, runSqliteReadonlyQuery, validateReadonlySql } from "./readonly.js";
 
 /** Subset of `DbConnectionRecord` needed to probe a database. */
 export interface DbConnectionTarget {
@@ -54,73 +61,8 @@ export interface DbQueryResult {
   latencyMs: number;
 }
 
-function isMissingModuleError(err: unknown): boolean {
-  const code = (err as { code?: unknown } | null)?.code;
-  if (code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND") return true;
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  return /cannot find (package|module)/i.test(msg);
-}
-
-/**
- * Optionally loads an external DB driver. Uses a variable specifier so
- * TypeScript does not require the optional package to be installed. Missing
- * modules return `null` (callers map this to honest `driver_not_installed`).
- */
-async function loadOptionalDriver(specifier: string): Promise<any | null> {
-  try {
-    return await import(specifier);
-  } catch (err) {
-    if (isMissingModuleError(err)) return null;
-    throw err;
-  }
-}
-
-function sanitizeDbError(err: unknown, secretValue?: string | null): string {
-  let msg = err instanceof Error ? err.message : String(err ?? "unknown database error");
-  if (secretValue && secretValue.length > 0) {
-    msg = msg.split(secretValue).join("***");
-  }
-  msg = msg.replace(/([a-z][a-z0-9+.-]*:\/\/[^:\s/@]+:)[^@\s/]+@/gi, "$1***@");
-  return msg.slice(0, 500);
-}
-
 function emptySchema(engine: DbConnectionEngine, status: DbProbeStatus, error: string | null, start: number): DbSchemaResult {
   return { ok: false, engine, status, tables: [], error, latencyMs: Math.max(0, Date.now() - start) };
-}
-
-function buildPgConfig(target: DbConnectionTarget, secretValue?: string | null): Record<string, unknown> {
-  const cfg: Record<string, unknown> = {};
-  if (target.host) cfg.host = target.host;
-  if (typeof target.port === "number") cfg.port = target.port;
-  else cfg.port = 5432;
-  if (target.databaseName) cfg.database = target.databaseName;
-  if (secretValue) {
-    if (/^postgres(ql)?:\/\//i.test(secretValue)) cfg.connectionString = secretValue;
-    else cfg.password = secretValue;
-  }
-  const sslMode = (target.sslMode ?? "").toLowerCase();
-  if (sslMode) {
-    if (sslMode === "disable" || sslMode === "allow" || sslMode === "prefer") cfg.ssl = false;
-    else cfg.ssl = { rejectUnauthorized: sslMode === "verify-full" || sslMode === "verify-ca" };
-  }
-  return cfg;
-}
-
-function buildMysqlConfig(target: DbConnectionTarget, secretValue?: string | null): Record<string, unknown> {
-  const cfg: Record<string, unknown> = {};
-  if (secretValue && /^mysql:\/\//i.test(secretValue)) {
-    cfg.uri = secretValue;
-  } else {
-    if (target.host) cfg.host = target.host;
-    cfg.port = typeof target.port === "number" ? target.port : 3306;
-    if (target.databaseName) cfg.database = target.databaseName;
-    if (secretValue) cfg.password = secretValue;
-  }
-  const sslMode = (target.sslMode ?? "").toLowerCase();
-  if (sslMode && sslMode !== "disable") {
-    cfg.ssl = { rejectUnauthorized: sslMode === "verify-full" || sslMode === "verify-ca" };
-  }
-  return cfg;
 }
 
 async function inspectSqlite(target: DbConnectionTarget, start: number): Promise<DbSchemaResult> {
@@ -338,48 +280,30 @@ async function queryPostgres(
   opts: DbProbeOptions,
   start: number,
 ): Promise<DbQueryResult> {
-  let pg: any | null;
-  try {
-    pg = await loadOptionalDriver("pg");
-  } catch (err) {
-    return emptyQuery("postgres", "error", sanitizeDbError(err, opts.secretValue), start);
-  }
-  if (!pg) return emptyQuery("postgres", "driver_not_installed", "PostgreSQL driver \"pg\" is not installed", start);
-  const Client = pg.Client ?? pg.default?.Client;
-  if (typeof Client !== "function") {
-    return emptyQuery("postgres", "driver_not_installed", "PostgreSQL driver \"pg\" does not expose Client", start);
-  }
-  const maxRows = clampReadonlyLimit(limit);
-  const client = new Client(buildPgConfig(target, opts.secretValue));
-  try {
-    await client.connect();
-    await client.query("BEGIN TRANSACTION READ ONLY");
-    try {
-      const wrapped = /^(SELECT|WITH)\b/i.test(sql)
-        ? `SELECT * FROM (${sql}) AS _noodlecup_readonly LIMIT ${maxRows + 1}`
-        : sql;
-      const res = await client.query(wrapped);
-      const allRows = (res.rows ?? []) as Array<Record<string, unknown>>;
-      const truncated = allRows.length > maxRows;
-      const rows = truncated ? allRows.slice(0, maxRows) : allRows;
-      return {
-        ok: true,
-        engine: "postgres",
-        status: "connected",
-        rows,
-        rowCount: rows.length,
-        truncated,
-        error: null,
-        latencyMs: Math.max(0, Date.now() - start),
-      };
-    } finally {
-      try { await client.query("ROLLBACK"); } catch { /* noop */ }
-    }
-  } catch (err) {
-    return emptyQuery("postgres", "error", sanitizeDbError(err, opts.secretValue), start);
-  } finally {
-    try { await client.end(); } catch { /* noop */ }
-  }
+  const res = await runExternalReadonlyQuery(
+    {
+      engine: "postgres",
+      host: target.host,
+      port: target.port,
+      databaseName: target.databaseName,
+      sslMode: target.sslMode,
+    },
+    sql,
+    {
+      ...(opts.secretValue !== undefined ? { secretValue: opts.secretValue } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    },
+  );
+  return {
+    ok: res.ok,
+    engine: "postgres",
+    status: res.status,
+    rows: res.rows,
+    rowCount: res.rowCount,
+    truncated: res.truncated,
+    error: res.error,
+    latencyMs: Math.max(0, Date.now() - start),
+  };
 }
 
 async function queryMysql(
@@ -389,49 +313,30 @@ async function queryMysql(
   opts: DbProbeOptions,
   start: number,
 ): Promise<DbQueryResult> {
-  let mod: any | null;
-  try {
-    mod = await loadOptionalDriver("mysql2/promise");
-    if (!mod) mod = await loadOptionalDriver("mysql2");
-  } catch (err) {
-    return emptyQuery("mysql", "error", sanitizeDbError(err, opts.secretValue), start);
-  }
-  if (!mod) return emptyQuery("mysql", "driver_not_installed", "MySQL driver \"mysql2\" is not installed", start);
-  const createConnection = mod.createConnection ?? mod.default?.createConnection ?? mod.default;
-  if (typeof createConnection !== "function") {
-    return emptyQuery("mysql", "driver_not_installed", "MySQL driver \"mysql2\" does not expose createConnection", start);
-  }
-  const maxRows = clampReadonlyLimit(limit);
-  let conn: any | null = null;
-  try {
-    conn = await createConnection(buildMysqlConfig(target, opts.secretValue));
-    await conn.query("START TRANSACTION READ ONLY");
-    try {
-      const wrapped = /^(SELECT|WITH)\b/i.test(sql)
-        ? `SELECT * FROM (${sql}) AS _noodlecup_readonly LIMIT ${maxRows + 1}`
-        : sql;
-      const [result] = await conn.query(wrapped);
-      const allRows = (Array.isArray(result) ? result : []) as Array<Record<string, unknown>>;
-      const truncated = allRows.length > maxRows;
-      const rows = truncated ? allRows.slice(0, maxRows) : allRows;
-      return {
-        ok: true,
-        engine: "mysql",
-        status: "connected",
-        rows,
-        rowCount: rows.length,
-        truncated,
-        error: null,
-        latencyMs: Math.max(0, Date.now() - start),
-      };
-    } finally {
-      try { await conn.query("ROLLBACK"); } catch { /* noop */ }
-    }
-  } catch (err) {
-    return emptyQuery("mysql", "error", sanitizeDbError(err, opts.secretValue), start);
-  } finally {
-    try { await conn?.end(); } catch { /* noop */ }
-  }
+  const res = await runExternalReadonlyQuery(
+    {
+      engine: "mysql",
+      host: target.host,
+      port: target.port,
+      databaseName: target.databaseName,
+      sslMode: target.sslMode,
+    },
+    sql,
+    {
+      ...(opts.secretValue !== undefined ? { secretValue: opts.secretValue } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    },
+  );
+  return {
+    ok: res.ok,
+    engine: "mysql",
+    status: res.status,
+    rows: res.rows,
+    rowCount: res.rowCount,
+    truncated: res.truncated,
+    error: res.error,
+    latencyMs: Math.max(0, Date.now() - start),
+  };
 }
 
 /**

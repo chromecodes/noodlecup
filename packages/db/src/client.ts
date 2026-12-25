@@ -1,9 +1,50 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { MIGRATION_001_SQL, MIGRATION_002_SQL, MIGRATION_003_SQL, MIGRATION_004_SQL, MIGRATION_005_SQL, MIGRATION_006_SQL, MIGRATION_007_SQL, MIGRATION_008_SQL } from "./migrations.js";
+import { applySqliteHardeningPragmas } from "./maintenance.js";
+import {
+  MIGRATION_001_SQL,
+  MIGRATION_002_SQL,
+  MIGRATION_003_SQL,
+  MIGRATION_004_SQL,
+  MIGRATION_005_SQL,
+  MIGRATION_006_SQL,
+  MIGRATION_007_SQL,
+  MIGRATION_008_SQL,
+  MIGRATION_009_SQL,
+} from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
+
+/** Ordered migration versions recorded in `schema_migrations`. */
+export const MIGRATION_VERSIONS = [
+  "001",
+  "002",
+  "003",
+  "004",
+  "005",
+  "006",
+  "007",
+  "008",
+  "009",
+] as const;
+
+/**
+ * Record applied migration versions idempotently (`INSERT OR IGNORE`).
+ * Existing rows keep their original `applied_at` timestamp.
+ */
+export function recordMigrationVersions(
+  db: SqliteDb,
+  versions: readonly string[] = MIGRATION_VERSIONS,
+  appliedAt: number = Date.now(),
+): void {
+  const stmt = db.prepare(
+    `INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?)`,
+  );
+  for (const version of versions) {
+    stmt.run(version, appliedAt);
+  }
+}
 
 /**
  * Columns added after the initial release (topbar-removal blueprint §4).
@@ -56,9 +97,7 @@ export function openDb(path: string): SqliteDb {
     mkdirSync(dirname(path), { recursive: true });
   }
   const db = new DatabaseSync(path);
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA foreign_keys = ON;");
-  db.exec("PRAGMA busy_timeout = 5000;");
+  applySqliteHardeningPragmas(db);
   migrate(db);
   return db;
 }
@@ -152,6 +191,7 @@ export function migrate(db: SqliteDb): void {
   db.exec(MIGRATION_006_SQL);
   db.exec(MIGRATION_007_SQL);
   db.exec(MIGRATION_008_SQL);
+  db.exec(MIGRATION_009_SQL);
   ensureMcpServerColumns(db);
   if (threadsProjectIdIsNotNull(db)) {
     rebuildThreadsTable(db);
@@ -160,4 +200,6 @@ export function migrate(db: SqliteDb): void {
   }
   // Covers both rebuilt legacy tables and fresh databases missing post-v1 columns.
   ensureThreadColumns(db);
+  // Diagnostics + upgrade tracking (idempotent across reopens).
+  recordMigrationVersions(db);
 }

@@ -1,7 +1,7 @@
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { openDb, createRepositories, type SqliteDb } from "@noodlecup/db";
+import { checkpointSqliteWal, openDb, createRepositories, type SqliteDb } from "@noodlecup/db";
 import { buildApp, type BuildAppOptions } from "./app.js";
 
 export interface StartServerOptions {
@@ -30,7 +30,7 @@ export interface RunningServer {
 /** Flush WAL frames and close SQLite safely (best-effort). */
 export function closeDb(db: SqliteDb): void {
   try {
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    checkpointSqliteWal(db);
   } catch {
     /* best-effort checkpoint */
   }

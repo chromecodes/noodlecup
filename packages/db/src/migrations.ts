@@ -379,3 +379,35 @@ CREATE TABLE IF NOT EXISTS secret_requests (
 );
 CREATE INDEX IF NOT EXISTS idx_secret_requests_status ON secret_requests(status, created_at DESC);
 `;
+
+/**
+ * Phase T8: migration tracking, append-only redacted audit trail, and landing
+ * page waitlist signups. Append-only: MIGRATION_001_SQL..008_SQL are never
+ * rewritten.
+ */
+export const MIGRATION_009_SQL = `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version TEXT PRIMARY KEY,
+  applied_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_events (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_type TEXT,
+  target_id TEXT,
+  outcome TEXT NOT NULL,
+  meta_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_events_created_at ON audit_events(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_events_action ON audit_events(action, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS waitlist_signups (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  source TEXT NOT NULL DEFAULT 'web',
+  created_at INTEGER NOT NULL
+);
+`;

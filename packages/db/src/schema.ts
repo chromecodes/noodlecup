@@ -1,4 +1,4 @@
-import { integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 /**
  * Drizzle table definitions mirroring docs/v1-blueprint.md §4.
@@ -378,4 +378,36 @@ export const secretRequests = sqliteTable("secret_requests", {
   status: text("status").notNull().default("pending"),
   createdAt: integer("created_at").notNull(),
   resolvedAt: integer("resolved_at"),
+});
+
+// ---- Phase T8: Migration tracking, audit trail, waitlist ----
+
+export const schemaMigrations = sqliteTable("schema_migrations", {
+  version: text("version").primaryKey(),
+  appliedAt: integer("applied_at").notNull(),
+});
+
+export const auditEvents = sqliteTable(
+  "audit_events",
+  {
+    id: text("id").primaryKey(),
+    actorId: text("actor_id").notNull(),
+    action: text("action").notNull(),
+    targetType: text("target_type"),
+    targetId: text("target_id"),
+    outcome: text("outcome").notNull(),
+    metaJson: text("meta_json").notNull().default("{}"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    index("idx_audit_events_created_at").on(t.createdAt),
+    index("idx_audit_events_action").on(t.action, t.createdAt),
+  ],
+);
+
+export const waitlistSignups = sqliteTable("waitlist_signups", {
+  id: text("id").primaryKey(),
+  email: text("email").notNull().unique(),
+  source: text("source").notNull().default("web"),
+  createdAt: integer("created_at").notNull(),
 });

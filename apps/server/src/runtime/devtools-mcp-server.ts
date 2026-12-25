@@ -20,6 +20,7 @@ import { assertMemoryHasNoSecrets } from "./memory-guard.js";
 import type { JsonRpcResponse } from "./orchestration/mcp-server.js";
 import { createSecretStore } from "../secrets/store.js";
 import type { SecretStore } from "../secrets/store.js";
+import { auditLog } from "../security/audit.js";
 import { dbConnectionSecretRef, type SecretRequestsService } from "./secret-requests.js";
 import { Scheduler } from "./scheduler.js";
 import { ServiceManager } from "./service-manager.js";
@@ -796,14 +797,24 @@ export class DevtoolsMcpHandler {
             throw new Error('strategy must be "merge", "squash", or "rebase"');
           }
           const ghArgs = ["pr", "merge"];
+          let prNumber: string | null = null;
           if (args.number !== undefined && args.number !== null && String(args.number).trim()) {
             const num = String(args.number).trim().replace(/^#/, "");
             if (!/^\d+$/.test(num)) throw new Error("Invalid PR number");
+            prNumber = num;
             ghArgs.push(num);
           }
           ghArgs.push(`--${strategy}`);
           if (args.deleteBranch === true) ghArgs.push("--delete-branch");
           const r = await runSpawn("gh", ghArgs, { cwd, timeoutMs: 30_000 });
+          auditLog(
+            this.ctx.repos,
+            "devtools-mcp",
+            "pr.merge",
+            { type: "pull_request", id: prNumber },
+            r.code === 0 && !r.timedOut ? "ok" : "error",
+            { strategy, exitCode: r.code, timedOut: r.timedOut },
+          );
           return { ok: r.code === 0, stdout: r.stdout.slice(0, MAX_OUTPUT_CHARS), stderr: r.stderr.slice(0, 1000) };
         }
         if (action === "link_issue") {
