@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { platform, tmpdir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
+import type { TerminalSessionRecord } from "@noodlecup/domain";
 
 export type TerminalStream = "stdout" | "stderr";
 
@@ -32,7 +33,19 @@ interface TerminalSession {
   exited: boolean;
   decoder: StringDecoder;
   frameBuffer: Buffer;
+  record: TerminalSessionRecord;
 }
+
+export interface TerminalOpenOptions {
+  shell?: string | null;
+  cols?: number;
+  rows?: number;
+  projectId?: string | null;
+  threadId?: string | null;
+}
+
+/** Maximum finished sessions whose metadata + scrollback are retained. */
+export const MAX_FINISHED_TERMINALS = 200;
 
 function clampInt(value: number | undefined, min: number, max: number, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
@@ -82,6 +95,8 @@ export function resolvePtyBridgePath(): string {
  */
 export class TerminalManager {
   private sessions = new Map<string, TerminalSession>();
+  private records = new Map<string, TerminalSessionRecord>();
+  private archivedScrollback = new Map<string, string>();
   private outputListeners = new Set<TerminalOutputListener>();
   private exitListeners = new Set<TerminalExitListener>();
 
@@ -97,18 +112,43 @@ export class TerminalManager {
 
   /** Current scrollback for a session (`""` when unknown); capped at 128 KB. */
   scrollback(termId: string): string {
-    return this.sessions.get(termId)?.scrollback ?? "";
+    return this.sessions.get(termId)?.scrollback ?? this.archivedScrollback.get(termId) ?? "";
   }
 
   has(termId: string): boolean {
     return this.sessions.has(termId);
   }
 
+  /** Metadata for a live or finished terminal (null when unknown). */
+  record(termId: string): TerminalSessionRecord | null {
+    const record = this.records.get(termId);
+    return record ? { ...record } : null;
+  }
+
+  /** All live + retained finished terminal metadata in creation order. */
+  list(): TerminalSessionRecord[] {
+    return [...this.records.values()].map((record) => ({ ...record }));
+  }
+
+  private pruneFinished(): void {
+    let finished = 0;
+    for (const record of this.records.values()) if (!record.alive) finished += 1;
+    if (finished <= MAX_FINISHED_TERMINALS) return;
+    for (const [id, record] of this.records) {
+      if (finished <= MAX_FINISHED_TERMINALS) break;
+      if (!record.alive && !this.sessions.has(id)) {
+        this.records.delete(id);
+        this.archivedScrollback.delete(id);
+        finished -= 1;
+      }
+    }
+  }
+
   /**
    * Spawn a shell for `termId`. Returns false when the id is already live.
    * `cwd` must exist; a missing cwd degrades to the OS temp dir.
    */
-  open(termId: string, cwd: string, opts: { shell?: string | null; cols?: number; rows?: number } = {}): boolean {
+  open(termId: string, cwd: string, opts: TerminalOpenOptions = {}): boolean {
     if (this.sessions.has(termId)) return false;
     const shell = resolveShell(opts.shell);
     const workingDir = cwd && existsSync(cwd) ? cwd : tmpdir();
@@ -131,14 +171,30 @@ export class TerminalManager {
       windowsHide: true,
     });
 
+    const createdAt = Date.now();
+    const record: TerminalSessionRecord = {
+      id: termId,
+      termId,
+      projectId: opts.projectId ?? null,
+      threadId: opts.threadId ?? null,
+      cols,
+      rows,
+      pid: typeof child.pid === "number" ? child.pid : null,
+      alive: true,
+      exitCode: null,
+      createdAt,
+    };
     const session: TerminalSession = {
       child,
       scrollback: "",
       exited: false,
       decoder: new StringDecoder("utf8"),
       frameBuffer: Buffer.alloc(0),
+      record,
     };
     this.sessions.set(termId, session);
+    this.records.set(termId, record);
+    this.archivedScrollback.delete(termId);
 
     child.stdin.on("error", () => { /* child exited; close event drives state */ });
 
@@ -194,7 +250,15 @@ export class TerminalManager {
     session.exited = true;
     const tail = session.decoder.end();
     if (tail) this.append(termId, session, tail, "stdout");
-    if (this.sessions.get(termId) === session) this.sessions.delete(termId);
+    const wasLive = this.sessions.get(termId) === session;
+    if (wasLive) this.sessions.delete(termId);
+    session.record.alive = false;
+    session.record.exitCode = code;
+    session.record.pid = null;
+    if (wasLive && this.records.get(termId) === session.record) {
+      this.archivedScrollback.set(termId, session.scrollback);
+      this.pruneFinished();
+    }
     for (const l of this.exitListeners) { try { l(termId, code); } catch { /* isolation */ } }
   }
 
@@ -219,6 +283,11 @@ export class TerminalManager {
     if (rows < TERMINAL_MIN_ROWS || rows > TERMINAL_MAX_ROWS) return false;
     try {
       session.child.stdin.write(`${JSON.stringify({ type: "resize", cols, rows })}\n`);
+      const record = this.records.get(termId);
+      if (record && record.alive) {
+        record.cols = cols;
+        record.rows = rows;
+      }
       return true;
     } catch {
       return false;
@@ -226,14 +295,36 @@ export class TerminalManager {
   }
 
   /** SIGTERM the bridge, which hangs up the shell and SIGKILLs it if needed. */
-  kill(termId: string): void {
+  kill(termId: string): boolean {
     const session = this.sessions.get(termId);
-    if (!session || session.exited) return;
+    if (!session || session.exited) return false;
     try { session.child.kill("SIGTERM"); } catch { /* already gone */ }
     const timer = setTimeout(() => {
       if (!session.exited) { try { session.child.kill("SIGKILL"); } catch { /* already gone */ } }
     }, 2000);
     timer.unref();
+    return true;
+  }
+
+  /**
+   * Kill a live session (if any) and immediately forget its metadata and
+   * scrollback. Returns true when the id was live or known.
+   */
+  remove(termId: string): boolean {
+    const session = this.sessions.get(termId);
+    const known = this.records.has(termId);
+    if (!session && !known) return false;
+    if (session && !session.exited) {
+      this.sessions.delete(termId);
+      try { session.child.kill("SIGTERM"); } catch { /* already gone */ }
+      const timer = setTimeout(() => {
+        if (!session.exited) { try { session.child.kill("SIGKILL"); } catch { /* already gone */ } }
+      }, 2000);
+      timer.unref();
+    }
+    this.records.delete(termId);
+    this.archivedScrollback.delete(termId);
+    return true;
   }
 
   /** Kill every live session (server shutdown). */

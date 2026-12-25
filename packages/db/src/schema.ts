@@ -268,6 +268,14 @@ export const mcpServers = sqliteTable("mcp_servers", {
   scope: text("scope").notNull().default("global"),
   projectId: text("project_id"),
   builtinId: text("builtin_id"),
+  headerNamesJson: text("header_names_json").notNull().default("[]"),
+  oauthClientId: text("oauth_client_id"),
+  oauthScopesJson: text("oauth_scopes_json").notNull().default("[]"),
+  oauthAuthUrl: text("oauth_auth_url"),
+  oauthTokenUrl: text("oauth_token_url"),
+  oauthConnected: integer("oauth_connected").notNull().default(0),
+  allowedToolsJson: text("allowed_tools_json"),
+  deniedToolsJson: text("denied_tools_json").notNull().default("[]"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
@@ -286,4 +294,88 @@ export const projectMemories = sqliteTable("project_memories", {
   sourceThreadId: text("source_thread_id"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
+});
+
+// ---- Phase T4-T7 connections, services, schedules, secret requests ----
+
+export const sshHosts = sqliteTable("ssh_hosts", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  label: text("label").notNull(),
+  alias: text("alias"),
+  hostname: text("hostname").notNull(),
+  user: text("user"),
+  port: integer("port").notNull().default(22),
+  identityNote: text("identity_note"),
+  remoteRuntimeDir: text("remote_runtime_dir"),
+  enabled: integer("enabled").notNull().default(1),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const dbConnections = sqliteTable("db_connections", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  projectId: text("project_id"),
+  label: text("label").notNull(),
+  engine: text("engine").notNull(),
+  host: text("host"),
+  port: integer("port"),
+  databaseName: text("database_name"),
+  filePath: text("file_path"),
+  sslMode: text("ssl_mode"),
+  hasSecret: integer("has_secret").notNull().default(0),
+  readOnly: integer("read_only").notNull().default(1),
+  enabled: integer("enabled").notNull().default(1),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const serviceInstances = sqliteTable("service_instances", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  projectId: text("project_id"),
+  name: text("name").notNull(),
+  command: text("command").notNull(),
+  argsJson: text("args_json").notNull().default("[]"),
+  cwd: text("cwd"),
+  port: integer("port"),
+  autoRestart: integer("auto_restart").notNull().default(0),
+  status: text("status").notNull().default("stopped"),
+  pid: integer("pid"),
+  lastExitCode: integer("last_exit_code"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const scheduledTasks = sqliteTable("scheduled_tasks", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  projectId: text("project_id"),
+  threadId: text("thread_id"),
+  name: text("name").notNull(),
+  prompt: text("prompt").notNull(),
+  cronExpression: text("cron_expression"),
+  runAt: integer("run_at"),
+  enabled: integer("enabled").notNull().default(1),
+  lastRunAt: integer("last_run_at"),
+  lastStatus: text("last_status"),
+  lastError: text("last_error"),
+  nextRunAt: integer("next_run_at"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const secretRequests = sqliteTable("secret_requests", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  threadId: text("thread_id"),
+  label: text("label").notNull(),
+  reason: text("reason").notNull(),
+  envName: text("env_name"),
+  targetScope: text("target_scope").notNull(),
+  targetId: text("target_id"),
+  status: text("status").notNull().default("pending"),
+  createdAt: integer("created_at").notNull(),
+  resolvedAt: integer("resolved_at"),
 });

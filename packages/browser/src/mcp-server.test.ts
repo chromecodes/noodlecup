@@ -112,7 +112,7 @@ function makeDriver() {
 }
 
 function makeServer(
-  driver: ReturnType<typeof makeDriver> = makeDriver(),
+  driver: BrowserDriver = makeDriver(),
   extra: Partial<BrowserMcpServerOptions> = {},
 ): BrowserMcpServer {
   return createMcpServer({ driver, ...extra });
@@ -163,7 +163,7 @@ describe("BrowserMcpServer protocol", () => {
     const listed = await rpc(server, "tools/list");
     expect(listed.result.tools).toEqual(TOOL_DEFINITIONS);
     expect(listed.result.tools.map((t: any) => t.name)).toEqual([...TOOL_NAMES]);
-    expect(listed.result.tools).toHaveLength(24);
+    expect(listed.result.tools).toHaveLength(26);
     const waitSchema = listed.result.tools.find((t: any) => t.name === "browser_wait").inputSchema;
     expect(waitSchema.properties.timeoutMs.maximum).toBe(15_000);
     const takeover = listed.result.tools.find((t: any) => t.name === "browser_request_takeover");
@@ -565,6 +565,107 @@ describe("BrowserMcpServer tool dispatch", () => {
     await server.close();
     await confirmedServer.close();
     await fullServer.close();
+  });
+
+  it("supports compact snapshots, @eN ref lookup, and stale-ref invalidation on navigation", async () => {
+    const driver = makeDriver();
+    const server = makeServer(driver, { policy: { permissionMode: "auto" } });
+    const snap = await call(server, "browser_snapshot", { compact: true, tabId: "t1" });
+    expect(driver.snapshot).toHaveBeenCalledWith({ tabId: "t1" });
+    const structured = snap.result.structuredContent;
+    expect(structured.compact).toBe('@e1 button "Go"');
+    expect(structured.nodes[0].ref).toBe("@e1");
+    expect(structured.nodeCount).toBe(1);
+    expect(snap.result.content[0].text).toBe(structured.compact);
+
+    await call(server, "browser_click", { ref: "@e1", tabId: "t1" });
+    expect(driver.click).toHaveBeenLastCalledWith("e1", { tabId: "t1" });
+    await call(server, "browser_type", { ref: "@e1", text: "x" });
+    expect(driver.type).toHaveBeenLastCalledWith("e1", "x", {});
+    await call(server, "browser_select", { ref: "e1", value: "blue" });
+    expect(driver.select).toHaveBeenLastCalledWith("e1", "blue", {});
+
+    await call(server, "browser_navigate", { url: "https://example.com/next", tabId: "t1" });
+    const stale = await call(server, "browser_click", { ref: "@e1", tabId: "t1" });
+    expect(stale.result.isError).toBe(true);
+    expect(stale.result.structuredContent).toMatchObject({ error: "stale_ref", code: "stale_ref" });
+    expect(driver.click).toHaveBeenCalledTimes(1);
+
+    const refreshed = await call(server, "browser_snapshot", { compact: true, tabId: "t1" });
+    expect(refreshed.result.isError).toBeUndefined();
+    await call(server, "browser_click", { ref: "@e1", tabId: "t1" });
+    expect(driver.click).toHaveBeenCalledTimes(2);
+
+    // A new open/close also invalidates previously captured refs.
+    await call(server, "browser_open", { url: "https://example.com/next" });
+    const staleAfterOpen = await call(server, "browser_type", { ref: "@e1", text: "y" });
+    expect(staleAfterOpen.result.structuredContent).toMatchObject({ error: "stale_ref" });
+    await server.close();
+  });
+
+  it("exposes WebMCP list/call tools with honest unsupported fallbacks", async () => {
+    const plain = makeDriver();
+    const unsupported = makeServer(plain);
+    const list = await call(unsupported, "browser_webmcp_list");
+    expect(list.result.isError).toBeUndefined();
+    expect(list.result.structuredContent).toEqual({ supported: false, tools: [] });
+    const unsupportedCall = await call(unsupported, "browser_webmcp_call", {
+      name: "reorder",
+      args: { id: 3 },
+    });
+    expect(unsupportedCall.result.isError).toBeUndefined();
+    expect(unsupportedCall.result.structuredContent).toMatchObject({
+      ok: false,
+      supported: false,
+      tool: "reorder",
+    });
+    expect((await call(unsupported, "browser_webmcp_call", {})).error.code).toBe(-32602);
+    expect((await call(unsupported, "browser_webmcp_call", { name: "reorder", args: [] })).error.code).toBe(
+      -32602,
+    );
+    await unsupported.close();
+
+    const driver = {
+      ...makeDriver(),
+      webmcpList: vi.fn(async (): Promise<{ supported: boolean; tools: { name: string; description?: string }[] }> => ({
+        supported: true,
+        tools: [{ name: "reorder", description: "Reorder items" }],
+      })),
+      webmcpCall: vi.fn(
+        async (
+          name: string,
+          args?: Record<string, unknown>,
+          opts?: { tabId?: string },
+        ): Promise<{ ok: boolean; supported: boolean; tool: string; result?: unknown }> => ({
+          ok: true,
+          supported: true,
+          tool: name,
+          result: { args, tabId: opts?.tabId },
+        }),
+      ),
+    } satisfies BrowserDriver;
+    const server = makeServer(driver, { policy: { permissionMode: "auto" } });
+    const listed = await call(server, "browser_webmcp_list", { tabId: "t1" });
+    expect(listed.result.structuredContent).toEqual({
+      supported: true,
+      tools: [{ name: "reorder", description: "Reorder items" }],
+    });
+    expect(driver.webmcpList).toHaveBeenCalledWith({ tabId: "t1" });
+
+    const called = await call(server, "browser_webmcp_call", {
+      name: "reorder",
+      args: { id: 3 },
+      tabId: "t1",
+    });
+    expect(called.result.isError).toBeUndefined();
+    expect(called.result.structuredContent).toEqual({
+      ok: true,
+      supported: true,
+      tool: "reorder",
+      result: { args: { id: 3 }, tabId: "t1" },
+    });
+    expect(driver.webmcpCall).toHaveBeenCalledWith("reorder", { id: 3 }, { tabId: "t1" });
+    await server.close();
   });
 
   it("uses injected driver registry/session key and handles missing driver errors", async () => {

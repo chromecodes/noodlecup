@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { openDb, createRepositories, ensureThreadColumns } from "./index.js";
+import { openDb, createRepositories, ensureThreadColumns, ensureMcpServerColumns, MIGRATION_008_SQL } from "./index.js";
 
 /**
  * Legacy schema exactly as MIGRATION_001 first shipped: `threads.project_id`
@@ -706,5 +706,238 @@ describe("db repositories", () => {
     const db3 = openDb(dbPath);
     expect(createRepositories(db3).prompts.list().length).toBeGreaterThan(0);
     db3.close();
+  });
+});
+
+describe("phase T4-T7 repositories and migrations", () => {
+  let dir: string;
+  let dbPath: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "noodlecup-db-t47-"));
+    dbPath = join(dir, "test.db");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("MIGRATION_008 creates the five new tables and is idempotent", () => {
+    expect(MIGRATION_008_SQL).toContain("CREATE TABLE IF NOT EXISTS ssh_hosts");
+    const db = openDb(dbPath);
+    for (const table of ["ssh_hosts", "db_connections", "service_instances", "scheduled_tasks", "secret_requests"]) {
+      const row = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(table) as { name?: string } | undefined;
+      expect(row?.name).toBe(table);
+    }
+    db.close();
+    // Re-open runs migrations again with zero errors.
+    const db2 = openDb(dbPath);
+    expect((db2.prepare("SELECT COUNT(*) AS c FROM ssh_hosts").get() as { c: number }).c).toBe(0);
+    db2.close();
+  });
+
+  it("legacy mcp_servers gains new columns idempotently via ensureMcpServerColumns", () => {
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(`
+      CREATE TABLE mcp_servers (
+        id TEXT PRIMARY KEY,
+        actor_id TEXT NOT NULL,
+        name TEXT NOT NULL UNIQUE,
+        transport TEXT NOT NULL,
+        command TEXT,
+        args_json TEXT NOT NULL DEFAULT '[]',
+        url TEXT,
+        env_names_json TEXT NOT NULL DEFAULT '[]',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        scope TEXT NOT NULL DEFAULT 'global',
+        project_id TEXT,
+        builtin_id TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+    legacy.prepare(
+      "INSERT INTO mcp_servers (id,actor_id,name,transport,command,args_json,url,env_names_json,enabled,scope,project_id,builtin_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    ).run("legacy-1", "local-user", "legacy", "stdio", "node", "[]", null, "[]", 1, "global", null, null, 1, 1);
+    legacy.close();
+
+    const db = openDb(dbPath);
+    const cols = (db.prepare("PRAGMA table_info(mcp_servers)").all() as Array<{ name: string }>).map((c) => c.name);
+    for (const expected of [
+      "header_names_json", "oauth_client_id", "oauth_scopes_json", "oauth_auth_url",
+      "oauth_token_url", "oauth_connected", "allowed_tools_json", "denied_tools_json",
+    ]) {
+      expect(cols).toContain(expected);
+    }
+    // Idempotent: calling again does not throw.
+    ensureMcpServerColumns(db);
+    const repos = createRepositories(db);
+    const preserved = repos.mcpServers.get("legacy-1");
+    expect(preserved?.name).toBe("legacy");
+    expect(preserved?.headerNames).toEqual([]);
+    expect(preserved?.allowedTools).toBeNull();
+    db.close();
+  });
+
+  it("MCP servers persist header names, OAuth metadata, and tool filters", () => {
+    const db = openDb(dbPath);
+    const repos = createRepositories(db);
+    const s = repos.mcpServers.create({
+      name: "api",
+      transport: "http",
+      url: "https://api.example.com/mcp",
+      headerNames: ["Authorization", "X-Api-Key", "Authorization"],
+      oauthClientId: "client-1",
+      oauthScopes: ["read", "write"],
+      oauthAuthUrl: "https://auth.example.com/authorize",
+      oauthTokenUrl: "https://auth.example.com/token",
+      oauthConnected: true,
+      allowedTools: ["search", "fetch"],
+      deniedTools: ["danger"],
+    });
+    expect(s.headerNames).toEqual(["Authorization", "X-Api-Key"]);
+    expect(s.oauthClientId).toBe("client-1");
+    expect(s.oauthScopes).toEqual(["read", "write"]);
+    expect(s.oauthConnected).toBe(true);
+    expect(s.allowedTools).toEqual(["search", "fetch"]);
+    expect(s.deniedTools).toEqual(["danger"]);
+
+    const p1 = repos.mcpServers.patch(s.id, { allowedTools: null, deniedTools: ["x"] });
+    expect(p1?.allowedTools).toBeNull();
+    expect(p1?.deniedTools).toEqual(["x"]);
+    expect(p1?.headerNames).toEqual(["Authorization", "X-Api-Key"]);
+    const p2 = repos.mcpServers.patch(s.id, { oauthConnected: false, oauthScopes: ["read"] });
+    expect(p2?.oauthConnected).toBe(false);
+    expect(p2?.oauthScopes).toEqual(["read"]);
+    db.close();
+  });
+
+  it("ssh hosts CRUD and persistence", () => {
+    const db = openDb(dbPath);
+    const repos = createRepositories(db);
+    const h = repos.sshHosts.create({
+      label: "Prod", alias: "prod", hostname: "prod.example.com", user: "deploy", port: 2222,
+      identityNote: "use agent key", remoteRuntimeDir: "/srv/noodlecup",
+    });
+    expect(h.enabled).toBe(true);
+    expect(repos.sshHosts.get(h.id)?.port).toBe(2222);
+    expect(repos.sshHosts.list().map((x) => x.id)).toEqual([h.id]);
+    const patched = repos.sshHosts.patch(h.id, { label: "Production", port: 2200, user: null, enabled: false });
+    expect(patched?.label).toBe("Production");
+    expect(patched?.port).toBe(2200);
+    expect(patched?.user).toBeNull();
+    expect(patched?.enabled).toBe(false);
+    expect(repos.sshHosts.patch("missing", { label: "x" })).toBeNull();
+    expect(repos.sshHosts.delete(h.id)).toBe(true);
+    expect(repos.sshHosts.delete(h.id)).toBe(false);
+    db.close();
+  });
+
+  it("db connections CRUD with hasSecret flag and readOnly literal", () => {
+    const db = openDb(dbPath);
+    const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "DB", rootPath: "/tmp/db-proj" });
+    const sqlite = repos.dbConnections.create({
+      projectId: proj.id, label: "Local", engine: "sqlite", filePath: join(dir, "app.db"),
+    });
+    expect(sqlite.readOnly).toBe(true);
+    expect(sqlite.hasSecret).toBe(false);
+    expect(sqlite.engine).toBe("sqlite");
+
+    const pg = repos.dbConnections.create({
+      projectId: proj.id, label: "Prod", engine: "postgres", host: "db.example.com", port: 5432,
+      databaseName: "app", sslMode: "require", hasSecret: true,
+    });
+    expect(pg.hasSecret).toBe(true);
+    expect(repos.dbConnections.list(proj.id).map((c) => c.id)).toEqual([sqlite.id, pg.id]);
+    expect(repos.dbConnections.list(null)).toEqual([]);
+
+    const patched = repos.dbConnections.patch(pg.id, { databaseName: "app2", hasSecret: false });
+    expect(patched?.databaseName).toBe("app2");
+    expect(patched?.hasSecret).toBe(false);
+    expect(repos.dbConnections.patch("missing", { label: "x" })).toBeNull();
+    expect(repos.dbConnections.delete(sqlite.id)).toBe(true);
+    expect(repos.dbConnections.get(sqlite.id)).toBeNull();
+    db.close();
+  });
+
+  it("service instances CRUD tracks status/pid/exit code", () => {
+    const db = openDb(dbPath);
+    const repos = createRepositories(db);
+    const s = repos.serviceInstances.create({
+      name: "web", command: "node", args: ["server.js"], cwd: dir, port: 3000, autoRestart: true,
+    });
+    expect(s.status).toBe("stopped");
+    expect(s.args).toEqual(["server.js"]);
+    const running = repos.serviceInstances.patch(s.id, { status: "running", pid: 4242 });
+    expect(running?.status).toBe("running");
+    expect(running?.pid).toBe(4242);
+    const errored = repos.serviceInstances.patch(s.id, { status: "errored", pid: null, lastExitCode: 1 });
+    expect(errored?.status).toBe("errored");
+    expect(errored?.lastExitCode).toBe(1);
+    expect(repos.serviceInstances.list().map((x) => x.id)).toEqual([s.id]);
+    expect(repos.serviceInstances.patch("missing", { name: "x" })).toBeNull();
+    expect(repos.serviceInstances.delete(s.id)).toBe(true);
+    expect(repos.serviceInstances.delete(s.id)).toBe(false);
+    db.close();
+  });
+
+  it("scheduled tasks CRUD with cron/runAt and run metadata", () => {
+    const db = openDb(dbPath);
+    const repos = createRepositories(db);
+    const cron = repos.scheduledTasks.create({
+      name: "Nightly", prompt: "Run tests", cronExpression: "0 2 * * *", nextRunAt: 1000,
+    });
+    expect(cron.enabled).toBe(true);
+    expect(cron.cronExpression).toBe("0 2 * * *");
+    expect(cron.runAt).toBeNull();
+    const once = repos.scheduledTasks.create({
+      name: "Later", prompt: "Ping", runAt: 5000, threadId: "thr-1", projectId: "proj-1",
+    });
+    expect(once.runAt).toBe(5000);
+    expect(repos.scheduledTasks.list().map((x) => x.id)).toEqual([cron.id, once.id]);
+    expect(repos.scheduledTasks.list({ enabled: false })).toEqual([]);
+
+    const updated = repos.scheduledTasks.patch(cron.id, {
+      lastRunAt: 1100, lastStatus: "error", lastError: "boom", nextRunAt: 2000, enabled: false,
+    });
+    expect(updated?.lastStatus).toBe("error");
+    expect(updated?.lastError).toBe("boom");
+    expect(updated?.nextRunAt).toBe(2000);
+    expect(updated?.enabled).toBe(false);
+    expect(repos.scheduledTasks.list({ enabled: false }).map((x) => x.id)).toEqual([cron.id]);
+    expect(repos.scheduledTasks.patch("missing", { name: "x" })).toBeNull();
+    expect(repos.scheduledTasks.delete(once.id)).toBe(true);
+    expect(repos.scheduledTasks.delete(once.id)).toBe(false);
+    db.close();
+  });
+
+  it("secret requests create/list/filter/resolve without storing values", () => {
+    const db = openDb(dbPath);
+    const repos = createRepositories(db);
+    const req = repos.secretRequests.create({
+      label: "API key", reason: "needed for integration", envName: "API_KEY",
+      targetScope: "mcp_env", targetId: "srv-1", threadId: "thr-2",
+    });
+    expect(req.status).toBe("pending");
+    expect(req.resolvedAt).toBeNull();
+    expect(req.envName).toBe("API_KEY");
+    const second = repos.secretRequests.create({
+      label: "DB password", reason: "connect", targetScope: "database", targetId: "db-1",
+    });
+    expect(repos.secretRequests.list().map((r) => r.id).sort()).toEqual([second.id, req.id].sort());
+    expect(repos.secretRequests.list({ status: "pending" })).toHaveLength(2);
+
+    const fulfilled = repos.secretRequests.resolve(req.id, "fulfilled", 777);
+    expect(fulfilled?.status).toBe("fulfilled");
+    expect(fulfilled?.resolvedAt).toBe(777);
+    expect(repos.secretRequests.list({ status: "pending" }).map((r) => r.id)).toEqual([second.id]);
+
+    const cancelled = repos.secretRequests.resolve(second.id, "cancelled");
+    expect(cancelled?.status).toBe("cancelled");
+    expect(cancelled?.resolvedAt).not.toBeNull();
+    expect(repos.secretRequests.resolve("missing", "fulfilled")).toBeNull();
+
+    // No secret value column exists anywhere in the table.
+    const cols = (db.prepare("PRAGMA table_info(secret_requests)").all() as Array<{ name: string }>).map((c) => c.name);
+    expect(cols).not.toContain("value");
+    expect(cols).not.toContain("secret");
+    db.close();
   });
 });

@@ -15,4 +15,5 @@ export * from "./managed-driver.js";
 export * from "./driver-registry.js";
 export * from "./extension-protocol.js";
 export * from "./extension-driver.js";
+export * from "./snapshot-refs.js";
 export * from "./mcp-server.js";

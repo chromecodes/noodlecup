@@ -5,7 +5,7 @@ import type { SessionManager } from "./session-manager.js";
 
 export const HTTP_MCP_TOKEN_SECRET_REF = "mcp:http:bearer_token";
 
-const HTTP_MCP_TOOLS = [
+export const HTTP_MCP_TOOLS = [
   {
     name: "list_threads",
     description: "List threads in Noodlecup, optionally filtered by projectId.",

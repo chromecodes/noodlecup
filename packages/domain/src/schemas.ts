@@ -950,6 +950,14 @@ export const McpServerRecordSchema = z.object({
   scope: McpScopeSchema,
   projectId: z.string().nullable(),
   builtinId: z.string().nullable(),
+  headerNames: z.array(z.string()).default([]),
+  oauthClientId: z.string().nullable().default(null),
+  oauthScopes: z.array(z.string()).default([]),
+  oauthAuthUrl: z.string().nullable().default(null),
+  oauthTokenUrl: z.string().nullable().default(null),
+  oauthConnected: z.boolean().default(false),
+  allowedTools: z.array(z.string()).nullable().default(null),
+  deniedTools: z.array(z.string()).default([]),
   createdAt: z.number(),
   updatedAt: z.number(),
 });
@@ -964,6 +972,15 @@ export const CreateMcpServerSchema = z.object({
   envNames: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
   /** Write-only secret values stored in SecretStore; never persisted in SQLite. */
   envValues: z.record(z.string().min(1).max(128), z.string().max(16_384)).optional(),
+  headerNames: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
+  headerValues: z.record(z.string().min(1).max(128), z.string().max(16_384)).optional(),
+  oauthClientId: z.string().trim().min(1).max(512).nullable().optional(),
+  oauthClientSecret: z.string().max(16_384).optional(),
+  oauthScopes: z.array(z.string().trim().min(1).max(200)).max(64).optional(),
+  oauthAuthUrl: z.string().trim().min(1).max(2048).nullable().optional(),
+  oauthTokenUrl: z.string().trim().min(1).max(2048).nullable().optional(),
+  allowedTools: z.array(z.string().trim().min(1).max(200)).max(500).nullable().optional(),
+  deniedTools: z.array(z.string().trim().min(1).max(200)).max(500).optional(),
   enabled: z.boolean().optional(),
   scope: McpScopeSchema.optional(),
   projectId: z.string().min(1).nullable().optional(),
@@ -979,6 +996,15 @@ export const PatchMcpServerSchema = z.object({
   envNames: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
   /** Write-only secret values stored in SecretStore (empty string deletes a ref). */
   envValues: z.record(z.string().min(1).max(128), z.string().max(16_384)).optional(),
+  headerNames: z.array(z.string().trim().min(1).max(128)).max(64).optional(),
+  headerValues: z.record(z.string().min(1).max(128), z.string().max(16_384)).optional(),
+  oauthClientId: z.string().trim().min(1).max(512).nullable().optional(),
+  oauthClientSecret: z.string().max(16_384).optional(),
+  oauthScopes: z.array(z.string().trim().min(1).max(200)).max(64).optional(),
+  oauthAuthUrl: z.string().trim().min(1).max(2048).nullable().optional(),
+  oauthTokenUrl: z.string().trim().min(1).max(2048).nullable().optional(),
+  allowedTools: z.array(z.string().trim().min(1).max(200)).max(500).nullable().optional(),
+  deniedTools: z.array(z.string().trim().min(1).max(200)).max(500).optional(),
   enabled: z.boolean().optional(),
   scope: McpScopeSchema.optional(),
   projectId: z.string().min(1).nullable().optional(),
@@ -1060,3 +1086,395 @@ export const PatchMemorySchema = z.object({
   tags: z.array(z.string().trim().min(1).max(60)).max(32).optional(),
 });
 export type PatchMemoryInput = z.infer<typeof PatchMemorySchema>;
+
+// ---- Phase T4-T7: Tools, Connections, Secrets, DB, Services & Scheduler ----
+
+export const McpPresetRecordSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  category: z.string(),
+  transport: McpTransportSchema,
+  command: z.string().nullable(),
+  args: z.array(z.string()),
+  url: z.string().nullable(),
+  envNames: z.array(z.string()),
+  headerNames: z.array(z.string()),
+  docsUrl: z.string().nullable(),
+});
+export type McpPresetRecord = z.infer<typeof McpPresetRecordSchema>;
+
+export const McpImportSourceSchema = z.enum(["claude", "codex", "gemini", "opencode"]);
+export type McpImportSource = z.infer<typeof McpImportSourceSchema>;
+
+export const McpImportCandidateSchema = z.object({
+  source: McpImportSourceSchema,
+  name: z.string().trim().min(1).max(120),
+  transport: McpTransportSchema,
+  command: z.string().nullable().default(null),
+  args: z.array(z.string()).default([]),
+  url: z.string().nullable().default(null),
+  envNames: z.array(z.string()).default([]),
+  headerNames: z.array(z.string()).default([]),
+  alreadyExists: z.boolean().default(false),
+});
+export type McpImportCandidate = z.infer<typeof McpImportCandidateSchema>;
+
+export const McpImportApplySchema = z.object({
+  candidates: z.array(McpImportCandidateSchema).max(100),
+});
+export type McpImportApplyInput = z.infer<typeof McpImportApplySchema>;
+
+export const McpExposeStatusSchema = z.object({
+  enabled: z.boolean(),
+  url: z.string(),
+  toolCount: z.number().int().nonnegative(),
+  tokenConfigured: z.boolean(),
+});
+export type McpExposeStatus = z.infer<typeof McpExposeStatusSchema>;
+
+export const McpOauthStatusInputSchema = z.object({
+  connected: z.boolean().optional(),
+  oauthConnected: z.boolean().optional(),
+  test: z.boolean().optional(),
+});
+export type McpOauthStatusInput = z.infer<typeof McpOauthStatusInputSchema>;
+
+export const SecretTargetScopeSchema = z.enum(["mcp_env", "mcp_header", "global", "database", "project"]);
+export type SecretTargetScope = z.infer<typeof SecretTargetScopeSchema>;
+
+export const SecretRequestStatusSchema = z.enum(["pending", "fulfilled", "cancelled"]);
+export type SecretRequestStatus = z.infer<typeof SecretRequestStatusSchema>;
+
+export const SecretRequestRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  threadId: z.string().nullable(),
+  label: z.string(),
+  reason: z.string(),
+  envName: z.string().nullable(),
+  targetScope: SecretTargetScopeSchema,
+  targetId: z.string().nullable(),
+  status: SecretRequestStatusSchema,
+  createdAt: z.number(),
+  resolvedAt: z.number().nullable(),
+});
+export type SecretRequestRecord = z.infer<typeof SecretRequestRecordSchema>;
+
+export const CreateSecretRequestSchema = z.object({
+  actorId: z.string().min(1).optional(),
+  threadId: z.string().min(1).nullable().optional(),
+  label: z.string().trim().min(1).max(200),
+  reason: z.string().trim().min(1).max(2000),
+  envName: z.string().trim().min(1).max(128).nullable().optional(),
+  targetScope: SecretTargetScopeSchema,
+  targetId: z.string().min(1).nullable().optional(),
+});
+export type CreateSecretRequestInput = z.infer<typeof CreateSecretRequestSchema>;
+
+export const FulfillSecretRequestSchema = z.object({
+  value: z.string().min(1).max(16_384),
+});
+export type FulfillSecretRequestInput = z.infer<typeof FulfillSecretRequestSchema>;
+
+export const SshHostRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  label: z.string(),
+  alias: z.string().nullable(),
+  hostname: z.string(),
+  user: z.string().nullable(),
+  port: z.number().int(),
+  identityNote: z.string().nullable(),
+  remoteRuntimeDir: z.string().nullable(),
+  enabled: z.boolean(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type SshHostRecord = z.infer<typeof SshHostRecordSchema>;
+
+export const CreateSshHostSchema = z.object({
+  actorId: z.string().min(1).optional(),
+  label: z.string().trim().min(1).max(200),
+  alias: z.string().trim().min(1).max(200).nullable().optional(),
+  hostname: z.string().trim().min(1).max(512),
+  user: z.string().trim().min(1).max(200).nullable().optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  identityNote: z.string().trim().max(1000).nullable().optional(),
+  remoteRuntimeDir: z.string().trim().min(1).max(1024).nullable().optional(),
+  enabled: z.boolean().optional(),
+});
+export type CreateSshHostInput = z.infer<typeof CreateSshHostSchema>;
+
+export const PatchSshHostSchema = z.object({
+  label: z.string().trim().min(1).max(200).optional(),
+  alias: z.string().trim().min(1).max(200).nullable().optional(),
+  hostname: z.string().trim().min(1).max(512).optional(),
+  user: z.string().trim().min(1).max(200).nullable().optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  identityNote: z.string().trim().max(1000).nullable().optional(),
+  remoteRuntimeDir: z.string().trim().min(1).max(1024).nullable().optional(),
+  enabled: z.boolean().optional(),
+});
+export type PatchSshHostInput = z.infer<typeof PatchSshHostSchema>;
+
+export const SshConfigAliasSchema = z.object({
+  alias: z.string(),
+  hostname: z.string().nullable(),
+  user: z.string().nullable(),
+  port: z.number().int().nullable(),
+});
+export type SshConfigAlias = z.infer<typeof SshConfigAliasSchema>;
+
+export const SshTestResultSchema = z.object({
+  ok: z.boolean(),
+  latencyMs: z.number().nonnegative(),
+  hostname: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type SshTestResult = z.infer<typeof SshTestResultSchema>;
+
+export const SshExecInputSchema = z.object({
+  command: z.string().trim().min(1).max(200),
+  args: z.array(z.string().max(2048)).max(64).optional(),
+  timeoutMs: z.number().int().min(100).max(120_000).optional(),
+});
+export type SshExecInput = z.infer<typeof SshExecInputSchema>;
+
+export const TailscaleSelfSchema = z.object({
+  name: z.string(),
+  dnsName: z.string().nullable(),
+  ips: z.array(z.string()),
+});
+export type TailscaleSelf = z.infer<typeof TailscaleSelfSchema>;
+
+export const TailscalePeerSchema = z.object({
+  name: z.string(),
+  dnsName: z.string().nullable(),
+  ips: z.array(z.string()),
+  online: z.boolean(),
+  os: z.string().nullable(),
+});
+export type TailscalePeer = z.infer<typeof TailscalePeerSchema>;
+
+export const TailscaleStatusSchema = z.object({
+  installed: z.boolean(),
+  loggedIn: z.boolean(),
+  self: TailscaleSelfSchema.nullable(),
+  peers: z.array(TailscalePeerSchema),
+  serveUrl: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type TailscaleStatus = z.infer<typeof TailscaleStatusSchema>;
+
+export const TailscaleServeInputSchema = z.object({
+  port: z.number().int().min(1).max(65535).optional(),
+  confirm: z.literal(true),
+});
+export type TailscaleServeInput = z.infer<typeof TailscaleServeInputSchema>;
+
+export const DbConnectionEngineSchema = z.enum(["sqlite", "postgres", "mysql"]);
+export type DbConnectionEngine = z.infer<typeof DbConnectionEngineSchema>;
+
+export const DbConnectionRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  projectId: z.string().nullable(),
+  label: z.string(),
+  engine: DbConnectionEngineSchema,
+  host: z.string().nullable(),
+  port: z.number().int().nullable(),
+  databaseName: z.string().nullable(),
+  filePath: z.string().nullable(),
+  sslMode: z.string().nullable(),
+  hasSecret: z.boolean(),
+  readOnly: z.literal(true),
+  enabled: z.boolean(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type DbConnectionRecord = z.infer<typeof DbConnectionRecordSchema>;
+
+export const CreateDbConnectionSchema = z.object({
+  actorId: z.string().min(1).optional(),
+  projectId: z.string().min(1).nullable().optional(),
+  label: z.string().trim().min(1).max(200),
+  engine: DbConnectionEngineSchema,
+  host: z.string().trim().min(1).max(512).nullable().optional(),
+  port: z.number().int().min(1).max(65535).nullable().optional(),
+  databaseName: z.string().trim().min(1).max(256).nullable().optional(),
+  filePath: z.string().trim().min(1).max(2048).nullable().optional(),
+  sslMode: z.string().trim().min(1).max(64).nullable().optional(),
+  secretValue: z.string().max(16_384).optional(),
+  enabled: z.boolean().optional(),
+});
+export type CreateDbConnectionInput = z.infer<typeof CreateDbConnectionSchema>;
+
+export const PatchDbConnectionSchema = z.object({
+  projectId: z.string().min(1).nullable().optional(),
+  label: z.string().trim().min(1).max(200).optional(),
+  engine: DbConnectionEngineSchema.optional(),
+  host: z.string().trim().min(1).max(512).nullable().optional(),
+  port: z.number().int().min(1).max(65535).nullable().optional(),
+  databaseName: z.string().trim().min(1).max(256).nullable().optional(),
+  filePath: z.string().trim().min(1).max(2048).nullable().optional(),
+  sslMode: z.string().trim().min(1).max(64).nullable().optional(),
+  secretValue: z.string().max(16_384).optional(),
+  enabled: z.boolean().optional(),
+});
+export type PatchDbConnectionInput = z.infer<typeof PatchDbConnectionSchema>;
+
+export const DbTestResultSchema = z.object({
+  ok: z.boolean(),
+  engine: DbConnectionEngineSchema,
+  status: z.enum(["connected", "driver_not_installed", "error"]),
+  tables: z.array(z.string()).optional(),
+  error: z.string().nullable(),
+  latencyMs: z.number().nonnegative(),
+});
+export type DbTestResult = z.infer<typeof DbTestResultSchema>;
+
+export const ServiceStatusSchema = z.enum(["stopped", "running", "errored"]);
+export type ServiceStatus = z.infer<typeof ServiceStatusSchema>;
+
+export const ServiceInstanceRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  projectId: z.string().nullable(),
+  name: z.string(),
+  command: z.string(),
+  args: z.array(z.string()),
+  cwd: z.string().nullable(),
+  port: z.number().int().nullable(),
+  autoRestart: z.boolean(),
+  status: ServiceStatusSchema,
+  pid: z.number().int().nullable(),
+  lastExitCode: z.number().int().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type ServiceInstanceRecord = z.infer<typeof ServiceInstanceRecordSchema>;
+
+export const CreateServiceInstanceSchema = z.object({
+  actorId: z.string().min(1).optional(),
+  projectId: z.string().min(1).nullable().optional(),
+  name: z.string().trim().min(1).max(200),
+  command: z.string().trim().min(1).max(1024),
+  args: z.array(z.string().max(4096)).max(100).optional(),
+  cwd: z.string().trim().min(1).max(2048).nullable().optional(),
+  port: z.number().int().min(1).max(65535).nullable().optional(),
+  autoRestart: z.boolean().optional(),
+});
+export type CreateServiceInstanceInput = z.infer<typeof CreateServiceInstanceSchema>;
+
+export const PatchServiceInstanceSchema = z.object({
+  projectId: z.string().min(1).nullable().optional(),
+  name: z.string().trim().min(1).max(200).optional(),
+  command: z.string().trim().min(1).max(1024).optional(),
+  args: z.array(z.string().max(4096)).max(100).optional(),
+  cwd: z.string().trim().min(1).max(2048).nullable().optional(),
+  port: z.number().int().min(1).max(65535).nullable().optional(),
+  autoRestart: z.boolean().optional(),
+});
+export type PatchServiceInstanceInput = z.infer<typeof PatchServiceInstanceSchema>;
+
+export const ScheduledTaskStatusSchema = z.enum(["ok", "error"]);
+export type ScheduledTaskStatus = z.infer<typeof ScheduledTaskStatusSchema>;
+
+export const ScheduledTaskRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  projectId: z.string().nullable(),
+  threadId: z.string().nullable(),
+  name: z.string(),
+  prompt: z.string(),
+  cronExpression: z.string().nullable(),
+  runAt: z.number().int().nullable(),
+  enabled: z.boolean(),
+  lastRunAt: z.number().int().nullable(),
+  lastStatus: ScheduledTaskStatusSchema.nullable(),
+  lastError: z.string().nullable(),
+  nextRunAt: z.number().int().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type ScheduledTaskRecord = z.infer<typeof ScheduledTaskRecordSchema>;
+
+export const CreateScheduledTaskSchema = z
+  .object({
+    actorId: z.string().min(1).optional(),
+    projectId: z.string().min(1).nullable().optional(),
+    threadId: z.string().min(1).nullable().optional(),
+    name: z.string().trim().min(1).max(200),
+    prompt: z.string().trim().min(1).max(100_000),
+    cronExpression: z.string().trim().min(1).max(120).nullable().optional(),
+    runAt: z.number().int().nonnegative().nullable().optional(),
+    enabled: z.boolean().optional(),
+  })
+  .superRefine((value, ctx) => {
+    const hasCron = typeof value.cronExpression === "string" && value.cronExpression.trim().length > 0;
+    const hasRunAt = typeof value.runAt === "number";
+    if (hasCron === hasRunAt) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Exactly one of cronExpression or runAt is required",
+      });
+    }
+  });
+export type CreateScheduledTaskInput = z.infer<typeof CreateScheduledTaskSchema>;
+
+export const PatchScheduledTaskSchema = z
+  .object({
+    projectId: z.string().min(1).nullable().optional(),
+    threadId: z.string().min(1).nullable().optional(),
+    name: z.string().trim().min(1).max(200).optional(),
+    prompt: z.string().trim().min(1).max(100_000).optional(),
+    cronExpression: z.string().trim().min(1).max(120).nullable().optional(),
+    runAt: z.number().int().nonnegative().nullable().optional(),
+    enabled: z.boolean().optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (typeof value.cronExpression === "string" && value.cronExpression.trim().length > 0 && typeof value.runAt === "number") {
+      ctx.addIssue({
+        code: "custom",
+        message: "cronExpression and runAt are mutually exclusive",
+      });
+    }
+  });
+export type PatchScheduledTaskInput = z.infer<typeof PatchScheduledTaskSchema>;
+
+export const TerminalSessionRecordSchema = z.object({
+  id: z.string(),
+  termId: z.string(),
+  projectId: z.string().nullable(),
+  threadId: z.string().nullable(),
+  cols: z.number().int(),
+  rows: z.number().int(),
+  pid: z.number().int().nullable(),
+  alive: z.boolean(),
+  exitCode: z.number().int().nullable(),
+  createdAt: z.number(),
+});
+export type TerminalSessionRecord = z.infer<typeof TerminalSessionRecordSchema>;
+
+export const CreateTerminalSchema = z.object({
+  termId: z.string().trim().min(1).max(128).optional(),
+  projectId: z.string().min(1).nullable().optional(),
+  threadId: z.string().min(1).nullable().optional(),
+  cwd: z.string().min(1).max(2048).optional(),
+  shell: z.string().min(1).max(1024).nullable().optional(),
+  cols: z.number().int().min(2).max(500).optional(),
+  rows: z.number().int().min(1).max(200).optional(),
+});
+export type CreateTerminalInput = z.infer<typeof CreateTerminalSchema>;
+
+export const ResizeTerminalSchema = z.object({
+  cols: z.number().int().min(2).max(500),
+  rows: z.number().int().min(1).max(200),
+});
+export type ResizeTerminalInput = z.infer<typeof ResizeTerminalSchema>;
+
+export const TerminalInputSchema = z.object({
+  data: z.string().max(65_536),
+});
+export type TerminalInput = z.infer<typeof TerminalInputSchema>;

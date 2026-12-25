@@ -12,7 +12,8 @@ import { MAX_WAIT_MS, type ManagedDriverOptions } from "./managed-driver.js";
 import { WebFetchError, webFetch, type WebFetchOptions } from "./web/fetch.js";
 import { webSearch, type WebSearchOptions } from "./web/search.js";
 import { BrowserPolicyError } from "./policy.js";
-import type { WebFetchResult, WebSearchResponse } from "./types.js";
+import { SnapshotRefRegistry, buildCompactSnapshot, compactRef, isElementRef, stripCompactRef } from "./snapshot-refs.js";
+import type { WebFetchResult, WebMcpCallResult, WebMcpListResult, WebSearchResponse } from "./types.js";
 
 export const MCP_SERVER_NAME = "noodlecup-browser";
 export const MCP_SERVER_VERSION = "0.1.0";
@@ -42,6 +43,8 @@ export const TOOL_NAMES = [
   "browser_computed_styles",
   "browser_eval_js",
   "browser_run_playwright",
+  "browser_webmcp_list",
+  "browser_webmcp_call",
   "browser_request_takeover",
 ] as const;
 
@@ -119,11 +122,12 @@ export const TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze([
   },
   {
     name: "browser_snapshot",
-    description: "Capture a compact accessibility/DOM snapshot with stable element refs (e1, e2, ...) for interaction.",
+    description: "Capture a compact accessibility/DOM snapshot with stable element refs (e1, e2, ... or @e1 in compact mode) for interaction.",
     inputSchema: objectSchema({
       tabId: TAB_ID_SCHEMA,
       maxNodes: { type: "integer", minimum: 1, maximum: 500, description: "Maximum nodes to include (default 120)." },
       maxDepth: { type: "integer", minimum: 1, maximum: 20, description: "Maximum tree depth (default 8)." },
+      compact: { type: "boolean", description: "Return a token-tight accessibility text snapshot using @e1, @e2, ... refs." },
     }),
   },
   {
@@ -300,6 +304,23 @@ export const TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze([
     ),
   },
   {
+    name: "browser_webmcp_list",
+    description: "List WebMCP tools exposed by the current page via navigator.modelContext (returns an honest empty list when unsupported).",
+    inputSchema: objectSchema({ tabId: TAB_ID_SCHEMA }),
+  },
+  {
+    name: "browser_webmcp_call",
+    description: "Call a WebMCP tool exposed by the current page via navigator.modelContext.",
+    inputSchema: objectSchema(
+      {
+        name: { type: "string", description: "WebMCP tool name from browser_webmcp_list." },
+        args: { type: "object", description: "Arguments object passed to the page tool.", additionalProperties: true },
+        tabId: TAB_ID_SCHEMA,
+      },
+      ["name"],
+    ),
+  },
+  {
     name: "browser_request_takeover",
     description: "Pause and ask the user to complete login, 2FA, CAPTCHA, or another verification directly in the browser tab.",
     inputSchema: objectSchema({
@@ -452,6 +473,7 @@ export class BrowserMcpServer {
   private readonly confirm?: BrowserMcpServerOptions["confirm"];
   private readonly webSearchImpl: typeof webSearch;
   private readonly webFetchImpl: typeof webFetch;
+  private readonly refRegistry = new SnapshotRefRegistry();
   private closed = false;
 
   constructor(options: BrowserMcpServerOptions = {}) {
@@ -477,6 +499,26 @@ export class BrowserMcpServer {
 
   private async useDriver<T>(fn: (driver: BrowserDriver) => Promise<T> | T): Promise<T> {
     return this.registry.withDriver(this.sessionKey, fn);
+  }
+
+  /** Normalize compact/raw refs and reject refs invalidated by navigation. */
+  private resolveRefInput(
+    raw: string,
+    tabId?: string,
+  ): { value: string } | { error: ToolCallResult } {
+    if (!isElementRef(raw)) return { value: raw };
+    const canonical = stripCompactRef(raw);
+    if (this.refRegistry.isStale(raw, tabId)) {
+      const display = compactRef(canonical);
+      return {
+        error: toolError(
+          "stale_ref",
+          `Snapshot ref ${display} is stale after navigation; call browser_snapshot again before interacting.`,
+          { code: "stale_ref", ref: display },
+        ),
+      };
+    }
+    return { value: canonical };
   }
 
   private async callTool(name: string, rawArgs: unknown): Promise<ToolCallResult> {
@@ -566,6 +608,7 @@ export class BrowserMcpServer {
         const tab = await this.useDriver((driver) =>
           driver.open(url, newTab !== undefined ? { newTab } : {}),
         );
+        this.refRegistry.invalidate();
         return toolOk(tab);
       }
       case "browser_navigate": {
@@ -586,17 +629,20 @@ export class BrowserMcpServer {
             ...(reload !== undefined ? { reload } : {}),
           }),
         );
+        this.refRegistry.invalidate();
         return toolOk(tab);
       }
       case "browser_close": {
         const tabId = optionalString(args, "tabId");
         await this.useDriver((driver) => driver.closeTab(tabId));
+        this.refRegistry.invalidate();
         return toolOk(undefined);
       }
       case "browser_snapshot": {
         const tabId = optionalString(args, "tabId");
         const maxNodes = optionalInt(args, "maxNodes", 1, 500);
         const maxDepth = optionalInt(args, "maxDepth", 1, 20);
+        const compact = optionalBoolean(args, "compact");
         const snapshot = await this.useDriver((driver) =>
           driver.snapshot({
             ...(tabId ? { tabId } : {}),
@@ -604,6 +650,20 @@ export class BrowserMcpServer {
             ...(maxDepth !== undefined ? { maxDepth } : {}),
           }),
         );
+        this.refRegistry.record(snapshot, tabId);
+        if (compact) {
+          const built = buildCompactSnapshot(snapshot);
+          return toolOk(
+            {
+              url: built.url,
+              title: built.title,
+              compact: built.text,
+              nodes: built.nodes,
+              nodeCount: built.nodeCount,
+            },
+            { content: [{ type: "text", text: built.text }] },
+          );
+        }
         return toolOk(snapshot);
       }
       case "browser_screenshot": {
@@ -641,18 +701,22 @@ export class BrowserMcpServer {
         );
       }
       case "browser_click": {
-        const ref = requireString(args, "ref");
+        const refInput = requireString(args, "ref");
         const tabId = optionalString(args, "tabId");
-        await this.useDriver((driver) => driver.click(ref, tabId ? { tabId } : {}));
+        const resolved = this.resolveRefInput(refInput, tabId);
+        if ("error" in resolved) return resolved.error;
+        await this.useDriver((driver) => driver.click(resolved.value, tabId ? { tabId } : {}));
         return toolOk(undefined);
       }
       case "browser_type": {
-        const ref = requireString(args, "ref");
+        const refInput = requireString(args, "ref");
         const text = requireString(args, "text", { allowEmpty: true });
         const tabId = optionalString(args, "tabId");
         const submit = optionalBoolean(args, "submit");
+        const resolved = this.resolveRefInput(refInput, tabId);
+        if ("error" in resolved) return resolved.error;
         await this.useDriver((driver) =>
-          driver.type(ref, text, {
+          driver.type(resolved.value, text, {
             ...(tabId ? { tabId } : {}),
             ...(submit !== undefined ? { submit } : {}),
           }),
@@ -660,17 +724,25 @@ export class BrowserMcpServer {
         return toolOk(undefined);
       }
       case "browser_select": {
-        const ref = requireString(args, "ref");
+        const refInput = requireString(args, "ref");
         const value = requireString(args, "value");
         const tabId = optionalString(args, "tabId");
-        await this.useDriver((driver) => driver.select(ref, value, tabId ? { tabId } : {}));
+        const resolved = this.resolveRefInput(refInput, tabId);
+        if ("error" in resolved) return resolved.error;
+        await this.useDriver((driver) => driver.select(resolved.value, value, tabId ? { tabId } : {}));
         return toolOk(undefined);
       }
       case "browser_scroll": {
-        const ref = optionalString(args, "ref");
+        const refInput = optionalString(args, "ref");
         const deltaX = optionalNumber(args, "deltaX");
         const deltaY = optionalNumber(args, "deltaY");
         const tabId = optionalString(args, "tabId");
+        let ref: string | undefined;
+        if (refInput !== undefined) {
+          const resolved = this.resolveRefInput(refInput, tabId);
+          if ("error" in resolved) return resolved.error;
+          ref = resolved.value;
+        }
         await this.useDriver((driver) =>
           driver.scroll({
             ...(tabId ? { tabId } : {}),
@@ -793,6 +865,43 @@ export class BrowserMcpServer {
         });
         return toolOk(result);
       }
+      case "browser_webmcp_list": {
+        const tabId = optionalString(args, "tabId");
+        const result = await this.useDriver(async (driver) => {
+          if (typeof driver.webmcpList !== "function") {
+            const unsupported: WebMcpListResult = { supported: false, tools: [] };
+            return unsupported;
+          }
+          return driver.webmcpList(tabId ? { tabId } : {});
+        });
+        return toolOk(result);
+      }
+      case "browser_webmcp_call": {
+        const name = requireString(args, "name");
+        const rawToolArgs = args.args;
+        if (
+          rawToolArgs !== undefined &&
+          rawToolArgs !== null &&
+          (typeof rawToolArgs !== "object" || Array.isArray(rawToolArgs))
+        ) {
+          throw new McpInvalidParamsError('Argument "args" must be an object');
+        }
+        const toolArgs = (rawToolArgs ?? {}) as Record<string, unknown>;
+        const tabId = optionalString(args, "tabId");
+        const result = await this.useDriver(async (driver) => {
+          if (typeof driver.webmcpCall !== "function") {
+            const unsupported: WebMcpCallResult = {
+              ok: false,
+              supported: false,
+              tool: name,
+              error: "WebMCP is not supported by the current browser driver",
+            };
+            return unsupported;
+          }
+          return driver.webmcpCall(name, toolArgs, tabId ? { tabId } : {});
+        });
+        return toolOk(result);
+      }
       case "browser_request_takeover": {
         const rawReason = optionalString(args, "reason");
         if (rawReason !== undefined && !TAKEOVER_REASONS.includes(rawReason as TakeoverReason)) {
@@ -876,7 +985,7 @@ export class BrowserMcpServer {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
           instructions:
-            "Web search/fetch plus isolated Chromium browser automation. Call browser_snapshot before clicking and pass returned refs (e.g. e1) to browser_click/browser_type.",
+            "Web search/fetch plus isolated Chromium browser automation. Call browser_snapshot (compact: true for @eN refs) before clicking and pass returned refs (e.g. @e1 or e1) to browser_click/browser_type/browser_select.",
         });
       }
       case "notifications/initialized":

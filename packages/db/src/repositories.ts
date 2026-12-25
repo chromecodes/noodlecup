@@ -10,6 +10,8 @@ import type {
   CreateQueuedMessageInput,
   CreateThreadInput,
   CreateTicketInput,
+  DbConnectionEngine,
+  DbConnectionRecord,
   FileLockRecord,
   HandoverRecord,
   McpScope,
@@ -29,6 +31,14 @@ import type {
   ProjectRecord,
   QueuedMessageRecord,
   SavedPromptRecord,
+  ScheduledTaskRecord,
+  ScheduledTaskStatus,
+  SecretRequestRecord,
+  SecretRequestStatus,
+  SecretTargetScope,
+  ServiceInstanceRecord,
+  ServiceStatus,
+  SshHostRecord,
   ThreadEventRecord,
   ThreadRecord,
   ThreadSessionRecord,
@@ -168,6 +178,10 @@ function toPrompt(r: any): SavedPromptRecord {
   };
 }
 function toMcpServer(r: any): McpServerRecord {
+  const allowedTools =
+    r.allowed_tools_json === null || r.allowed_tools_json === undefined
+      ? null
+      : parseJsonArray<string>(r.allowed_tools_json);
   return {
     id: r.id,
     actorId: r.actor_id,
@@ -181,6 +195,14 @@ function toMcpServer(r: any): McpServerRecord {
     scope: (r.scope === "project" ? "project" : "global") as McpScope,
     projectId: r.project_id ?? null,
     builtinId: r.builtin_id ?? null,
+    headerNames: parseJsonArray<string>(r.header_names_json),
+    oauthClientId: r.oauth_client_id ?? null,
+    oauthScopes: parseJsonArray<string>(r.oauth_scopes_json),
+    oauthAuthUrl: r.oauth_auth_url ?? null,
+    oauthTokenUrl: r.oauth_token_url ?? null,
+    oauthConnected: Number(r.oauth_connected ?? 0) !== 0,
+    allowedTools,
+    deniedTools: parseJsonArray<string>(r.denied_tools_json),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -1091,15 +1113,30 @@ export class McpServersRepository {
     scope?: McpScope;
     projectId?: string | null;
     builtinId?: string | null;
+    headerNames?: string[];
+    oauthClientId?: string | null;
+    oauthScopes?: string[];
+    oauthAuthUrl?: string | null;
+    oauthTokenUrl?: string | null;
+    oauthConnected?: boolean;
+    allowedTools?: string[] | null;
+    deniedTools?: string[];
   }): McpServerRecord {
     const ts = now();
     const id = input.id ?? uid();
     const args = input.args ?? [];
     const envNames = [...new Set((input.envNames ?? []).map((n) => n.trim()).filter(Boolean))];
+    const headerNames = [...new Set((input.headerNames ?? []).map((n) => n.trim()).filter(Boolean))];
+    const oauthScopes = [...new Set((input.oauthScopes ?? []).map((n) => n.trim()).filter(Boolean))];
+    const deniedTools = [...new Set((input.deniedTools ?? []).map((n) => n.trim()).filter(Boolean))];
+    const allowedTools =
+      input.allowedTools === undefined || input.allowedTools === null
+        ? null
+        : [...new Set(input.allowedTools.map((n) => n.trim()).filter(Boolean))];
     const scope: McpScope = input.scope ?? (input.projectId ? "project" : "global");
     this.db.prepare(
-      `INSERT INTO mcp_servers (id,actor_id,name,transport,command,args_json,url,env_names_json,enabled,scope,project_id,builtin_id,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO mcp_servers (id,actor_id,name,transport,command,args_json,url,env_names_json,enabled,scope,project_id,builtin_id,header_names_json,oauth_client_id,oauth_scopes_json,oauth_auth_url,oauth_token_url,oauth_connected,allowed_tools_json,denied_tools_json,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     ).run(
       id,
       input.actorId ?? DEFAULT_ACTOR,
@@ -1113,6 +1150,14 @@ export class McpServersRepository {
       scope,
       scope === "project" ? (input.projectId ?? null) : null,
       input.builtinId ?? null,
+      JSON.stringify(headerNames),
+      input.oauthClientId ?? null,
+      JSON.stringify(oauthScopes),
+      input.oauthAuthUrl ?? null,
+      input.oauthTokenUrl ?? null,
+      input.oauthConnected ? 1 : 0,
+      allowedTools === null ? null : JSON.stringify(allowedTools),
+      JSON.stringify(deniedTools),
       ts,
       ts,
     );
@@ -1156,6 +1201,14 @@ export class McpServersRepository {
       enabled?: boolean;
       scope?: McpScope;
       projectId?: string | null;
+      headerNames?: string[];
+      oauthClientId?: string | null;
+      oauthScopes?: string[];
+      oauthAuthUrl?: string | null;
+      oauthTokenUrl?: string | null;
+      oauthConnected?: boolean;
+      allowedTools?: string[] | null;
+      deniedTools?: string[];
     },
   ): McpServerRecord | null {
     const cur = this.get(id);
@@ -1166,6 +1219,24 @@ export class McpServersRepository {
       input.envNames !== undefined
         ? [...new Set(input.envNames.map((n) => n.trim()).filter(Boolean))]
         : cur.envNames;
+    const nextHeaderNames =
+      input.headerNames !== undefined
+        ? [...new Set(input.headerNames.map((n) => n.trim()).filter(Boolean))]
+        : cur.headerNames;
+    const nextOauthScopes =
+      input.oauthScopes !== undefined
+        ? [...new Set(input.oauthScopes.map((n) => n.trim()).filter(Boolean))]
+        : cur.oauthScopes;
+    const nextDeniedTools =
+      input.deniedTools !== undefined
+        ? [...new Set(input.deniedTools.map((n) => n.trim()).filter(Boolean))]
+        : cur.deniedTools;
+    const nextAllowedTools =
+      input.allowedTools !== undefined
+        ? input.allowedTools === null
+          ? null
+          : [...new Set(input.allowedTools.map((n) => n.trim()).filter(Boolean))]
+        : cur.allowedTools;
     const next: McpServerRecord = {
       ...cur,
       ...(input.name !== undefined ? { name: input.name } : {}),
@@ -1177,11 +1248,21 @@ export class McpServersRepository {
       ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
       scope: nextScope,
       projectId: nextProjectId,
+      headerNames: nextHeaderNames,
+      ...(input.oauthClientId !== undefined ? { oauthClientId: input.oauthClientId } : {}),
+      oauthScopes: nextOauthScopes,
+      ...(input.oauthAuthUrl !== undefined ? { oauthAuthUrl: input.oauthAuthUrl } : {}),
+      ...(input.oauthTokenUrl !== undefined ? { oauthTokenUrl: input.oauthTokenUrl } : {}),
+      ...(input.oauthConnected !== undefined ? { oauthConnected: input.oauthConnected } : {}),
+      allowedTools: nextAllowedTools,
+      deniedTools: nextDeniedTools,
       updatedAt: now(),
     };
     this.db.prepare(
       `UPDATE mcp_servers
-       SET name=?, transport=?, command=?, args_json=?, url=?, env_names_json=?, enabled=?, scope=?, project_id=?, updated_at=?
+       SET name=?, transport=?, command=?, args_json=?, url=?, env_names_json=?, enabled=?, scope=?, project_id=?,
+           header_names_json=?, oauth_client_id=?, oauth_scopes_json=?, oauth_auth_url=?, oauth_token_url=?,
+           oauth_connected=?, allowed_tools_json=?, denied_tools_json=?, updated_at=?
        WHERE id=?`,
     ).run(
       next.name,
@@ -1193,6 +1274,14 @@ export class McpServersRepository {
       next.enabled ? 1 : 0,
       next.scope,
       next.projectId,
+      JSON.stringify(next.headerNames),
+      next.oauthClientId,
+      JSON.stringify(next.oauthScopes),
+      next.oauthAuthUrl,
+      next.oauthTokenUrl,
+      next.oauthConnected ? 1 : 0,
+      next.allowedTools === null ? null : JSON.stringify(next.allowedTools),
+      JSON.stringify(next.deniedTools),
       next.updatedAt,
       id,
     );
@@ -1342,6 +1431,536 @@ export class ProjectMemoriesRepository {
   }
 }
 
+// ---- Phase T4-T7 repositories ----
+
+function toSecretRequest(r: any): SecretRequestRecord {
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    threadId: r.thread_id ?? null,
+    label: r.label,
+    reason: r.reason,
+    envName: r.env_name ?? null,
+    targetScope: (["mcp_env", "mcp_header", "global", "database", "project"].includes(r.target_scope)
+      ? r.target_scope
+      : "global") as SecretTargetScope,
+    targetId: r.target_id ?? null,
+    status: (r.status === "fulfilled" || r.status === "cancelled" ? r.status : "pending") as SecretRequestStatus,
+    createdAt: r.created_at,
+    resolvedAt: r.resolved_at ?? null,
+  };
+}
+
+export class SecretRequestsRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: {
+    actorId?: string;
+    threadId?: string | null;
+    label: string;
+    reason: string;
+    envName?: string | null;
+    targetScope: SecretTargetScope;
+    targetId?: string | null;
+  }): SecretRequestRecord {
+    const ts = now();
+    const id = uid();
+    const rec: SecretRequestRecord = {
+      id,
+      actorId: input.actorId ?? DEFAULT_ACTOR,
+      threadId: input.threadId ?? null,
+      label: input.label,
+      reason: input.reason,
+      envName: input.envName ?? null,
+      targetScope: input.targetScope,
+      targetId: input.targetId ?? null,
+      status: "pending",
+      createdAt: ts,
+      resolvedAt: null,
+    };
+    this.db.prepare(
+      `INSERT INTO secret_requests (id,actor_id,thread_id,label,reason,env_name,target_scope,target_id,status,created_at,resolved_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      rec.id, rec.actorId, rec.threadId, rec.label, rec.reason, rec.envName,
+      rec.targetScope, rec.targetId, rec.status, rec.createdAt, rec.resolvedAt,
+    );
+    return rec;
+  }
+  get(id: string): SecretRequestRecord | null {
+    const r = this.db.prepare(`SELECT * FROM secret_requests WHERE id=?`).get(id) as any;
+    return r ? toSecretRequest(r) : null;
+  }
+  list(filter: { status?: string; limit?: number } = {}): SecretRequestRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.status) {
+      clauses.push(`status=?`);
+      params.push(filter.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(500, Math.max(1, Math.floor(filter.limit ?? 200)));
+    params.push(limit);
+    return (
+      this.db.prepare(`SELECT * FROM secret_requests ${where} ORDER BY created_at DESC LIMIT ?`).all(...params) as any[]
+    ).map(toSecretRequest);
+  }
+  resolve(id: string, status: "fulfilled" | "cancelled", resolvedAt = now()): SecretRequestRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    this.db.prepare(`UPDATE secret_requests SET status=?, resolved_at=? WHERE id=?`).run(status, resolvedAt, id);
+    return this.get(id);
+  }
+}
+
+function toSshHost(r: any): SshHostRecord {
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    label: r.label,
+    alias: r.alias ?? null,
+    hostname: r.hostname,
+    user: r.user ?? null,
+    port: Number(r.port ?? 22),
+    identityNote: r.identity_note ?? null,
+    remoteRuntimeDir: r.remote_runtime_dir ?? null,
+    enabled: Number(r.enabled ?? 1) !== 0,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+export class SshHostsRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: {
+    actorId?: string;
+    label: string;
+    alias?: string | null;
+    hostname: string;
+    user?: string | null;
+    port?: number;
+    identityNote?: string | null;
+    remoteRuntimeDir?: string | null;
+    enabled?: boolean;
+  }): SshHostRecord {
+    const ts = now();
+    const id = uid();
+    const rec: SshHostRecord = {
+      id,
+      actorId: input.actorId ?? DEFAULT_ACTOR,
+      label: input.label,
+      alias: input.alias ?? null,
+      hostname: input.hostname,
+      user: input.user ?? null,
+      port: input.port ?? 22,
+      identityNote: input.identityNote ?? null,
+      remoteRuntimeDir: input.remoteRuntimeDir ?? null,
+      enabled: input.enabled ?? true,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    this.db.prepare(
+      `INSERT INTO ssh_hosts (id,actor_id,label,alias,hostname,user,port,identity_note,remote_runtime_dir,enabled,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      rec.id, rec.actorId, rec.label, rec.alias, rec.hostname, rec.user, rec.port,
+      rec.identityNote, rec.remoteRuntimeDir, rec.enabled ? 1 : 0, rec.createdAt, rec.updatedAt,
+    );
+    return rec;
+  }
+  get(id: string): SshHostRecord | null {
+    const r = this.db.prepare(`SELECT * FROM ssh_hosts WHERE id=?`).get(id) as any;
+    return r ? toSshHost(r) : null;
+  }
+  list(): SshHostRecord[] {
+    return (this.db.prepare(`SELECT * FROM ssh_hosts ORDER BY created_at ASC`).all() as any[]).map(toSshHost);
+  }
+  patch(
+    id: string,
+    input: {
+      label?: string;
+      alias?: string | null;
+      hostname?: string;
+      user?: string | null;
+      port?: number;
+      identityNote?: string | null;
+      remoteRuntimeDir?: string | null;
+      enabled?: boolean;
+    },
+  ): SshHostRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    const next: SshHostRecord = {
+      ...cur,
+      ...(input.label !== undefined ? { label: input.label } : {}),
+      ...(input.alias !== undefined ? { alias: input.alias } : {}),
+      ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
+      ...(input.user !== undefined ? { user: input.user } : {}),
+      ...(input.port !== undefined ? { port: input.port } : {}),
+      ...(input.identityNote !== undefined ? { identityNote: input.identityNote } : {}),
+      ...(input.remoteRuntimeDir !== undefined ? { remoteRuntimeDir: input.remoteRuntimeDir } : {}),
+      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      updatedAt: now(),
+    };
+    this.db.prepare(
+      `UPDATE ssh_hosts SET label=?, alias=?, hostname=?, user=?, port=?, identity_note=?, remote_runtime_dir=?, enabled=?, updated_at=? WHERE id=?`,
+    ).run(
+      next.label, next.alias, next.hostname, next.user, next.port, next.identityNote,
+      next.remoteRuntimeDir, next.enabled ? 1 : 0, next.updatedAt, id,
+    );
+    return this.get(id);
+  }
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM ssh_hosts WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
+function toDbConnection(r: any): DbConnectionRecord {
+  const engine: DbConnectionEngine = r.engine === "postgres" || r.engine === "mysql" ? r.engine : "sqlite";
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    projectId: r.project_id ?? null,
+    label: r.label,
+    engine,
+    host: r.host ?? null,
+    port: r.port === null || r.port === undefined ? null : Number(r.port),
+    databaseName: r.database_name ?? null,
+    filePath: r.file_path ?? null,
+    sslMode: r.ssl_mode ?? null,
+    hasSecret: Number(r.has_secret ?? 0) !== 0,
+    readOnly: true,
+    enabled: Number(r.enabled ?? 1) !== 0,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+export class DbConnectionsRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: {
+    actorId?: string;
+    projectId?: string | null;
+    label: string;
+    engine: DbConnectionEngine;
+    host?: string | null;
+    port?: number | null;
+    databaseName?: string | null;
+    filePath?: string | null;
+    sslMode?: string | null;
+    hasSecret?: boolean;
+    enabled?: boolean;
+  }): DbConnectionRecord {
+    const ts = now();
+    const id = uid();
+    this.db.prepare(
+      `INSERT INTO db_connections (id,actor_id,project_id,label,engine,host,port,database_name,file_path,ssl_mode,has_secret,read_only,enabled,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)`,
+    ).run(
+      id,
+      input.actorId ?? DEFAULT_ACTOR,
+      input.projectId ?? null,
+      input.label,
+      input.engine,
+      input.host ?? null,
+      input.port ?? null,
+      input.databaseName ?? null,
+      input.filePath ?? null,
+      input.sslMode ?? null,
+      input.hasSecret ? 1 : 0,
+      input.enabled === false ? 0 : 1,
+      ts,
+      ts,
+    );
+    return this.get(id)!;
+  }
+  get(id: string): DbConnectionRecord | null {
+    const r = this.db.prepare(`SELECT * FROM db_connections WHERE id=?`).get(id) as any;
+    return r ? toDbConnection(r) : null;
+  }
+  list(projectId?: string | null): DbConnectionRecord[] {
+    if (projectId !== undefined) {
+      if (projectId === null) {
+        return (this.db.prepare(`SELECT * FROM db_connections WHERE project_id IS NULL ORDER BY created_at ASC`).all() as any[]).map(toDbConnection);
+      }
+      return (
+        this.db.prepare(`SELECT * FROM db_connections WHERE project_id=? ORDER BY created_at ASC`).all(projectId) as any[]
+      ).map(toDbConnection);
+    }
+    return (this.db.prepare(`SELECT * FROM db_connections ORDER BY created_at ASC`).all() as any[]).map(toDbConnection);
+  }
+  patch(
+    id: string,
+    input: {
+      projectId?: string | null;
+      label?: string;
+      engine?: DbConnectionEngine;
+      host?: string | null;
+      port?: number | null;
+      databaseName?: string | null;
+      filePath?: string | null;
+      sslMode?: string | null;
+      hasSecret?: boolean;
+      enabled?: boolean;
+    },
+  ): DbConnectionRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    const next: DbConnectionRecord = {
+      ...cur,
+      ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+      ...(input.label !== undefined ? { label: input.label } : {}),
+      ...(input.engine !== undefined ? { engine: input.engine } : {}),
+      ...(input.host !== undefined ? { host: input.host } : {}),
+      ...(input.port !== undefined ? { port: input.port } : {}),
+      ...(input.databaseName !== undefined ? { databaseName: input.databaseName } : {}),
+      ...(input.filePath !== undefined ? { filePath: input.filePath } : {}),
+      ...(input.sslMode !== undefined ? { sslMode: input.sslMode } : {}),
+      ...(input.hasSecret !== undefined ? { hasSecret: input.hasSecret } : {}),
+      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      updatedAt: now(),
+    };
+    this.db.prepare(
+      `UPDATE db_connections SET project_id=?, label=?, engine=?, host=?, port=?, database_name=?, file_path=?, ssl_mode=?, has_secret=?, read_only=1, enabled=?, updated_at=? WHERE id=?`,
+    ).run(
+      next.projectId, next.label, next.engine, next.host, next.port, next.databaseName,
+      next.filePath, next.sslMode, next.hasSecret ? 1 : 0, next.enabled ? 1 : 0, next.updatedAt, id,
+    );
+    return this.get(id);
+  }
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM db_connections WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
+function toServiceInstance(r: any): ServiceInstanceRecord {
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    projectId: r.project_id ?? null,
+    name: r.name,
+    command: r.command,
+    args: parseJsonArray<string>(r.args_json),
+    cwd: r.cwd ?? null,
+    port: r.port === null || r.port === undefined ? null : Number(r.port),
+    autoRestart: Number(r.auto_restart ?? 0) !== 0,
+    status: (r.status === "running" || r.status === "errored" ? r.status : "stopped") as ServiceStatus,
+    pid: r.pid === null || r.pid === undefined ? null : Number(r.pid),
+    lastExitCode: r.last_exit_code === null || r.last_exit_code === undefined ? null : Number(r.last_exit_code),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+export class ServiceInstancesRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: {
+    actorId?: string;
+    projectId?: string | null;
+    name: string;
+    command: string;
+    args?: string[];
+    cwd?: string | null;
+    port?: number | null;
+    autoRestart?: boolean;
+    status?: ServiceStatus;
+    pid?: number | null;
+    lastExitCode?: number | null;
+  }): ServiceInstanceRecord {
+    const ts = now();
+    const id = uid();
+    this.db.prepare(
+      `INSERT INTO service_instances (id,actor_id,project_id,name,command,args_json,cwd,port,auto_restart,status,pid,last_exit_code,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      id,
+      input.actorId ?? DEFAULT_ACTOR,
+      input.projectId ?? null,
+      input.name,
+      input.command,
+      JSON.stringify(input.args ?? []),
+      input.cwd ?? null,
+      input.port ?? null,
+      input.autoRestart ? 1 : 0,
+      input.status ?? "stopped",
+      input.pid ?? null,
+      input.lastExitCode ?? null,
+      ts,
+      ts,
+    );
+    return this.get(id)!;
+  }
+  get(id: string): ServiceInstanceRecord | null {
+    const r = this.db.prepare(`SELECT * FROM service_instances WHERE id=?`).get(id) as any;
+    return r ? toServiceInstance(r) : null;
+  }
+  list(): ServiceInstanceRecord[] {
+    return (this.db.prepare(`SELECT * FROM service_instances ORDER BY created_at ASC`).all() as any[]).map(toServiceInstance);
+  }
+  patch(
+    id: string,
+    input: {
+      projectId?: string | null;
+      name?: string;
+      command?: string;
+      args?: string[];
+      cwd?: string | null;
+      port?: number | null;
+      autoRestart?: boolean;
+      status?: ServiceStatus;
+      pid?: number | null;
+      lastExitCode?: number | null;
+    },
+  ): ServiceInstanceRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    const next: ServiceInstanceRecord = {
+      ...cur,
+      ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.command !== undefined ? { command: input.command } : {}),
+      ...(input.args !== undefined ? { args: input.args } : {}),
+      ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+      ...(input.port !== undefined ? { port: input.port } : {}),
+      ...(input.autoRestart !== undefined ? { autoRestart: input.autoRestart } : {}),
+      ...(input.status !== undefined ? { status: input.status } : {}),
+      ...(input.pid !== undefined ? { pid: input.pid } : {}),
+      ...(input.lastExitCode !== undefined ? { lastExitCode: input.lastExitCode } : {}),
+      updatedAt: now(),
+    };
+    this.db.prepare(
+      `UPDATE service_instances SET project_id=?, name=?, command=?, args_json=?, cwd=?, port=?, auto_restart=?, status=?, pid=?, last_exit_code=?, updated_at=? WHERE id=?`,
+    ).run(
+      next.projectId, next.name, next.command, JSON.stringify(next.args), next.cwd, next.port,
+      next.autoRestart ? 1 : 0, next.status, next.pid, next.lastExitCode, next.updatedAt, id,
+    );
+    return this.get(id);
+  }
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM service_instances WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
+function toScheduledTask(r: any): ScheduledTaskRecord {
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    projectId: r.project_id ?? null,
+    threadId: r.thread_id ?? null,
+    name: r.name,
+    prompt: r.prompt,
+    cronExpression: r.cron_expression ?? null,
+    runAt: r.run_at === null || r.run_at === undefined ? null : Number(r.run_at),
+    enabled: Number(r.enabled ?? 1) !== 0,
+    lastRunAt: r.last_run_at === null || r.last_run_at === undefined ? null : Number(r.last_run_at),
+    lastStatus: (r.last_status === "ok" || r.last_status === "error" ? r.last_status : null) as ScheduledTaskStatus | null,
+    lastError: r.last_error ?? null,
+    nextRunAt: r.next_run_at === null || r.next_run_at === undefined ? null : Number(r.next_run_at),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+export class ScheduledTasksRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: {
+    actorId?: string;
+    projectId?: string | null;
+    threadId?: string | null;
+    name: string;
+    prompt: string;
+    cronExpression?: string | null;
+    runAt?: number | null;
+    enabled?: boolean;
+    lastRunAt?: number | null;
+    lastStatus?: ScheduledTaskStatus | null;
+    lastError?: string | null;
+    nextRunAt?: number | null;
+  }): ScheduledTaskRecord {
+    const ts = now();
+    const id = uid();
+    this.db.prepare(
+      `INSERT INTO scheduled_tasks (id,actor_id,project_id,thread_id,name,prompt,cron_expression,run_at,enabled,last_run_at,last_status,last_error,next_run_at,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      id,
+      input.actorId ?? DEFAULT_ACTOR,
+      input.projectId ?? null,
+      input.threadId ?? null,
+      input.name,
+      input.prompt,
+      input.cronExpression ?? null,
+      input.runAt ?? null,
+      input.enabled === false ? 0 : 1,
+      input.lastRunAt ?? null,
+      input.lastStatus ?? null,
+      input.lastError ?? null,
+      input.nextRunAt ?? null,
+      ts,
+      ts,
+    );
+    return this.get(id)!;
+  }
+  get(id: string): ScheduledTaskRecord | null {
+    const r = this.db.prepare(`SELECT * FROM scheduled_tasks WHERE id=?`).get(id) as any;
+    return r ? toScheduledTask(r) : null;
+  }
+  list(filter: { enabled?: boolean } = {}): ScheduledTaskRecord[] {
+    const rows = filter.enabled === undefined
+      ? this.db.prepare(`SELECT * FROM scheduled_tasks ORDER BY created_at ASC`).all()
+      : this.db.prepare(`SELECT * FROM scheduled_tasks WHERE enabled=? ORDER BY created_at ASC`).all(filter.enabled ? 1 : 0);
+    return (rows as any[]).map(toScheduledTask);
+  }
+  patch(
+    id: string,
+    input: {
+      projectId?: string | null;
+      threadId?: string | null;
+      name?: string;
+      prompt?: string;
+      cronExpression?: string | null;
+      runAt?: number | null;
+      enabled?: boolean;
+      lastRunAt?: number | null;
+      lastStatus?: ScheduledTaskStatus | null;
+      lastError?: string | null;
+      nextRunAt?: number | null;
+    },
+  ): ScheduledTaskRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    const next: ScheduledTaskRecord = {
+      ...cur,
+      ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+      ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+      ...(input.name !== undefined ? { name: input.name } : {}),
+      ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+      ...(input.cronExpression !== undefined ? { cronExpression: input.cronExpression } : {}),
+      ...(input.runAt !== undefined ? { runAt: input.runAt } : {}),
+      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      ...(input.lastRunAt !== undefined ? { lastRunAt: input.lastRunAt } : {}),
+      ...(input.lastStatus !== undefined ? { lastStatus: input.lastStatus } : {}),
+      ...(input.lastError !== undefined ? { lastError: input.lastError } : {}),
+      ...(input.nextRunAt !== undefined ? { nextRunAt: input.nextRunAt } : {}),
+      updatedAt: now(),
+    };
+    this.db.prepare(
+      `UPDATE scheduled_tasks SET project_id=?, thread_id=?, name=?, prompt=?, cron_expression=?, run_at=?, enabled=?, last_run_at=?, last_status=?, last_error=?, next_run_at=?, updated_at=? WHERE id=?`,
+    ).run(
+      next.projectId, next.threadId, next.name, next.prompt, next.cronExpression, next.runAt,
+      next.enabled ? 1 : 0, next.lastRunAt, next.lastStatus, next.lastError, next.nextRunAt,
+      next.updatedAt, id,
+    );
+    return this.get(id);
+  }
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM scheduled_tasks WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
 export interface Repositories {
   projects: ProjectsRepository;
   profiles: ProfilesRepository;
@@ -1359,6 +1978,11 @@ export interface Repositories {
   threadQueue: ThreadQueueRepository;
   mcpServers: McpServersRepository;
   projectMemories: ProjectMemoriesRepository;
+  sshHosts: SshHostsRepository;
+  dbConnections: DbConnectionsRepository;
+  serviceInstances: ServiceInstancesRepository;
+  scheduledTasks: ScheduledTasksRepository;
+  secretRequests: SecretRequestsRepository;
 }
 export function createRepositories(db: SqliteDb): Repositories {
   return {
@@ -1378,5 +2002,10 @@ export function createRepositories(db: SqliteDb): Repositories {
     threadQueue: new ThreadQueueRepository(db),
     mcpServers: new McpServersRepository(db),
     projectMemories: new ProjectMemoriesRepository(db),
+    sshHosts: new SshHostsRepository(db),
+    dbConnections: new DbConnectionsRepository(db),
+    serviceInstances: new ServiceInstancesRepository(db),
+    scheduledTasks: new ScheduledTasksRepository(db),
+    secretRequests: new SecretRequestsRepository(db),
   };
 }

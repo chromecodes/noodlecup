@@ -1,0 +1,123 @@
+import type { McpPresetRecord } from "@noodlecup/domain";
+
+/**
+ * Curated static MCP server templates (name/args/URL/key names only — never
+ * secret values). Key names are surfaced so Settings can prompt for values
+ * that will be stored strictly in SecretStore.
+ */
+export const MCP_PRESETS: readonly McpPresetRecord[] = Object.freeze([
+  {
+    id: "github",
+    name: "GitHub",
+    description: "GitHub repositories, issues, pull requests, and code search via the hosted GitHub MCP server.",
+    category: "development",
+    transport: "http",
+    command: null,
+    args: [],
+    url: "https://api.githubcopilot.com/mcp/",
+    envNames: [],
+    headerNames: ["Authorization"],
+    docsUrl: "https://github.com/github/github-mcp-server",
+  },
+  {
+    id: "linear",
+    name: "Linear",
+    description: "Search and manage Linear issues, projects, and cycles through Linear's hosted MCP endpoint.",
+    category: "project-management",
+    transport: "http",
+    command: null,
+    args: [],
+    url: "https://mcp.linear.app/mcp",
+    envNames: [],
+    headerNames: ["Authorization"],
+    docsUrl: "https://linear.app/docs/mcp",
+  },
+  {
+    id: "sentry",
+    name: "Sentry",
+    description: "Inspect Sentry issues, traces, and project context through Sentry's hosted MCP server.",
+    category: "observability",
+    transport: "http",
+    command: null,
+    args: [],
+    url: "https://mcp.sentry.dev/mcp",
+    envNames: [],
+    headerNames: ["Authorization"],
+    docsUrl: "https://docs.sentry.io/product/sentry-mcp/",
+  },
+  {
+    id: "supabase",
+    name: "Supabase",
+    description: "Manage Supabase projects, tables, SQL, and edge functions with the official MCP server.",
+    category: "database",
+    transport: "stdio",
+    command: "npx",
+    args: ["-y", "@supabase/mcp-server-supabase@latest"],
+    url: null,
+    envNames: ["SUPABASE_ACCESS_TOKEN"],
+    headerNames: [],
+    docsUrl: "https://supabase.com/docs/guides/getting-started/mcp",
+  },
+  {
+    id: "vercel",
+    name: "Vercel",
+    description: "Inspect Vercel deployments, projects, and build logs via Vercel's hosted MCP server.",
+    category: "deployment",
+    transport: "http",
+    command: null,
+    args: [],
+    url: "https://mcp.vercel.com",
+    envNames: [],
+    headerNames: ["Authorization"],
+    docsUrl: "https://vercel.com/docs/mcp",
+  },
+  {
+    id: "cloudflare",
+    name: "Cloudflare",
+    description: "Query Cloudflare Workers, KV, R2, and observability data through Cloudflare's MCP endpoint.",
+    category: "infrastructure",
+    transport: "http",
+    command: null,
+    args: [],
+    url: "https://mcp.cloudflare.com/mcp",
+    envNames: [],
+    headerNames: ["Authorization"],
+    docsUrl: "https://developers.cloudflare.com/agents/model-context-protocol/",
+  },
+  {
+    id: "postgres",
+    name: "PostgreSQL",
+    description: "Read-only PostgreSQL schema inspection and queries via the reference Postgres MCP server.",
+    category: "database",
+    transport: "stdio",
+    command: "npx",
+    args: ["-y", "@modelcontextprotocol/server-postgres", "${DATABASE_URL}"],
+    url: null,
+    envNames: ["DATABASE_URL"],
+    headerNames: [],
+    docsUrl: "https://github.com/modelcontextprotocol/servers/tree/main/src/postgres",
+  },
+  {
+    id: "playwright",
+    name: "Playwright",
+    description: "Drive a real Playwright browser through Microsoft's official Playwright MCP server.",
+    category: "browser",
+    transport: "stdio",
+    command: "npx",
+    args: ["-y", "@playwright/mcp@latest"],
+    url: null,
+    envNames: [],
+    headerNames: [],
+    docsUrl: "https://github.com/microsoft/playwright-mcp",
+  },
+]);
+
+/** Returns a copy of the curated preset registry. */
+export function listMcpPresets(): McpPresetRecord[] {
+  return MCP_PRESETS.map((p) => ({
+    ...p,
+    args: [...p.args],
+    envNames: [...p.envNames],
+    headerNames: [...p.headerNames],
+  }));
+}

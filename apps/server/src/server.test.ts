@@ -32,7 +32,7 @@ import type {
   WaitOptions,
   WaitResult,
 } from "@noodlecup/browser";
-import { buildApp, type BuiltApp } from "./app.js";
+import { buildApp, type BuildAppOptions, type BuiltApp } from "./app.js";
 import { BrowserService } from "./runtime/browser-service.js";
 import { createSecretStore } from "./secrets/store.js";
 
@@ -1823,5 +1823,915 @@ describe("browser agent routes + policy guard (fake driver)", () => {
       db.close();
       rmSync(d, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Phase T4-T7 backend routes (tools, connections, secrets, DB, services, schedules, terminals)", () => {
+  async function withEnv(
+    overrides: Record<string, string | undefined>,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    const prev = new Map<string, string | undefined>();
+    for (const [key, value] of Object.entries(overrides)) {
+      prev.set(key, process.env[key]);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    try {
+      await fn();
+    } finally {
+      for (const [key, value] of prev) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }
+
+  async function withBackend(
+    fn: (ctx: {
+      built: BuiltApp;
+      repos: ReturnType<typeof createRepositories>;
+      secretStore: Awaited<ReturnType<typeof createSecretStore>>;
+      dir: string;
+      db: ReturnType<typeof openDb>;
+      base: string;
+      j: (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any; text: string }>;
+    }) => Promise<void>,
+    extra: Partial<BuildAppOptions> = {},
+  ): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), "nc-t47-"));
+    const db = openDb(join(dir, "app.db"));
+    const repos = createRepositories(db);
+    const secretStore = await createSecretStore({ backend: "encrypted-file", homeDir: dir });
+    const built = await buildApp({
+      repos,
+      secretStore,
+      noodlecupHome: dir,
+      allowMock: true,
+      sessionIdleMs: 0,
+      ...extra,
+    });
+    await built.app.listen({ port: 0, host: "127.0.0.1" });
+    const addr = built.app.server.address() as any;
+    const base = `http://127.0.0.1:${addr.port}`;
+    const j = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(base + path, {
+        method,
+        headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      const text = await res.text();
+      let json: any = null;
+      try { json = JSON.parse(text); } catch { /* empty */ }
+      return { status: res.status, json, text };
+    };
+    try {
+      await fn({ built, repos, secretStore, dir, db, base, j });
+    } finally {
+      await built.close().catch(() => {});
+      try { db.close(); } catch { /* already closed */ }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("MCP presets/import/oauth/expose routes never leak secrets", async () => {
+    await withBackend(async ({ j, secretStore, dir }) => {
+      const presets = await j("GET", "/api/mcp/presets");
+      expect(presets.status).toBe(200);
+      expect(presets.json.length).toBeGreaterThanOrEqual(8);
+      expect(presets.json.map((p: any) => p.id)).toEqual(
+        expect.arrayContaining(["github", "linear", "sentry", "supabase", "vercel", "cloudflare", "postgres", "playwright"]),
+      );
+
+      const fakeHome = join(dir, "fake-home");
+      mkdirSync(fakeHome, { recursive: true });
+      writeFileSync(
+        join(fakeHome, ".claude.json"),
+        JSON.stringify({
+          mcpServers: {
+            "claude-demo": {
+              command: "npx",
+              args: ["-y", "demo-mcp"],
+              env: { API_KEY: "SUPER_SECRET_VALUE", OTHER: "x" },
+              headers: { Authorization: "Bearer SUPER_SECRET_VALUE" },
+            },
+          },
+        }),
+      );
+      let preview: any[] = [];
+      await withEnv({ HOME: fakeHome }, async () => {
+        const res = await j("POST", "/api/mcp/import-preview", {});
+        expect(res.status).toBe(200);
+        expect(Array.isArray(res.json)).toBe(true);
+        expect(res.text).not.toContain("SUPER_SECRET_VALUE");
+        preview = res.json;
+      });
+      const candidate = preview.find((c: any) => c.name === "claude-demo");
+      expect(candidate).toMatchObject({
+        source: "claude",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "demo-mcp"],
+        alreadyExists: false,
+      });
+      expect(candidate.envNames).toEqual(expect.arrayContaining(["API_KEY", "OTHER"]));
+      expect(candidate.headerNames).toEqual(expect.arrayContaining(["Authorization"]));
+
+      const applied = await j("POST", "/api/mcp/import", { candidates: preview });
+      expect(applied.status).toBe(200);
+      expect(applied.json.ok).toBe(true);
+      expect(applied.json.imported).toBe(1);
+      expect(applied.json.created[0]).toMatchObject({
+        name: "claude-demo",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "demo-mcp"],
+        enabled: true,
+        scope: "global",
+      });
+      expect(applied.text).not.toContain("SUPER_SECRET_VALUE");
+      const duplicateImport = await j("POST", "/api/mcp/import", { candidates: preview });
+      expect(duplicateImport.status).toBe(200);
+      expect(duplicateImport.json.imported).toBe(0);
+      expect((await j("POST", "/api/mcp/import", { nope: true })).status).toBe(400);
+      await withEnv({ HOME: fakeHome }, async () => {
+        const again = await j("POST", "/api/mcp/import-preview", {});
+        expect(again.json.find((c: any) => c.name === "claude-demo").alreadyExists).toBe(true);
+      });
+
+      const create = await j("POST", "/api/mcp/servers", {
+        name: "oauth-tool",
+        transport: "http",
+        url: "https://example.test/mcp",
+        envNames: ["TOKEN"],
+        envValues: { TOKEN: "env-secret-XYZ" },
+        headerValues: { Authorization: "Bearer header-secret-XYZ" },
+        oauthClientId: "client-id-1",
+        oauthClientSecret: "oauth-client-secret-XYZ",
+        oauthScopes: ["read", "write"],
+        oauthAuthUrl: "https://auth.example/authorize",
+        oauthTokenUrl: "https://auth.example/token",
+        allowedTools: ["alpha"],
+        deniedTools: ["beta"],
+      });
+      expect(create.status).toBe(201);
+      const server = create.json;
+      expect(server).toMatchObject({
+        name: "oauth-tool",
+        envNames: ["TOKEN"],
+        headerNames: ["Authorization"],
+        oauthClientId: "client-id-1",
+        oauthScopes: ["read", "write"],
+        oauthAuthUrl: "https://auth.example/authorize",
+        oauthTokenUrl: "https://auth.example/token",
+        oauthConnected: false,
+        allowedTools: ["alpha"],
+        deniedTools: ["beta"],
+      });
+      for (const secret of ["env-secret-XYZ", "header-secret-XYZ", "oauth-client-secret-XYZ"]) {
+        expect(create.text).not.toContain(secret);
+      }
+      expect(await secretStore.get(`mcp:${server.id}:env:TOKEN`)).toBe("env-secret-XYZ");
+      expect(await secretStore.get(`mcp:${server.id}:header:Authorization`)).toBe("Bearer header-secret-XYZ");
+      expect(await secretStore.get(`mcp:${server.id}:oauth:client_secret`)).toBe("oauth-client-secret-XYZ");
+
+      const patch1 = await j("PATCH", `/api/mcp/servers/${server.id}`, {
+        envNames: ["NEW_ENV"],
+        headerValues: { "X-Extra": "header-extra-XYZ" },
+        allowedTools: null,
+        oauthClientSecret: "",
+        oauthScopes: ["read"],
+      });
+      expect(patch1.status).toBe(200);
+      expect(patch1.json.envNames).toEqual(["NEW_ENV"]);
+      expect(patch1.json.headerNames).toEqual(expect.arrayContaining(["Authorization", "X-Extra"]));
+      expect(patch1.json.allowedTools).toBeNull();
+      expect(patch1.json.oauthScopes).toEqual(["read"]);
+      expect(patch1.text).not.toContain("header-extra-XYZ");
+      expect(await secretStore.get(`mcp:${server.id}:env:TOKEN`)).toBeNull();
+      expect(await secretStore.get(`mcp:${server.id}:header:X-Extra`)).toBe("header-extra-XYZ");
+      expect(await secretStore.get(`mcp:${server.id}:oauth:client_secret`)).toBeNull();
+
+      const patch2 = await j("PATCH", `/api/mcp/servers/${server.id}`, {
+        headerValues: { Authorization: "" },
+        envValues: { NEW_ENV: "env-updated-XYZ" },
+      });
+      expect(patch2.status).toBe(200);
+      expect(patch2.json.headerNames).toEqual(["X-Extra"]);
+      expect(patch2.json.envNames).toEqual(["NEW_ENV"]);
+      expect(patch2.text).not.toContain("env-updated-XYZ");
+      expect(await secretStore.get(`mcp:${server.id}:header:Authorization`)).toBeNull();
+      expect(await secretStore.get(`mcp:${server.id}:env:NEW_ENV`)).toBe("env-updated-XYZ");
+
+      const st0 = await j("POST", `/api/mcp/servers/${server.id}/oauth/status`, { test: true });
+      expect(st0.status).toBe(200);
+      expect(st0.json.oauthConnected).toBe(false);
+      expect((await j("POST", `/api/mcp/servers/${server.id}/oauth/status`, {})).status).toBe(200);
+      expect((await j("POST", "/api/mcp/servers/nope/oauth/status", {})).status).toBe(404);
+      await secretStore.set(`mcp:${server.id}:oauth:access_token`, "access-token-XYZ");
+      const st1 = await j("POST", `/api/mcp/servers/${server.id}/oauth/status`, { test: true });
+      expect(st1.status).toBe(200);
+      expect(st1.json.oauthConnected).toBe(true);
+      expect(st1.text).not.toContain("access-token-XYZ");
+      const st2 = await j("POST", `/api/mcp/servers/${server.id}/oauth/status`, {});
+      expect(st2.json.oauthConnected).toBe(true);
+      const cleared = await j("DELETE", `/api/mcp/servers/${server.id}/oauth`);
+      expect(cleared.status).toBe(200);
+      expect(cleared.json.oauthConnected).toBe(false);
+      expect(cleared.json.ok).toBe(true);
+      expect(await secretStore.get(`mcp:${server.id}:oauth:access_token`)).toBeNull();
+      expect(await secretStore.get(`mcp:${server.id}:oauth:client_secret`)).toBeNull();
+      expect((await j("DELETE", "/api/mcp/servers/nope/oauth")).status).toBe(404);
+
+      await secretStore.set(`mcp:${server.id}:oauth:access_token`, "token2");
+      await j("POST", `/api/mcp/servers/${server.id}/oauth/status`, { connected: true });
+      const del = await j("DELETE", `/api/mcp/servers/${server.id}`);
+      expect(del.status).toBe(204);
+      expect(await secretStore.get(`mcp:${server.id}:oauth:access_token`)).toBeNull();
+      expect(await secretStore.get(`mcp:${server.id}:header:X-Extra`)).toBeNull();
+      expect(await secretStore.get(`mcp:${server.id}:env:NEW_ENV`)).toBeNull();
+
+      const ex0 = await j("GET", "/api/mcp/expose");
+      expect(ex0.status).toBe(200);
+      expect(ex0.json).toMatchObject({ enabled: false, toolCount: 4, tokenConfigured: false });
+      expect(ex0.json.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+      const rot = await j("POST", "/api/mcp/expose/rotate-token");
+      expect(rot.status).toBe(200);
+      expect(rot.json.ok).toBe(true);
+      expect(typeof rot.json.token).toBe("string");
+      expect(rot.json.token.length).toBeGreaterThan(20);
+      expect(await secretStore.get("mcp:http:bearer_token")).toBe(rot.json.token);
+      const ex1 = await j("GET", "/api/mcp/expose");
+      expect(ex1.json.tokenConfigured).toBe(true);
+      expect(ex1.text).not.toContain(rot.json.token);
+      const rot2 = await j("POST", "/api/mcp/expose/rotate-token");
+      expect(rot2.json.token).not.toBe(rot.json.token);
+      expect(await secretStore.get("mcp:http:bearer_token")).toBe(rot2.json.token);
+    });
+  });
+
+  it("secret request routes fulfill into SecretStore, update metadata, and never leak values", async () => {
+    await withBackend(async ({ j, secretStore, base, dir }) => {
+      const mcp = await j("POST", "/api/mcp/servers", {
+        name: "sr-tool",
+        transport: "http",
+        url: "https://example.test/mcp",
+      });
+      expect(mcp.status).toBe(201);
+      const sqlitePath = join(dir, "sr.db");
+      const sdb = openDb(sqlitePath);
+      sdb.close();
+      const dbRes = await j("POST", "/api/connections/databases", {
+        label: "SR DB",
+        engine: "sqlite",
+        filePath: sqlitePath,
+      });
+      expect(dbRes.status).toBe(201);
+      expect(dbRes.json.hasSecret).toBe(false);
+
+      const ws = new WebSocket(base.replace("http", "ws") + "/ws");
+      const events: any[] = [];
+      ws.on("message", (raw) => {
+        const m = JSON.parse(raw.toString());
+        if (m.type === "secret_request_updated") events.push(m);
+      });
+      await new Promise<void>((res) => ws.on("open", () => res()));
+      try {
+        const globalReq = await j("POST", "/api/secrets/requests", {
+          label: "Global key",
+          reason: "need",
+          targetScope: "global",
+          envName: "GLOBAL_KEY",
+        });
+        expect(globalReq.status).toBe(201);
+        expect(globalReq.json.status).toBe("pending");
+        const envReq = await j("POST", "/api/secrets/requests", {
+          label: "Env",
+          reason: "need",
+          targetScope: "mcp_env",
+          targetId: mcp.json.id,
+          envName: "API_TOKEN",
+        });
+        expect(envReq.status).toBe(201);
+        const headerReq = await j("POST", "/api/secrets/requests", {
+          label: "Header",
+          reason: "need",
+          targetScope: "mcp_header",
+          targetId: mcp.json.id,
+          envName: "Authorization",
+        });
+        const dbReq = await j("POST", "/api/secrets/requests", {
+          label: "DB DSN",
+          reason: "need",
+          targetScope: "database",
+          targetId: dbRes.json.id,
+        });
+        expect(headerReq.status).toBe(201);
+        expect(dbReq.status).toBe(201);
+        const pending = await j("GET", "/api/secrets/requests?status=pending");
+        expect(pending.status).toBe(200);
+        expect(pending.json).toHaveLength(4);
+        expect(pending.json.map((r: any) => r.id)).toEqual(
+          expect.arrayContaining([globalReq.json.id, envReq.json.id, headerReq.json.id, dbReq.json.id]),
+        );
+
+        const envFulfill = await j("POST", `/api/secrets/requests/${envReq.json.id}/fulfill`, {
+          value: "mcp-env-VALUE-123",
+        });
+        expect(envFulfill.status).toBe(200);
+        expect(envFulfill.json).toMatchObject({ id: envReq.json.id, status: "fulfilled", ok: true });
+        expect(envFulfill.json.resolvedAt).toEqual(expect.any(Number));
+        expect(envFulfill.text).not.toContain("mcp-env-VALUE-123");
+        expect(await secretStore.get(`mcp:${mcp.json.id}:env:API_TOKEN`)).toBe("mcp-env-VALUE-123");
+        expect(
+          (await j("GET", "/api/mcp/servers")).json.find((s: any) => s.id === mcp.json.id).envNames,
+        ).toContain("API_TOKEN");
+
+        const headerFulfill = await j("POST", `/api/secrets/requests/${headerReq.json.id}/fulfill`, {
+          value: "Bearer hdr-VALUE-456",
+        });
+        expect(headerFulfill.status).toBe(200);
+        expect(headerFulfill.text).not.toContain("hdr-VALUE-456");
+        expect(await secretStore.get(`mcp:${mcp.json.id}:header:Authorization`)).toBe("Bearer hdr-VALUE-456");
+        expect(
+          (await j("GET", "/api/mcp/servers")).json.find((s: any) => s.id === mcp.json.id).headerNames,
+        ).toContain("Authorization");
+
+        const dbFulfill = await j("POST", `/api/secrets/requests/${dbReq.json.id}/fulfill`, {
+          value: "sqlite-secret-VALUE-789",
+        });
+        expect(dbFulfill.status).toBe(200);
+        expect(dbFulfill.text).not.toContain("sqlite-secret-VALUE-789");
+        expect(await secretStore.get(`db:${dbRes.json.id}:dsn`)).toBe("sqlite-secret-VALUE-789");
+        expect(
+          (await j("GET", "/api/connections/databases")).json.find((d: any) => d.id === dbRes.json.id).hasSecret,
+        ).toBe(true);
+
+        const globalFulfill = await j("POST", `/api/secrets/requests/${globalReq.json.id}/fulfill`, {
+          value: "global-VALUE-000",
+        });
+        expect(globalFulfill.status).toBe(200);
+        expect(globalFulfill.text).not.toContain("global-VALUE-000");
+        expect(await secretStore.get("global:GLOBAL_KEY")).toBe("global-VALUE-000");
+
+        const fulfilled = await j("GET", "/api/secrets/requests?status=fulfilled");
+        expect(fulfilled.status).toBe(200);
+        expect(fulfilled.json).toHaveLength(4);
+        expect(fulfilled.text).not.toContain("VALUE");
+
+        expect(
+          (await j("POST", `/api/secrets/requests/${envReq.json.id}/fulfill`, { value: "again" })).status,
+        ).toBe(400);
+        expect((await j("POST", `/api/secrets/requests/${envReq.json.id}/cancel`)).status).toBe(400);
+        expect((await j("POST", "/api/secrets/requests/missing/fulfill", { value: "x" })).status).toBe(404);
+        expect((await j("POST", "/api/secrets/requests/missing/cancel")).status).toBe(404);
+        expect((await j("POST", `/api/secrets/requests/${headerReq.json.id}/fulfill`, { value: "" })).status).toBe(400);
+        expect(
+          (await j("POST", "/api/secrets/requests", { label: "", reason: "x", targetScope: "global" })).status,
+        ).toBe(400);
+
+        const cancelReq = await j("POST", "/api/secrets/requests", {
+          label: "Cancel me",
+          reason: "test",
+          targetScope: "global",
+          envName: "CANCEL_ME",
+        });
+        const cancelled = await j("POST", `/api/secrets/requests/${cancelReq.json.id}/cancel`);
+        expect(cancelled.status).toBe(200);
+        expect(cancelled.json).toMatchObject({ id: cancelReq.json.id, status: "cancelled", ok: true });
+        const badTarget = await j("POST", "/api/secrets/requests", {
+          label: "Bad target",
+          reason: "test",
+          targetScope: "mcp_env",
+          targetId: "missing-server",
+          envName: "X",
+        });
+        expect(
+          (await j("POST", `/api/secrets/requests/${badTarget.json.id}/fulfill`, { value: "v" })).status,
+        ).toBe(400);
+        const missingTarget = await j("POST", "/api/secrets/requests", {
+          label: "Missing target",
+          reason: "test",
+          targetScope: "database",
+        });
+        expect(
+          (await j("POST", `/api/secrets/requests/${missingTarget.json.id}/fulfill`, { value: "v" })).status,
+        ).toBe(400);
+
+        await waitFor(() =>
+          events.some((e) => e.request?.id === envReq.json.id && e.request.status === "fulfilled"),
+        );
+        const serialized = JSON.stringify(events);
+        for (const secret of ["mcp-env-VALUE-123", "hdr-VALUE-456", "sqlite-secret-VALUE-789", "global-VALUE-000"]) {
+          expect(serialized).not.toContain(secret);
+        }
+      } finally {
+        ws.close();
+      }
+    });
+  });
+
+  it("SSH host CRUD/config aliases and Tailscale routes report honest CLI status and spawn args", async () => {
+    await withBackend(async ({ j, dir }) => {
+      const fakeHome = join(dir, "home");
+      mkdirSync(join(fakeHome, ".ssh"), { recursive: true });
+      writeFileSync(
+        join(fakeHome, ".ssh", "config"),
+        [
+          "Host alpha",
+          "  HostName alpha.example.com",
+          "  User alice",
+          "  Port 2222",
+          "  IdentityFile ~/.ssh/id_alpha",
+          "Host beta",
+          "  HostName beta.example.com",
+          "",
+        ].join("\n"),
+      );
+      const emptyBin = join(dir, "empty-bin");
+      mkdirSync(emptyBin, { recursive: true });
+      const bin = join(dir, "bin");
+      mkdirSync(bin, { recursive: true });
+      const sshLog = join(dir, "ssh-args.log");
+      const tsLog = join(dir, "ts-args.log");
+      const sshScript = `#!/bin/sh
+for a in "$@"; do echo "$a"; done > "$FAKE_SSH_LOG"
+case "$*" in
+  *"echo ok"*) echo ok; exit 0;;
+  *"fake-fail"*) echo "no route" >&2; exit 255;;
+  *) echo "fake-ssh-ran"; exit 0;;
+esac
+`;
+      const tsScript = `#!/bin/sh
+for a in "$@"; do echo "$a"; done >> "$FAKE_TS_LOG"
+case "$1 $2" in
+  "status --json") echo '{"BackendState":"Running","Self":{"HostName":"box","DNSName":"box.tail.ts.net.","TailscaleIPs":["100.64.0.1"]},"Peer":{}}'; exit 0;;
+  "serve --bg") echo "https://box.tail.ts.net/"; exit 0;;
+  "serve off") echo "serve disabled"; exit 0;;
+  "serve status") echo '{}'; exit 0;;
+esac
+exit 1
+`;
+      writeFileSync(join(bin, "ssh"), sshScript, { mode: 0o755 });
+      writeFileSync(join(bin, "tailscale"), tsScript, { mode: 0o755 });
+
+      await withEnv({ HOME: fakeHome, PATH: emptyBin }, async () => {
+        const aliases = await j("GET", "/api/connections/ssh/config-aliases");
+        expect(aliases.status).toBe(200);
+        expect(aliases.json).toEqual([
+          { alias: "alpha", hostname: "alpha.example.com", user: "alice", port: 2222 },
+          { alias: "beta", hostname: "beta.example.com", user: null, port: null },
+        ]);
+        expect(aliases.text).not.toContain("id_alpha");
+
+        const created = await j("POST", "/api/connections/ssh", {
+          label: "Alpha box",
+          hostname: "alpha.example.com",
+          user: "alice",
+          port: 2222,
+          alias: "alpha",
+          identityNote: "key noted only",
+        });
+        expect(created.status).toBe(201);
+        expect(created.json).toMatchObject({
+          label: "Alpha box",
+          hostname: "alpha.example.com",
+          user: "alice",
+          port: 2222,
+          alias: "alpha",
+          identityNote: "key noted only",
+          enabled: true,
+        });
+        const id = created.json.id;
+        expect((await j("POST", "/api/connections/ssh", { label: "", hostname: "x" })).status).toBe(400);
+        expect((await j("GET", "/api/connections/ssh")).json.map((h: any) => h.id)).toContain(id);
+        const patched = await j("PATCH", `/api/connections/ssh/${id}`, {
+          label: "Alpha 2",
+          port: 2200,
+          enabled: false,
+        });
+        expect(patched.status).toBe(200);
+        expect(patched.json).toMatchObject({ label: "Alpha 2", port: 2200, enabled: false });
+        expect((await j("PATCH", "/api/connections/ssh/missing", { label: "x" })).status).toBe(404);
+        expect((await j("DELETE", "/api/connections/ssh/missing")).status).toBe(404);
+
+        const missingTest = await j("POST", `/api/connections/ssh/${id}/test`, {});
+        expect(missingTest.status).toBe(200);
+        expect(missingTest.json).toMatchObject({ ok: false, hostname: null, error: "ssh CLI not installed" });
+        const missingExec = await j("POST", `/api/connections/ssh/${id}/exec`, {
+          command: "uptime",
+          args: ["-p"],
+        });
+        expect(missingExec.status).toBe(200);
+        expect(missingExec.json).toMatchObject({ ok: false, exitCode: null, stdout: "", timedOut: false });
+        expect(missingExec.json.stderr).toContain("ssh CLI not installed");
+        expect((await j("POST", `/api/connections/ssh/${id}/exec`, {})).status).toBe(400);
+        expect((await j("POST", "/api/connections/ssh/missing/test", {})).status).toBe(404);
+        expect((await j("POST", "/api/connections/ssh/missing/exec", { command: "x" })).status).toBe(404);
+
+        const tsMissing = await j("GET", "/api/connections/tailscale/status");
+        expect(tsMissing.status).toBe(200);
+        expect(tsMissing.json).toEqual({
+          installed: false,
+          loggedIn: false,
+          self: null,
+          peers: [],
+          serveUrl: null,
+          error: "tailscale CLI not installed",
+        });
+        expect((await j("POST", "/api/connections/tailscale/serve", { port: 4317 })).status).toBe(400);
+        expect((await j("POST", "/api/connections/tailscale/serve", { confirm: false })).status).toBe(400);
+        const tsServeMissing = await j("POST", "/api/connections/tailscale/serve", {
+          port: 4317,
+          confirm: true,
+        });
+        expect(tsServeMissing.status).toBe(200);
+        expect(tsServeMissing.json).toMatchObject({
+          ok: false,
+          serveUrl: null,
+          error: "tailscale CLI not installed",
+        });
+        const tsOffMissing = await j("POST", "/api/connections/tailscale/serve/off");
+        expect(tsOffMissing.status).toBe(200);
+        expect(tsOffMissing.json).toMatchObject({ ok: false, error: "tailscale CLI not installed" });
+      });
+
+      await withEnv({ HOME: fakeHome, PATH: bin, FAKE_SSH_LOG: sshLog, FAKE_TS_LOG: tsLog }, async () => {
+        const hosts = await j("GET", "/api/connections/ssh");
+        const host = hosts.json.find((h: any) => h.hostname === "alpha.example.com");
+        expect(host).toBeTruthy();
+        const testRes = await j("POST", `/api/connections/ssh/${host.id}/test`, {});
+        expect(testRes.status).toBe(200);
+        expect(testRes.json).toMatchObject({ ok: true, hostname: "alpha.example.com", error: null });
+        const spawned = readFileSync(sshLog, "utf8").split("\n").filter(Boolean);
+        expect(spawned).toEqual(
+          expect.arrayContaining(["BatchMode=yes", "ConnectTimeout=5", "alice@alpha.example.com", "echo", "ok"]),
+        );
+        const execRes = await j("POST", `/api/connections/ssh/${host.id}/exec`, {
+          command: "uptime",
+          args: ["-p"],
+        });
+        expect(execRes.status).toBe(200);
+        expect(execRes.json).toMatchObject({
+          ok: true,
+          exitCode: 0,
+          stdout: "fake-ssh-ran\n",
+          stderr: "",
+          timedOut: false,
+        });
+        const execArgs = readFileSync(sshLog, "utf8").split("\n").filter(Boolean);
+        expect(execArgs).toEqual(expect.arrayContaining(["alice@alpha.example.com", "uptime", "-p"]));
+
+        const tsStatus = await j("GET", "/api/connections/tailscale/status");
+        expect(tsStatus.status).toBe(200);
+        expect(tsStatus.json).toMatchObject({ installed: true, loggedIn: true, error: null });
+        expect(tsStatus.json.self).toMatchObject({
+          name: "box",
+          dnsName: "box.tail.ts.net.",
+          ips: ["100.64.0.1"],
+        });
+        const served = await j("POST", "/api/connections/tailscale/serve", {
+          port: 4567,
+          confirm: true,
+        });
+        expect(served.status).toBe(200);
+        expect(served.json).toMatchObject({ ok: true, serveUrl: "https://box.tail.ts.net/", error: null });
+        const off = await j("POST", "/api/connections/tailscale/serve/off");
+        expect(off.status).toBe(200);
+        expect(off.json).toMatchObject({ ok: true, error: null });
+        const tsArgs = readFileSync(tsLog, "utf8").split("\n").filter(Boolean);
+        expect(tsArgs).toEqual(expect.arrayContaining(["serve", "--bg", "4567", "off"]));
+      });
+
+      const list = await j("GET", "/api/connections/ssh");
+      const host = list.json.find((h: any) => h.hostname === "alpha.example.com");
+      expect((await j("DELETE", `/api/connections/ssh/${host.id}`)).status).toBe(204);
+      expect((await j("GET", "/api/connections/ssh")).json).toEqual([]);
+    });
+  });
+
+  it("database connection routes probe SQLite live and report missing Postgres/MySQL drivers honestly without leaking secrets", async () => {
+    await withBackend(async ({ j, secretStore, dir }) => {
+      const sqlitePath = join(dir, "probe.sqlite");
+      const sdb = openDb(sqlitePath);
+      sdb.close();
+      const created = await j("POST", "/api/connections/databases", {
+        label: "Local",
+        engine: "sqlite",
+        filePath: sqlitePath,
+        secretValue: "dsn-secret-XYZ",
+      });
+      expect(created.status).toBe(201);
+      expect(created.json).toMatchObject({
+        label: "Local",
+        engine: "sqlite",
+        filePath: sqlitePath,
+        hasSecret: true,
+        readOnly: true,
+        enabled: true,
+      });
+      expect(created.text).not.toContain("dsn-secret-XYZ");
+      expect(await secretStore.get(`db:${created.json.id}:dsn`)).toBe("dsn-secret-XYZ");
+      const list = await j("GET", "/api/connections/databases");
+      expect(list.json.map((d: any) => d.id)).toContain(created.json.id);
+      expect(list.text).not.toContain("dsn-secret-XYZ");
+      const probe = await j("POST", `/api/connections/databases/${created.json.id}/test`, {});
+      expect(probe.status).toBe(200);
+      expect(probe.json).toMatchObject({ ok: true, engine: "sqlite", status: "connected", error: null });
+      expect(probe.json.tables).toContain("threads");
+      expect(probe.text).not.toContain("dsn-secret-XYZ");
+
+      const patched = await j("PATCH", `/api/connections/databases/${created.json.id}`, {
+        label: "Local 2",
+        secretValue: "",
+      });
+      expect(patched.status).toBe(200);
+      expect(patched.json).toMatchObject({ label: "Local 2", hasSecret: false });
+      expect(await secretStore.get(`db:${created.json.id}:dsn`)).toBeNull();
+      const repatched = await j("PATCH", `/api/connections/databases/${created.json.id}`, {
+        secretValue: "new-dsn-secret-XYZ",
+      });
+      expect(repatched.status).toBe(200);
+      expect(repatched.json.hasSecret).toBe(true);
+      expect(repatched.text).not.toContain("new-dsn-secret-XYZ");
+      expect(await secretStore.get(`db:${created.json.id}:dsn`)).toBe("new-dsn-secret-XYZ");
+
+      const pg = await j("POST", "/api/connections/databases", {
+        label: "PG",
+        engine: "postgres",
+        host: "127.0.0.1",
+        port: 5432,
+        databaseName: "app",
+        secretValue: "postgres://user:super-secret-pw@127.0.0.1:5432/app",
+      });
+      expect(pg.status).toBe(201);
+      expect(pg.text).not.toContain("super-secret-pw");
+      const pgProbe = await j("POST", `/api/connections/databases/${pg.json.id}/test`, {});
+      expect(pgProbe.status).toBe(200);
+      expect(pgProbe.json).toMatchObject({ ok: false, engine: "postgres", status: "driver_not_installed" });
+      expect(pgProbe.json.error).toBeTruthy();
+      expect(pgProbe.text).not.toContain("super-secret-pw");
+
+      const my = await j("POST", "/api/connections/databases", {
+        label: "MySQL",
+        engine: "mysql",
+        host: "127.0.0.1",
+        port: 3306,
+        databaseName: "app",
+        secretValue: "mysql-pw-secret",
+      });
+      expect(my.status).toBe(201);
+      const myProbe = await j("POST", `/api/connections/databases/${my.json.id}/test`, {});
+      expect(myProbe.status).toBe(200);
+      expect(myProbe.json).toMatchObject({ ok: false, engine: "mysql", status: "driver_not_installed" });
+      expect(myProbe.text).not.toContain("mysql-pw-secret");
+
+      expect((await j("POST", "/api/connections/databases", { label: "", engine: "sqlite" })).status).toBe(400);
+      expect((await j("PATCH", "/api/connections/databases/missing", { label: "x" })).status).toBe(404);
+      expect((await j("POST", "/api/connections/databases/missing/test", {})).status).toBe(404);
+      expect((await j("DELETE", "/api/connections/databases/missing")).status).toBe(404);
+      expect((await j("DELETE", `/api/connections/databases/${created.json.id}`)).status).toBe(204);
+      expect(await secretStore.get(`db:${created.json.id}:dsn`)).toBeNull();
+      expect((await j("GET", "/api/connections/databases")).json.map((d: any) => d.id)).not.toContain(
+        created.json.id,
+      );
+    });
+  });
+
+  it("managed service routes start, log, restart, stop, and remove local processes", async () => {
+    await withBackend(async ({ j }) => {
+      const script = "console.log('svc-started'); console.error('svc-err'); setInterval(() => {}, 1000);";
+      const created = await j("POST", "/api/services", {
+        name: "demo-svc",
+        command: process.execPath,
+        args: ["-e", script],
+      });
+      expect(created.status).toBe(201);
+      expect(created.json).toMatchObject({
+        name: "demo-svc",
+        command: process.execPath,
+        args: ["-e", script],
+        status: "stopped",
+        pid: null,
+        autoRestart: false,
+      });
+      const id = created.json.id;
+      expect((await j("GET", "/api/services")).json.map((s: any) => s.id)).toContain(id);
+      const patched = await j("PATCH", `/api/services/${id}`, { name: "demo-svc-2", port: 4000 });
+      expect(patched.status).toBe(200);
+      expect(patched.json).toMatchObject({ name: "demo-svc-2", port: 4000 });
+
+      const started = await j("POST", `/api/services/${id}/start`);
+      expect(started.status).toBe(200);
+      expect(started.json).toMatchObject({ status: "running" });
+      expect(typeof started.json.pid).toBe("number");
+      await waitFor(async () => {
+        const logs = await j("GET", `/api/services/${id}/logs?lines=50`);
+        return (
+          logs.status === 200 &&
+          Array.isArray(logs.json.lines) &&
+          logs.json.lines.includes("svc-started") &&
+          logs.json.lines.includes("[stderr] svc-err")
+        );
+      });
+      const logs = await j("GET", `/api/services/${id}/logs`);
+      expect(logs.status).toBe(200);
+      expect(logs.json.serviceId).toBe(id);
+      expect(logs.json.total).toBeGreaterThanOrEqual(2);
+      const restarted = await j("POST", `/api/services/${id}/restart`);
+      expect(restarted.status).toBe(200);
+      expect(restarted.json.status).toBe("running");
+      const stopped = await j("POST", `/api/services/${id}/stop`);
+      expect(stopped.status).toBe(200);
+      expect(stopped.json).toMatchObject({ status: "stopped", pid: null });
+      const afterLogs = await j("GET", `/api/services/${id}/logs?lines=500`);
+      expect(afterLogs.status).toBe(200);
+      expect(afterLogs.json.lines).toEqual(expect.arrayContaining(["svc-started", "[stderr] svc-err"]));
+
+      expect((await j("POST", "/api/services", { name: "bad", command: "" })).status).toBe(400);
+      for (const suffix of ["missing/start", "missing/stop", "missing/restart"]) {
+        expect((await j("POST", `/api/services/${suffix}`)).status).toBe(404);
+      }
+      expect((await j("GET", "/api/services/missing/logs")).status).toBe(404);
+      expect((await j("PATCH", "/api/services/missing", { name: "x" })).status).toBe(404);
+      expect((await j("DELETE", "/api/services/missing")).status).toBe(404);
+      expect((await j("DELETE", `/api/services/${id}`)).status).toBe(204);
+      expect((await j("GET", `/api/services/${id}/logs`)).status).toBe(404);
+      expect((await j("GET", "/api/services")).json.find((s: any) => s.id === id)).toBeUndefined();
+    });
+  });
+
+  it("schedule routes validate cron/runAt, run-now updates state, broadcasts WS events, and keeps disabled one-time tasks disabled", async () => {
+    await withBackend(async ({ base, j }) => {
+      const ws = new WebSocket(base.replace("http", "ws") + "/ws");
+      const triggered: any[] = [];
+      ws.on("message", (raw) => {
+        const m = JSON.parse(raw.toString());
+        if (m.type === "schedule_triggered") triggered.push(m);
+      });
+      await new Promise<void>((res) => ws.on("open", () => res()));
+      try {
+        const cron = await j("POST", "/api/schedules", {
+          name: "cron-task",
+          prompt: "run cron",
+          cronExpression: "*/5 * * * *",
+        });
+        expect(cron.status).toBe(201);
+        expect(cron.json).toMatchObject({
+          name: "cron-task",
+          prompt: "run cron",
+          cronExpression: "*/5 * * * *",
+          runAt: null,
+          enabled: true,
+          lastRunAt: null,
+          lastStatus: null,
+          lastError: null,
+        });
+        expect(typeof cron.json.nextRunAt).toBe("number");
+        expect(cron.json.nextRunAt).toBeGreaterThan(Date.now() - 1000);
+        const onceAt = Date.now() + 60_000;
+        const once = await j("POST", "/api/schedules", {
+          name: "once-task",
+          prompt: "run once",
+          runAt: onceAt,
+        });
+        expect(once.status).toBe(201);
+        expect(once.json).toMatchObject({
+          cronExpression: null,
+          runAt: onceAt,
+          nextRunAt: onceAt,
+          enabled: true,
+        });
+        expect(
+          (await j("POST", "/api/schedules", { name: "bad-cron", prompt: "x", cronExpression: "not a cron" })).status,
+        ).toBe(400);
+        expect((await j("POST", "/api/schedules", { name: "neither", prompt: "x" })).status).toBe(400);
+        expect(
+          (await j("POST", "/api/schedules", {
+            name: "both",
+            prompt: "x",
+            cronExpression: "* * * * *",
+            runAt: onceAt,
+          })).status,
+        ).toBe(400);
+        expect((await j("GET", "/api/schedules")).json.map((s: any) => s.id)).toEqual(
+          expect.arrayContaining([cron.json.id, once.json.id]),
+        );
+
+        const runCron = await j("POST", `/api/schedules/${cron.json.id}/run-now`);
+        expect(runCron.status).toBe(200);
+        expect(runCron.json.ok).toBe(true);
+        expect(runCron.json.lastStatus).toBe("ok");
+        expect(runCron.json.lastError).toBeNull();
+        expect(typeof runCron.json.lastRunAt).toBe("number");
+        expect(runCron.json.enabled).toBe(true);
+        expect(runCron.json.nextRunAt).toBeGreaterThan(runCron.json.lastRunAt);
+        await waitFor(() => triggered.some((e) => e.taskId === cron.json.id));
+        const evt = triggered.find((e) => e.taskId === cron.json.id);
+        expect(evt).toMatchObject({
+          type: "schedule_triggered",
+          taskId: cron.json.id,
+          name: "cron-task",
+          threadId: null,
+          prompt: "run cron",
+        });
+        expect(typeof evt.at).toBe("number");
+
+        const patched = await j("PATCH", `/api/schedules/${once.json.id}`, { enabled: false });
+        expect(patched.status).toBe(200);
+        expect(patched.json).toMatchObject({ enabled: false, nextRunAt: null });
+        const runDisabled = await j("POST", `/api/schedules/${once.json.id}/run-now`);
+        expect(runDisabled.status).toBe(200);
+        expect(runDisabled.json.ok).toBe(true);
+        expect(runDisabled.json.enabled).toBe(false);
+        expect(runDisabled.json.nextRunAt).toBeNull();
+        expect(typeof runDisabled.json.lastRunAt).toBe("number");
+        expect(
+          (await j("PATCH", `/api/schedules/${cron.json.id}`, { cronExpression: "bogus" })).status,
+        ).toBe(400);
+        expect((await j("PATCH", "/api/schedules/missing", { enabled: false })).status).toBe(404);
+        expect((await j("POST", "/api/schedules/missing/run-now")).status).toBe(404);
+        expect((await j("DELETE", `/api/schedules/${cron.json.id}`)).status).toBe(204);
+        expect((await j("DELETE", "/api/schedules/missing")).status).toBe(404);
+        expect((await j("GET", "/api/schedules")).json.map((s: any) => s.id)).not.toContain(cron.json.id);
+      } finally {
+        ws.close();
+      }
+    });
+  });
+
+  it("detached terminal REST routes work and terminal WS attachment survives socket close", async () => {
+    await withBackend(async ({ base, j, dir }) => {
+      const cwd = join(dir, "term-cwd");
+      mkdirSync(cwd, { recursive: true });
+      const created = await j("POST", "/api/terminals", { cwd, cols: 100, rows: 30 });
+      expect(created.status).toBe(201);
+      expect(created.json.id).toBe(created.json.termId);
+      expect(created.json).toMatchObject({
+        projectId: null,
+        threadId: null,
+        cols: 100,
+        rows: 30,
+        alive: true,
+      });
+      expect(typeof created.json.pid).toBe("number");
+      const termId = created.json.id;
+      const dup = await j("POST", "/api/terminals", { cwd, termId });
+      expect(dup.status).toBe(409);
+      expect((await j("POST", "/api/terminals", { cwd, termId: "bad\u0000id" })).status).toBe(400);
+      expect((await j("POST", "/api/terminals", { cols: 1 })).status).toBe(400);
+      const list = await j("GET", "/api/terminals");
+      expect(list.json.map((t: any) => t.id)).toContain(termId);
+
+      const sent = await j("POST", `/api/terminals/${termId}/input`, { data: "echo REST_OK\n" });
+      expect(sent.status).toBe(200);
+      expect(sent.json).toEqual({ ok: true });
+      await waitFor(async () => {
+        const rec = await j("GET", `/api/terminals/${termId}`);
+        return rec.status === 200 && typeof rec.json.scrollback === "string" && rec.json.scrollback.includes("REST_OK");
+      });
+      const resized = await j("POST", `/api/terminals/${termId}/resize`, { cols: 120, rows: 40 });
+      expect(resized.status).toBe(200);
+      expect(resized.json).toEqual({ ok: true, cols: 120, rows: 40 });
+      const rec = await j("GET", `/api/terminals/${termId}`);
+      expect(rec.json).toMatchObject({ cols: 120, rows: 40, alive: true });
+      expect((await j("POST", `/api/terminals/${termId}/resize`, { cols: 1, rows: 40 })).status).toBe(400);
+      expect((await j("POST", "/api/terminals/missing/input", { data: "x" })).status).toBe(404);
+      expect((await j("POST", "/api/terminals/missing/resize", { cols: 80, rows: 24 })).status).toBe(404);
+      expect((await j("GET", "/api/terminals/missing")).status).toBe(404);
+      expect((await j("DELETE", "/api/terminals/missing")).status).toBe(404);
+
+      const ws = new WebSocket(base.replace("http", "ws") + "/ws");
+      const outputs: any[] = [];
+      ws.on("message", (raw) => {
+        const m = JSON.parse(raw.toString());
+        if (m.type === "terminal_output") outputs.push(m);
+      });
+      await new Promise<void>((res) => ws.on("open", () => res()));
+      ws.send(JSON.stringify({ type: "terminal_open", termId }));
+      await sleep(50);
+      ws.send(JSON.stringify({ type: "terminal_input", termId, data: "echo WS_ATTACH_OK\n" }));
+      await waitFor(() => outputs.some((o) => o.termId === termId && o.data.includes("WS_ATTACH_OK")));
+      ws.send(JSON.stringify({ type: "terminal_resize", termId, cols: 90, rows: 25 }));
+      await waitFor(async () => {
+        const r = await j("GET", `/api/terminals/${termId}`);
+        return r.json.cols === 90 && r.json.rows === 25;
+      });
+      await new Promise<void>((res) => {
+        ws.once("close", () => res());
+        ws.close();
+      });
+      await sleep(100);
+      const aliveAfter = await j("GET", `/api/terminals/${termId}`);
+      expect(aliveAfter.status).toBe(200);
+      expect(aliveAfter.json.alive).toBe(true);
+      expect(aliveAfter.json.scrollback).toContain("WS_ATTACH_OK");
+
+      expect((await j("DELETE", `/api/terminals/${termId}`)).status).toBe(204);
+      expect((await j("GET", `/api/terminals/${termId}`)).status).toBe(404);
+      expect((await j("DELETE", `/api/terminals/${termId}`)).status).toBe(404);
+      expect((await j("POST", `/api/terminals/${termId}/input`, { data: "x" })).status).toBe(404);
+      expect((await j("POST", `/api/terminals/${termId}/resize`, { cols: 80, rows: 24 })).status).toBe(404);
+    });
   });
 });

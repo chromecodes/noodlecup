@@ -135,6 +135,7 @@ describe("BrowserDriverRegistry", () => {
     expect(resolveProfileDir({ profileKey: "k", baseDir: "/base", profileDir: "/explicit" })).toBe("/explicit");
     expect(refToSelector("e12")).toBe('[data-noodlecup-ref="e12"]');
     expect(refToSelector("[e3]")).toBe('[data-noodlecup-ref="e3"]');
+    expect(refToSelector("@e4")).toBe('[data-noodlecup-ref="e4"]');
     expect(refToSelector("#main button")).toBe("#main button");
     expect(refToSelector("  e1  ")).toBe('[data-noodlecup-ref="e1"]');
   });

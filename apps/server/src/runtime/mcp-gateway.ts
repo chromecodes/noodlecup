@@ -42,6 +42,32 @@ export function mcpEnvSecretRef(serverId: string, envName: string): string {
   return `mcp:${serverId}:env:${envName}`;
 }
 
+export function mcpHeaderSecretRef(serverId: string, headerName: string): string {
+  return `mcp:${serverId}:header:${headerName}`;
+}
+
+export function mcpOauthClientSecretRef(serverId: string): string {
+  return `mcp:${serverId}:oauth:client_secret`;
+}
+
+export function mcpOauthAccessTokenRef(serverId: string): string {
+  return `mcp:${serverId}:oauth:access_token`;
+}
+
+/** Apply per-server allowedTools / deniedTools filters to discovered tools. */
+export function filterDiscoveredTools(
+  server: Pick<McpServerRecord, "allowedTools" | "deniedTools">,
+  tools: McpDiscoveredTool[],
+): McpDiscoveredTool[] {
+  const allowed = server.allowedTools;
+  const denied = new Set(server.deniedTools);
+  return tools.filter((tool) => {
+    if (allowed !== null && !allowed.includes(tool.name)) return false;
+    if (denied.has(tool.name)) return false;
+    return true;
+  });
+}
+
 export interface BuiltinMcpSpec {
   builtinId: string;
   name: string;
@@ -194,6 +220,14 @@ export class McpGateway {
       args: [spec.cliPath, ...(spec.extraArgs ?? [])],
       url: null,
       envNames: [],
+      headerNames: [],
+      oauthClientId: null,
+      oauthScopes: [],
+      oauthAuthUrl: null,
+      oauthTokenUrl: null,
+      oauthConnected: false,
+      allowedTools: null,
+      deniedTools: [],
       enabled: spec.defaultEnabled,
       scope: "global",
       projectId: null,
@@ -271,6 +305,62 @@ export class McpGateway {
     }
   }
 
+  /** Save write-only header values into SecretStore (empty string deletes). */
+  async saveHeaderSecrets(serverId: string, headerValues?: Record<string, string>): Promise<string[]> {
+    if (!headerValues) return [];
+    const saved: string[] = [];
+    for (const [rawKey, value] of Object.entries(headerValues)) {
+      const key = rawKey.trim();
+      if (!key) continue;
+      const ref = mcpHeaderSecretRef(serverId, key);
+      if (value.length === 0) {
+        await this.secretStore.delete(ref);
+      } else {
+        await this.secretStore.set(ref, value);
+        saved.push(key);
+      }
+    }
+    return saved;
+  }
+
+  async deleteHeaderSecrets(serverId: string, headerNames: readonly string[]): Promise<void> {
+    for (const key of headerNames) {
+      await this.secretStore.delete(mcpHeaderSecretRef(serverId, key)).catch(() => {});
+    }
+  }
+
+  /** Save write-only OAuth client secret into SecretStore (empty string deletes). */
+  async saveOauthClientSecret(serverId: string, value?: string): Promise<void> {
+    if (value === undefined) return;
+    const ref = mcpOauthClientSecretRef(serverId);
+    if (value.length === 0) await this.secretStore.delete(ref);
+    else await this.secretStore.set(ref, value);
+  }
+
+  /** Clear all OAuth secrets for one server (`oauth:client_secret` + `oauth:access_token`). */
+  async deleteOauthSecrets(serverId: string): Promise<void> {
+    await this.secretStore.delete(mcpOauthClientSecretRef(serverId)).catch(() => {});
+    await this.secretStore.delete(mcpOauthAccessTokenRef(serverId)).catch(() => {});
+  }
+
+  /** Resolve header values + OAuth bearer token for one server (launch/test only). */
+  async resolveHeaderSecrets(server: McpServerRecord): Promise<Record<string, string>> {
+    const out: Record<string, string> = {};
+    let hasAuthorization = false;
+    for (const name of server.headerNames) {
+      const value = await this.secretStore.get(mcpHeaderSecretRef(server.id, name));
+      if (value !== null && value.length > 0) {
+        out[name] = value;
+        if (name.toLowerCase() === "authorization") hasAuthorization = true;
+      }
+    }
+    if (!hasAuthorization && server.oauthConnected) {
+      const token = await this.secretStore.get(mcpOauthAccessTokenRef(server.id));
+      if (token !== null && token.length > 0) out.Authorization = `Bearer ${token}`;
+    }
+    return out;
+  }
+
   /** Resolve raw secret env values from SecretStore for one server (launch/test only). */
   async resolveServerSecrets(server: McpServerRecord): Promise<Record<string, string>> {
     const out: Record<string, string> = {};
@@ -299,9 +389,14 @@ export class McpGateway {
     const out: Record<string, string> = {};
     for (const server of this.serversForThread(thread)) {
       if (server.builtinId !== null) continue;
-      if (server.envNames.length === 0) continue;
-      const resolved = await this.resolveServerSecrets(server);
-      Object.assign(out, resolved);
+      if (server.envNames.length > 0) {
+        const resolved = await this.resolveServerSecrets(server);
+        Object.assign(out, resolved);
+      }
+      if (server.transport === "http" && (server.headerNames.length > 0 || server.oauthConnected)) {
+        const resolvedHeaders = await this.resolveHeaderSecrets(server);
+        Object.assign(out, resolvedHeaders);
+      }
     }
     return out;
   }
@@ -357,7 +452,18 @@ export class McpGateway {
         }
         mcpServers[server.name] = entry;
       } else if (server.transport === "http" && server.url) {
-        mcpServers[server.name] = { url: server.url };
+        const headers: Record<string, string> = {};
+        for (const name of server.headerNames) headers[name] = `\${${name}}`;
+        if (
+          server.oauthConnected &&
+          !server.headerNames.some((name) => name.toLowerCase() === "authorization")
+        ) {
+          headers.Authorization = "Bearer ${Authorization}";
+        }
+        mcpServers[server.name] = {
+          url: server.url,
+          ...(Object.keys(headers).length > 0 ? { headers } : {}),
+        };
       }
     }
 
@@ -437,6 +543,10 @@ export class McpGateway {
     }
 
     const secretEnv = server.builtinId === null ? await this.resolveServerSecrets(server) : {};
+    const headerEnv =
+      server.builtinId === null && server.transport === "http"
+        ? await this.resolveHeaderSecrets(server)
+        : {};
     const extraEnv =
       server.builtinId === BUILTIN_ORCHESTRATION_MCP_ID || server.builtinId === BUILTIN_DEVTOOLS_MCP_ID
         ? this.orchestrationEnv()
@@ -448,7 +558,7 @@ export class McpGateway {
       let stderr = "";
       let killTimer: ReturnType<typeof setTimeout> | null = null;
       const child = spawn(command, args, {
-        env: { ...process.env, ...extraEnv, ...secretEnv },
+        env: { ...process.env, ...extraEnv, ...headerEnv, ...secretEnv },
         stdio: ["pipe", "pipe", "pipe"],
       });
 
@@ -517,7 +627,7 @@ export class McpGateway {
               finish({ ok: false, toolCount: null, tools: [], error: msg.error.message ?? "tools/list failed" });
               return;
             }
-            const tools = parseToolsFromListResult(msg.result);
+            const tools = filterDiscoveredTools(server, parseToolsFromListResult(msg.result));
             finish({ ok: true, toolCount: tools.length, tools, error: null });
             return;
           }
@@ -553,6 +663,7 @@ export class McpGateway {
       const headers: Record<string, string> = {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
+        ...(await this.resolveHeaderSecrets(server)),
       };
       const initRes = await fetch(server.url, {
         method: "POST",
@@ -635,7 +746,7 @@ export class McpGateway {
           durationMs: Date.now() - start,
         };
       }
-      const tools = parseToolsFromListResult(listBody.result);
+      const tools = filterDiscoveredTools(server, parseToolsFromListResult(listBody.result));
       return {
         ok: true,
         serverId: server.id,
