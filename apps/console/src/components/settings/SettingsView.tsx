@@ -191,9 +191,11 @@ export function SettingsView(props: SettingsViewProps) {
         <SettingsNavList active={active} onSelect={setActive} />
       </aside>
 
-      {/* Content pane — zinc workspace tone, centered column. */}
+      {/* Content pane — zinc workspace tone. Providers gets the full width
+          for its two-pane master-detail layout (§2.9); every other section
+          keeps the centered `max-w-3xl` column. */}
       <main className="min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-3xl p-6">
+        <div className={active === "providers" ? "w-full px-6 py-5" : "mx-auto w-full max-w-3xl p-6"}>
           <header className="mb-5">
             <h1 className="text-lg font-semibold tracking-tight text-[var(--foreground)]">
               {activeMeta?.label ?? "Settings"}

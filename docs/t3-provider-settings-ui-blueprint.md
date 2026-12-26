@@ -177,6 +177,59 @@ Keep the proven 5-step flow and all its API behavior; restructure the chrome (G1
 - **Needs-auth:** `warning` Badge + prominent Sign-in CTA in both row and detail (never a silent broken state).
 - **Keyboard/a11y (G14):** row header buttons with `aria-expanded`; `focus-visible:ring-2 ring-[var(--ring)]` on every interactive element (existing token pattern); dialogs/menus Base-UI (trap + Esc); summary strip `aria-live="polite"`; search `Input` `aria-label`; icon-only buttons always carry `aria-label` + `title`.
 
+### 2.9 Two-pane master-detail rework (P1 — §8-Q1 decided: ship two-pane)
+
+The P0 expandable-accordion row (above) is **replaced** by T3 Code's two-pane
+master-detail Provider Settings layout (V1/V4: "Wide windows show the list
+beside the editor; narrow windows open one account at a time"):
+
+1. **Container width** — `SettingsView.tsx` / `SettingsModule.tsx` widen the
+   workspace to full width (`w-full px-6 py-5`, no `max-w-3xl`)
+   **only when `active === "providers"`**; every other Settings section keeps
+   `max-w-3xl` untouched.
+2. **Compact toolbar** — left: `Providers` title + honest summary strip
+   (`4 of 6 ready · 2 needs sign-in`, `aria-live="polite"`, `· showing X of Y`
+   while filtering); right: search `Input`, harness filter `Select`,
+   Refresh-all icon button (`aria-busy`), `+ Add provider` primary button.
+3. **Grid** — `lg:grid lg:grid-cols-[290px_minmax(0,1fr)] lg:gap-4`.
+   - **Left master list** — bordered `Card` (`bg-[var(--surface-recessed)]`),
+     independently scrollable (`lg:sticky lg:top-2 lg:self-start`,
+     `lg:max-h-[calc(100dvh-13rem)]`), groups compacted by harness
+     (full-color `ProviderIcon`, count `Badge`, subtle `+` add-account
+     button). Rows are tight and scannable: status dot
+     (`--success`/`--warning`/`--destructive` per `statusBadgeMeta`), profile
+     name, secondary line (`accountLabel`/`envVarName` + `defaultModel`).
+     Selection = `bg-[var(--surface-selected)]` + 2px left accent bar +
+     `aria-current`. Clicking a row selects immediately — **no accordion**.
+     Auto-selects the first `ready` profile (or the first profile) on mount
+     and whenever the selected profile is deleted; a freshly created profile
+     is selected after the wizard completes.
+   - **Right detail inspector** — always populated on desktop. Header row:
+     `ProviderIcon` + name + status `Badge` + ticking `"Updated … ago"`
+     (`useNow`) + `Refresh & discover` + `Sign in` (oauth_cli, labeled
+     `Continue sign-in` when a resumable login is running) + `Remove`
+     (`DeleteProfileDialog`); `discovery.error` renders as a destructive
+     `Alert` directly under the header. Sections: ① **Account &
+     Credentials** `Card` (oauth_cli: account/plan label or "Not signed in"
+     + `credentialDir` code box + `CopyButton`; api_key: env-var `Select`
+     + write-only `UpdateApiKeyBlock`; quota row at the card foot — finite
+     `usedPct` only, else honest "Quota not exposed by this harness" /
+     "appears after the first discovery", never fabricated), ② **Defaults**
+     `Card` (side-by-side `defaultModel` + `defaultEffort` `Select`s,
+     `"default"` sentinel clears), ③ **Model Catalog** `Card` — **always
+     visible**, search `Input` + count `Badge`, scrollable favorites-first
+     list (`noodlecup:provider-favorites`, shared with `ModelSelector`),
+     mono model id + label, `default` badge / `Set default` ghost button,
+     honest empty states ("No discovery data yet — click Refresh &
+     discover" / "No models match your search").
+4. **Narrow (< lg)** — single-pane toggle: list OR detail, with a
+   `← All providers` ghost back button (`lg:hidden`) atop the detail.
+5. **Preserved** — `localDiscoveries[id] ?? discoveries?.[id] ?? null` +
+   `onDiscoveryUpdated` wiring, `LoginFlowPanel`, `SigninDialog`,
+   `AddAccountWizard` (+ new optional `onCreated` for post-create select),
+   `DeleteProfileDialog`, `providerFavorites`, `providerGroups`, `useNow`,
+   zero `window.confirm`, `ProvidersView.tsx` compat wrapper.
+
 ---
 
 ## 3. Noodlecup design-system compliance (mandatory, grep-enforceable)
@@ -319,7 +372,7 @@ rg -n "console\.(log|error|warn)" apps/console/src/components/settings/providers
 
 | # | Decision | Recommendation |
 |---|---|---|
-| Q1 | Detail inspector: **expandable-in-row (P0)** vs. T3-style **two-pane master-detail** (needs width; settings column is `max-w-3xl`) | Ship expandable P0; add two-pane behind a container query in P1 only if the wide layout feels right |
+| Q1 | Detail inspector: **expandable-in-row (P0)** vs. T3-style **two-pane master-detail** (needs width; settings column is `max-w-3xl`) | **DECIDED (P1):** ship two-pane master-detail — `max-w-3xl` lifted for `providers` only (§2.9); the P0 accordion is retired |
 | Q2 | Favorites: **client-only localStorage** (P1, per-browser) vs. wait for server persistence (P2) | Client-only now, honest label; server persistence later |
 | Q3 | Enable/disable per profile: defer to P2 backend, or omit the concept entirely? | Defer — never render a fake toggle |
 | Q4 | Register this blueprint in `docs/agent-history/blueprints-index.md` during implementation (not now — planning-only task) | Yes, at first implementation commit |

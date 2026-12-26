@@ -44,6 +44,7 @@ export function AddAccountWizard({
   harnesses,
   initialHarnessId,
   onClose,
+  onCreated,
   onDone,
 }: {
   open: boolean;
@@ -51,6 +52,8 @@ export function AddAccountWizard({
   /** Preselects the harness when opened from a group's "Add account to …" row. */
   initialHarnessId?: string;
   onClose: () => void;
+  /** Fires once with the new profile id (master-detail select seam, §2.9). */
+  onCreated?: (profileId: string) => void;
   onDone: () => Promise<void>;
 }) {
   const [step, setStep] = useState(1);
@@ -124,6 +127,7 @@ export function AddAccountWizard({
       ...(kind === "api_key" ? { envVarName: envVarName || authMethod?.envVarOptions?.[0] } : {}),
     });
     setCreatedId(prof.id);
+    onCreated?.(prof.id);
     return prof.id;
   };
 

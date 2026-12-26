@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { PatchProfileInput, ProfileDiscovery, ProfileRecord } from "@noodlecup/domain";
-import { AlertTriangle, SearchX } from "lucide-react";
+import { AlertTriangle, KeyRound, SearchX } from "lucide-react";
 import { api, type HarnessInfo } from "../../api.js";
+import { cn } from "../../lib/cn.js";
 import {
   filterProfiles,
   groupProfilesByHarness,
@@ -15,6 +16,7 @@ import {
 import { summaryStripText } from "../../lib/profileSummary.js";
 import { Alert } from "../ui/alert.js";
 import { Button } from "../ui/button.js";
+import { Card } from "../ui/card.js";
 import { AddAccountWizard } from "./providers/AddAccountWizard.js";
 import { DeleteProfileDialog } from "./providers/DeleteProfileDialog.js";
 import type { LoginFlowResult } from "./providers/LoginFlowPanel.js";
@@ -23,16 +25,18 @@ import { ProviderGroupSection } from "./providers/ProviderGroupSection.js";
 import { ProviderInstanceDetail } from "./providers/ProviderInstanceDetail.js";
 import { ProviderToolbar } from "./providers/ProviderToolbar.js";
 import { SigninDialog } from "./providers/SigninDialog.js";
-import type { ProviderRowActions } from "./providers/ProviderInstanceRow.js";
 
 /**
- * Provider profiles & account management — T3 Code-style rebuild
- * (blueprint `t3-provider-settings-ui-blueprint.md` §2, §4.2). Thin
- * orchestrator: toolbar state (search, harness filter, expanded row,
- * resumable sign-in, busy/error) + grouped instance rows with expandable
- * detail inspectors. Props are unchanged for every existing caller;
- * `discoveries`/`discoverLoading` are optional P1 seams (default undefined
- * → the section lazily caches explicit "Refresh & discover" results).
+ * Provider profiles & account management — T3 Code-style two-pane
+ * master-detail (blueprint `t3-provider-settings-ui-blueprint.md` §2.9).
+ * Thin orchestrator: toolbar state (search, harness filter, selection,
+ * resumable sign-in, busy/error) + a scrollable grouped master list beside
+ * an always-populated detail inspector. Props are unchanged for every
+ * existing caller; `discoveries`/`discoverLoading` are optional P1 seams
+ * (default undefined → the section lazily caches explicit "Refresh &
+ * discover" results). Selection auto-selects the first `ready` profile (or
+ * the first profile) on mount and after the selected profile is deleted;
+ * below `lg` the panes collapse to a single column with a back toggle.
  */
 export function ProvidersSection({
   harnesses,
@@ -62,7 +66,10 @@ export function ProvidersSection({
   const [msg, setMsg] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [harnessFilter, setHarnessFilter] = useState("");
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  /** Master-list selection (replaces the old accordion `expandedId`). */
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** Narrow-screen pane toggle: list OR detail (`lg:` shows both). */
+  const [mobilePane, setMobilePane] = useState<"list" | "detail">("list");
   /** Resumable sign-in (V6): closing the dialog never cancels the server login. */
   const [activeLogin, setActiveLogin] = useState<{ profileId: string; loginId: string } | null>(null);
   const [signinProfile, setSigninProfile] = useState<ProfileRecord | null>(null);
@@ -71,6 +78,24 @@ export function ProvidersSection({
   const [localDiscoveries, setLocalDiscoveries] = useState<Record<string, ProfileDiscovery>>({});
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [favorites, setFavorites] = useState<string[]>(() => readProviderFavorites());
+  /** Profile id created by the wizard — selected after the post-create refresh. */
+  const pendingSelectRef = useRef<string | null>(null);
+
+  /**
+   * Auto-selection (§2.9): keep a valid selection; otherwise pick the first
+   * `ready` profile, else the first profile. Runs on mount (once profiles
+   * load) and after deletions — functional updates avoid stale-closure
+   * loops on `selectedId`.
+   */
+  useEffect(() => {
+    setSelectedId((cur) => {
+      if (profiles.length === 0) return null;
+      if (cur && profiles.some((p) => p.id === cur)) return cur;
+      const firstReady = profiles.find((p) => p.status === "ready");
+      const fallback = firstReady ?? profiles[0];
+      return fallback ? fallback.id : null;
+    });
+  }, [profiles]);
 
   const act = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -144,7 +169,11 @@ export function ProvidersSection({
     });
   };
 
-  const toggleExpand = (profileId: string) => setExpandedId((cur) => (cur === profileId ? null : profileId));
+  /** Master-list row click → select immediately + open the detail pane on mobile. */
+  const selectProfile = (profileId: string) => {
+    setSelectedId(profileId);
+    setMobilePane("detail");
+  };
 
   const handleLoginFinished = (result: LoginFlowResult) => {
     setActiveLogin((cur) => (cur?.loginId === result.loginId ? null : cur));
@@ -187,17 +216,14 @@ export function ProvidersSection({
   const profileBusy = (id: string) =>
     busy === `refresh:${id}` || busy === `patch:${id}` || busy === `secret:${id}`;
 
-  const rowActions: ProviderRowActions = {
-    onRefresh: refreshProfile,
-    onSignIn: (p) => setSigninProfile(p),
-    onUpdateKey: (p) => setExpandedId(p.id),
-    onDelete: (p) => setDeleteProfile(p),
-  };
-
   const openWizard = (harnessId?: string) => {
     setWizardHarnessId(harnessId);
     setWizard(true);
   };
+
+  const selectedProfile = selectedId ? profiles.find((p) => p.id === selectedId) ?? null : null;
+  const summary = summaryStripText(profiles);
+  const summaryWithFilter = isFiltering && summary ? `${summary} · showing ${filtered.length} of ${profiles.length}` : summary;
 
   const renderDetail = (profile: ProfileRecord) => (
     <ProviderInstanceDetail
@@ -210,9 +236,11 @@ export function ProvidersSection({
       busy={profileBusy(profile.id)}
       onRefresh={() => refreshProfile(profile)}
       onSignIn={() => setSigninProfile(profile)}
+      hasActiveLogin={activeLogin?.profileId === profile.id}
       onPatch={(patch, afterDiscover) => patchProfile(profile, patch, afterDiscover)}
       onUpdateSecret={(secret) => updateSecret(profile, secret)}
       onRequestDelete={() => setDeleteProfile(profile)}
+      onBack={() => setMobilePane("list")}
     />
   );
 
@@ -237,56 +265,82 @@ export function ProvidersSection({
         </Alert>
       ) : null}
 
-      <ProviderToolbar
-        query={query}
-        onQueryChange={setQuery}
-        harnessFilter={harnessFilter}
-        onHarnessFilterChange={setHarnessFilter}
-        harnesses={harnesses}
-        onRefreshAll={() => void refreshAllProfiles()}
-        refreshingAll={refreshingAll}
-        onAdd={() => openWizard()}
-      />
-
-      {/* Summary strip — honest per-status counts, announced politely (§2.1, G9). */}
-      {profiles.length > 0 ? (
-        <p aria-live="polite" className="mb-3 text-xs text-[var(--muted-foreground)]">
-          {summaryStripText(profiles)}
-          {isFiltering ? ` · showing ${filtered.length} of ${profiles.length}` : ""}
-        </p>
-      ) : null}
-
       {profiles.length === 0 ? (
         <ProviderEmptyState onAdd={() => openWizard()} />
-      ) : filtered.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 rounded-[var(--radius)] border border-dashed border-[var(--border-hairline)] px-6 py-10 text-center">
-          <SearchX className="h-5 w-5 text-[var(--subtle-foreground)]" aria-hidden="true" />
-          <p className="text-sm text-[var(--muted-foreground)]">No providers match your search.</p>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setQuery("");
-              setHarnessFilter("");
-            }}
-          >
-            Clear search
-          </Button>
-        </div>
       ) : (
-        displayGroups.map((group) => (
-          <ProviderGroupSection
-            key={group.harnessId}
-            group={group}
-            expandedId={expandedId}
-            refreshingIds={refreshingIds}
-            hasActiveLoginFor={(profileId) => activeLogin?.profileId === profileId}
-            actions={rowActions}
-            onToggleExpand={toggleExpand}
-            onAddAccount={(harnessId) => openWizard(harnessId)}
-            renderDetail={renderDetail}
+        <>
+          <ProviderToolbar
+            title="Providers"
+            summary={summaryWithFilter}
+            query={query}
+            onQueryChange={setQuery}
+            harnessFilter={harnessFilter}
+            onHarnessFilterChange={setHarnessFilter}
+            harnesses={harnesses}
+            onRefreshAll={() => void refreshAllProfiles()}
+            refreshingAll={refreshingAll}
+            onAdd={() => openWizard()}
           />
-        ))
+
+          {/* Two-pane master-detail (§2.9): grouped scrollable list beside an
+              always-populated inspector; single pane below `lg`. */}
+          <div className="lg:grid lg:grid-cols-[290px_minmax(0,1fr)] lg:items-start lg:gap-4">
+            <aside
+              className={cn(
+                "min-w-0 lg:sticky lg:top-2",
+                mobilePane === "detail" ? "hidden lg:block" : "block",
+              )}
+              aria-label="Provider accounts"
+            >
+              <Card className="flex flex-col overflow-hidden bg-[var(--surface-recessed)] lg:max-h-[calc(100dvh-13rem)]">
+                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-1.5">
+                  {filtered.length === 0 ? (
+                    <div className="flex flex-col items-center gap-2 px-3 py-8 text-center">
+                      <SearchX className="h-5 w-5 text-[var(--subtle-foreground)]" aria-hidden="true" />
+                      <p className="text-xs text-[var(--muted-foreground)]">No providers match your search.</p>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setQuery("");
+                          setHarnessFilter("");
+                        }}
+                      >
+                        Clear search
+                      </Button>
+                    </div>
+                  ) : (
+                    displayGroups.map((group) => (
+                      <ProviderGroupSection
+                        key={group.harnessId}
+                        group={group}
+                        selectedId={selectedId}
+                        onSelect={selectProfile}
+                        onAddAccount={(harnessId) => openWizard(harnessId)}
+                      />
+                    ))
+                  )}
+                </div>
+              </Card>
+            </aside>
+
+            <section
+              className={cn("min-w-0", mobilePane === "detail" ? "block" : "hidden lg:block")}
+              aria-label="Provider details"
+            >
+              {selectedProfile ? (
+                renderDetail(selectedProfile)
+              ) : (
+                <div className="flex min-h-[240px] flex-col items-center justify-center gap-2 rounded-[var(--radius)] border border-dashed border-[var(--border-hairline)] px-6 py-12 text-center">
+                  <KeyRound className="h-5 w-5 text-[var(--subtle-foreground)]" aria-hidden="true" />
+                  <p className="text-sm text-[var(--muted-foreground)]">
+                    Select a provider account to view details.
+                  </p>
+                </div>
+              )}
+            </section>
+          </div>
+        </>
       )}
 
       <AddAccountWizard
@@ -294,9 +348,18 @@ export function ProvidersSection({
         harnesses={harnesses}
         initialHarnessId={wizardHarnessId}
         onClose={() => setWizard(false)}
+        onCreated={(profileId) => {
+          pendingSelectRef.current = profileId;
+        }}
         onDone={async () => {
           setWizard(false);
+          const created = pendingSelectRef.current;
+          pendingSelectRef.current = null;
           await onChanged();
+          if (created) {
+            setSelectedId(created);
+            setMobilePane("detail");
+          }
         }}
       />
 
@@ -313,7 +376,7 @@ export function ProvidersSection({
         profile={deleteProfile}
         onClose={() => setDeleteProfile(null)}
         onDeleted={async () => {
-          if (deleteProfile && expandedId === deleteProfile.id) setExpandedId(null);
+          // Selection auto-repairs to the next ready/first profile (§2.9).
           await onChanged();
         }}
       />

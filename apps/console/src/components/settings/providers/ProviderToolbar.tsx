@@ -6,12 +6,16 @@ import { Input } from "../../ui/input.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "../../ui/select.js";
 
 /**
- * Providers section toolbar (blueprint §2.1): search Input, harness filter
- * via the `Select` primitive (never a native select element), a "Refresh all"
- * icon button with `aria-busy` re-entry guard (T3 V1 pattern), and the
- * section's primary "Add provider" action. Wraps cleanly at 390px.
+ * Providers workspace toolbar (blueprint §2.1 + §2.9): left — the section
+ * title plus the honest status-count summary strip (`aria-live="polite"`);
+ * right — search `Input`, harness filter via the `Select` primitive (never a
+ * native select element), a "Refresh all" icon button with `aria-busy`
+ * re-entry guard (T3 V1 pattern), and the section's primary "Add provider"
+ * action. Wraps cleanly at 390px (controls drop to a second row).
  */
 export function ProviderToolbar({
+  title,
+  summary,
   query,
   onQueryChange,
   harnessFilter,
@@ -21,6 +25,10 @@ export function ProviderToolbar({
   refreshingAll,
   onAdd,
 }: {
+  /** Section title shown beside the summary strip (e.g. "Providers"). */
+  title: string;
+  /** Honest status-count strip, e.g. "4 of 6 ready · 2 needs sign-in". */
+  summary: string;
   query: string;
   onQueryChange: (query: string) => void;
   /** `""` = all harnesses; otherwise a harnessId. */
@@ -36,8 +44,14 @@ export function ProviderToolbar({
     ...harnesses.map((h) => ({ value: h.harnessId, label: h.displayName })),
   ];
   return (
-    <div className="mb-2 flex flex-wrap items-center gap-2">
-      <div className="relative min-w-[170px] flex-1">
+    <div className="mb-4 flex flex-wrap items-center gap-2">
+      <div className="mr-auto flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5 pr-2">
+        <h2 className="text-sm font-semibold tracking-tight text-[var(--foreground)]">{title}</h2>
+        <p aria-live="polite" className="truncate text-xs text-[var(--muted-foreground)]">
+          {summary}
+        </p>
+      </div>
+      <div className="relative w-full sm:w-52">
         <Search
           className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--subtle-foreground)]"
           aria-hidden="true"
@@ -55,7 +69,7 @@ export function ProviderToolbar({
         onValueChange={(value) => onHarnessFilterChange(value ?? "")}
         items={toSelectItems(filterOptions)}
       >
-        <SelectTrigger aria-label="Filter by harness" title="Filter accounts by harness" className="w-[160px]">
+        <SelectTrigger aria-label="Filter by harness" title="Filter accounts by harness" className="w-[150px]">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
