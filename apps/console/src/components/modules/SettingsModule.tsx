@@ -75,6 +75,8 @@ export function SettingsWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
           theme={ctx.theme ?? "dark"}
           onToggleTheme={ctx.onToggleTheme ?? (() => {})}
           onNavigate={setActive}
+          discoveries={ctx.discoveries}
+          discoverLoading={ctx.discoverLoading}
         />
       </div>
     </div>

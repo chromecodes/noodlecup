@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import type { ProfileRecord } from "@noodlecup/domain";
+import type { ProfileDiscovery, ProfileRecord } from "@noodlecup/domain";
 import { ArrowLeft } from "lucide-react";
 import type { HarnessInfo } from "../../api.js";
 import { cn } from "../../lib/cn.js";
@@ -35,6 +35,10 @@ export interface SettingsViewProps {
   onToggleTheme: () => void;
   /** Optional deep link target; defaults to the General section. */
   initialSection?: SettingsSectionId;
+  /** P1 seam: live per-profile discoveries (Providers catalog); undefined → lazy fetch. */
+  discoveries?: Record<string, ProfileDiscovery>;
+  /** P1 seam: profile ids with an in-flight discover request. */
+  discoverLoading?: ReadonlySet<string>;
 }
 
 /** Props the active-section renderer needs (shared by the legacy page and the shell module). */
@@ -50,6 +54,10 @@ export interface SettingsSectionContentProps {
   onToggleTheme: () => void;
   /** Jump to another section (used by Profile → Providers / Appearance). */
   onNavigate?: (section: SettingsSectionId) => void;
+  /** P1 seam: live per-profile discoveries (Providers catalog); undefined → lazy fetch. */
+  discoveries?: Record<string, ProfileDiscovery>;
+  /** P1 seam: profile ids with an in-flight discover request. */
+  discoverLoading?: ReadonlySet<string>;
 }
 
 /** Renders exactly one settings section (data-driven switch, zero duplication). */
@@ -67,6 +75,8 @@ export function SettingsSectionContent(props: SettingsSectionContentProps): Reac
           notice={props.notice}
           onDismissNotice={props.onDismissNotice}
           onChanged={props.onChanged}
+          discoveries={props.discoveries}
+          discoverLoading={props.discoverLoading}
         />
       );
     case "tools":

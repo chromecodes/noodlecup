@@ -1,4 +1,5 @@
 import type { ProfileRecord } from "@noodlecup/domain";
+import { countProfilesByStatus } from "./providerGroups.js";
 
 /**
  * Honest provider-account summary shared by every surface that shows the
@@ -22,4 +23,20 @@ export function profileSummaryText(profiles: readonly ProfileRecord[]): string {
   }
   const label = ready.find((p) => p.accountLabel)?.accountLabel;
   return `${ready.length} of ${profiles.length} provider${profiles.length === 1 ? "" : "s"} signed in${label ? ` (${label})` : ""}.`;
+}
+
+/**
+ * Compact status-count strip for the Providers toolbar (blueprint §2.1):
+ * "3 of 4 ready · 1 needs sign-in". Renders for an `aria-live="polite"`
+ * region. Empty string when there are no profiles — the empty state owns
+ * that case, so the strip never claims a fabricated count.
+ */
+export function summaryStripText(profiles: readonly ProfileRecord[]): string {
+  if (profiles.length === 0) return "";
+  const counts = countProfilesByStatus(profiles);
+  const parts = [`${counts.ready} of ${profiles.length} ready`];
+  if (counts.needsAuth > 0) parts.push(`${counts.needsAuth} needs sign-in`);
+  if (counts.rateLimited > 0) parts.push(`${counts.rateLimited} rate limited`);
+  if (counts.error > 0) parts.push(`${counts.error} ${counts.error === 1 ? "error" : "errors"}`);
+  return parts.join(" · ");
 }

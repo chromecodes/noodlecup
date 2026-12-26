@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import type { GitStatus, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
+import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
 import type { HarnessInfo, ThreadContext } from "../api.js";
 import type { ThemeMode } from "../lib/prefs.js";
 import type { SettingsSectionId } from "../components/settings/sections.js";
@@ -61,6 +61,10 @@ export interface ModuleContext {
   onSettingsChanged?: () => Promise<void>;
   /** Open the Settings module at a specific section. */
   openSettings?: (section?: SettingsSectionId) => void;
+  /** P1 seam: live per-profile discovery results (Settings → Providers catalog). */
+  discoveries?: Record<string, ProfileDiscovery>;
+  /** P1 seam: profile ids with an in-flight discover request. */
+  discoverLoading?: ReadonlySet<string>;
 }
 
 export interface NoodlecupModule {

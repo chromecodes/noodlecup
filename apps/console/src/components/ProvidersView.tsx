@@ -1,4 +1,4 @@
-import type { ProfileRecord } from "@noodlecup/domain";
+import type { ProfileDiscovery, ProfileRecord } from "@noodlecup/domain";
 import type { HarnessInfo } from "../api.js";
 import type { ThemeMode } from "../lib/prefs.js";
 import { SettingsView } from "./settings/SettingsView.js";
@@ -16,6 +16,10 @@ export interface ProvidersViewProps {
   onToggleTheme: () => void;
   /** Optional deep link; defaults to the General section. */
   initialSection?: SettingsSectionId;
+  /** P1 seam: live per-profile discoveries (Providers catalog); undefined → lazy fetch. */
+  discoveries?: Record<string, ProfileDiscovery>;
+  /** P1 seam: profile ids with an in-flight discover request. */
+  discoverLoading?: ReadonlySet<string>;
 }
 
 /**

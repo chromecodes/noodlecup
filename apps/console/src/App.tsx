@@ -967,6 +967,8 @@ export function App() {
     onDismissSettingsNotice: () => ws.setError(null),
     onSettingsChanged: ws.refreshAll,
     openSettings,
+    discoveries: ws.discoveries,
+    discoverLoading: ws.discoverLoading,
   };
 
   const moduleBadges = Object.fromEntries(
