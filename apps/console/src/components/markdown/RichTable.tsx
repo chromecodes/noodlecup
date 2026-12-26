@@ -33,7 +33,7 @@ export function RichTable({ rows, children }: RichTableProps) {
         <CopyButton text={tableToMarkdown(rows)} label="Copy Markdown" showLabel />
       </div>
       <div className="overflow-x-auto rounded-[var(--radius)] border border-[var(--border-hairline)]">
-        <table className="w-full border-collapse text-[0.88em] [&_tbody_tr:hover]:bg-[var(--state-hover)] [&_td]:border-[var(--border-hairline)] [&_td]:px-2.5 [&_td]:py-1.5 [&_th]:border-[var(--border-hairline)] [&_th]:bg-[var(--surface-recessed)] [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:text-left [&_thead_th]:sticky [&_thead_th]:top-0">
+        <table className="w-full border-collapse text-[1em] [&_tbody_tr:hover]:bg-[var(--state-hover)] [&_td]:border-[var(--border-hairline)] [&_td]:px-2.5 [&_td]:py-1.5 [&_th]:border-[var(--border-hairline)] [&_th]:bg-[var(--surface-recessed)] [&_th]:px-2.5 [&_th]:py-1.5 [&_th]:text-left [&_thead_th]:sticky [&_thead_th]:top-0">
           {children}
         </table>
       </div>

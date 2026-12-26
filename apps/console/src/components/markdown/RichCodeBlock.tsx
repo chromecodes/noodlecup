@@ -40,7 +40,7 @@ export function RichCodeBlock({ code, lang, children, className }: RichCodeBlock
         <CopyButton text={code} label="Copy code" showLabel />
       </div>
       {diff ? (
-        <pre className={cn("overflow-x-auto px-0 py-2 font-mono text-[12.5px] leading-relaxed", wrap && "whitespace-pre-wrap break-words")}>
+        <pre className={cn("overflow-x-auto px-0 py-2 font-mono text-[1em] leading-relaxed", wrap && "whitespace-pre-wrap break-words")}>
           <code>
             {lines.map((line, i) => (
               <div

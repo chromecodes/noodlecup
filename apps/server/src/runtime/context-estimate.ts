@@ -73,3 +73,78 @@ export function estimateTokensFromEvents(events: ThreadEventRecord[]): number {
   }
   return Math.ceil(totalChars / 4);
 }
+
+export interface HandoffBudget {
+  /** Whether a bounded handoff summary should be injected on model switch. */
+  needsHandoff: boolean;
+  /** Target character cap for `buildHandoffPrompt` (always within safe bounds). */
+  maxChars: number;
+  maxTurns: number;
+  perMessageChars: number;
+  /** Known context window of the target model, or `null` if unknown (never fabricated). */
+  targetLimitTokens: number | null;
+  /** Known context window of the source model, or `null` if unknown. */
+  fromLimitTokens: number | null;
+  reason: "smaller_window" | "exceeds_target_budget" | null;
+}
+
+const DEFAULT_HANDOFF_MAX_CHARS = 6_000;
+const MIN_HANDOFF_MAX_CHARS = 1_500;
+const MAX_HANDOFF_MAX_CHARS = 24_000;
+
+/**
+ * Pure sizing helper for model-switch context handoff (Bug 7).
+ *
+ * When switching models on an active thread:
+ * - Never fabricates unknown context limits (`null` stays `null`).
+ * - Allocates up to 25% of the target model's known context window (~4 chars/token),
+ *   clamped to `[1_500, 24_000]` characters.
+ * - Triggers a handoff when switching to a smaller context window OR when the
+ *   estimated thread context exceeds 80% of the target model's known limit.
+ */
+export function computeHandoffBudget(opts: {
+  fromModel?: string | null;
+  toModel?: string | null;
+  estimatedTokens: number;
+  defaultMaxChars?: number;
+}): HandoffBudget {
+  const fromLimitTokens = knownContextWindow(opts.fromModel);
+  const targetLimitTokens = knownContextWindow(opts.toModel);
+  const baseMax = opts.defaultMaxChars ?? DEFAULT_HANDOFF_MAX_CHARS;
+
+  const maxChars =
+    targetLimitTokens !== null
+      ? Math.max(
+          MIN_HANDOFF_MAX_CHARS,
+          Math.min(MAX_HANDOFF_MAX_CHARS, Math.round(targetLimitTokens * 0.25 * 4)),
+        )
+      : baseMax;
+
+  // Scale turns and per-message cap proportionally to maxChars.
+  const scale = maxChars / DEFAULT_HANDOFF_MAX_CHARS;
+  const maxTurns = Math.max(3, Math.min(20, Math.round(8 * scale)));
+  const perMessageChars = Math.max(200, Math.min(1200, Math.round(400 * scale)));
+
+  let needsHandoff = false;
+  let reason: HandoffBudget["reason"] = null;
+
+  if (opts.estimatedTokens > 0 && targetLimitTokens !== null) {
+    if (opts.estimatedTokens > targetLimitTokens * 0.8) {
+      needsHandoff = true;
+      reason = "exceeds_target_budget";
+    } else if (fromLimitTokens !== null && targetLimitTokens < fromLimitTokens) {
+      needsHandoff = true;
+      reason = "smaller_window";
+    }
+  }
+
+  return {
+    needsHandoff,
+    maxChars,
+    maxTurns,
+    perMessageChars,
+    targetLimitTokens,
+    fromLimitTokens,
+    reason,
+  };
+}

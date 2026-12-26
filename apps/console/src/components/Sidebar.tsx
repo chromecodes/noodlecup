@@ -412,7 +412,7 @@ export function Sidebar({
       </div>
 
       {/* Search + status filter strip (blueprint §4.3) */}
-      <div className="px-2 pb-1.5">
+      <div className="min-w-0 px-2 pb-1.5">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--subtle-foreground)]" />
           <input
@@ -434,7 +434,11 @@ export function Sidebar({
             </button>
           ) : null}
         </div>
-        <div className="mt-1.5 flex items-center gap-0.5" role="group" aria-label="Thread status filters">
+        <div
+          className="mt-1.5 flex min-w-0 flex-wrap items-center gap-0.5"
+          role="group"
+          aria-label="Thread status filters"
+        >
           {THREAD_STATUS_FILTERS.map((f) => (
             <button
               key={f}
@@ -442,7 +446,7 @@ export function Sidebar({
               aria-pressed={statusFilter === f}
               onClick={() => setStatusFilter(f)}
               className={cn(
-                "cursor-pointer rounded-md px-1.5 py-0.5 text-[11px] capitalize transition",
+                "shrink-0 cursor-pointer whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] capitalize transition",
                 statusFilter === f
                   ? "bg-[var(--state-active)] font-medium text-[var(--foreground)]"
                   : "text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",

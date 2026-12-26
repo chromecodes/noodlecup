@@ -33,7 +33,7 @@ import {
 import { ApiTab } from "./panel/ApiTab.js";
 import { BrowserTab } from "./panel/BrowserTab.js";
 import { DbTab } from "./panel/DbTab.js";
-import { FilesTab } from "./panel/FilesTab.js";
+import { FilesTab, type FileOpenRequest } from "./panel/FilesTab.js";
 import { GitDiffTab } from "./panel/GitDiffTab.js";
 import { InfoTab } from "./panel/InfoTab.js";
 import { LogsTab } from "./panel/LogsTab.js";
@@ -59,6 +59,8 @@ export interface RightPanelDeps {
   gitStatuses: Record<string, GitStatus>;
   /** Bumped by the shell on WS `git_diff_changed` (auto-refreshes GitDiffTab). */
   gitDiffTick: number;
+  /** Transient request to open a file directly in the Files tab File Manager. */
+  fileOpenRequest?: FileOpenRequest | null;
   ensureAllDiscovered: () => void;
   /** Shell creates a fresh thread and opens it in a new chat tab; resolves its id. */
   createParallelThread: () => Promise<string | null>;
@@ -222,6 +224,7 @@ export function RightPanel({
         return (
           <FilesTab
             projectId={deps.project?.id ?? null}
+            openFileRequest={deps.fileOpenRequest ?? null}
             onInsertComposerText={deps.onInsertComposerText}
             onError={deps.onError}
           />

@@ -35,6 +35,34 @@ export function useWorkspace() {
   const lastSeqRef = useRef(0);
   const inflightDiscoverRef = useRef<Set<string>>(new Set());
   const activeProjectIdRef = useRef<string | null>(null);
+  /**
+   * Optimistic read/unread intent guard (Bug 8): prevents stale 4s thread
+   * polls from reverting a recent `lastReadAt` patch while the server catches up.
+   * Maps `threadId -> targetLastReadAt` (`0` = explicit mark-unread).
+   */
+  const pendingReadRef = useRef<Map<string, number>>(new Map());
+
+  const reconcileThreads = useCallback((incoming: ThreadRecord[]): ThreadRecord[] => {
+    const pending = pendingReadRef.current;
+    if (pending.size === 0) return incoming;
+    return incoming.map((t) => {
+      const target = pending.get(t.id);
+      if (target === undefined) return t;
+      const serverRead = t.lastReadAt ?? 0;
+      if (target === 0) {
+        if (serverRead === 0) {
+          pending.delete(t.id);
+          return t;
+        }
+        return { ...t, lastReadAt: 0 };
+      }
+      if (serverRead >= target) {
+        pending.delete(t.id);
+        return t;
+      }
+      return { ...t, lastReadAt: target };
+    });
+  }, []);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
   const activeProfile = profiles.find((p) => p.id === activeThread?.profileId) ?? null;
@@ -54,13 +82,13 @@ export function useWorkspace() {
       const [ps, prs, ts, hs] = await Promise.all([api.projects(), api.profiles(), api.threads(), api.harnesses()]);
       setProjects(ps);
       setProfiles(prs);
-      setThreads(ts);
+      setThreads(reconcileThreads(ts));
       setHarnesses(hs);
       setActiveThreadId((cur) => cur ?? ts[0]?.id ?? null);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [reconcileThreads]);
 
   useEffect(() => {
     void refreshAll();
@@ -157,10 +185,10 @@ export function useWorkspace() {
   // Safety poll for thread status dots in sidebar
   useEffect(() => {
     const t = setInterval(() => {
-      void api.threads().then(setThreads).catch(() => {});
+      void api.threads().then((list) => setThreads(reconcileThreads(list))).catch(() => {});
     }, 4000);
     return () => clearInterval(t);
-  }, []);
+  }, [reconcileThreads]);
 
   /** Fetch one profile's model list, deduped while in flight. Resolves true on success. */
   const discoverProfile = useCallback(async (profileId: string): Promise<boolean> => {
@@ -205,15 +233,50 @@ export function useWorkspace() {
 
   /** Patch any thread (not just the active one) and merge the result into state. */
   const patchThread = useCallback(async (id: string, patch: Parameters<typeof api.patchThread>[1]) => {
+    if (patch.lastReadAt !== undefined) {
+      const target = patch.lastReadAt ?? 0;
+      pendingReadRef.current.set(id, target);
+      setThreads((cur) => cur.map((x) => (x.id === id ? { ...x, lastReadAt: target } : x)));
+    }
     try {
       const updated = await api.patchThread(id, patch);
+      if (patch.lastReadAt !== undefined) {
+        pendingReadRef.current.delete(id);
+      }
       setThreads((cur) => cur.map((x) => (x.id === updated.id ? updated : x)));
       return updated;
     } catch (e: unknown) {
+      if (patch.lastReadAt !== undefined) {
+        pendingReadRef.current.delete(id);
+      }
       setError(e instanceof Error ? e.message : String(e));
       return null;
     }
   }, []);
+
+  /** Mark a thread as read up to at least `updatedAt` (Bug 8). */
+  const markThreadRead = useCallback(
+    async (id: string, minTimestamp = 0) => {
+      const target = Math.max(Date.now(), minTimestamp);
+      const existing = pendingReadRef.current.get(id);
+      if (existing !== undefined && existing >= target) return;
+      pendingReadRef.current.set(id, target);
+      setThreads((cur) => cur.map((x) => (x.id === id ? { ...x, lastReadAt: target } : x)));
+      try {
+        const updated = await api.patchThread(id, { lastReadAt: target });
+        if ((pendingReadRef.current.get(id) ?? 0) <= target) {
+          pendingReadRef.current.delete(id);
+        }
+        setThreads((cur) => cur.map((x) => (x.id === updated.id ? updated : x)));
+      } catch {
+        // Keep best-effort: clear stale pending marker on failure.
+        if (pendingReadRef.current.get(id) === target) {
+          pendingReadRef.current.delete(id);
+        }
+      }
+    },
+    [],
+  );
 
   const patchActive = useCallback(async (patch: Parameters<typeof api.patchThread>[1]) => {
     if (!activeThreadId) return;
@@ -294,6 +357,7 @@ export function useWorkspace() {
     setError,
     refreshAll,
     patchThread,
+    markThreadRead,
     patchActive,
     deleteThread,
     regenerateThreadTitle,

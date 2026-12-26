@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   buildFileLinkHref,
   buildOpenInPayload,
+  fileBasename,
   findFileReferences,
   FILE_LINK_SCHEME,
   linkifyFileReferences,
   parseFileLinkHref,
   parseFileReference,
+  parseFileUri,
   splitTextByFileReferences,
 } from "./fileLinks.js";
 
@@ -178,5 +180,60 @@ describe("buildOpenInPayload", () => {
       app: "zed",
       path: "a.ts",
     });
+  });
+});
+
+describe("version numbers & numeric tokens (Bug 1)", () => {
+  it("rejects semver and bare numeric tokens", () => {
+    expect(parseFileReference("v26.14.0")).toBeNull();
+    expect(parseFileReference("26.14.0")).toBeNull();
+    expect(parseFileReference("1.2.3")).toBeNull();
+    expect(parseFileReference("V1.0.0-rc1")).toBeNull();
+    expect(parseFileReference("3.14.159")).toBeNull();
+    expect(parseFileReference("0.1")).toBeNull();
+  });
+
+  it("does not linkify version strings in prose", () => {
+    const input = "Node ≥ 22 (developed on v26.14.0), TypeScript strict (strict: true).";
+    expect(linkifyFileReferences(input)).toBe(input);
+  });
+
+  it("still links real file paths with extensions containing letters", () => {
+    expect(parseFileReference("video.mp4")?.path).toBe("video.mp4");
+    expect(parseFileReference("logs/retrieval-eval-summary.md")?.path).toBe("logs/retrieval-eval-summary.md");
+  });
+
+  it("does not corrupt existing markdown links", () => {
+    const input = "Reports updated in [retrieval-eval-summary.md](file:///home/me/proj/logs/retrieval-eval-summary.md).";
+    expect(linkifyFileReferences(input)).toBe(input);
+  });
+});
+
+describe("parseFileUri & fileBasename (Bug 2/5)", () => {
+  it("converts file:// URI inside project root to relative path", () => {
+    const ref = parseFileUri(
+      "file:///home/me/proj/logs/retrieval-eval-summary.md#L12",
+      "/home/me/proj",
+    );
+    expect(ref).toEqual({
+      path: "logs/retrieval-eval-summary.md",
+      absolutePath: "/home/me/proj/logs/retrieval-eval-summary.md",
+      insideProject: true,
+      line: 12,
+      column: null,
+      raw: "retrieval-eval-summary.md",
+    });
+  });
+
+  it("marks file:// URI outside project root as insideProject: false", () => {
+    const ref = parseFileUri("file:///other/place/report.md", "/home/me/proj");
+    expect(ref?.insideProject).toBe(false);
+    expect(ref?.path).toBe("/other/place/report.md");
+    expect(ref?.raw).toBe("report.md");
+  });
+
+  it("extracts readable basenames", () => {
+    expect(fileBasename("/home/me/proj/logs/retrieval-eval-summary.md")).toBe("retrieval-eval-summary.md");
+    expect(fileBasename("src/app.ts")).toBe("app.ts");
   });
 });

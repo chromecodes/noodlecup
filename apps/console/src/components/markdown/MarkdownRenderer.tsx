@@ -14,19 +14,59 @@ import { RichTable } from "./RichTable.js";
 import { HeadingSection } from "./HeadingSection.js";
 import { splitMarkdownByHeadings } from "./headingSections.js";
 import { parseCallout, type CalloutKind } from "./parseCallout.js";
-import { FileReferenceLink, type OpenInAppHandler } from "../FileReferenceLink.js";
+import {
+  FileReferenceLink,
+  type OpenFileInPanelHandler,
+  type OpenInAppHandler,
+} from "../FileReferenceLink.js";
 import { cn } from "../../lib/cn.js";
-import { FILE_LINK_SCHEME, parseFileLinkHref } from "../../lib/fileLinks.js";
+import { FILE_LINK_SCHEME, fileBasename, parseFileLinkHref, parseFileUri } from "../../lib/fileLinks.js";
+import { decorateProseText } from "../../lib/markdownDecorators.js";
 
 export interface MarkdownRendererProps {
   text: string;
   streaming?: boolean;
-  /**
-   * Phase T9 D1 seam: opens `noodlecup-file://` links (and ```html-artifact
-   * fences render via {@link HtmlArtifactCard}). When absent, file references
-   * degrade to calm non-clickable code spans.
-   */
+  /** Active project root path — used to resolve `file://` URIs into relative paths. */
+  projectRootPath?: string | null;
+  /** Opens `noodlecup-file://` / `file://` links inside the right-panel Files tab. */
+  onOpenFileInPanel?: OpenFileInPanelHandler;
+  /** Fallback IDE launcher for references outside the project root (or when panel handler is absent). */
   onOpenFileReference?: OpenInAppHandler;
+}
+
+/** Decorate only direct string children inside prose elements (never touches code/links/math). */
+function decorateChildren(children: ReactNode): ReactNode {
+  return Children.map(children, (child) => {
+    if (typeof child !== "string") return child;
+    const segments = decorateProseText(child);
+    if (segments.length === 0 || (segments.length === 1 && segments[0]!.kind === "text")) {
+      return child;
+    }
+    return segments.map((seg, i) => {
+      if (seg.kind === "paren") {
+        return (
+          <span key={i} className="md-paren">
+            {seg.text}
+          </span>
+        );
+      }
+      if (seg.kind === "metric-up") {
+        return (
+          <span key={i} className="font-medium text-[var(--success-text)]">
+            {seg.text}
+          </span>
+        );
+      }
+      if (seg.kind === "metric-down") {
+        return (
+          <span key={i} className="font-medium text-[var(--destructive-text)]">
+            {seg.text}
+          </span>
+        );
+      }
+      return seg.text;
+    });
+  });
 }
 
 /** Flatten a React node tree to its text content (for copy / extraction). */
@@ -101,7 +141,19 @@ interface ContentProps {
  * flags only — a fresh map every render would remount visual blocks
  * (mermaid/chart/math) on each streaming frame and cause flicker.
  */
-function MarkdownContent({ text, deferFence, deferMath, streaming, onOpenFileReference }: ContentProps & { onOpenFileReference?: OpenInAppHandler }) {
+function MarkdownContent({
+  text,
+  deferFence,
+  deferMath,
+  streaming,
+  projectRootPath,
+  onOpenFileInPanel,
+  onOpenFileReference,
+}: ContentProps & {
+  projectRootPath?: string | null;
+  onOpenFileInPanel?: OpenFileInPanelHandler;
+  onOpenFileReference?: OpenInAppHandler;
+}) {
   const components = useMemo<Components>(() => ({
         pre: ({ children }) => {
           const codeEl = Children.toArray(children)[0];
@@ -149,15 +201,38 @@ function MarkdownContent({ text, deferFence, deferMath, streaming, onOpenFileRef
           const rows = extractRows(children);
           return <RichTable rows={rows}>{children}</RichTable>;
         },
+        p: ({ children }) => <p>{decorateChildren(children)}</p>,
+        li: ({ children }) => <li>{decorateChildren(children)}</li>,
+        td: ({ children }) => <td>{decorateChildren(children)}</td>,
+        th: ({ children }) => <th>{decorateChildren(children)}</th>,
+        blockquote: ({ children }) => <blockquote>{children}</blockquote>,
         a: ({ href, children }) => {
-          // Phase T9 D1: `noodlecup-file://` links open the reference in an IDE.
+          // `noodlecup-file://` links from linkifyFileReferences open in Files tab (or IDE menu).
           if (href !== undefined && href.startsWith(`${FILE_LINK_SCHEME}://`)) {
             const ref = parseFileLinkHref(href);
             if (ref) {
-              return onOpenFileReference ? (
-                <FileReferenceLink reference={ref} onOpenInApp={onOpenFileReference} />
-              ) : (
-                <code className="font-mono text-[0.9em] text-[var(--file-accent)]">{ref.raw}</code>
+              return (
+                <FileReferenceLink
+                  reference={ref}
+                  {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
+                  {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
+                />
+              );
+            }
+          }
+          // `file://` markdown links render T3-style with file-type icon + readable basename.
+          if (href !== undefined && /^file:\/\//i.test(href)) {
+            const ref = parseFileUri(href, projectRootPath);
+            if (ref) {
+              const childText = nodeText(children).trim();
+              const label = childText || fileBasename(ref.path);
+              return (
+                <FileReferenceLink
+                  reference={ref}
+                  displayLabel={label}
+                  {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
+                  {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
+                />
               );
             }
           }
@@ -184,7 +259,7 @@ function MarkdownContent({ text, deferFence, deferMath, streaming, onOpenFileRef
           }
           return <input type={type} checked={checked} disabled={disabled} />;
         },
-      }), [deferFence, deferMath, streaming, onOpenFileReference]);
+      }), [deferFence, deferMath, streaming, projectRootPath, onOpenFileInPanel, onOpenFileReference]);
 
   return (
     <ReactMarkdown
@@ -197,7 +272,13 @@ function MarkdownContent({ text, deferFence, deferMath, streaming, onOpenFileRef
   );
 }
 
-export function MarkdownRenderer({ text, streaming = false, onOpenFileReference }: MarkdownRendererProps) {
+export function MarkdownRenderer({
+  text,
+  streaming = false,
+  projectRootPath,
+  onOpenFileInPanel,
+  onOpenFileReference,
+}: MarkdownRendererProps) {
   const fenceCount = (text.match(/```/g) ?? []).length;
   const deferFence = streaming && fenceCount % 2 === 1;
   const dollarCount = (text.match(/\$\$/g) ?? []).length;
@@ -210,10 +291,27 @@ export function MarkdownRenderer({ text, streaming = false, onOpenFileReference 
       {sections.map((section, i) =>
         section.heading ? (
           <HeadingSection key={`${section.heading.level}-${section.heading.title}-${i}`} level={section.heading.level} title={section.heading.title}>
-            <MarkdownContent text={section.source} deferFence={deferFence} deferMath={deferMath} streaming={streaming} {...(onOpenFileReference ? { onOpenFileReference } : {})} />
+            <MarkdownContent
+              text={section.source}
+              deferFence={deferFence}
+              deferMath={deferMath}
+              streaming={streaming}
+              projectRootPath={projectRootPath}
+              {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
+              {...(onOpenFileReference ? { onOpenFileReference } : {})}
+            />
           </HeadingSection>
         ) : (
-          <MarkdownContent key={`intro-${i}`} text={section.source} deferFence={deferFence} deferMath={deferMath} streaming={streaming} {...(onOpenFileReference ? { onOpenFileReference } : {})} />
+          <MarkdownContent
+            key={`intro-${i}`}
+            text={section.source}
+            deferFence={deferFence}
+            deferMath={deferMath}
+            streaming={streaming}
+            projectRootPath={projectRootPath}
+            {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
+            {...(onOpenFileReference ? { onOpenFileReference } : {})}
+          />
         ),
       )}
     </>

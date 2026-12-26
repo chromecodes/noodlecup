@@ -1,4 +1,4 @@
-import type { NotificationLevel } from "@noodlecup/domain";
+import type { NotificationLevel, ThreadRecord, ThreadStatus } from "@noodlecup/domain";
 
 /**
  * Notification policy helpers (blueprint §4.7). Pure decision functions live
@@ -73,4 +73,22 @@ export function showAgentNotification(title: string, body: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Pure notification decision for a thread status transition (Bug 8).
+ * Returns the notification kind (`"completed"` / `"errored"`) when a thread
+ * transitions from `"running"` to a terminal state outside the focused active
+ * thread and its notification level allows it; otherwise `null`.
+ */
+export function shouldNotifyForTransition(
+  prevStatus: ThreadStatus | undefined,
+  thread: Pick<ThreadRecord, "id" | "status" | "notificationLevel">,
+  activeThreadId: string | null,
+  windowFocused: boolean,
+): AgentNotificationKind | null {
+  if (prevStatus !== "running" || thread.status === "running") return null;
+  if (thread.id === activeThreadId && windowFocused) return null;
+  const kind: AgentNotificationKind = thread.status === "error" ? "errored" : "completed";
+  return shouldNotify(thread.notificationLevel, kind) ? kind : null;
 }
