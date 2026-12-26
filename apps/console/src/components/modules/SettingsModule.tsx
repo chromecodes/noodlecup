@@ -49,13 +49,15 @@ export function SettingsNavHeaderSlot() {
   return null;
 }
 
-/** Module Workspace Column slot: the active Settings section (`max-w-3xl` content). */
+/** Module Workspace Column slot: the active Settings section. Providers gets
+ * the full workspace width for its two-pane master-detail layout (blueprint
+ * §2.9); every other section keeps the centered `max-w-3xl` column. */
 export function SettingsWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
   const { active, setActive } = useSettingsModule();
   const activeMeta = SETTINGS_SECTIONS.find((s) => s.id === active) ?? SETTINGS_SECTIONS[0];
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-3xl p-6">
+      <div className={active === "providers" ? "w-full px-6 py-5" : "mx-auto w-full max-w-3xl p-6"}>
         <header className="mb-5">
           <h1 className="text-lg font-semibold tracking-tight text-[var(--foreground)]">
             {activeMeta?.label ?? "Settings"}
