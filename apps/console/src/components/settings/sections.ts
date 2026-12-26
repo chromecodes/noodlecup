@@ -7,6 +7,7 @@ import {
   KeySquare,
   LifeBuoy,
   Package,
+  PackageOpen,
   Palette,
   Server,
   SlidersHorizontal,
@@ -21,6 +22,7 @@ export type SettingsSectionId =
   | "profile"
   | "providers"
   | "tools"
+  | "plugins"
   | "secrets"
   | "connections"
   | "services"
@@ -73,6 +75,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: "Tools",
     description: "Built-in and custom MCP servers, presets, imports, and the exposed /mcp endpoint.",
     icon: Wrench,
+  },
+  {
+    // Phase T9.4: plugin registry, trust levels, permissions & marketplace.
+    id: "plugins",
+    label: "Plugins",
+    description: "Installed plugins, trust levels, permissions, and the marketplace.",
+    icon: PackageOpen,
   },
   {
     id: "secrets",

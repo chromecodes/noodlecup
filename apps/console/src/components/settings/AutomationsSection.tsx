@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CalendarClock,
   CheckCircle2,
+  GitPullRequest,
   Loader2,
   Pencil,
   Plus,
@@ -12,6 +13,7 @@ import {
 import { api } from "../../api.js";
 import type { ScheduledTaskRecord } from "../../lib/connectionsTypes.js";
 import { describeSchedule, formatTimestamp, validateCronExpression } from "../../lib/cronLabel.js";
+import type { PrWatchRecord } from "../../lib/phaseT9Types.js";
 import { cn } from "../../lib/cn.js";
 import { Alert } from "../ui/alert.js";
 import { Badge } from "../ui/badge.js";
@@ -72,14 +74,48 @@ function epochToLocal(ts: number | null): string {
 /**
  * Settings → Automations (Phase T4–T7 blueprint §4.3): scheduled prompts —
  * recurring cron or one-time runs — with live cron validation, human-readable
- * schedule labels, run-now, enable/disable, and delete. Missing Track A
- * endpoints degrade to a calm notice.
+ * schedule labels, run-now, enable/disable, and delete. Phase T9.3 adds the
+ * Watched PRs card (PR watch push wakeups). Missing Track A endpoints degrade
+ * to a calm notice.
  */
-export function AutomationsSection() {
+export function AutomationsSection({ onOpenThread }: { onOpenThread?: (threadId: string) => void } = {}) {
   const [tasks, setTasks] = useState<ScheduledTaskRecord[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  // ---- Phase T9.3: Watched PRs ----
+  const [watches, setWatches] = useState<PrWatchRecord[] | null>(null);
+  const [watchesLoading, setWatchesLoading] = useState(true);
+  const [watchBusyId, setWatchBusyId] = useState<string | null>(null);
+
+  const loadWatches = useCallback(async () => {
+    setWatchesLoading(true);
+    try {
+      const res = await api.listPrWatches();
+      setWatches(res.ok ? res.data : null);
+    } catch {
+      setWatches(null);
+    } finally {
+      setWatchesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadWatches();
+  }, [loadWatches]);
+
+  const handleUnwatch = async (watch: PrWatchRecord) => {
+    setWatchBusyId(watch.id);
+    try {
+      await api.deletePrWatch(watch.id);
+      await loadWatches();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWatchBusyId(null);
+    }
+  };
 
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -439,6 +475,117 @@ export function AutomationsSection() {
           })}
         </div>
       )}
+
+      {/* ================= Phase T9.3: Watched PRs ================= */}
+      <section className="space-y-3 border-t border-[var(--border-hairline)] pt-5">
+        <div>
+          <h2 className="flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">
+            <GitPullRequest className="h-4 w-4 text-[var(--muted-foreground)]" aria-hidden="true" />
+            Watched PRs
+          </h2>
+          <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+            Pull requests the server watches for checks, comments, reviews, conflicts, merge, and close —
+            state changes wake the linked thread.
+          </p>
+        </div>
+
+        {watchesLoading ? (
+          <Card className="flex items-center gap-2 p-6 text-xs text-[var(--muted-foreground)]">
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            <span>Loading PR watches…</span>
+          </Card>
+        ) : watches === null ? (
+          <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
+            <p>Not available on this server yet.</p>
+            <p className="mt-1">The PR watcher ships with a newer Noodlecup server.</p>
+          </Card>
+        ) : watches.length === 0 ? (
+          <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
+            No PR watches yet — start one from the Git Diff tab of a thread.
+          </Card>
+        ) : (
+          <div className="space-y-3">
+            {watches.map((watch) => (
+              <Card key={watch.id} className="p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <GitPullRequest className="h-4 w-4 shrink-0 text-[var(--muted-foreground)]" aria-hidden="true" />
+                      {watch.url ? (
+                        <a
+                          href={watch.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="truncate font-mono text-sm font-medium text-[var(--foreground)] hover:text-[var(--primary)] hover:underline"
+                          title={watch.url}
+                        >
+                          {watch.repository}#{watch.prNumber}
+                        </a>
+                      ) : (
+                        <span className="truncate font-mono text-sm font-medium text-[var(--foreground)]">
+                          {watch.repository}#{watch.prNumber}
+                        </span>
+                      )}
+                      <Badge variant={watch.status === "watching" ? "success" : watch.status === "paused" ? "warning" : "muted"}>
+                        {watch.status}
+                      </Badge>
+                      <Badge variant="outline">until {watch.untilState === "merged" ? "merged" : "checks finish"}</Badge>
+                      {watch.lastChecksState ? (
+                        <Badge
+                          variant={
+                            watch.lastChecksState === "pass"
+                              ? "success"
+                              : watch.lastChecksState === "fail"
+                                ? "destructive"
+                                : "muted"
+                          }
+                        >
+                          checks: {watch.lastChecksState}
+                        </Badge>
+                      ) : null}
+                      {watch.lastMergeable === false ? <Badge variant="destructive">conflict</Badge> : null}
+                      {watch.lastPrState ? <Badge variant="muted">{watch.lastPrState.toLowerCase()}</Badge> : null}
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--subtle-foreground)]">
+                      {watch.lastCheckedAt !== null ? <span>Last checked {formatTimestamp(watch.lastCheckedAt)}</span> : <span>Never checked</span>}
+                      {watch.lastReviewCount !== null ? <span>{watch.lastReviewCount} reviews</span> : null}
+                      {watch.lastCommentCount !== null ? <span>{watch.lastCommentCount} comments</span> : null}
+                      {watch.threadId ? <span className="font-mono">thread {watch.threadId.slice(0, 8)}</span> : null}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {watch.threadId ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={!onOpenThread}
+                        title={onOpenThread ? "Open the watched thread" : "Open a thread from the sidebar first"}
+                        onClick={() => { if (watch.threadId && onOpenThread) onOpenThread(watch.threadId); }}
+                      >
+                        <span>Open thread</span>
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      disabled={watchBusyId === watch.id}
+                      aria-label={`Unwatch ${watch.repository}#${watch.prNumber}`}
+                      className="text-[var(--subtle-foreground)] hover:text-[var(--destructive-text)]"
+                      onClick={() => void handleUnwatch(watch)}
+                    >
+                      {watchBusyId === watch.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

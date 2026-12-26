@@ -61,6 +61,17 @@ export interface UiContextChip {
   comment?: string;
 }
 
+/**
+ * Phase T9 D3: a chip attached to the composer draft. Carries a unique id so
+ * the Composer can render it as a removable visual chip; serialization back
+ * into the outgoing message reuses {@link formatUiContextPrompt} (the T3
+ * #10366/#23139 partial-safe guarantees baked into `normalizeUiContextChip`
+ * are preserved — a chip always exists even without a screenshot).
+ */
+export interface AttachedUiContextChip extends UiContextChip {
+  id: string;
+}
+
 export function truncateOuterHtml(html: string, maxChars = MAX_OUTER_HTML_BYTES): string {
   const trimmed = html.trim();
   if (trimmed.length <= maxChars) return trimmed;

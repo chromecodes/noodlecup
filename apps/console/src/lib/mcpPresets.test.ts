@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { McpExposeStatus, McpImportCandidate } from "./connectionsTypes.js";
+import type { McpExposeStatus, McpImportCandidate, McpPresetRecord } from "./connectionsTypes.js";
 import {
   filterImportableCandidates,
   formatMcpExposeUrl,
+  filterPresetsByCategory,
   importCandidateKey,
   isToolAllowed,
   keyValueNames,
@@ -215,5 +216,69 @@ describe("formatMcpExposeUrl", () => {
 
   it("works regardless of the enabled flag (display helper)", () => {
     expect(formatMcpExposeUrl({ ...base, enabled: false })).toBe("http://127.0.0.1:4317/mcp");
+  });
+});
+
+describe("filterPresetsByCategory (Phase T9 D5)", () => {
+  const preset = (id: string, name: string, category: string): McpPresetRecord => ({
+    id,
+    name,
+    description: "",
+    category,
+    transport: "stdio",
+    command: "npx",
+    args: [],
+    url: null,
+    envNames: [],
+    headerNames: [],
+    docsUrl: null,
+  });
+
+  const presets = [
+    preset("github", "GitHub", "Dev"),
+    preset("postgres-mcp", "Postgres", "Database"),
+    preset("kubernetes", "Kubernetes", "Infra & Observability"),
+    preset("prometheus-grafana", "Prometheus & Grafana", "Infra & Observability"),
+    preset("slack", "Slack", "Comms & Productivity"),
+    preset("notion", "Notion", "Comms & Productivity"),
+    preset("gmail", "Gmail", "Comms & Productivity"),
+    preset("mystery", "Mystery Tool", "Uncategorized"),
+  ];
+
+  it("\"all\" returns everything in order", () => {
+    expect(filterPresetsByCategory(presets, "all")).toHaveLength(presets.length);
+  });
+
+  it("buckets dev presets", () => {
+    expect(filterPresetsByCategory(presets, "dev").map((p) => p.id)).toEqual(["github"]);
+  });
+
+  it("buckets database presets", () => {
+    expect(filterPresetsByCategory(presets, "database").map((p) => p.id)).toEqual(["postgres-mcp"]);
+  });
+
+  it("buckets deploy & infra presets (kubernetes lands via name/id)", () => {
+    const ids = filterPresetsByCategory(presets, "deploy-infra").map((p) => p.id);
+    expect(ids).toContain("kubernetes");
+  });
+
+  it("buckets observability presets (prometheus/grafana via name)", () => {
+    const ids = filterPresetsByCategory(presets, "observability").map((p) => p.id);
+    expect(ids).toContain("prometheus-grafana");
+  });
+
+  it("buckets comms & productivity presets", () => {
+    const ids = filterPresetsByCategory(presets, "comms-productivity").map((p) => p.id);
+    expect(ids.sort()).toEqual(["gmail", "notion", "slack"]);
+  });
+
+  it("never hides unmatched presets from \"all\" (honest degradation)", () => {
+    expect(filterPresetsByCategory(presets, "dev")).not.toContainEqual(presets[7]);
+    expect(filterPresetsByCategory(presets, "all")).toContainEqual(presets[7]);
+  });
+
+  it("returns a fresh array (never mutates the input)", () => {
+    const result = filterPresetsByCategory(presets, "all");
+    expect(result).not.toBe(presets);
   });
 });

@@ -160,6 +160,25 @@ describe("parseRightPanelState", () => {
     expect(parsed.tabs[0]!.id).toBe("ok");
     expect(parsed.activeTabId).toBe("ok");
   });
+
+  it("accepts the Phase T9 D2 developer tab kinds and still rejects unknown ones", () => {
+    const raw = JSON.stringify({
+      open: true,
+      width: 440,
+      activeTabId: "files",
+      tabs: [
+        { id: "files", kind: "files", title: "Files" },
+        { id: "logs", kind: "logs", title: "Logs" },
+        { id: "api", kind: "api", title: "API" },
+        { id: "db", kind: "db", title: "DB" },
+        { id: "tests", kind: "tests", title: "Tests" },
+        { id: "nope", kind: " hologram", title: "Nope" },
+      ],
+    });
+    const parsed = parseRightPanelState(raw);
+    expect(parsed.tabs.map((t) => t.kind)).toEqual(["files", "logs", "api", "db", "tests"]);
+    expect(parsed.activeTabId).toBe("files");
+  });
 });
 
 describe("read/writeRightPanelState", () => {
