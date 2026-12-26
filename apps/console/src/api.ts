@@ -1,4 +1,29 @@
 import type {
+  McpServerRecordExtended,
+  McpServerCreateInput,
+  McpServerPatchExtended,
+  McpServerPatchInput,
+  McpExposeRotateResult,
+  McpExposeStatus,
+  McpImportCandidate,
+  McpPresetRecord,
+  DbConnectionInput,
+  DbConnectionRecord,
+  DbTestResult,
+  ScheduledTaskInput,
+  ScheduledTaskRecord,
+  SecretRequestRecord,
+  SecretRequestStatus,
+  ServiceCreateInput,
+  ServiceInstanceRecord,
+  ServiceLogsResult,
+  SshConfigAlias,
+  SshHostInput,
+  SshHostRecord,
+  SshTestResult,
+  TailscaleStatus,
+} from "./lib/connectionsTypes.js";
+import type {
   BrowserDriverSource,
   BrowserExtensionPairResult,
   BrowserExtensionStatus,
@@ -10,7 +35,6 @@ import type {
   BrowserTakeoverEvent,
   BrowserUsageSummary,
   CreateBrowserRecipeInput,
-  CreateMcpServerInput,
   CreateMemoryInput,
   CreateNoteInput,
   CreateProfileInput,
@@ -20,11 +44,9 @@ import type {
   FsListResponse,
   FsMkdirInput,
   GitStatus,
-  McpServerRecord,
   McpServerTestResult,
   NoteRecord,
   OpenInAppInput,
-  PatchMcpServerInput,
   PatchNoteInput,
   PatchProfileInput,
   PatchProjectInput,
@@ -329,19 +351,106 @@ export const api = {
     ),
 
   // ---- Unified MCP Gateway (Phase T1 blueprint) ----
+  // Bodies/returns carry the Track A extended fields (headers, OAuth, tool
+  // filters) as optional members so the console compiles against the current
+  // domain and upgrades gracefully when Track A lands.
   listMcpServers: (projectId?: string | null) =>
-    req<McpServerRecord[]>(
+    req<McpServerRecordExtended[]>(
       "GET",
       projectId ? `/api/mcp/servers?projectId=${encodeURIComponent(projectId)}` : "/api/mcp/servers",
     ),
-  createMcpServer: (b: CreateMcpServerInput) =>
-    req<McpServerRecord>("POST", "/api/mcp/servers", b),
-  patchMcpServer: (id: string, b: PatchMcpServerInput) =>
-    req<McpServerRecord>("PATCH", `/api/mcp/servers/${encodeURIComponent(id)}`, b),
+  createMcpServer: (b: McpServerCreateInput) =>
+    req<McpServerRecordExtended>("POST", "/api/mcp/servers", b),
+  patchMcpServer: (id: string, b: McpServerPatchInput) =>
+    req<McpServerRecordExtended>("PATCH", `/api/mcp/servers/${encodeURIComponent(id)}`, b),
   deleteMcpServer: (id: string) =>
     req<void>("DELETE", `/api/mcp/servers/${encodeURIComponent(id)}`),
   testMcpServer: (id: string) =>
     req<McpServerTestResult>("POST", `/api/mcp/servers/${encodeURIComponent(id)}/test`, {}),
+
+  // ---- Phase T4–T7: MCP presets, host import, OAuth, expose /mcp ----
+  /** Curated MCP templates (GET list → degrades to null when unsupported). */
+  listMcpPresets: () => optionalReq<McpPresetRecord[]>("GET", "/api/mcp/presets"),
+  /** Structural preview of host Claude/Codex/Gemini/OpenCode configs (names/commands/URLs/key names only). */
+  previewMcpImport: () => req<McpImportCandidate[]>("POST", "/api/mcp/import-preview", {}),
+  /** Import the selected candidates as new server entries. */
+  applyMcpImport: (candidates: McpImportCandidate[]) =>
+    req<McpServerRecordExtended[]>("POST", "/api/mcp/import", { candidates }),
+  /** Expose `/mcp` status (GET → degrades to null; never contains the raw token). */
+  getMcpExposeStatus: () => optionalReq<McpExposeStatus>("GET", "/api/mcp/expose"),
+  /** Rotates the CSPRNG bearer token; returns the one-time token exactly once. */
+  rotateMcpExposeToken: () => req<McpExposeRotateResult>("POST", "/api/mcp/expose/rotate-token", {}),
+  /** Updates OAuth metadata / tests the stored token ref for one server. */
+  updateMcpOauthStatus: (id: string, body: McpServerPatchExtended) =>
+    req<McpServerRecordExtended>("POST", `/api/mcp/servers/${encodeURIComponent(id)}/oauth/status`, body),
+  /** Clears `mcp:<id>:oauth:*` secrets and marks the server disconnected. */
+  disconnectMcpOauth: (id: string) =>
+    req<void>("DELETE", `/api/mcp/servers/${encodeURIComponent(id)}/oauth`),
+
+  // ---- Phase T4–T7: Agent secret requests ----
+  listSecretRequests: (status?: SecretRequestStatus) =>
+    optionalReq<SecretRequestRecord[]>(
+      "GET",
+      status ? `/api/secrets/requests?status=${encodeURIComponent(status)}` : "/api/secrets/requests",
+    ),
+  /** Writes the value to SecretStore, marks fulfilled; the value is never echoed back. */
+  fulfillSecretRequest: (id: string, value: string) =>
+    req<{ ok: true }>("POST", `/api/secrets/requests/${encodeURIComponent(id)}/fulfill`, { value }),
+  cancelSecretRequest: (id: string) =>
+    req<{ ok: true }>("POST", `/api/secrets/requests/${encodeURIComponent(id)}/cancel`, {}),
+
+  // ---- Phase T4–T7: SSH connections ----
+  listSshHosts: () => optionalReq<SshHostRecord[]>("GET", "/api/connections/ssh"),
+  createSshHost: (b: SshHostInput) => req<SshHostRecord>("POST", "/api/connections/ssh", b),
+  patchSshHost: (id: string, b: SshHostInput) =>
+    req<SshHostRecord>("PATCH", `/api/connections/ssh/${encodeURIComponent(id)}`, b),
+  deleteSshHost: (id: string) => req<void>("DELETE", `/api/connections/ssh/${encodeURIComponent(id)}`),
+  /** `Host` blocks from ~/.ssh/config — names/hosts only, never key material. */
+  listSshConfigAliases: () =>
+    optionalReq<SshConfigAlias[]>("GET", "/api/connections/ssh/config-aliases"),
+  /** Honest connectivity probe (`ssh -o BatchMode=yes … echo ok`). */
+  testSshHost: (id: string) => req<SshTestResult>("POST", `/api/connections/ssh/${encodeURIComponent(id)}/test`, {}),
+
+  // ---- Phase T4–T7: Tailscale ----
+  getTailscaleStatus: () => optionalReq<TailscaleStatus>("GET", "/api/connections/tailscale/status"),
+  /** Opt-in HTTPS MagicDNS proxy for the private tailnet (explicit confirm). */
+  enableTailscaleServe: (port?: number) =>
+    req<{ ok: true; serveUrl?: string | null }>("POST", "/api/connections/tailscale/serve", {
+      ...(port !== undefined ? { port } : {}),
+      confirm: true,
+    }),
+  disableTailscaleServe: () => req<{ ok: true }>("POST", "/api/connections/tailscale/serve/off", {}),
+
+  // ---- Phase T4–T7: Read-only database registry ----
+  listDbConnections: () => optionalReq<DbConnectionRecord[]>("GET", "/api/connections/databases"),
+  createDbConnection: (b: DbConnectionInput) => req<DbConnectionRecord>("POST", "/api/connections/databases", b),
+  patchDbConnection: (id: string, b: DbConnectionInput) =>
+    req<DbConnectionRecord>("PATCH", `/api/connections/databases/${encodeURIComponent(id)}`, b),
+  deleteDbConnection: (id: string) =>
+    req<void>("DELETE", `/api/connections/databases/${encodeURIComponent(id)}`),
+  /** Real probe; Postgres/MySQL report `driver_not_installed` honestly when the driver is missing. */
+  testDbConnection: (id: string) =>
+    req<DbTestResult>("POST", `/api/connections/databases/${encodeURIComponent(id)}/test`, {}),
+
+  // ---- Phase T4–T7: Managed local services ----
+  listServices: () => optionalReq<ServiceInstanceRecord[]>("GET", "/api/services"),
+  createService: (b: ServiceCreateInput) => req<ServiceInstanceRecord>("POST", "/api/services", b),
+  deleteService: (id: string) => req<void>("DELETE", `/api/services/${encodeURIComponent(id)}`),
+  startService: (id: string) => req<ServiceInstanceRecord>("POST", `/api/services/${encodeURIComponent(id)}/start`, {}),
+  stopService: (id: string) => req<ServiceInstanceRecord>("POST", `/api/services/${encodeURIComponent(id)}/stop`, {}),
+  restartService: (id: string) =>
+    req<ServiceInstanceRecord>("POST", `/api/services/${encodeURIComponent(id)}/restart`, {}),
+  /** Tail of the bounded ring buffer (GET → degrades to null when unsupported). */
+  getServiceLogs: (id: string, lines = 100) =>
+    optionalReq<ServiceLogsResult>("GET", `/api/services/${encodeURIComponent(id)}/logs?lines=${lines}`),
+
+  // ---- Phase T4–T7: Scheduled tasks (automations) ----
+  listSchedules: () => optionalReq<ScheduledTaskRecord[]>("GET", "/api/schedules"),
+  createSchedule: (b: ScheduledTaskInput) => req<ScheduledTaskRecord>("POST", "/api/schedules", b),
+  patchSchedule: (id: string, b: ScheduledTaskInput) =>
+    req<ScheduledTaskRecord>("PATCH", `/api/schedules/${encodeURIComponent(id)}`, b),
+  deleteSchedule: (id: string) => req<void>("DELETE", `/api/schedules/${encodeURIComponent(id)}`),
+  runScheduleNow: (id: string) => req<{ ok: true }>("POST", `/api/schedules/${encodeURIComponent(id)}/run-now`, {}),
 
   // ---- Persistent Project Memory (Phase T3 blueprint §2.2) ----
   listMemories: (opts: { projectId?: string | null; q?: string } = {}) => {

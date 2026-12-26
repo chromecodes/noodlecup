@@ -1,4 +1,18 @@
-import { BookOpen, KeyRound, Keyboard, LifeBuoy, Package, Palette, SlidersHorizontal, User, Wrench } from "lucide-react";
+import {
+  BookOpen,
+  Cable,
+  CalendarClock,
+  KeyRound,
+  Keyboard,
+  KeySquare,
+  LifeBuoy,
+  Package,
+  Palette,
+  Server,
+  SlidersHorizontal,
+  User,
+  Wrench,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 /** The settings sections, identified by their sidebar navigation id. */
@@ -7,6 +21,10 @@ export type SettingsSectionId =
   | "profile"
   | "providers"
   | "tools"
+  | "secrets"
+  | "connections"
+  | "services"
+  | "automations"
   | "memory"
   | "appearance"
   | "keyboard"
@@ -53,8 +71,32 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
   {
     id: "tools",
     label: "Tools",
-    description: "Built-in and custom MCP servers shared across all harnesses.",
+    description: "Built-in and custom MCP servers, presets, imports, and the exposed /mcp endpoint.",
     icon: Wrench,
+  },
+  {
+    id: "secrets",
+    label: "Secrets",
+    description: "Agent secret requests fulfilled into SecretStore — values never touch chat or SQLite.",
+    icon: KeySquare,
+  },
+  {
+    id: "connections",
+    label: "Connections",
+    description: "SSH hosts, ~/.ssh/config aliases, and opt-in Tailscale serve.",
+    icon: Cable,
+  },
+  {
+    id: "services",
+    label: "Databases & Services",
+    description: "Read-only database registry and managed local service processes.",
+    icon: Server,
+  },
+  {
+    id: "automations",
+    label: "Automations",
+    description: "Scheduled prompts — recurring cron or one-time runs.",
+    icon: CalendarClock,
   },
   {
     id: "memory",
