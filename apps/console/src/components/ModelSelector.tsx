@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Check, ChevronDown, Layers, LoaderCircle, Search } from "lucide-react";
+import { Check, ChevronDown, Layers, LoaderCircle, Search, Star, StarOff } from "lucide-react";
 import type { ProfileDiscovery, ProfileRecord } from "@noodlecup/domain";
 import { cn } from "../lib/cn.js";
 import {
@@ -13,6 +13,14 @@ import {
   uniqueHarnesses,
   type ModelEntry,
 } from "../lib/models.js";
+import {
+  isProviderFavorite,
+  providerFavoriteKey,
+  readProviderFavorites,
+  sortFavoritesFirst,
+  toggleProviderFavorite,
+  writeProviderFavorites,
+} from "../lib/providerFavorites.js";
 import { Badge } from "./ui/badge.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 import { ProviderIcon } from "./ProviderIcon.js";
@@ -46,6 +54,8 @@ export function ModelSelector({
   /** Tier 2: ALL_TAB or a specific profile.id (config). */
   const [configTab, setConfigTab] = useState<string>(ALL_TAB);
   const [query, setQuery] = useState("");
+  /** Client-only favorite models (blueprint §5 P1-3): per-browser localStorage. */
+  const [favorites, setFavorites] = useState<string[]>(() => readProviderFavorites());
 
   const entries = useMemo(() => flattenModels(profiles, discoveries), [profiles, discoveries]);
   const harnesses = useMemo(() => uniqueHarnesses(profiles), [profiles]);
@@ -59,6 +69,20 @@ export function ModelSelector({
   );
   const preferredConfigId = configTab === ALL_TAB ? null : configTab;
   const merged = useMemo(() => mergeModelsForDisplay(visible, preferredConfigId), [visible, preferredConfigId]);
+
+  /** A merged row is favorite when any of its configs owns a favorite wire id. */
+  const isRowFavorite = (row: (typeof merged)[number]): boolean =>
+    row.configs.some((config) => isProviderFavorite(favorites, providerFavoriteKey(row.harnessId, config.modelId)));
+  const toggleRowFavorite = (row: (typeof merged)[number]) => {
+    const key = providerFavoriteKey(row.harnessId, row.primary.modelId);
+    setFavorites((cur) => {
+      const next = toggleProviderFavorite(cur, key);
+      writeProviderFavorites(next);
+      return next;
+    });
+  };
+  // Favorites float to the top; everything else keeps discovery order (stable).
+  const sortedMerged = sortFavoritesFirst(merged, isRowFavorite);
 
   const defaultModel = profiles.find((profile) => profile.id === activeProfileId)?.defaultModel ?? null;
   const effectiveModel = activeModel ?? defaultModel;
@@ -109,6 +133,8 @@ export function ModelSelector({
       setProviderTab(activeProfile?.harnessId ?? ALL_TAB);
       setConfigTab(activeProfileId ?? ALL_TAB);
       setQuery("");
+      // Re-read favorites so stars set in Settings → Providers show up here.
+      setFavorites(readProviderFavorites());
       onOpenModelSelector();
     }
   };
@@ -261,32 +287,50 @@ export function ModelSelector({
               </div>
             )
           ) : (
-            merged.map((row) => {
+            sortedMerged.map((row) => {
               const isActive =
                 activeEntry !== null &&
                 (configTab === ALL_TAB
                   ? row.configs.some((entry) => entry.key === activeEntry.key)
                   : row.primary.key === activeEntry.key);
+              const rowFav = isRowFavorite(row);
               return (
-                <button
+                <div
                   key={row.key}
-                  type="button"
-                  onClick={() => {
-                    const resolved = resolveModelForEffort(row.primary, effectiveEffort);
-                    onSelectModel({ profileId: row.primary.profileId, model: resolved.model, effort: resolved.effort });
-                    setOpen(false);
-                  }}
                   className={cn(
-                    "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition hover:bg-[var(--state-hover)]",
-                    isActive && "bg-[var(--surface-selected)] text-[var(--foreground)]",
+                    "flex w-full items-center gap-0.5 rounded-lg transition",
+                    isActive ? "bg-[var(--surface-selected)]" : "hover:bg-[var(--state-hover)]",
                   )}
                 >
-                  <span className="min-w-0 flex-1 truncate">{row.label}</span>
-                  <span className="shrink-0 rounded border border-[var(--border-hairline)] px-1.5 py-0.5 text-[10px] text-[var(--subtle-foreground)]">
-                    {row.configs.length > 1 ? `${row.configs.length} configs` : row.primary.profileName}
-                  </span>
-                  {isActive ? <Check className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" /> : null}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const resolved = resolveModelForEffort(row.primary, effectiveEffort);
+                      onSelectModel({ profileId: row.primary.profileId, model: resolved.model, effort: resolved.effort });
+                      setOpen(false);
+                    }}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs"
+                  >
+                    <span className="min-w-0 flex-1 truncate">{row.label}</span>
+                    <span className="shrink-0 rounded border border-[var(--border-hairline)] px-1.5 py-0.5 text-[10px] text-[var(--subtle-foreground)]">
+                      {row.configs.length > 1 ? `${row.configs.length} configs` : row.primary.profileName}
+                    </span>
+                    {isActive ? <Check className="h-3.5 w-3.5 shrink-0 text-[var(--primary)]" /> : null}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={rowFav ? `Remove ${row.label} from favorites` : `Add ${row.label} to favorites`}
+                    title={rowFav ? "Remove from favorites (saved in this browser)" : "Add to favorites (saved in this browser)"}
+                    onClick={() => toggleRowFavorite(row)}
+                    className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--subtle-foreground)] outline-none transition hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                  >
+                    {rowFav ? (
+                      <Star className="h-3.5 w-3.5 fill-current text-[var(--warning)]" aria-hidden="true" />
+                    ) : (
+                      <StarOff className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               );
             })
           )}

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { ProfileRecord } from "@noodlecup/domain";
-import { profileSummaryText, readyProfiles } from "./profileSummary.js";
+import { profileSummaryText, readyProfiles, summaryStripText } from "./profileSummary.js";
 
 let nextId = 0;
 function profile(overrides: Partial<ProfileRecord> = {}): ProfileRecord {
@@ -38,5 +38,24 @@ describe("profileSummary", () => {
   it("handles singular wording and missing labels", () => {
     expect(profileSummaryText([profile({ accountLabel: null })])).toBe("1 of 1 provider signed in.");
     expect(profileSummaryText([profile({ status: "error" })])).toBe("1 provider needs sign-in.");
+  });
+});
+
+describe("summaryStripText", () => {
+  it("is empty for no profiles (the empty state owns that case)", () => {
+    expect(summaryStripText([])).toBe("");
+  });
+
+  it("reports honest per-status counts with pluralization", () => {
+    const profiles = [
+      profile({ status: "ready" }),
+      profile({ status: "ready" }),
+      profile({ status: "ready" }),
+      profile({ status: "needs_auth" }),
+    ];
+    expect(summaryStripText(profiles)).toBe("3 of 4 ready · 1 needs sign-in");
+    expect(summaryStripText([profile({ status: "error" }), profile({ status: "error" })])).toBe("0 of 2 ready · 2 errors");
+    expect(summaryStripText([profile({ status: "rate_limited" })])).toBe("0 of 1 ready · 1 rate limited");
+    expect(summaryStripText([profile({ status: "ready" })])).toBe("1 of 1 ready");
   });
 });

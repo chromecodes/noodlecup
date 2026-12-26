@@ -46,6 +46,7 @@ not yet started · `Living` = continuously updated reference doc.
 | `bb-process-loop-readability-blueprint.md` | Calm BB-style log format for `ProcessLoopBlock`/`ThoughtBlock`/`ToolRow`. | `thr_c3zu4v697y` (pi), retry `thr_yymx7q4pmy` (error) | `f7c4421` (docs); impl in `0614f4b` | Shipped |
 | `workspace-clean-loops-and-shimmer-blueprint.md` | Shimmering Working…/Cooking… loader; remove loop/turn backgrounds & borders onto zinc-950 canvas. | `thr_5z8npq3w3p` (acp-grok) | `a969c52` (docs), `c7225dc` (impl) | Shipped |
 | `zinc-theme-blueprint.md` | Strict 3-tone zinc surface palette (950/900/850), softer whites, dark + light modes. | `thr_fhh2bpgf3a` (pi) | `41c28d6` (docs), `4b566e1` (impl); merged `af22dde` | Shipped |
+| `t3-provider-settings-ui-blueprint.md` | T3 Code-style Providers settings rebuild (P0+P1): harness-grouped sections, expandable detail inspector (status/credentials/defaults incl. `defaultEffort`/model catalog), resumable `SigninDialog` + shared `LoginFlowPanel`, 409-driven cascade `DeleteProfileDialog`, client-only model favorites; `apps/console/src/**` only, zero backend changes. | T3 thread `c10604dc` (delegated impl) | blueprint `ad9b647`; impl on `t3/b5560404` | In Progress |
 
 ## Selectors, projects & git
 
