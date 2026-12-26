@@ -40,6 +40,8 @@ export interface SettingsViewProps {
   discoveries?: Record<string, ProfileDiscovery>;
   /** P1 seam: profile ids with an in-flight discover request. */
   discoverLoading?: ReadonlySet<string>;
+  /** Sync explicit refresh results back into the shell cache. */
+  onDiscoveryUpdated?: (profileId: string, discovery: ProfileDiscovery) => void;
 }
 
 /** Props the active-section renderer needs (shared by the legacy page and the shell module). */
@@ -59,6 +61,8 @@ export interface SettingsSectionContentProps {
   discoveries?: Record<string, ProfileDiscovery>;
   /** P1 seam: profile ids with an in-flight discover request. */
   discoverLoading?: ReadonlySet<string>;
+  /** Sync explicit refresh results back into the shell cache. */
+  onDiscoveryUpdated?: (profileId: string, discovery: ProfileDiscovery) => void;
   /** Phase T9: open a thread (Watched PRs card). */
   openThread?: (threadId: string) => void;
   /** Phase T9: active project id (dev-script detection in Services). */
@@ -84,6 +88,7 @@ export function SettingsSectionContent(props: SettingsSectionContentProps): Reac
           onChanged={props.onChanged}
           discoveries={props.discoveries}
           discoverLoading={props.discoverLoading}
+          onDiscoveryUpdated={props.onDiscoveryUpdated}
         />
       );
     case "tools":

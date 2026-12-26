@@ -427,7 +427,11 @@ export class PiBridge implements HarnessBridge {
     }
     let accountLabel: string | undefined;
     // Do not leak credential contents; account label only if auth.json has harmless metadata keys.
-    return { authenticated, ...(accountLabel ? { accountLabel } : {}), models, quota: null };
+    const error =
+      res.code !== 0 && models.length === 0
+        ? (res.stderr.trim() || `pi --list-models failed (exit ${res.code})`)
+        : undefined;
+    return { authenticated, ...(accountLabel ? { accountLabel } : {}), models, quota: null, ...(error ? { error } : {}) };
   }
   async openSession(opts: SessionLaunchOptions): Promise<HarnessSession> {
     const { agentDir, sessionDir } = piDirs(opts.profile);

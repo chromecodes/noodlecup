@@ -233,7 +233,11 @@ export class OpencodeBridge implements HarnessBridge {
     const authenticated = workingConnections.length > 0 || anySecretWorking;
     // Never claim a rejected provider is connected: label only a working connection.
     const accountLabel = workingConnections[0];
-    return { authenticated, ...(accountLabel ? { accountLabel } : {}), models, quota: null };
+    const error =
+      modelsRes.code !== 0 && allModels.length === 0
+        ? (modelsRes.stderr.trim() || `opencode models failed (exit ${modelsRes.code})`)
+        : undefined;
+    return { authenticated, ...(accountLabel ? { accountLabel } : {}), models, quota: null, ...(error ? { error } : {}) };
   }
   async openSession(opts: SessionLaunchOptions): Promise<HarnessSession> {
     await ensureOpencodeDirs(opts.profile);

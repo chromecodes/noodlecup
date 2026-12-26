@@ -1034,6 +1034,7 @@ export function App() {
     openSettings,
     discoveries: ws.discoveries,
     discoverLoading: ws.discoverLoading,
+    onDiscoveryUpdated: ws.setDiscovery,
   };
 
   const moduleBadges = Object.fromEntries(

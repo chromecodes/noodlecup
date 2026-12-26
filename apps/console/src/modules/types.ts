@@ -65,6 +65,8 @@ export interface ModuleContext {
   discoveries?: Record<string, ProfileDiscovery>;
   /** P1 seam: profile ids with an in-flight discover request. */
   discoverLoading?: ReadonlySet<string>;
+  /** Sync an explicit refresh back into the shared discovery cache (ModelSelector + Providers). */
+  onDiscoveryUpdated?: (profileId: string, discovery: ProfileDiscovery) => void;
 }
 
 export interface NoodlecupModule {

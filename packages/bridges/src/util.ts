@@ -1,11 +1,58 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir } from "node:fs/promises";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { LoginEvent, LoginFlowHandle, ProfileRecord } from "@noodlecup/domain";
 
 export interface RunResult { stdout: string; stderr: string; code: number }
+
+/**
+ * Resolve standard user CLI bin directories that GUI desktop launchers
+ * (`.desktop` entries, macOS Finder/Dock, systemd units) omit from `PATH`.
+ * Pure aside from checking directory existence — never spawns a login shell.
+ */
+export function augmentPath(currentPath: string = process.env.PATH ?? "", home: string = homedir()): string {
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  const push = (dir: string) => {
+    const trimmed = dir.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    parts.push(trimmed);
+  };
+  for (const dir of currentPath.split(":")) push(dir);
+
+  const candidates = [
+    join(home, ".local", "bin"),
+    join(home, ".opencode", "bin"),
+    join(home, ".bun", "bin"),
+    join(home, ".cargo", "bin"),
+    join(home, ".npm-global", "bin"),
+    join(home, ".asdf", "shims"),
+    join(home, ".volta", "bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+  ];
+  const nvmDir = join(home, ".nvm", "versions", "node");
+  if (existsSync(nvmDir)) {
+    try {
+      const versions = readdirSync(nvmDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      for (const ver of versions) candidates.push(join(nvmDir, ver, "bin"));
+    } catch { /* unreadable nvm dir */ }
+  }
+  for (const dir of candidates) {
+    if (!seen.has(dir) && existsSync(dir)) push(dir);
+  }
+  return parts.join(":");
+}
+
+function envWithAugmentedPath(base?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...(base ?? process.env) };
+  env.PATH = augmentPath(env.PATH ?? "");
+  return env;
+}
 
 export function runCommand(
   cmd: string,
@@ -13,7 +60,7 @@ export function runCommand(
   opts: { env?: NodeJS.ProcessEnv; cwd?: string; timeoutMs?: number; input?: string } = {},
 ): Promise<RunResult> {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { env: opts.env ?? process.env, cwd: opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(cmd, args, { env: envWithAugmentedPath(opts.env), cwd: opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = ""; let stderr = ""; let done = false;
     const timer = opts.timeoutMs ? setTimeout(() => { if (!done) { done = true; child.kill("SIGKILL"); resolve({ stdout, stderr: stderr + "\n[timeout]", code: -1 }); } }, opts.timeoutMs) : null;
     child.stdout?.on("data", (d) => { stdout += d.toString(); });
@@ -52,7 +99,7 @@ export const AMBIENT_SECRET_ENV_VARS = [
  * resolvedSecrets (never logged) and caller extras.
  */
 export function childEnv(profile: ProfileRecord, resolvedSecrets: Record<string, string>, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const env: NodeJS.ProcessEnv = envWithAugmentedPath(process.env);
   for (const key of AMBIENT_SECRET_ENV_VARS) delete env[key];
   if (profile.envVarName) delete env[profile.envVarName];
   return { ...env, ...resolvedSecrets, ...extra };
@@ -85,12 +132,12 @@ export class SpawnLoginHandle implements LoginFlowHandle {
 }
 
 export function spawnLogin(cmd: string, args: string[], opts: { env?: NodeJS.ProcessEnv; cwd?: string }): SpawnLoginHandle {
-  const child = spawn(cmd, args, { env: opts.env ?? process.env, cwd: opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(cmd, args, { env: envWithAugmentedPath(opts.env), cwd: opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
   return new SpawnLoginHandle(child);
 }
 
 export function binaryExists(cmd: string): boolean {
-  const path = process.env.PATH ?? "";
+  const path = augmentPath(process.env.PATH ?? "");
   for (const dir of path.split(":")) {
     if (!dir) continue;
     try { accessSync(join(dir, cmd), constants.X_OK); return true; } catch { /* next */ }

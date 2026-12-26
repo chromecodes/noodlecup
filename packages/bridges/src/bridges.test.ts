@@ -8,7 +8,7 @@ import type { NormalizedEvent, ProfileRecord } from "@noodlecup/domain";
 import { createBridge, MockBridge, PiBridge, AntigravityBridge, OpencodeBridge, binaryExists, runCommand, seedPiCatalogIfEmpty, syncPiMcpConfig, probeProviderModelsEndpoint } from "./index.js";
 import { opencodeEnv, opencodeDbPath, seedOpencodeWebSearchIfUnset } from "./opencode/index.js";
 import { agyEnv, agySlotHome, antigravityDirs } from "./antigravity/index.js";
-import { childEnv } from "./util.js";
+import { augmentPath, childEnv } from "./util.js";
 import { AcpClient, openAcpSession } from "./acp/client.js";
 
 function profile(dir: string, harnessId: ProfileRecord["harnessId"] = "mock"): ProfileRecord {
@@ -790,7 +790,7 @@ describe("childEnv secret isolation", () => {
       expect(env.NVIDIA_API_KEY).toBeUndefined();
       expect(env.CUSTOM_TEST_KEY).toBeUndefined();
       expect(env.EXTRA_FLAG).toBe("1");
-      expect(env.PATH).toBe(process.env.PATH);
+      expect(env.PATH).toBe(augmentPath(process.env.PATH));
     } finally {
       if (prevOpenAI === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = prevOpenAI;
       if (prevNvidia === undefined) delete process.env.NVIDIA_API_KEY; else process.env.NVIDIA_API_KEY = prevNvidia;

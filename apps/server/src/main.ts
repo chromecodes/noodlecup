@@ -1,6 +1,7 @@
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { augmentPath } from "@noodlecup/bridges";
 import { checkpointSqliteWal, openDb, createRepositories, type SqliteDb } from "@noodlecup/db";
 import { buildApp, type BuildAppOptions } from "./app.js";
 
@@ -47,6 +48,9 @@ export function closeDb(db: SqliteDb): void {
  * Never throws on EADDRINUSE.
  */
 export async function startServer(opts: StartServerOptions = {}): Promise<RunningServer> {
+  // Ensure GUI-launched desktop apps / systemd servers inherit standard user CLI
+  // bin dirs (~/.local/bin, ~/.opencode/bin, ~/.nvm/versions/node/*/bin, etc.).
+  process.env.PATH = augmentPath(process.env.PATH);
   const home = opts.home ?? process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
   const dbPath = opts.dbPath ?? process.env.NOODLECUP_DB ?? join(home, "noodlecup.db");
   const portEnv = process.env.PORT ?? process.env.NOODLECUP_PORT ?? "4317";

@@ -183,6 +183,11 @@ export function useWorkspace() {
     }
   }, []);
 
+  /** Overwrite one cached profile discovery after an explicit refresh in Settings. */
+  const setDiscovery = useCallback((profileId: string, discoveryResult: ProfileDiscovery) => {
+    setDiscoveries((cur) => ({ ...cur, [profileId]: discoveryResult }));
+  }, []);
+
   /** Lazy discovery across every configured profile (model selector open). Never refetches loaded profiles. */
   const ensureAllDiscovered = useCallback(async () => {
     const missing = profiles.filter((profile) => !discoveries[profile.id]);
@@ -277,6 +282,7 @@ export function useWorkspace() {
     discoveries,
     discoverLoading,
     discoverProfile,
+    setDiscovery,
     ensureAllDiscovered,
     wsState,
     secretBackend,

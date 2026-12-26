@@ -42,6 +42,7 @@ export function ProvidersSection({
   onChanged,
   discoveries,
   discoverLoading,
+  onDiscoveryUpdated,
 }: {
   harnesses: HarnessInfo[];
   profiles: ProfileRecord[];
@@ -52,6 +53,8 @@ export function ProvidersSection({
   discoveries?: Record<string, ProfileDiscovery>;
   /** P1 seam: profile ids with an in-flight discover request. */
   discoverLoading?: ReadonlySet<string>;
+  /** Sync explicit refresh results back into the shell cache (so ModelSelector stays fresh). */
+  onDiscoveryUpdated?: (profileId: string, discovery: ProfileDiscovery) => void;
 }) {
   const [wizard, setWizard] = useState(false);
   const [wizardHarnessId, setWizardHarnessId] = useState<string | undefined>(undefined);
@@ -82,10 +85,15 @@ export function ProvidersSection({
     }
   };
 
+  const recordDiscovery = (profileId: string, d: ProfileDiscovery) => {
+    setLocalDiscoveries((cur) => ({ ...cur, [profileId]: d }));
+    onDiscoveryUpdated?.(profileId, d);
+  };
+
   const refreshProfile = (p: ProfileRecord) =>
     void act(`refresh:${p.id}`, async () => {
       const d = await api.discover(p.id);
-      setLocalDiscoveries((cur) => ({ ...cur, [p.id]: d }));
+      recordDiscovery(p.id, d);
       if (d.error) setMsg(`${p.name}: ${d.error}`);
     });
 
@@ -98,7 +106,7 @@ export function ProvidersSection({
     for (const p of profiles) {
       try {
         const d = await api.discover(p.id);
-        setLocalDiscoveries((cur) => ({ ...cur, [p.id]: d }));
+        recordDiscovery(p.id, d);
         if (d.error) errors.push(`${p.name}: ${d.error}`);
       } catch (e: unknown) {
         errors.push(`${p.name}: ${e instanceof Error ? e.message : String(e)}`);
@@ -116,7 +124,7 @@ export function ProvidersSection({
       await api.patchProfile(p.id, patch);
       if (afterDiscover) {
         const d = await api.discover(p.id); // refresh discovery immediately (env-var change)
-        setLocalDiscoveries((cur) => ({ ...cur, [p.id]: d }));
+        recordDiscovery(p.id, d);
       }
     });
 
@@ -125,7 +133,7 @@ export function ProvidersSection({
     act(`secret:${p.id}`, async () => {
       await api.setSecret(p.id, secret);
       const d = await api.discover(p.id);
-      setLocalDiscoveries((cur) => ({ ...cur, [p.id]: d }));
+      recordDiscovery(p.id, d);
     });
 
   const toggleFavorite = (key: string) => {
@@ -195,7 +203,7 @@ export function ProvidersSection({
     <ProviderInstanceDetail
       profile={profile}
       harness={harnesses.find((h) => h.harnessId === profile.harnessId)}
-      discovery={discoveries?.[profile.id] ?? localDiscoveries[profile.id] ?? null}
+      discovery={localDiscoveries[profile.id] ?? discoveries?.[profile.id] ?? null}
       discovering={refreshingIds.has(profile.id)}
       favorites={favorites}
       onToggleFavorite={toggleFavorite}
