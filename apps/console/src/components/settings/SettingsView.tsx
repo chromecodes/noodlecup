@@ -15,6 +15,7 @@ import { HelpSection } from "./HelpSection.js";
 import { KeyboardSection } from "./KeyboardSection.js";
 import { ProfileSection } from "./ProfileSection.js";
 import { MemorySection } from "./MemorySection.js";
+import { PluginsSection } from "./PluginsSection.js";
 import { ProvidersSection } from "./ProvidersSection.js";
 import { SecretsSection } from "./SecretsSection.js";
 import { ServicesSection } from "./ServicesSection.js";
@@ -58,6 +59,12 @@ export interface SettingsSectionContentProps {
   discoveries?: Record<string, ProfileDiscovery>;
   /** P1 seam: profile ids with an in-flight discover request. */
   discoverLoading?: ReadonlySet<string>;
+  /** Phase T9: open a thread (Watched PRs card). */
+  openThread?: (threadId: string) => void;
+  /** Phase T9: active project id (dev-script detection in Services). */
+  activeProjectId?: string | null;
+  /** Phase T9: insert a guided prompt into the chat composer (plugin scaffold). */
+  insertComposerText?: (text: string) => void;
 }
 
 /** Renders exactly one settings section (data-driven switch, zero duplication). */
@@ -81,14 +88,16 @@ export function SettingsSectionContent(props: SettingsSectionContentProps): Reac
       );
     case "tools":
       return <ToolsSection />;
+    case "plugins":
+      return <PluginsSection {...(props.insertComposerText ? { insertComposerText: props.insertComposerText } : {})} />;
     case "secrets":
       return <SecretsSection />;
     case "connections":
       return <ConnectionsSection />;
     case "services":
-      return <ServicesSection />;
+      return <ServicesSection {...(props.activeProjectId !== undefined ? { projectId: props.activeProjectId } : {})} />;
     case "automations":
-      return <AutomationsSection />;
+      return <AutomationsSection {...(props.openThread ? { onOpenThread: props.openThread } : {})} />;
     case "memory":
       return <MemorySection />;
     case "appearance":

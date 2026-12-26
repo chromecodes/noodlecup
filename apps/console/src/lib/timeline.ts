@@ -1,4 +1,5 @@
 import type { NormalizedEvent, ThreadEventRecord } from "@noodlecup/domain";
+import type { HtmlArtifactEvent } from "./phaseT9Types.js";
 
 export type TimelineItem =
   | { kind: "user"; key: string; text: string; seq?: number; upToSeq?: number; at?: number }
@@ -8,7 +9,9 @@ export type TimelineItem =
   | { kind: "permission"; key: string; requestId: string; title: string; description?: string; decision?: "allow" | "deny"; seq?: number; upToSeq?: number; at?: number }
   | { kind: "error"; key: string; message: string }
   | { kind: "compaction"; key: string; compactionId?: string; status: "started" | "in_progress" | "completed" | "failed" | "cancelled"; error?: string }
-  | { kind: "handoff"; key: string; profileName: string };
+  | { kind: "handoff"; key: string; profileName: string }
+  /** Phase T9.1 — sandboxed HTML artifact rendered by `HtmlArtifactCard`. */
+  | { kind: "html_artifact"; key: string; artifactId: string; title: string; previewUrl: string; heightPx?: number | null; seq?: number; at?: number };
 
 function parsePayload(record: ThreadEventRecord): NormalizedEvent | null {
   try { return JSON.parse(record.payloadJson) as NormalizedEvent; } catch { return null; }
@@ -39,6 +42,27 @@ export function foldTimeline(records: ThreadEventRecord[], isRunning: boolean): 
   for (const r of records) {
     const e = parsePayload(r);
     if (!e) continue;
+    // Phase T9.1: `html_artifact` is mirrored in `lib/phaseT9Types.ts` until
+    // the backend schema lands in `packages/domain` (plan §1 rule 6) — read
+    // it defensively through the mirror type instead of the domain union.
+    if ((e as { type?: unknown }).type === "html_artifact") {
+      settleThinking();
+      settleAssistant();
+      const artifact = e as unknown as HtmlArtifactEvent;
+      if (typeof artifact.artifactId === "string" && artifact.artifactId.length > 0) {
+        items.push({
+          kind: "html_artifact",
+          key: `s${r.seq}`,
+          artifactId: artifact.artifactId,
+          title: typeof artifact.title === "string" && artifact.title.trim() ? artifact.title : "HTML artifact",
+          previewUrl: typeof artifact.previewUrl === "string" ? artifact.previewUrl : "",
+          ...(artifact.heightPx !== undefined && artifact.heightPx !== null ? { heightPx: artifact.heightPx } : {}),
+          seq: r.seq,
+          at: r.createdAt,
+        });
+      }
+      continue;
+    }
     switch (e.type) {
       case "user_message":
         settleThinking();

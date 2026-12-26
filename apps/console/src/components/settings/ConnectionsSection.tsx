@@ -17,6 +17,7 @@ import {
 import { api } from "../../api.js";
 import type { SshConfigAlias, SshHostRecord, SshTestResult, TailscaleStatus } from "../../lib/connectionsTypes.js";
 import { cn } from "../../lib/cn.js";
+import { MeshCard } from "./MeshCard.js";
 import { Alert } from "../ui/alert.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
@@ -464,6 +465,9 @@ export function ConnectionsSection() {
           </div>
         )}
       </section>
+
+      {/* ================= Mesh (Headscale) — Phase T9.2 ================= */}
+      <MeshCard />
 
       {/* ================= Tailscale ================= */}
       <section className="space-y-3">

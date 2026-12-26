@@ -18,6 +18,7 @@ import {
   ListPlus,
   Mic,
   MicOff,
+  MousePointerClick,
   Plus,
   Square,
   Wand2,
@@ -41,13 +42,102 @@ import {
   type ComposerTrigger,
 } from "../lib/composerPalette.js";
 import { BUILTIN_SKILLS } from "../lib/prompts.js";
+import type { AttachedUiContextChip } from "../lib/uiContextChip.js";
 import { useVoiceInput } from "../state/useVoiceInput.js";
 import { SavedPromptsDialog, SkillsDialog } from "./ComposerDialogs.js";
 import { ComposerPalette } from "./ComposerPalette.js";
 import { ModelSelector } from "./ModelSelector.js";
 import { Button } from "./ui/button.js";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "./ui/menu.js";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 import { cn } from "../lib/cn.js";
+
+/**
+ * Phase T9 D3 — one structured UI-context chip above the textarea. Renders a
+ * cropped thumbnail when a screenshot exists, otherwise the honest DOM/CSS
+ * summary (T3 #10366 partial-safe guarantee); click opens a preview popover
+ * (selector, React source, styles, errors); X removes it.
+ */
+function UiContextChipRow({
+  chip,
+  onRemove,
+}: {
+  chip: AttachedUiContextChip;
+  onRemove: (id: string) => void;
+}) {
+  const screenshot = chip.screenshot?.dataUrl ?? null;
+  const source = chip.reactSource;
+  return (
+    <span className="inline-flex max-w-[280px] items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--canvas)] px-1.5 py-1 text-xs text-[var(--foreground)]">
+      <Popover>
+        <PopoverTrigger className="flex min-w-0 cursor-pointer items-center gap-1.5 outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] rounded">
+          {screenshot ? (
+            <img src={screenshot} alt="" className="h-5 w-5 shrink-0 rounded object-cover" />
+          ) : (
+            <MousePointerClick className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" aria-hidden="true" />
+          )}
+          <span className="min-w-0 truncate font-mono text-[11px]" title={chip.selector}>
+            {chip.selector}
+          </span>
+          {source ? (
+            <span className="shrink-0 text-[10px] text-[var(--subtle-foreground)]" title={`${source.file}:${source.line}`}>
+              {source.component ? `<${source.component}> ` : ""}
+              {source.file.split("/").pop()}:{source.line}
+            </span>
+          ) : null}
+          {chip.screenshot?.skippedReason || chip.screenshot?.error ? (
+            <span className="shrink-0 text-[9.5px] text-[var(--subtle-foreground)]" title="Screenshot unavailable — DOM/CSS summary attached instead">
+              no&nbsp;shot
+            </span>
+          ) : null}
+        </PopoverTrigger>
+        <PopoverContent side="top" align="start" className="w-80 space-y-2 p-3">
+          <div className="text-xs font-medium text-[var(--foreground)]">
+            {chip.kind === "region" ? "UI Region" : "UI Element"}: <span className="font-mono">{chip.selector}</span>
+          </div>
+          {chip.url ? (
+            <div className="truncate text-[11px] text-[var(--muted-foreground)]" title={chip.url}>
+              {chip.url} ({chip.viewport.width}×{chip.viewport.height})
+            </div>
+          ) : null}
+          {source ? (
+            <div className="text-[11px] text-[var(--muted-foreground)]">
+              React source: <span className="font-mono">{source.file}:{source.line}{source.column ? `:${source.column}` : ""}</span>
+            </div>
+          ) : null}
+          {Object.keys(chip.computedStyles).length > 0 ? (
+            <div className="max-h-32 overflow-y-auto rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-2 font-mono text-[10px] text-[var(--readback-foreground)]">
+              {Object.entries(chip.computedStyles).map(([k, v]) => (
+                <div key={k} className="truncate" title={`${k}: ${v}`}>{k}: {v}</div>
+              ))}
+            </div>
+          ) : null}
+          {chip.errors.length > 0 ? (
+            <div className="rounded-md border border-[var(--surface-destructive-border)] bg-[var(--surface-destructive)] p-2 text-[10.5px] text-[var(--destructive-text)]">
+              {chip.errors.map((err, i) => (
+                <div key={i} className="truncate" title={err}>{err}</div>
+              ))}
+            </div>
+          ) : null}
+          {chip.outerHtml ? (
+            <pre className="max-h-24 overflow-auto rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-2 font-mono text-[10px] text-[var(--readback-foreground)]">{chip.outerHtml}</pre>
+          ) : null}
+          <p className="text-[10px] text-[var(--subtle-foreground)]">
+            Sent with your next message as a token-lean UI context block.
+          </p>
+        </PopoverContent>
+      </Popover>
+      <button
+        type="button"
+        className="shrink-0 cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+        onClick={() => onRemove(chip.id)}
+        aria-label={`Remove UI context chip ${chip.selector}`}
+      >
+        <X className="h-3 w-3" />
+      </button>
+    </span>
+  );
+}
 
 /** Slash actions the parent shell can run for the active thread. */
 export type ComposerThreadCommand = "compact" | "reset" | "export";
@@ -70,6 +160,8 @@ export function Composer({
   onEffortChange,
   attachments,
   onAttachmentsChange,
+  uiContextChips = [],
+  onRemoveUiContextChip,
   threadId = null,
   threads = [],
   projectId = null,
@@ -95,6 +187,10 @@ export function Composer({
   attachments: DraftAttachment[];
   /** Accepts a plain array or a functional updater (async upload results merge safely). */
   onAttachmentsChange: (next: DraftAttachment[] | ((prev: DraftAttachment[]) => DraftAttachment[])) => void;
+  /** Phase T9 D3: structured UI-context chips (Element Picker) attached to the draft. */
+  uiContextChips?: readonly AttachedUiContextChip[];
+  /** Removes one UI-context chip (removable visual chip, not raw text). */
+  onRemoveUiContextChip?: (id: string) => void;
   /** Active thread id — enables server attachment uploads + thread commands. */
   threadId?: string | null;
   /** Threads offered by the `@thread` mention palette. */
@@ -341,7 +437,7 @@ export function Composer({
     onChange(value.trim() ? `${value.trimEnd()}\n\n${snippet}` : snippet);
   };
 
-  const canSend = value.trim().length > 0 || attachments.length > 0;
+  const canSend = value.trim().length > 0 || attachments.length > 0 || uiContextChips.length > 0;
 
   return (
     <div className="bg-[var(--canvas)] px-4 py-3">
@@ -379,6 +475,14 @@ export function Composer({
               onSelect={acceptPaletteItem}
               onHover={setPaletteActive}
             />
+          ) : null}
+
+          {uiContextChips.length > 0 && onRemoveUiContextChip ? (
+            <div className="mb-2 flex flex-wrap gap-1.5 px-1">
+              {uiContextChips.map((chip) => (
+                <UiContextChipRow key={chip.id} chip={chip} onRemove={onRemoveUiContextChip} />
+              ))}
+            </div>
           ) : null}
 
           {attachments.length > 0 ? (

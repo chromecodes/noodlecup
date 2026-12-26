@@ -7,7 +7,7 @@
  * values and never log or echo secret values.
  */
 
-import type { McpExposeStatus, McpImportCandidate } from "./connectionsTypes.js";
+import type { McpExposeStatus, McpImportCandidate, McpPresetRecord } from "./connectionsTypes.js";
 
 // ---------------------------------------------------------------------------
 // Key/value rows (secret env vars & HTTP headers)
@@ -180,6 +180,58 @@ export function filterImportableCandidates(
     out.push(candidate);
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Preset category filters (Phase T9 plan D5)
+// ---------------------------------------------------------------------------
+
+/** Filter chip ids for the preset browser (`McpPresetDialog`). */
+export type PresetCategoryFilter =
+  | "all"
+  | "dev"
+  | "database"
+  | "deploy-infra"
+  | "observability"
+  | "comms-productivity";
+
+/** Chip order + labels, rendered verbatim by the dialog. */
+export const PRESET_CATEGORY_FILTERS: ReadonlyArray<{ id: PresetCategoryFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "dev", label: "Dev" },
+  { id: "database", label: "Database" },
+  { id: "deploy-infra", label: "Deploy & Infra" },
+  { id: "observability", label: "Observability" },
+  { id: "comms-productivity", label: "Comms & Productivity" },
+];
+
+/**
+ * Keyword patterns per chip. Matching is deliberately generous (category,
+ * name, and id) so presets from any server build land in the right bucket;
+ * unmatched presets still appear under "All" (never hidden).
+ */
+const CATEGORY_PATTERNS: Record<Exclude<PresetCategoryFilter, "all">, RegExp> = {
+  dev: /\b(dev|develop|development|code|coding|git|github|test|testing|debug|lint|build|ci)\b/i,
+  database: /\b(database|databases|db|sql|postgres|postgresql|mysql|sqlite|redis|mongo|mongodb)\b/i,
+  "deploy-infra": /\b(deploy|deployment|infra|infrastructure|kubernetes|k8s|docker|container|containers|cloud|aws|azure|gcp|vercel|netlify|terraform|helm)\b/i,
+  observability: /\b(observ|observability|monitor|monitoring|metric|metrics|prometheus|grafana|logging|logs|tracing|traces|sentry|apm|alerting)\b/i,
+  "comms-productivity": /\b(comm|comms|communication|productivity|calendar|notion|slack|discord|gmail|email|mail|jira|linear|asana|trello|docs|documentation|wiki)\b/i,
+};
+
+/**
+ * Pure category filter for the preset browser: "all" passes everything
+ * through; other chips keep presets whose category/name/id matches the
+ * bucket's keywords (case-insensitive, word-boundary).
+ */
+export function filterPresetsByCategory(
+  presets: readonly McpPresetRecord[],
+  filter: PresetCategoryFilter,
+): McpPresetRecord[] {
+  if (filter === "all") return [...presets];
+  const pattern = CATEGORY_PATTERNS[filter];
+  return presets.filter(
+    (preset) => pattern.test(preset.category) || pattern.test(preset.name) || pattern.test(preset.id),
+  );
 }
 
 // ---------------------------------------------------------------------------

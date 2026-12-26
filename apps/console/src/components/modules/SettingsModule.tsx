@@ -77,6 +77,9 @@ export function SettingsWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
           onNavigate={setActive}
           discoveries={ctx.discoveries}
           discoverLoading={ctx.discoverLoading}
+          openThread={ctx.openThread}
+          activeProjectId={ctx.threads.find((t) => t.id === ctx.activeThreadId)?.projectId ?? null}
+          {...(ctx.insertComposerText ? { insertComposerText: ctx.insertComposerText } : {})}
         />
       </div>
     </div>

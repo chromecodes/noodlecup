@@ -6,6 +6,7 @@ import rehypeHighlight from "rehype-highlight";
 import { BlockErrorBoundary } from "./BlockErrorBoundary.js";
 import { CalloutBlock } from "./CalloutBlock.js";
 import { ChartBlock } from "./ChartBlock.js";
+import { HtmlArtifactCard } from "./HtmlArtifactCard.js";
 import { MathBlock } from "./MathBlock.js";
 import { MermaidBlock } from "./MermaidBlock.js";
 import { RichCodeBlock } from "./RichCodeBlock.js";
@@ -13,11 +14,19 @@ import { RichTable } from "./RichTable.js";
 import { HeadingSection } from "./HeadingSection.js";
 import { splitMarkdownByHeadings } from "./headingSections.js";
 import { parseCallout, type CalloutKind } from "./parseCallout.js";
+import { FileReferenceLink, type OpenInAppHandler } from "../FileReferenceLink.js";
 import { cn } from "../../lib/cn.js";
+import { FILE_LINK_SCHEME, parseFileLinkHref } from "../../lib/fileLinks.js";
 
 export interface MarkdownRendererProps {
   text: string;
   streaming?: boolean;
+  /**
+   * Phase T9 D1 seam: opens `noodlecup-file://` links (and ```html-artifact
+   * fences render via {@link HtmlArtifactCard}). When absent, file references
+   * degrade to calm non-clickable code spans.
+   */
+  onOpenFileReference?: OpenInAppHandler;
 }
 
 /** Flatten a React node tree to its text content (for copy / extraction). */
@@ -92,7 +101,7 @@ interface ContentProps {
  * flags only — a fresh map every render would remount visual blocks
  * (mermaid/chart/math) on each streaming frame and cause flicker.
  */
-function MarkdownContent({ text, deferFence, deferMath, streaming }: ContentProps) {
+function MarkdownContent({ text, deferFence, deferMath, streaming, onOpenFileReference }: ContentProps & { onOpenFileReference?: OpenInAppHandler }) {
   const components = useMemo<Components>(() => ({
         pre: ({ children }) => {
           const codeEl = Children.toArray(children)[0];
@@ -108,6 +117,15 @@ function MarkdownContent({ text, deferFence, deferMath, streaming }: ContentProp
           }
           if (lang === "math") {
             return <BlockErrorBoundary><MathBlock tex={code} display defer={deferFence} /></BlockErrorBoundary>;
+          }
+          if (lang === "html-artifact") {
+            // Phase T9.1: inline HTML artifact — sandboxed iframe (no
+            // allow-same-origin), copy + fullscreen in the card header.
+            return (
+              <BlockErrorBoundary label="Invalid HTML artifact" fallback={<RichCodeBlock code={code} lang="html" />}>
+                <HtmlArtifactCard html={code} title="HTML artifact" />
+              </BlockErrorBoundary>
+            );
           }
           if (lang.startsWith("callout-")) {
             const kind = lang.slice("callout-".length) as CalloutKind;
@@ -132,6 +150,17 @@ function MarkdownContent({ text, deferFence, deferMath, streaming }: ContentProp
           return <RichTable rows={rows}>{children}</RichTable>;
         },
         a: ({ href, children }) => {
+          // Phase T9 D1: `noodlecup-file://` links open the reference in an IDE.
+          if (href !== undefined && href.startsWith(`${FILE_LINK_SCHEME}://`)) {
+            const ref = parseFileLinkHref(href);
+            if (ref) {
+              return onOpenFileReference ? (
+                <FileReferenceLink reference={ref} onOpenInApp={onOpenFileReference} />
+              ) : (
+                <code className="font-mono text-[0.9em] text-[var(--file-accent)]">{ref.raw}</code>
+              );
+            }
+          }
           const external = href !== undefined && /^(https?:)?\/\//.test(href);
           return external
             ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
@@ -155,7 +184,7 @@ function MarkdownContent({ text, deferFence, deferMath, streaming }: ContentProp
           }
           return <input type={type} checked={checked} disabled={disabled} />;
         },
-      }), [deferFence, deferMath, streaming]);
+      }), [deferFence, deferMath, streaming, onOpenFileReference]);
 
   return (
     <ReactMarkdown
@@ -168,7 +197,7 @@ function MarkdownContent({ text, deferFence, deferMath, streaming }: ContentProp
   );
 }
 
-export function MarkdownRenderer({ text, streaming = false }: MarkdownRendererProps) {
+export function MarkdownRenderer({ text, streaming = false, onOpenFileReference }: MarkdownRendererProps) {
   const fenceCount = (text.match(/```/g) ?? []).length;
   const deferFence = streaming && fenceCount % 2 === 1;
   const dollarCount = (text.match(/\$\$/g) ?? []).length;
@@ -181,10 +210,10 @@ export function MarkdownRenderer({ text, streaming = false }: MarkdownRendererPr
       {sections.map((section, i) =>
         section.heading ? (
           <HeadingSection key={`${section.heading.level}-${section.heading.title}-${i}`} level={section.heading.level} title={section.heading.title}>
-            <MarkdownContent text={section.source} deferFence={deferFence} deferMath={deferMath} streaming={streaming} />
+            <MarkdownContent text={section.source} deferFence={deferFence} deferMath={deferMath} streaming={streaming} {...(onOpenFileReference ? { onOpenFileReference } : {})} />
           </HeadingSection>
         ) : (
-          <MarkdownContent key={`intro-${i}`} text={section.source} deferFence={deferFence} deferMath={deferMath} streaming={streaming} />
+          <MarkdownContent key={`intro-${i}`} text={section.source} deferFence={deferFence} deferMath={deferMath} streaming={streaming} {...(onOpenFileReference ? { onOpenFileReference } : {})} />
         ),
       )}
     </>

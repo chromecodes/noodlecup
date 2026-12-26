@@ -1,10 +1,24 @@
 import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { GitPullRequest, Globe, Info, MessagesSquare, Plus, Terminal, X } from "lucide-react";
+import {
+  Database,
+  FlaskConical,
+  Files,
+  GitPullRequest,
+  Globe,
+  Info,
+  MessagesSquare,
+  Plus,
+  ScrollText,
+  Send,
+  Terminal,
+  X,
+} from "lucide-react";
 import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
 import type { ThreadContext } from "../api.js";
 import type { ModuleContext, NoodlecupModule } from "../modules/types.js";
 import { getModules } from "../modules/registry.js";
 import { cn } from "../lib/cn.js";
+import type { UiContextChip } from "../lib/uiContextChip.js";
 import { getDesktopBridge } from "../lib/desktopBridge.js";
 import {
   addPanelTab,
@@ -16,12 +30,17 @@ import {
   type RightPanelTab,
   type RightPanelTabKind,
 } from "../lib/rightPanelPrefs.js";
+import { ApiTab } from "./panel/ApiTab.js";
 import { BrowserTab } from "./panel/BrowserTab.js";
+import { DbTab } from "./panel/DbTab.js";
+import { FilesTab } from "./panel/FilesTab.js";
 import { GitDiffTab } from "./panel/GitDiffTab.js";
 import { InfoTab } from "./panel/InfoTab.js";
+import { LogsTab } from "./panel/LogsTab.js";
 import { ModuleTab } from "./panel/ModuleTab.js";
 import { ParallelChatTab } from "./panel/ParallelChatTab.js";
 import { TerminalTab } from "./panel/TerminalTab.js";
+import { TestsTab } from "./panel/TestsTab.js";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "./ui/menu.js";
 
 /** Everything the panel tabs need from the shell (no prop drilling through App). */
@@ -47,6 +66,11 @@ export interface RightPanelDeps {
   onError: (message: string) => void;
   /** Browser recipes "Run in chat": insert text into the main composer. */
   onInsertComposerText: (text: string) => void;
+  /**
+   * Phase T9 D3: the Element Picker attaches a structured UI-context chip to
+   * the composer draft (removable visual chip instead of raw text dump).
+   */
+  onAttachUiContextChip?: (chip: UiContextChip) => void;
 }
 
 const TAB_ICON: Record<RightPanelTabKind, typeof Info> = {
@@ -56,6 +80,11 @@ const TAB_ICON: Record<RightPanelTabKind, typeof Info> = {
   browser: Globe,
   chat: MessagesSquare,
   module: Info,
+  files: Files,
+  logs: ScrollText,
+  api: Send,
+  db: Database,
+  tests: FlaskConical,
 };
 
 const KIND_LABEL: Record<Exclude<RightPanelTabKind, "module">, string> = {
@@ -64,6 +93,11 @@ const KIND_LABEL: Record<Exclude<RightPanelTabKind, "module">, string> = {
   terminal: "Terminal",
   browser: "Browser",
   chat: "Parallel Chat",
+  files: "Files",
+  logs: "Logs",
+  api: "API",
+  db: "DB",
+  tests: "Tests",
 };
 
 /**
@@ -158,6 +192,7 @@ export function RightPanel({
         return (
           <GitDiffTab
             projectId={deps.project?.id ?? null}
+            threadId={deps.thread?.id ?? null}
             profiles={deps.profiles}
             activeProfileId={deps.profile?.id ?? null}
             onInsertComposerText={deps.onInsertComposerText}
@@ -177,6 +212,29 @@ export function RightPanel({
             }}
             projectId={deps.project?.id ?? null}
             onInsertComposerText={deps.onInsertComposerText}
+            {...(deps.onAttachUiContextChip ? { onAttachUiContextChip: deps.onAttachUiContextChip } : {})}
+          />
+        );
+      // ---- Phase T9 D2: developer tabs ----
+      case "files":
+        return (
+          <FilesTab
+            projectId={deps.project?.id ?? null}
+            onInsertComposerText={deps.onInsertComposerText}
+            onError={deps.onError}
+          />
+        );
+      case "logs":
+        return <LogsTab onError={deps.onError} />;
+      case "api":
+        return <ApiTab projectId={deps.project?.id ?? null} />;
+      case "db":
+        return <DbTab />;
+      case "tests":
+        return (
+          <TestsTab
+            projectId={deps.project?.id ?? null}
+            onError={deps.onError}
           />
         );
       case "chat":
@@ -288,6 +346,30 @@ export function RightPanel({
             <MenuItem onClick={() => addTab("chat")}>
               <MessagesSquare className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
               <span>Parallel Chat</span>
+            </MenuItem>
+            <MenuSeparator />
+            <div className="px-2.5 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">
+              Developer
+            </div>
+            <MenuItem onClick={() => addTab("files")}>
+              <Files className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Files</span>
+            </MenuItem>
+            <MenuItem onClick={() => addTab("logs")}>
+              <ScrollText className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Logs</span>
+            </MenuItem>
+            <MenuItem onClick={() => addTab("api")}>
+              <Send className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>API</span>
+            </MenuItem>
+            <MenuItem onClick={() => addTab("db")}>
+              <Database className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>DB</span>
+            </MenuItem>
+            <MenuItem onClick={() => addTab("tests")}>
+              <FlaskConical className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Tests</span>
             </MenuItem>
             <MenuSeparator />
             <div className="px-2.5 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">

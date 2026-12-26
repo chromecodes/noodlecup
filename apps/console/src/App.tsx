@@ -22,6 +22,8 @@ import { WorkspaceTopBar } from "./components/WorkspaceTopBar.js";
 import { Button } from "./components/ui/button.js";
 import { formatMessageWithAttachments, type DraftAttachment } from "./lib/attachments.js";
 import { getDesktopBridge } from "./lib/desktopBridge.js";
+import { buildOpenInPayload, type FileReference } from "./lib/fileLinks.js";
+import { formatUiContextPrompt, type AttachedUiContextChip } from "./lib/uiContextChip.js";
 import { clearDraft, loadDraft, saveDraft } from "./lib/draftStore.js";
 import { triggerDownload } from "./lib/exportData.js";
 import { deriveThreadTitle } from "./lib/format.js";
@@ -103,6 +105,9 @@ export function App() {
   const [manageOpen, setManageOpen] = useState(false);
   const [composer, setComposer] = useState("");
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  // Phase T9 D3: structured UI-context chips (Element Picker) attached to the
+  // composer draft — removable visual chips, serialized into the message on send.
+  const [uiChips, setUiChips] = useState<AttachedUiContextChip[]>([]);
   const [gitStatus, setGitStatus] = useState<GitStatus | null>(null);
   const [gitLoading, setGitLoading] = useState(false);
   // Queue/steer-while-streaming (blueprint §4.2.2) + Ctrl+K palette + focus.
@@ -620,6 +625,8 @@ export function App() {
   const handleSelectThread = (id: string) => {
     setComposingNew(false);
     ws.setActiveThreadId(id);
+    // UI-context chips belong to the draft of the thread they were picked in.
+    setUiChips([]);
     // Clicking a thread from any module lands in Chat.
     selectModule("chat");
   };
@@ -666,17 +673,66 @@ export function App() {
     );
   };
 
-  /** Safe server-backed launcher: VS Code / Cursor / Zed / OS file manager. */
+  /**
+   * Safe server-backed launcher: VS Code / Cursor / Zed / OS file manager.
+   * Phase T9 D1: prefers the thread's active worktree (`POST /api/threads/:id/open-in`)
+   * and falls back to the project-root route when that endpoint is missing.
+   */
   const handleOpenInApp = async (app: OpenInAppInput["app"]) => {
+    const threadId = ws.activeThreadId;
     const projectId = ws.activeThread?.projectId;
-    if (!projectId) {
+    if (!threadId && !projectId) {
       ws.setError("This thread has no project to open.");
       return;
     }
     try {
-      await api.openProjectInApp(projectId, app);
+      if (threadId) {
+        await api.openThreadIn(threadId, { app });
+        return;
+      }
+      await api.openProjectInApp(projectId!, app);
     } catch (e: unknown) {
-      reportApiError(e);
+      if (isMissingEndpoint(e) && projectId) {
+        try {
+          await api.openProjectInApp(projectId, app);
+        } catch (e2: unknown) {
+          reportApiError(e2);
+        }
+      } else {
+        reportApiError(e);
+      }
+    }
+  };
+
+  /**
+   * Phase T9 D1: open a clickable `file:line` reference in an IDE — thread
+   * worktree first (with path/line/column), then project root, then the
+   * app-only fallback for older servers.
+   */
+  const handleOpenFileReference = async (app: OpenInAppInput["app"], ref: FileReference) => {
+    const threadId = ws.activeThreadId;
+    const projectId = ws.activeThread?.projectId ?? null;
+    const payload = buildOpenInPayload(ref, app);
+    try {
+      if (threadId) {
+        await api.openThreadIn(threadId, payload);
+        return;
+      }
+      if (projectId) {
+        await api.openProjectInPath(projectId, payload);
+        return;
+      }
+      ws.setError("This thread has no project to open.");
+    } catch (e: unknown) {
+      if (isMissingEndpoint(e) && projectId) {
+        try {
+          await api.openProjectInApp(projectId, app);
+        } catch (e2: unknown) {
+          reportApiError(e2);
+        }
+      } else {
+        reportApiError(e);
+      }
     }
   };
 
@@ -710,7 +766,11 @@ export function App() {
   };
 
   const handleSend = async () => {
-    const payload = formatMessageWithAttachments(composer, attachments);
+    // Phase T9 D3: attached UI-context chips serialize into the message ahead
+    // of the draft text (token-lean Markdown via formatUiContextPrompt).
+    const chipText = uiChips.map(formatUiContextPrompt).join("\n\n");
+    const basePayload = formatMessageWithAttachments(composer, attachments);
+    const payload = chipText ? (basePayload ? `${chipText}\n\n${basePayload}` : chipText) : basePayload;
     const threadId = ws.activeThreadId;
     if (!payload || !threadId) return;
     const prevComposer = composer;
@@ -720,6 +780,8 @@ export function App() {
     composerDirtyRef.current = false;
     try {
       await api.sendMessage(threadId, payload);
+      // Chips are only dropped once the message is safely on its way.
+      setUiChips([]);
       clearDraft(threadId);
       for (const att of prevAttachments) {
         if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
@@ -865,6 +927,7 @@ export function App() {
           onRetry={() => void handleRetryTurn()}
           openSearchRequest={searchRequestToken}
           threadTitle={ws.activeThread.title}
+          onOpenFileReference={handleOpenFileReference}
         />
         <MessageQueueBar
           items={queue}
@@ -894,6 +957,8 @@ export function App() {
           onEffortChange={(effort) => { void ws.patchActive({ effort }); }}
           attachments={attachments}
           onAttachmentsChange={setAttachments}
+          uiContextChips={uiChips}
+          onRemoveUiContextChip={(id) => setUiChips((cur) => cur.filter((c) => c.id !== id))}
           threadId={ws.activeThreadId}
           threads={ws.threads}
           projectId={ws.activeThread.projectId}
@@ -998,6 +1063,10 @@ export function App() {
       composerDirtyRef.current = true;
       setComposer((cur) => (cur.trim().length > 0 ? `${cur}\n\n${text}` : text));
     },
+    // Phase T9 D3: Element Picker attaches structured, removable UI chips.
+    onAttachUiContextChip: (chip) => {
+      setUiChips((cur) => [...cur, { ...chip, id: newTabId() }]);
+    },
   };
 
   // Ctrl+K palette entries: threads, modules, and shell actions (blueprint §4.6).
@@ -1091,6 +1160,8 @@ export function App() {
         onExport={(format) => {
           if (ws.activeThread) void exportThread(ws.activeThread, format);
         }}
+        threads={ws.threads}
+        onOpenThread={handleSelectThread}
       />
     ) : null;
 

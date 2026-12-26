@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { History } from "lucide-react";
+import { History, SlidersHorizontal } from "lucide-react";
 import type { GitStatus, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
 import { api, type CheckpointRecord, type ThreadContext } from "../../api.js";
 import { compactPath } from "../../lib/projects.js";
 import { CopyButton } from "../CopyButton.js";
 import { ProviderIcon } from "../ProviderIcon.js";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.js";
+import { ThreadMcpOverridesPanel } from "./ThreadMcpOverridesPopover.js";
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -53,9 +55,12 @@ export function InfoTab({
   // nothing when the endpoint is absent (404/501) or the thread has none.
   // Hooks stay above the early return so the order never changes.
   const [checkpoints, setCheckpoints] = useState<CheckpointRecord[] | null>(null);
+  // Phase T9.5: per-thread MCP override count badge (0 = inherits everything).
+  const [mcpOverrideCount, setMcpOverrideCount] = useState(0);
   useEffect(() => {
     if (!thread) {
       setCheckpoints(null);
+      setMcpOverrideCount(0);
       return;
     }
     let cancelled = false;
@@ -185,6 +190,37 @@ export function InfoTab({
         ) : (
           <Dash />
         )}
+      </Row>
+
+      {/* Phase T9.5: per-thread MCP tool overrides */}
+      <Row label="MCP Tools">
+        <Popover>
+          <PopoverTrigger
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-hairline)] px-2 py-1 text-[11px] text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+            title="Per-thread MCP server & tool overrides"
+            aria-label="Open per-thread MCP overrides"
+          >
+            <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+            <span>Overrides…</span>
+            {mcpOverrideCount > 0 ? (
+              <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--surface-selected)] px-1 text-[9.5px] font-semibold text-[var(--primary)]">
+                {mcpOverrideCount}
+              </span>
+            ) : null}
+          </PopoverTrigger>
+          <PopoverContent side="bottom" align="start" className="p-0">
+            <ThreadMcpOverridesPanel
+              threadId={thread.id}
+              projectId={project?.id ?? null}
+              onOverrideCountChange={setMcpOverrideCount}
+            />
+          </PopoverContent>
+        </Popover>
+        <span className="mt-1 block text-[10px] text-[var(--subtle-foreground)]">
+          {mcpOverrideCount > 0
+            ? `${mcpOverrideCount} server override${mcpOverrideCount === 1 ? "" : "s"} on this thread.`
+            : "Inherits the global/project MCP policy."}
+        </span>
       </Row>
 
       {checkpoints ? (

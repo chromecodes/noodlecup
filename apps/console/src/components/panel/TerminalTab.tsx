@@ -4,10 +4,24 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { Eraser, RotateCw } from "lucide-react";
-import { wsUrl } from "../../api.js";
+import { api, wsUrl } from "../../api.js";
 import { cn } from "../../lib/cn.js";
 import { newTabId } from "../../lib/rightPanelPrefs.js";
 import { Button } from "../ui/button.js";
+import { ProcessPill } from "../ProcessPill.js";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  toSelectItems,
+} from "../ui/select.js";
+
+const BACKEND_OPTIONS = [
+  { value: "pty", label: "PTY" },
+  { value: "tmux", label: "tmux" },
+] as const;
 
 const TERMINAL_MIN_COLS = 2;
 const TERMINAL_MAX_COLS = 500;
@@ -87,12 +101,35 @@ export function TerminalTab({
   const [exited, setExited] = useState(false);
   const [connected, setConnected] = useState(false);
   const [generation, setGeneration] = useState(0);
+  // Phase T9 D7: PTY (portable default) vs tmux (persistent, isolated socket).
+  const [backend, setBackend] = useState<"pty" | "tmux">("pty");
+  /** null = the server does not report tmux availability yet (honest unknown). */
+  const [tmuxAvailable, setTmuxAvailable] = useState<boolean | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const termIdRef = useRef<string>(newTabId());
   const exitedRef = useRef(false);
   const openedRef = useRef(false);
+  const backendRef = useRef(backend);
+  backendRef.current = backend;
+
+  // One-shot tmux availability probe (GET /api/processes → summary.tmuxAvailable).
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .listProcesses()
+      .then((res) => {
+        if (cancelled) return;
+        setTmuxAvailable(res.ok ? res.data?.summary?.tmuxAvailable ?? false : false);
+      })
+      .catch(() => {
+        if (!cancelled) setTmuxAvailable(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Create and own the xterm.js instance once per mount.
   useEffect(() => {
@@ -190,6 +227,8 @@ export function TerminalTab({
         termId,
         cols: clampDimension(term?.cols ?? 80, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS, 80),
         rows: clampDimension(term?.rows ?? 24, TERMINAL_MIN_ROWS, TERMINAL_MAX_ROWS, 24),
+        // Phase T9 D7: persistence backend (older servers ignore the field).
+        backend: backendRef.current,
         ...(projectId ? { projectId } : {}),
         ...(threadId ? { threadId } : {}),
       }));
@@ -254,6 +293,18 @@ export function TerminalTab({
     setGeneration((g) => g + 1);
   }, []);
 
+  /** Phase T9 D7: switch PTY ↔ tmux and relaunch on the new backend. */
+  const switchBackend = useCallback(
+    (next: "pty" | "tmux") => {
+      if (next === backendRef.current) return;
+      if (next === "tmux" && tmuxAvailable === false) return; // honest: no tmux here
+      setBackend(next);
+      backendRef.current = next;
+      restart();
+    },
+    [restart, tmuxAvailable],
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--surface-recessed)]">
       {/* Minimal header: status, shell label, Clear, Restart */}
@@ -271,6 +322,34 @@ export function TerminalTab({
           {exited ? "exited" : connected ? "running" : "connecting…"}
         </span>
         <span className="ml-auto flex items-center gap-1">
+          {/* Phase T9 D7: backend selector — tmux disabled with an honest hint */}
+          <Select
+            value={backend}
+            onValueChange={(v) => switchBackend(v === "tmux" ? "tmux" : "pty")}
+            items={toSelectItems(BACKEND_OPTIONS.map((o) => ({ value: o.value, label: o.label })))}
+          >
+            <SelectTrigger
+              aria-label="Terminal backend"
+              title={
+                tmuxAvailable === false
+                  ? "tmux not installed — the portable PTY backend is used (honest fallback)"
+                  : tmuxAvailable === null
+                    ? "tmux availability not reported by this server yet"
+                    : "PTY (portable) or tmux (persistent session on an isolated socket)"
+              }
+              className="h-6 w-[74px] px-1.5 text-[10px]"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {BACKEND_OPTIONS.map((o) => (
+                <SelectItem key={o.value} value={o.value} disabled={o.value === "tmux" && tmuxAvailable !== true}>
+                  {o.value === "tmux" && tmuxAvailable !== true ? "tmux (not installed)" : o.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <ProcessPill />
           <Button
             variant="ghost"
             size="icon-sm"

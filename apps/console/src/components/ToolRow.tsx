@@ -2,6 +2,7 @@ import { useState } from "react";
 import { FileText, Folder, Pencil, Search, Terminal, Wrench } from "lucide-react";
 import { formatToolAction, type ToolCategory } from "../lib/processFormat.js";
 import type { TimelineItem } from "../lib/timeline.js";
+import { FileReferenceText, type OpenInAppHandler } from "./FileReferenceLink.js";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.js";
 
 function CategoryIcon({ category }: { category: ToolCategory }) {
@@ -16,7 +17,14 @@ function CategoryIcon({ category }: { category: ToolCategory }) {
   }
 }
 
-export function ToolRow({ item }: { item: Extract<TimelineItem, { kind: "tool" }> }) {
+export function ToolRow({
+  item,
+  onOpenFileReference,
+}: {
+  item: Extract<TimelineItem, { kind: "tool" }>;
+  /** Phase T9 D1: clickable `file:line` references inside error output. */
+  onOpenFileReference?: OpenInAppHandler;
+}) {
   const [open, setOpen] = useState(false);
   const action = formatToolAction(item);
 
@@ -47,7 +55,9 @@ export function ToolRow({ item }: { item: Extract<TimelineItem, { kind: "tool" }
           </pre>
         ) : null}
         {item.error ? (
-          <div className="text-[var(--destructive-text)]">{item.error}</div>
+          <div className="text-[var(--destructive-text)]">
+            <FileReferenceText text={item.error} {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})} />
+          </div>
         ) : null}
       </CollapsibleContent>
     </Collapsible>

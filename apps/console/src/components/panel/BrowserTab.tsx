@@ -25,7 +25,7 @@ import type { BrowserExtensionStatus, BrowserPolicy, BrowserSessionState, Browse
 import { api, wsUrl, type BrowserWsMessage } from "../../api.js";
 import { mapClientPointToViewport, playwrightKey } from "../../lib/browserPointer.js";
 import { normalizePreviewUrl } from "../../lib/browserUrl.js";
-import { formatUiContextPrompt, normalizeUiContextChip } from "../../lib/uiContextChip.js";
+import { formatUiContextPrompt, normalizeUiContextChip, type UiContextChip } from "../../lib/uiContextChip.js";
 import { cn } from "../../lib/cn.js";
 import {
   getDesktopBridge,
@@ -130,6 +130,7 @@ export function BrowserTab({
   onUrlChange,
   projectId,
   onInsertComposerText,
+  onAttachUiContextChip,
 }: {
   /** Stable native WebContentsView id (threadId:tabId) from RightPanel. */
   viewId?: string;
@@ -140,6 +141,12 @@ export function BrowserTab({
   projectId?: string | null;
   /** "Run in chat" from the recipes drawer inserts into the composer. */
   onInsertComposerText?: (text: string) => void;
+  /**
+   * Phase T9 D3: when provided, the Element Picker attaches a structured,
+   * removable UI-context chip to the composer draft instead of dumping raw
+   * text inline (falls back to the text path when absent).
+   */
+  onAttachUiContextChip?: (chip: UiContextChip) => void;
 }) {
   const [mode, setMode] = useState<ViewMode>(loadMode);
   const desktopBridge = getDesktopBridge();
@@ -175,6 +182,7 @@ export function BrowserTab({
             onUrlChange={onUrlChange}
             projectId={projectId}
             onInsertComposerText={onInsertComposerText}
+            {...(onAttachUiContextChip ? { onAttachUiContextChip } : {})}
           />
         ) : (
           <LiveAgentBrowser initialUrl={initialUrl} onUrlChange={onUrlChange} projectId={projectId} onInsertComposerText={onInsertComposerText} />
@@ -313,6 +321,7 @@ function NativeAgentBrowser({
   onUrlChange,
   projectId,
   onInsertComposerText,
+  onAttachUiContextChip,
 }: {
   bridge: DesktopBridge;
   viewId: string;
@@ -320,6 +329,8 @@ function NativeAgentBrowser({
   onUrlChange?: (url: string) => void;
   projectId?: string | null;
   onInsertComposerText?: (text: string) => void;
+  /** Phase T9 D3: structured removable UI-context chip seam. */
+  onAttachUiContextChip?: (chip: UiContextChip) => void;
 }) {
   const [viewState, setViewState] = useState<DesktopBrowserViewState | null>(null);
   const [draft, setDraft] = useState(initialUrl ?? "");
@@ -561,6 +572,13 @@ function NativeAgentBrowser({
           return;
         }
         const chip = normalizeUiContextChip(raw);
+        if (onAttachUiContextChip) {
+          // Phase T9 D3: structured removable chip (keeps T3 #10366/#23139
+          // partial-safe guarantees — a chip always exists, even w/o screenshot).
+          onAttachUiContextChip(chip);
+          setHint(`Attached ${chip.selector}${chip.reactSource ? ` (${chip.reactSource.file}:${chip.reactSource.line})` : ""} as a composer chip.`);
+          return;
+        }
         const prompt = formatUiContextPrompt(chip);
         if (onInsertComposerText) {
           onInsertComposerText(prompt);

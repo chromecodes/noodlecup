@@ -4,6 +4,7 @@ import {
   Eye,
   GitBranch,
   GitCommitHorizontal,
+  GitPullRequest,
   Loader2,
   MessageSquarePlus,
   Plus,
@@ -24,7 +25,11 @@ import {
   type DiffSide,
   type ParsedDiffLine,
 } from "../../lib/diffAnnotations.js";
+import { buildOpenInPayload } from "../../lib/fileLinks.js";
+import type { PrWatchRecord, PrWatchUntilState } from "../../lib/phaseT9Types.js";
+import { FileReferenceText, type OpenInAppHandler } from "../FileReferenceLink.js";
 import { CopyButton } from "../CopyButton.js";
+import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
 import { Input, Textarea } from "../ui/input.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.js";
@@ -36,6 +41,20 @@ import {
   SelectValue,
   toSelectItems,
 } from "../ui/select.js";
+
+/** Surface a server error's own message (never the raw fetch wrapper). */
+function errText(e: unknown): string {
+  return e instanceof ApiError && typeof e.json?.error === "string"
+    ? e.json.error
+    : e instanceof Error
+      ? e.message
+      : String(e);
+}
+
+const WATCH_UNTIL_OPTIONS = [
+  { value: "checks", label: "Until checks finish" },
+  { value: "merged", label: "Until merged" },
+] as const satisfies ReadonlyArray<{ value: PrWatchUntilState; label: string }>;
 
 const STATUS_STYLE: Record<GitDiffFile["status"], string> = {
   modified: "border-[var(--surface-warning-border)] bg-[var(--surface-warning)] text-[var(--warning-text)]",
@@ -63,6 +82,7 @@ function DiffLine({
   onAddAnnotation,
   onDeleteAnnotation,
   onCancelDraft,
+  onOpenFileReference,
 }: {
   filePath: string;
   parsed: ParsedDiffLine;
@@ -72,6 +92,7 @@ function DiffLine({
   onAddAnnotation: (line: number, side: DiffSide, text: string) => void;
   onDeleteAnnotation: (id: string) => void;
   onCancelDraft: () => void;
+  onOpenFileReference?: OpenInAppHandler;
 }) {
   const [draft, setDraft] = useState("");
   const line = parsed.raw;
@@ -115,7 +136,11 @@ function DiffLine({
           {lineNum ?? ""}
         </span>
         <span className="min-w-0 flex-1 whitespace-pre-wrap break-all">
-          {line.length > 0 ? line : "\u00a0"}
+          {line.length > 0 ? (
+            <FileReferenceText text={line} {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})} />
+          ) : (
+            "\u00a0"
+          )}
         </span>
       </div>
 
@@ -179,6 +204,7 @@ function FileRow({
   onDeleteAnnotation,
   onStage,
   onUnstage,
+  onOpenFileReference,
 }: {
   file: GitDiffFile;
   writeEnabled: boolean;
@@ -188,6 +214,7 @@ function FileRow({
   onDeleteAnnotation: (id: string) => void;
   onStage: (path: string) => void;
   onUnstage: (path: string) => void;
+  onOpenFileReference?: OpenInAppHandler;
 }) {
   const [open, setOpen] = useState(false);
   const [activeDraftKey, setActiveDraftKey] = useState<string | null>(null);
@@ -212,7 +239,7 @@ function FileRow({
             {STATUS_LABEL[file.status]}
           </span>
           <span className="min-w-0 flex-1 truncate font-mono text-[11px]" title={file.path}>
-            {file.path}
+            <FileReferenceText text={file.path} {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})} />
           </span>
           {fileAnnotationCount > 0 ? (
             <span className="shrink-0 rounded bg-[var(--surface-selected)] px-1 py-px text-[9.5px] font-medium text-[var(--primary)]">
@@ -261,6 +288,7 @@ function FileRow({
                   onCancelDraft={() => setActiveDraftKey(null)}
                   onAddAnnotation={(line, s, text) => onAddAnnotation(file.path, line, s, text)}
                   onDeleteAnnotation={onDeleteAnnotation}
+                  {...(onOpenFileReference ? { onOpenFileReference } : {})}
                 />
               );
             })
@@ -283,6 +311,7 @@ function FileRow({
  */
 export function GitDiffTab({
   projectId,
+  threadId = null,
   profiles = [],
   activeProfileId = null,
   onInsertComposerText,
@@ -290,6 +319,8 @@ export function GitDiffTab({
   refreshTick = 0,
 }: {
   projectId: string | null;
+  /** Active thread — PR watches wake this thread on state transitions. */
+  threadId?: string | null;
   profiles?: ProfileRecord[];
   activeProfileId?: string | null;
   onInsertComposerText?: (text: string) => void;
@@ -308,6 +339,93 @@ export function GitDiffTab({
   const [annotations, setAnnotations] = useState<DiffAnnotation[]>([]);
   const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewing, setReviewing] = useState(false);
+
+  // ---- Phase T9.3: PR Watch push wakeups ----
+  const [watches, setWatches] = useState<PrWatchRecord[] | null>(null);
+  const [watchOpen, setWatchOpen] = useState(false);
+  const [watchRepo, setWatchRepo] = useState("");
+  const [watchNumber, setWatchNumber] = useState("");
+  const [watchUntil, setWatchUntil] = useState<PrWatchUntilState>("checks");
+  const [watchBusy, setWatchBusy] = useState(false);
+  const [watchError, setWatchError] = useState<string | null>(null);
+
+  const loadWatches = useCallback(async () => {
+    try {
+      const res = await api.listPrWatches();
+      setWatches(res.ok ? res.data : null);
+    } catch {
+      setWatches(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadWatches();
+  }, [loadWatches]);
+
+  const projectWatches = useMemo(
+    () => (watches ?? []).filter((w) => (projectId === null ? true : w.projectId === projectId)),
+    [watches, projectId],
+  );
+  const activeWatches = projectWatches.filter((w) => w.status === "watching");
+
+  const handleWatch = async () => {
+    const repository = watchRepo.trim();
+    const prNumber = Number(watchNumber.trim());
+    if (!repository || !Number.isInteger(prNumber) || prNumber < 1) {
+      setWatchError("Repository (owner/repo) and a valid PR number are required.");
+      return;
+    }
+    setWatchBusy(true);
+    setWatchError(null);
+    try {
+      await api.createPrWatch({
+        projectId,
+        threadId,
+        repository,
+        prNumber,
+        untilState: watchUntil,
+      });
+      setWatchRepo("");
+      setWatchNumber("");
+      await loadWatches();
+    } catch (e) {
+      setWatchError(errText(e));
+    } finally {
+      setWatchBusy(false);
+    }
+  };
+
+  const handleWatchAction = async (id: string, action: "check" | "unwatch") => {
+    setWatchBusy(true);
+    setWatchError(null);
+    try {
+      if (action === "check") await api.checkPrWatchNow(id);
+      else await api.deletePrWatch(id);
+      await loadWatches();
+    } catch (e) {
+      setWatchError(errText(e));
+    } finally {
+      setWatchBusy(false);
+    }
+  };
+
+  /** D1: open a `file:line` reference from the diff in an IDE. */
+  const handleOpenFileReference: OpenInAppHandler = async (app, ref) => {
+    if (!projectId) return;
+    try {
+      await api.openProjectInPath(projectId, buildOpenInPayload(ref, app));
+    } catch (e) {
+      if (isMissingEndpoint(e)) {
+        try {
+          await api.openProjectInApp(projectId, app);
+        } catch (e2) {
+          onError?.(errText(e2));
+        }
+      } else {
+        onError?.(errText(e));
+      }
+    }
+  };
   const alternateProfile =
     profiles.find((p) => p.id !== activeProfileId)?.id ?? profiles[0]?.id ?? "";
   const [reviewProfileId, setReviewProfileId] = useState<string>(alternateProfile);
@@ -474,6 +592,130 @@ export function GitDiffTab({
           </span>
         ) : null}
         <span className="ml-auto flex shrink-0 items-center gap-1">
+          {/* Phase T9.3: compact Watch PR / Watching badge + popover */}
+          <Popover open={watchOpen} onOpenChange={setWatchOpen}>
+            <PopoverTrigger
+              className={cn(
+                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[10px] font-medium transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                activeWatches.length > 0
+                  ? "text-[var(--primary)] hover:bg-[var(--state-hover)]"
+                  : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+              )}
+              title={activeWatches.length > 0 ? `${activeWatches.length} active PR watch(es)` : "Watch a pull request"}
+              aria-label={activeWatches.length > 0 ? `Watching ${activeWatches.length} pull requests` : "Watch pull request"}
+            >
+              <GitPullRequest className="h-3 w-3" aria-hidden="true" />
+              <span>{activeWatches.length > 0 ? `Watching ${activeWatches.length}` : "Watch PR"}</span>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-80 space-y-2.5 p-3">
+              <div className="text-xs font-medium text-[var(--foreground)]">PR Watch</div>
+              <p className="text-[11px] text-[var(--muted-foreground)]">
+                The server polls (or receives a webhook for) this PR and wakes the thread when checks,
+                comments, reviews, conflicts, merge, or close change state.
+              </p>
+
+              {watches === null ? (
+                <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2.5 py-2 text-[11px] text-[var(--subtle-foreground)]">
+                  Not available on this server yet — PR watches ship with a newer Noodlecup server.
+                </div>
+              ) : projectWatches.length === 0 ? (
+                <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2.5 py-2 text-[11px] text-[var(--subtle-foreground)]">
+                  No watches for this project yet.
+                </div>
+              ) : (
+                <div className="max-h-44 space-y-1.5 overflow-y-auto">
+                  {projectWatches.map((watch) => (
+                    <div key={watch.id} className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2.5 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--foreground)]" title={watch.url ?? undefined}>
+                          {watch.repository}#{watch.prNumber}
+                        </span>
+                        <Badge variant={watch.status === "watching" ? "success" : watch.status === "paused" ? "warning" : "muted"}>
+                          {watch.status}
+                        </Badge>
+                        {watch.lastChecksState ? (
+                          <Badge variant={watch.lastChecksState === "pass" ? "success" : watch.lastChecksState === "fail" ? "destructive" : "muted"}>
+                            checks: {watch.lastChecksState}
+                          </Badge>
+                        ) : null}
+                        {watch.lastMergeable === false ? <Badge variant="destructive">conflict</Badge> : null}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--subtle-foreground)]">
+                        <span>until {watch.untilState === "merged" ? "merged" : "checks finish"}</span>
+                        {watch.lastCheckedAt ? <span>· checked {new Date(watch.lastCheckedAt).toLocaleTimeString()}</span> : null}
+                        {watch.url ? (
+                          <a href={watch.url} target="_blank" rel="noopener noreferrer" className="ml-auto text-[var(--primary)] hover:underline">
+                            Open PR
+                          </a>
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={watchBusy}
+                          onClick={() => void handleWatchAction(watch.id, "check")}
+                          className="cursor-pointer rounded px-1 py-0.5 text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] disabled:opacity-40"
+                        >
+                          Check now
+                        </button>
+                        <button
+                          type="button"
+                          disabled={watchBusy}
+                          onClick={() => void handleWatchAction(watch.id, "unwatch")}
+                          className="cursor-pointer rounded px-1 py-0.5 text-[var(--destructive-text)] transition hover:bg-[var(--state-hover)] disabled:opacity-40"
+                        >
+                          Unwatch
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* New watch form */}
+              <div className="space-y-1.5 border-t border-[var(--border-hairline)] pt-2">
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    value={watchRepo}
+                    onChange={(e) => setWatchRepo(e.target.value)}
+                    placeholder="owner/repo"
+                    aria-label="Repository slug"
+                    className="h-7 min-w-0 flex-1 px-2 font-mono text-[11px]"
+                  />
+                  <Input
+                    value={watchNumber}
+                    onChange={(e) => setWatchNumber(e.target.value)}
+                    placeholder="#"
+                    inputMode="numeric"
+                    aria-label="Pull request number"
+                    className="h-7 w-14 shrink-0 px-2 font-mono text-[11px]"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Select
+                    value={watchUntil}
+                    onValueChange={(v) => setWatchUntil(v === "merged" ? "merged" : "checks")}
+                    items={toSelectItems(WATCH_UNTIL_OPTIONS.map((o) => ({ value: o.value, label: o.label })))}
+                  >
+                    <SelectTrigger aria-label="Watch until" className="h-7 flex-1 px-2 text-[11px]">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {WATCH_UNTIL_OPTIONS.map((o) => (
+                        <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button variant="default" size="sm" className="h-7 px-2 text-[11px]" disabled={watchBusy || !projectId} onClick={() => void handleWatch()}>
+                    {watchBusy ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : null}
+                    <span>Watch</span>
+                  </Button>
+                </div>
+                {watchError ? <div className="text-[11px] text-[var(--destructive-text)]">{watchError}</div> : null}
+                {!projectId ? (
+                  <div className="text-[10px] text-[var(--subtle-foreground)]">Open a thread with a project to watch its PRs.</div>
+                ) : null}
+              </div>
+            </PopoverContent>
+          </Popover>
           {diff && files.length > 0 && profiles.length > 0 ? (
             <Popover open={reviewOpen} onOpenChange={setReviewOpen}>
               <PopoverTrigger
@@ -550,6 +792,7 @@ export function GitDiffTab({
               onDeleteAnnotation={deleteAnnotation}
               onStage={(path) => void runWrite(() => api.gitStage(projectId, [path]), "Staged")}
               onUnstage={(path) => void runWrite(() => api.gitUnstage(projectId, [path]), "Unstaged")}
+              onOpenFileReference={handleOpenFileReference}
             />
           ))
         )}

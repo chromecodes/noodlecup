@@ -24,6 +24,39 @@ import type {
   TailscaleStatus,
 } from "./lib/connectionsTypes.js";
 import type {
+  ApiCollectionRecord,
+  ApiRequestInput,
+  ApiRequestRecord,
+  ApiRequestRunResult,
+  DockerComposeStatusResult,
+  InstalledPluginRecord,
+  K8sLogsResult,
+  K8sStatusResult,
+  DbQueryResult,
+  DbTableSummary,
+  McpOauthClient,
+  MeshNode,
+  MeshPreauthKeyResult,
+  MeshSettings,
+  MeshSettingsInput,
+  MeshStatus,
+  PluginInstallInput,
+  PluginMarketplaceEntry,
+  PluginMarketplaceRecord,
+  PluginSkillResult,
+  PrWatchInput,
+  PrWatchRecord,
+  ProcessListResult,
+  ProcessOutputResult,
+  ProjectDevScript,
+  ProjectFileContent,
+  TestRunInput,
+  TestRunKind,
+  TestRunRecord,
+  ThreadMcpOverrideInput,
+  ThreadMcpOverrideRow,
+} from "./lib/phaseT9Types.js";
+import type {
   BrowserDriverSource,
   BrowserExtensionPairResult,
   BrowserExtensionStatus,
@@ -515,6 +548,175 @@ export const api = {
       "GET",
       projectId ? `/api/tickets?projectId=${encodeURIComponent(projectId)}` : "/api/tickets",
     ),
+
+  // ---- Phase T9.1: Sandboxed HTML artifacts ----
+  // `previewUrl`/image URLs are used directly as iframe/img `src` (never
+  // fetched here); only the source text is read, for the copy action.
+  /** HTML source of a stored artifact (optional: degrades when unsupported). */
+  artifactSource: (artifactId: string) =>
+    optionalText(`/api/artifacts/${encodeURIComponent(artifactId)}`),
+  /** Same-origin preview URL served with a strict CSP (iframe `src`). */
+  artifactPreviewUrl: (artifactId: string) => `/api/artifacts/${encodeURIComponent(artifactId)}`,
+  /** Rendered PNG URL for the Download action. */
+  artifactImageUrl: (artifactId: string) => `/api/artifacts/${encodeURIComponent(artifactId)}/image`,
+
+  // ---- Phase T9.2: Self-hosted mesh (Headscale) + OAuth /mcp clients ----
+  getMeshSettings: () => optionalReq<MeshSettings>("GET", "/api/mesh/settings"),
+  /** `apiKey` in the body is write-only → SecretStore; never echoed back. */
+  putMeshSettings: (b: MeshSettingsInput) => req<MeshSettings>("PUT", "/api/mesh/settings", b),
+  getMeshStatus: () => optionalReq<MeshStatus>("GET", "/api/mesh/status"),
+  listMeshNodes: () => optionalReq<MeshNode[]>("GET", "/api/mesh/nodes"),
+  /** Mints a pre-auth key; the key value is returned ONCE (never re-fetched). */
+  mintMeshPreauthKey: (b: { reusable?: boolean; expiresInHours?: number } = {}) =>
+    req<MeshPreauthKeyResult>("POST", "/api/mesh/headscale/preauth-key", b),
+  getMeshComposeTemplate: () =>
+    optionalReq<string | { template?: string; yaml?: string; error?: string }>(
+      "GET",
+      "/api/mesh/headscale/compose-template",
+    ),
+  startMeshHeadscale: () => req<{ ok: true }>("POST", "/api/mesh/headscale/start", {}),
+  stopMeshHeadscale: () => req<{ ok: true }>("POST", "/api/mesh/headscale/stop", {}),
+  /** Registered OAuth 2.0 clients for the exposed /mcp (GET → degrades). */
+  listMcpOauthClients: () => optionalReq<McpOauthClient[]>("GET", "/api/mcp/oauth/clients"),
+  revokeMcpOauthClient: (id: string) =>
+    req<{ ok: true }>("DELETE", `/api/mcp/oauth/clients/${encodeURIComponent(id)}`),
+
+  // ---- Phase T9.3: PR Watch push wakeups ----
+  listPrWatches: () => optionalReq<PrWatchRecord[]>("GET", "/api/pr-watches"),
+  createPrWatch: (b: PrWatchInput) => req<PrWatchRecord>("POST", "/api/pr-watches", b),
+  deletePrWatch: (id: string) => req<{ ok: true }>("DELETE", `/api/pr-watches/${encodeURIComponent(id)}`),
+  checkPrWatchNow: (id: string) =>
+    req<PrWatchRecord | { ok: true }>("POST", `/api/pr-watches/${encodeURIComponent(id)}/check-now`, {}),
+
+  // ---- Phase T9.4: Plugins & Marketplace ----
+  listPlugins: () => optionalReq<InstalledPluginRecord[]>("GET", "/api/plugins"),
+  /** Stages an install — never auto-runs code (safe-by-default). */
+  installPlugin: (b: PluginInstallInput) => req<InstalledPluginRecord>("POST", "/api/plugins/install", b),
+  approvePlugin: (id: string) =>
+    req<InstalledPluginRecord>("POST", `/api/plugins/${encodeURIComponent(id)}/approve`, {}),
+  enablePlugin: (id: string) =>
+    req<InstalledPluginRecord>("POST", `/api/plugins/${encodeURIComponent(id)}/enable`, {}),
+  disablePlugin: (id: string) =>
+    req<InstalledPluginRecord>("POST", `/api/plugins/${encodeURIComponent(id)}/disable`, {}),
+  uninstallPlugin: (id: string) => req<{ ok: true }>("DELETE", `/api/plugins/${encodeURIComponent(id)}`),
+  getPluginSkill: (id: string) =>
+    optionalReq<PluginSkillResult>("GET", `/api/plugins/${encodeURIComponent(id)}/skill`),
+  listPluginMarketplaces: () => optionalReq<PluginMarketplaceRecord[]>("GET", "/api/plugins/marketplaces"),
+  addPluginMarketplace: (b: { name: string; sourceType: "local" | "git" | "index"; sourceRef: string }) =>
+    req<PluginMarketplaceRecord>("POST", "/api/plugins/marketplaces", b),
+  deletePluginMarketplace: (id: string) =>
+    req<{ ok: true }>("DELETE", `/api/plugins/marketplaces/${encodeURIComponent(id)}`),
+  /** Sync returns staged entries; installing stays a separate explicit action. */
+  syncPluginMarketplace: (id: string) =>
+    req<PluginMarketplaceEntry[]>("POST", `/api/plugins/marketplaces/${encodeURIComponent(id)}/sync`, {}),
+
+  // ---- Phase T9.5: Per-thread MCP tool overrides ----
+  listThreadMcpOverrides: (threadId: string) =>
+    optionalReq<ThreadMcpOverrideRow[]>("GET", `/api/threads/${encodeURIComponent(threadId)}/mcp-overrides`),
+  putThreadMcpOverride: (threadId: string, serverId: string, b: ThreadMcpOverrideInput) =>
+    req<ThreadMcpOverrideRow>(
+      "PUT",
+      `/api/threads/${encodeURIComponent(threadId)}/mcp-overrides/${encodeURIComponent(serverId)}`,
+      b,
+    ),
+  deleteThreadMcpOverride: (threadId: string, serverId: string) =>
+    req<{ ok: true }>(
+      "DELETE",
+      `/api/threads/${encodeURIComponent(threadId)}/mcp-overrides/${encodeURIComponent(serverId)}`,
+    ),
+
+  // ---- Developers D1: IDE connect (thread worktree + file:line) ----
+  /** Open the thread's active worktree/project (optionally at path:line:col). */
+  openThreadIn: (
+    threadId: string,
+    b: { app: OpenInAppInput["app"]; path?: string; line?: number; column?: number },
+  ) => req<{ ok: true }>("POST", `/api/threads/${encodeURIComponent(threadId)}/open-in`, b),
+  /** Project-root open-in extended with optional path/line/column. */
+  openProjectInPath: (
+    projectId: string,
+    b: { app: OpenInAppInput["app"]; path?: string; line?: number; column?: number },
+  ) => req<{ ok: true }>("POST", `/api/projects/${encodeURIComponent(projectId)}/open-in`, b),
+
+  // ---- Developers D2: File read seam + dev scripts + port killer ----
+  /**
+   * Read one project file (text-only, bounded, traversal-safe). Secret files
+   * (`.env*`, keys, certs) answer 403 — callers render a calm banner. GET
+   * reads degrade via `optionalReq`.
+   */
+  projectFile: (projectId: string, path: string) =>
+    optionalReq<ProjectFileContent>(
+      "GET",
+      `/api/projects/${encodeURIComponent(projectId)}/file?path=${encodeURIComponent(path)}`,
+    ),
+  listDevScripts: (projectId: string) =>
+    optionalReq<ProjectDevScript[]>("GET", `/api/projects/${encodeURIComponent(projectId)}/dev-scripts`),
+  /** Explicit loopback port kill (server validates PID ownership + audits). */
+  killPort: (port: number) =>
+    req<{ ok: true }>("POST", "/api/services/kill-port", { port, confirm: true }),
+
+  // ---- Developers D4: Docker Compose & Kubernetes (read-mostly) ----
+  listDockerCompose: () =>
+    optionalReq<DockerComposeStatusResult>("GET", "/api/infra/docker-compose"),
+  listK8s: () => optionalReq<K8sStatusResult>("GET", "/api/infra/k8s"),
+  getK8sLogs: (pod: string, namespace?: string | null, lines = 200) => {
+    const params = new URLSearchParams({ name: pod, lines: String(lines) });
+    if (namespace) params.set("namespace", namespace);
+    return optionalReq<K8sLogsResult>("GET", `/api/infra/k8s/logs?${params.toString()}`);
+  },
+
+  // ---- Developers D3: API request collections (Postman-lite) ----
+  listApiCollections: (projectId?: string | null) =>
+    optionalReq<ApiCollectionRecord[]>(
+      "GET",
+      projectId ? `/api/api-collections?projectId=${encodeURIComponent(projectId)}` : "/api/api-collections",
+    ),
+  createApiCollection: (b: { name: string; projectId?: string | null }) =>
+    req<ApiCollectionRecord>("POST", "/api/api-collections", b),
+  deleteApiCollection: (id: string) =>
+    req<{ ok: true }>("DELETE", `/api/api-collections/${encodeURIComponent(id)}`),
+  listApiRequests: (collectionId?: string | null) =>
+    optionalReq<ApiRequestRecord[]>(
+      "GET",
+      collectionId ? `/api/api-requests?collectionId=${encodeURIComponent(collectionId)}` : "/api/api-requests",
+    ),
+  createApiRequest: (b: ApiRequestInput) => req<ApiRequestRecord>("POST", "/api/api-requests", b),
+  patchApiRequest: (id: string, b: ApiRequestInput) =>
+    req<ApiRequestRecord>("PATCH", `/api/api-requests/${encodeURIComponent(id)}`, b),
+  deleteApiRequest: (id: string) => req<{ ok: true }>("DELETE", `/api/api-requests/${encodeURIComponent(id)}`),
+  /** Runs a saved request (SSRF/allowlist + SecretStore ref injection). */
+  runApiRequest: (id: string) =>
+    req<ApiRequestRunResult>("POST", `/api/api-requests/${encodeURIComponent(id)}/run`, {}),
+
+  // ---- Developers D5: Test run history & re-runs ----
+  listTestRuns: (opts: { projectId?: string | null; kind?: TestRunKind; limit?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.projectId) params.set("projectId", opts.projectId);
+    if (opts.kind) params.set("kind", opts.kind);
+    if (opts.limit) params.set("limit", String(opts.limit));
+    const qs = params.toString();
+    return optionalReq<TestRunRecord[]>("GET", qs ? `/api/test-runs?${qs}` : "/api/test-runs");
+  },
+  /** Re-run endpoint degrades to a calm notice while unavailable. */
+  runTestRun: (b: TestRunInput) =>
+    optionalReq<TestRunRecord>("POST", "/api/test-runs/run", b),
+
+  // ---- Read-only DB explorer (DbTab) ----
+  listDbTables: (id: string) =>
+    optionalReq<DbTableSummary[]>("GET", `/api/connections/databases/${encodeURIComponent(id)}/tables`),
+  /** Read-only query (SELECT-only enforced server-side; capped rows). */
+  queryDbConnection: (id: string, sql: string) =>
+    optionalReq<DbQueryResult>("POST", `/api/connections/databases/${encodeURIComponent(id)}/query`, { sql }),
+
+  // ---- Developers D7: Background processes, tmux sessions & memory ----
+  listProcesses: () => optionalReq<ProcessListResult>("GET", "/api/processes"),
+  getProcessOutput: (id: string, lines = 200) =>
+    optionalReq<ProcessOutputResult>(
+      "GET",
+      `/api/processes/${encodeURIComponent(id)}/output?lines=${lines}`,
+    ),
+  /** Clean stop (SIGTERM → timeout → SIGKILL / tmux kill-session), audited. */
+  killProcess: (id: string) =>
+    req<{ ok: true }>("POST", `/api/processes/${encodeURIComponent(id)}/kill`, { confirm: true }),
 };
 
 // ---- Track A response record shapes (mirrors the server contract §3) ----

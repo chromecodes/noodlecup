@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
-import { AppWindow, Code, FolderOpen, MousePointerClick, ShieldAlert, Zap } from "lucide-react";
+import { AppWindow, ChevronDown, Code, FolderOpen, MousePointerClick, ShieldAlert, SlidersHorizontal, Zap } from "lucide-react";
 import type { OpenInAppInput, PatchThreadInput, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
 import { api, type GitConflictRecord } from "../api.js";
 import { cn } from "../lib/cn.js";
+import { countActiveOverrides } from "../lib/threadMcpPolicy.js";
+import { AgentMonitorStrip } from "./AgentMonitorStrip.js";
 import { Input } from "./ui/input.js";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "./ui/menu.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 import { ThreadMenu } from "./ThreadMenu.js";
+import { ThreadMcpOverridesPanel } from "./panel/ThreadMcpOverridesPopover.js";
 
 const OPEN_IN_APPS: Array<{ app: OpenInAppInput["app"]; label: string; icon: typeof Code }> = [
   { app: "vscode", label: "VS Code", icon: Code },
@@ -33,6 +36,8 @@ export function WorkspaceTopBar({
   onRenameCommit,
   onOpenInApp,
   onExport,
+  threads = [],
+  onOpenThread,
 }: {
   thread: ThreadRecord;
   project: ProjectRecord | null;
@@ -44,10 +49,32 @@ export function WorkspaceTopBar({
   onOpenInApp: (app: OpenInAppInput["app"]) => void;
   /** Thread export (Markdown/JSON) via the `⋯` menu. */
   onExport?: (format: "md" | "json") => void;
+  /** Phase T9 D4: all threads for the agent monitoring strip. */
+  threads?: readonly ThreadRecord[];
+  /** Phase T9 D4: quick-jump from the monitoring strip. */
+  onOpenThread?: (threadId: string) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState(thread.title);
+
+  // Phase T9.5: per-thread MCP override count badge (0 → renders nothing).
+  const [mcpOverrideCount, setMcpOverrideCount] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .listThreadMcpOverrides(thread.id)
+      .then((res) => {
+        if (cancelled) return;
+        setMcpOverrideCount(res.ok && res.data ? countActiveOverrides(res.data) : 0);
+      })
+      .catch(() => {
+        if (!cancelled) setMcpOverrideCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [thread.id]);
 
   // M0 Conflict Radar (blueprint §4.4.5): read-only badge + popover. Renders
   // nothing when the endpoint is absent (404/501) or no conflicts exist.
@@ -130,8 +157,30 @@ export function WorkspaceTopBar({
         </span>
       </div>
 
-      {/* Right: Conflict Radar · Open in App (the PanelRight toggle is shell-owned) */}
+      {/* Right: Agent monitor · MCP overrides · Conflict Radar · IDE split-button */}
       <div className="flex shrink-0 items-center gap-1">
+        {threads.length > 0 ? (
+          <AgentMonitorStrip threads={threads} {...(onOpenThread ? { onOpenThread } : {})} />
+        ) : null}
+        {mcpOverrideCount > 0 ? (
+          <Popover>
+            <PopoverTrigger
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-xs font-medium text-[var(--primary)] transition outline-none hover:bg-[var(--state-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              title={`${mcpOverrideCount} per-thread MCP override${mcpOverrideCount === 1 ? "" : "s"}`}
+              aria-label={`Open per-thread MCP overrides (${mcpOverrideCount} active)`}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="tabular-nums">{mcpOverrideCount}</span>
+            </PopoverTrigger>
+            <PopoverContent side="bottom" align="end" className="p-0">
+              <ThreadMcpOverridesPanel
+                threadId={thread.id}
+                projectId={project?.id ?? null}
+                onOverrideCountChange={setMcpOverrideCount}
+              />
+            </PopoverContent>
+          </Popover>
+        ) : null}
         {conflicts ? (
           <Popover>
             <PopoverTrigger
@@ -163,28 +212,46 @@ export function WorkspaceTopBar({
             </PopoverContent>
           </Popover>
         ) : null}
-        <Menu>
-          <MenuTrigger
+        {/* Phase T9 D1: IDE split-button — quick-open (VS Code) + app picker */}
+        <div
+          className={cn(
+            "flex shrink-0 items-center overflow-hidden rounded-md border border-[var(--border-hairline)]",
+            !project && "pointer-events-none opacity-40",
+          )}
+        >
+          <button
+            type="button"
             disabled={!project}
-            aria-label="Open in app"
-            title={project ? `Open this project in an external app (${project.name})` : "No project attached to this thread"}
-            className={cn(
-              "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[var(--muted-foreground)] transition outline-none hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-              !project && "pointer-events-none opacity-40",
-            )}
+            onClick={() => onOpenInApp("vscode")}
+            title={
+              project
+                ? `Open this thread's worktree in VS Code (${project.name})`
+                : "No project attached to this thread"
+            }
+            className="inline-flex h-7 cursor-pointer items-center gap-1.5 px-2 text-xs font-medium text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
           >
-            <AppWindow className="h-3.5 w-3.5" />
+            <AppWindow className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">Open in App</span>
-          </MenuTrigger>
-          <MenuContent side="bottom" align="end" className="min-w-[160px]">
-            {OPEN_IN_APPS.map(({ app, label, icon: Icon }) => (
-              <MenuItem key={app} onClick={() => onOpenInApp(app)}>
-                <Icon className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-                <span>{label}</span>
-              </MenuItem>
-            ))}
-          </MenuContent>
-        </Menu>
+          </button>
+          <Menu>
+            <MenuTrigger
+              disabled={!project}
+              aria-label="Choose IDE or file manager"
+              title="Choose which app to open with"
+              className="inline-flex h-7 w-6 cursor-pointer items-center justify-center border-l border-[var(--border-hairline)] text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+            >
+              <ChevronDown className="h-3 w-3" aria-hidden="true" />
+            </MenuTrigger>
+            <MenuContent side="bottom" align="end" className="min-w-[160px]">
+              {OPEN_IN_APPS.map(({ app, label, icon: Icon }) => (
+                <MenuItem key={app} onClick={() => onOpenInApp(app)}>
+                  <Icon className="h-3.5 w-3.5 text-[var(--muted-foreground)]" aria-hidden="true" />
+                  <span>{label}</span>
+                </MenuItem>
+              ))}
+            </MenuContent>
+          </Menu>
+        </div>
       </div>
     </div>
   );

@@ -1,7 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ExternalLink, Globe, Loader2, Terminal, Wrench } from "lucide-react";
 import { api } from "../../api.js";
 import type { McpPresetRecord } from "../../lib/connectionsTypes.js";
+import {
+  filterPresetsByCategory,
+  PRESET_CATEGORY_FILTERS,
+  type PresetCategoryFilter,
+} from "../../lib/mcpPresets.js";
+import { cn } from "../../lib/cn.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
@@ -15,13 +21,19 @@ export interface McpPresetDialogProps {
 }
 
 /**
- * Settings → Tools: curated MCP preset browser (Phase T4–T7 blueprint §4.5).
- * Clicking a preset prefills the Add Server form. A missing Track A endpoint
- * degrades to a calm honest notice.
+ * Settings → Tools: curated MCP preset browser (Phase T4–T7 blueprint §4.5 +
+ * T9 D5 category filter chips). Clicking a preset prefills the Add Server
+ * form. A missing Track A endpoint degrades to a calm honest notice.
  */
 export function McpPresetDialog({ open, onOpenChange, onPick }: McpPresetDialogProps) {
   const [presets, setPresets] = useState<McpPresetRecord[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const [category, setCategory] = useState<PresetCategoryFilter>("all");
+
+  const visiblePresets = useMemo(
+    () => (presets ? filterPresetsByCategory(presets, category) : []),
+    [presets, category],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -63,8 +75,38 @@ export function McpPresetDialog({ open, onOpenChange, onPick }: McpPresetDialogP
         ) : presets.length === 0 ? (
           <Card className="p-4 text-center text-xs text-[var(--subtle-foreground)]">No presets available.</Card>
         ) : (
+          <>
+            {/* Phase T9 D5: category filter chips */}
+            <div className="mb-3 flex flex-wrap items-center gap-1" role="group" aria-label="Filter presets by category">
+              {PRESET_CATEGORY_FILTERS.map((filter) => {
+                const count = filterPresetsByCategory(presets, filter.id).length;
+                const active = category === filter.id;
+                return (
+                  <button
+                    key={filter.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setCategory(filter.id)}
+                    className={cn(
+                      "cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                      active
+                        ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--primary)]"
+                        : "border-[var(--border-hairline)] text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+                    )}
+                  >
+                    {filter.label}
+                    <span className="ml-1 text-[10px] opacity-70">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {visiblePresets.length === 0 ? (
+              <Card className="p-4 text-center text-xs text-[var(--subtle-foreground)]">
+                No presets in this category yet.
+              </Card>
+            ) : (
           <div className="max-h-[60vh] space-y-2 overflow-y-auto pr-1">
-            {presets.map((preset) => {
+            {visiblePresets.map((preset) => {
               const TransportIcon = preset.transport === "http" ? Globe : Terminal;
               return (
                 <Card key={preset.id} className="p-3 transition hover:bg-[var(--state-hover)]">
@@ -126,6 +168,8 @@ export function McpPresetDialog({ open, onOpenChange, onPick }: McpPresetDialogP
               );
             })}
           </div>
+            )}
+          </>
         )}
       </DialogContent>
     </Dialog>

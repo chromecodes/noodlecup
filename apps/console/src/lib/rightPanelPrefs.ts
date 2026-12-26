@@ -5,7 +5,19 @@
  * trivially testable.
  */
 
-export type RightPanelTabKind = "info" | "diff" | "terminal" | "browser" | "chat" | "module";
+export type RightPanelTabKind =
+  | "info"
+  | "diff"
+  | "terminal"
+  | "browser"
+  | "chat"
+  | "module"
+  /** Phase T9 D2 developer tabs (Quick Code Viewer, Logs, API, DB, Tests). */
+  | "files"
+  | "logs"
+  | "api"
+  | "db"
+  | "tests";
 
 export interface RightPanelTab {
   id: string;
@@ -48,6 +60,11 @@ const TAB_KINDS: ReadonlySet<string> = new Set<RightPanelTabKind>([
   "browser",
   "chat",
   "module",
+  "files",
+  "logs",
+  "api",
+  "db",
+  "tests",
 ]);
 
 /** Clamp any width (including NaN/Infinity) into the 320..760 resize range. */

@@ -2,16 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowDown, ArrowLeftRight, Check, Loader2, PencilLine, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { groupTimelineForDisplay, type DisplayTimelineItem, type TimelineItem } from "../lib/timeline.js";
 import { analyzeLoop, type LoopAnalysis } from "../lib/loopAnalysis.js";
+import { linkifyFileReferences } from "../lib/fileLinks.js";
 import { nextHitIndex, prevHitIndex, searchTimeline } from "../lib/timelineSearch.js";
 import { cn } from "../lib/cn.js";
 import { useSmoothStream } from "../state/useSmoothStream.js";
 import { useSpeechSynthesis } from "../state/useSpeechSynthesis.js";
+import { FileReferenceText, type OpenInAppHandler } from "./FileReferenceLink.js";
 import { ProcessLoopBlock } from "./ProcessLoopBlock.js";
 import { CopyButton } from "./CopyButton.js";
 import { MessageActionBar } from "./MessageActionBar.js";
 import { TimelineSearchBar } from "./TimelineSearchBar.js";
 import { TtsPlayer } from "./TtsPlayer.js";
 import { LoopAnalysisDialog } from "./LoopAnalysisDialog.js";
+import { HtmlArtifactCard } from "./markdown/HtmlArtifactCard.js";
 import { MarkdownRenderer } from "./markdown/MarkdownRenderer.js";
 import { Alert } from "./ui/alert.js";
 import { Button } from "./ui/button.js";
@@ -40,6 +43,8 @@ function itemSearchText(item: DisplayTimelineItem): string {
           return step.text;
         })
         .join("\n");
+    case "html_artifact":
+      return `${item.title} html artifact`;
   }
 }
 
@@ -51,6 +56,7 @@ function AssistantMessage({
   onSpeakToggle,
   onForkThread,
   onAnalyzeLoop,
+  onOpenFileReference,
 }: {
   item: Extract<TimelineItem, { kind: "assistant" }>;
   onAdvance: () => void;
@@ -59,8 +65,13 @@ function AssistantMessage({
   onSpeakToggle: (key: string, text: string) => void;
   onForkThread?: (upToSeq: number) => void;
   onAnalyzeLoop?: () => void;
+  /** Phase T9 D1: clickable `file:line` references open in an IDE. */
+  onOpenFileReference?: OpenInAppHandler;
 }) {
   const { displayed, animating } = useSmoothStream(item.text, item.streaming);
+  const renderedText =
+    displayed || (item.streaming ? "…" : "");
+  const markdownText = onOpenFileReference ? linkifyFileReferences(renderedText) : renderedText;
 
   // Follow the reveal as it prints; the callback only pins scroll while the
   // user is near the bottom, so reading earlier output is never hijacked.
@@ -71,7 +82,11 @@ function AssistantMessage({
   return (
     <div className="group max-w-full text-[var(--foreground)]">
       <div className="md-body">
-        <MarkdownRenderer text={displayed || (item.streaming ? "…" : "")} streaming={item.streaming || animating} />
+        <MarkdownRenderer
+          text={markdownText}
+          streaming={item.streaming || animating}
+          {...(onOpenFileReference ? { onOpenFileReference } : {})}
+        />
       </div>
       {item.streaming || animating ? (
         <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-[var(--primary)] align-middle" />
@@ -203,6 +218,7 @@ export function Timeline({
   onRetry,
   openSearchRequest,
   threadTitle,
+  onOpenFileReference,
 }: {
   items: TimelineItem[];
   recordsLength: number;
@@ -220,6 +236,8 @@ export function Timeline({
   openSearchRequest?: number;
   /** Thread name shown in the floating TTS player. */
   threadTitle?: string;
+  /** Phase T9 D1: opens clickable `file:line` references in an IDE. */
+  onOpenFileReference?: OpenInAppHandler;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const displayItems = useMemo(() => groupTimelineForDisplay(items), [items]);
@@ -394,6 +412,7 @@ export function Timeline({
                           <ProcessLoopBlock
                             item={item}
                             onAnalyze={() => openLoopAnalysis(item, next?.kind === "assistant" ? next.text : undefined)}
+                            {...(onOpenFileReference ? { onOpenFileReference } : {})}
                           />
                         );
                       }
@@ -401,7 +420,7 @@ export function Timeline({
                         return (
                           <div className="group flex flex-col items-end gap-1">
                             <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl border border-[var(--border-hairline)] bg-[var(--secondary)] px-4 py-2 text-[14px] leading-relaxed text-[var(--foreground)]">
-                              {item.text}
+                              <FileReferenceText text={item.text} {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})} />
                             </div>
                             <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
                               <CopyButton text={item.text} label="Copy message" />
@@ -431,9 +450,20 @@ export function Timeline({
                             onSpeakToggle={handleSpeakToggle}
                             {...(onForkThread ? { onForkThread } : {})}
                             {...(prevLoop ? { onAnalyzeLoop: () => openLoopAnalysis(prevLoop, item.text) } : {})}
+                            {...(onOpenFileReference ? { onOpenFileReference } : {})}
                           />
                         );
                       }
+                      case "html_artifact":
+                        // Phase T9.1: sandboxed artifact preview (no allow-same-origin).
+                        return (
+                          <HtmlArtifactCard
+                            artifactId={item.artifactId}
+                            title={item.title}
+                            previewUrl={item.previewUrl}
+                            {...(item.heightPx !== undefined ? { heightPx: item.heightPx } : {})}
+                          />
+                        );
                       case "permission":
                         // Only pending/undecided cards land here; decided ones live in loops.
                         return <PermissionCard item={item} onPermission={onPermission} />;
@@ -441,7 +471,9 @@ export function Timeline({
                         return (
                           <Alert variant="destructive" className="text-sm">
                             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                            <span>{item.message}</span>
+                            <span>
+                              <FileReferenceText text={item.message} {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})} />
+                            </span>
                           </Alert>
                         );
                       case "compaction":

@@ -286,6 +286,13 @@ export interface ServiceCreateInput {
   cwd?: string | null;
   port?: number | null;
   autoRestart?: boolean;
+  /**
+   * Phase T9 D7 mirror extension: opt-in persistence backend. `"pty"` is the
+   * portable default; `"tmux"` survives server restarts and is only offered
+   * when the server reports `tmuxAvailable: true` (honest fallback otherwise).
+   * Older servers ignore the field.
+   */
+  backend?: "pty" | "tmux";
 }
 
 /** Tail of a service's bounded ring buffer (`GET /api/services/:id/logs?lines=N`). */

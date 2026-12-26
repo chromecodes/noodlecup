@@ -8,6 +8,7 @@ import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { CopyButton } from "../CopyButton.js";
+import { McpOauthClientsCard } from "./McpOauthClientsCard.js";
 
 /**
  * Settings → Tools: the opt-in "Expose Noodlecup /mcp" card (Phase T4–T7
@@ -19,6 +20,17 @@ import { CopyButton } from "../CopyButton.js";
  * of `McpExposeStatus`.
  */
 export function McpExposeCard() {
+  // Phase T9.2: the OAuth Clients & Tokens sub-card rides along with the
+  // expose card (same /mcp surface), rendered below it.
+  return (
+    <div className="space-y-4">
+      <McpExposeCardInner />
+      <McpOauthClientsCard />
+    </div>
+  );
+}
+
+function McpExposeCardInner() {
   const [status, setStatus] = useState<McpExposeStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
