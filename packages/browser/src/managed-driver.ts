@@ -7,6 +7,8 @@ import type {
   A11yAuditOptions,
   A11yAuditReport,
   BrowserDriver,
+  BrowserPerfMetrics,
+  BrowserPerfMetricsOptions,
   BrowserPolicy,
   BrowserTabInfo,
   ComputedStylesOptions,
@@ -1043,6 +1045,160 @@ ${script}
     const page = await this.requirePage(opts.tabId);
     const raw = await page.evaluate(A11Y_AUDIT_PAGE_FN);
     return buildA11yAuditReport(page.url(), raw);
+  }
+
+  async perfMetrics(opts: BrowserPerfMetricsOptions = {}): Promise<BrowserPerfMetrics> {
+    const page = await this.requirePage(opts.tabId);
+    const url = page.url();
+    let title = "";
+    try {
+      title = await page.title();
+    } catch {
+      /* title is best-effort */
+    }
+    try {
+      const raw = await page.evaluate(async () => {
+        const numOrNull = (v: unknown): number | null => {
+          const n = Number(v);
+          return Number.isFinite(n) && n >= 0 ? n : null;
+        };
+        const rounded = (n: number | null): number | null =>
+          n === null ? null : Math.round(n * 100) / 100;
+        const perf = performance as Performance & { getEntriesByType: (type: string) => any[] };
+        let nav: any | undefined;
+        let navAvailable = true;
+        try {
+          nav = perf.getEntriesByType("navigation")[0];
+        } catch {
+          nav = undefined;
+          navAvailable = false;
+        }
+        let resources: any[] | null = null;
+        try {
+          resources = perf.getEntriesByType("resource") ?? [];
+        } catch {
+          resources = null;
+        }
+        let lcpMs: number | null = null;
+        let cls: number | null = null;
+        let lcpSupported = false;
+        let clsSupported = false;
+        let lcpLast: number | null = null;
+        let clsSum = 0;
+        if (typeof PerformanceObserver === "function") {
+          const supported = Array.isArray((PerformanceObserver as any).supportedEntryTypes)
+            ? ((PerformanceObserver as any).supportedEntryTypes as string[])
+            : [];
+          lcpSupported = supported.includes("largest-contentful-paint");
+          clsSupported = supported.includes("layout-shift");
+          const types: string[] = [];
+          if (lcpSupported) types.push("largest-contentful-paint");
+          if (clsSupported) types.push("layout-shift");
+          if (types.length > 0) {
+            const lcpEntries: any[] = [];
+            const clsEntries: any[] = [];
+            const observers: PerformanceObserver[] = [];
+            try {
+              for (const type of types) {
+                try {
+                  const obs = new PerformanceObserver((list) => {
+                    if (type === "largest-contentful-paint") lcpEntries.push(...list.getEntries());
+                    else clsEntries.push(...list.getEntries());
+                  });
+                  obs.observe({ type, buffered: true } as any);
+                  observers.push(obs);
+                } catch {
+                  /* entry type unsupported at runtime */
+                }
+              }
+              if (observers.length > 0) {
+                await new Promise<void>((resolve) => {
+                  setTimeout(() => {
+                    for (const obs of observers) {
+                      try {
+                        obs.disconnect();
+                      } catch {
+                        /* noop */
+                      }
+                    }
+                    resolve();
+                  }, 80);
+                });
+              }
+            } catch {
+              /* observer failure: keep nulls */
+            }
+            if (lcpSupported && lcpEntries.length > 0) {
+              const last = lcpEntries[lcpEntries.length - 1];
+              const t = numOrNull(last?.startTime);
+              lcpLast = t === null ? null : Math.round(t * 100) / 100;
+              lcpMs = lcpLast;
+            }
+            if (clsSupported) {
+              for (const entry of clsEntries) {
+                if (!entry?.hadRecentInput) {
+                  const value = Number(entry?.value);
+                  if (Number.isFinite(value) && value > 0) clsSum += value;
+                }
+              }
+              cls = Math.round(clsSum * 10000) / 10000;
+            }
+          }
+        }
+        const timing = (field: string): number | null => {
+          if (!nav) return null;
+          const value = numOrNull(nav[field]);
+          return value !== null && value > 0 ? rounded(value) : null;
+        };
+        let resourceCount: number | null = null;
+        let resourceTransferBytes: number | null = null;
+        if (resources !== null) {
+          resourceCount = resources.length;
+          let bytes = 0;
+          for (const entry of resources) {
+            const transfer = Number(entry?.transferSize);
+            if (Number.isFinite(transfer) && transfer > 0) bytes += transfer;
+          }
+          resourceTransferBytes = Math.round(bytes);
+        }
+        return {
+          navAvailable,
+          ttfbMs: timing("responseStart"),
+          domContentLoadedMs: timing("domContentLoadedEventEnd"),
+          loadMs: timing("loadEventEnd"),
+          lcpMs,
+          cls,
+          resourceCount,
+          resourceTransferBytes,
+        };
+      });
+      return {
+        url,
+        title,
+        supported: true,
+        ttfbMs: raw.ttfbMs,
+        domContentLoadedMs: raw.domContentLoadedMs,
+        loadMs: raw.loadMs,
+        lcpMs: raw.lcpMs,
+        cls: raw.cls,
+        resourceCount: raw.resourceCount,
+        resourceTransferBytes: raw.resourceTransferBytes,
+      };
+    } catch (e) {
+      return {
+        url,
+        title,
+        supported: false,
+        ttfbMs: null,
+        domContentLoadedMs: null,
+        loadMs: null,
+        lcpMs: null,
+        cls: null,
+        resourceCount: null,
+        resourceTransferBytes: null,
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
   }
 
   async webmcpList(opts: WebMcpListOptions = {}): Promise<WebMcpListResult> {

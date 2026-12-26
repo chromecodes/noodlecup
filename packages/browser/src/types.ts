@@ -361,6 +361,33 @@ export interface A11yAuditReport {
   issues: A11yIssue[];
 }
 
+export interface BrowserPerfMetricsOptions {
+  tabId?: string;
+}
+
+/**
+ * Navigation Timing / resource / Core Web Vitals snapshot. Every metric is
+ * `null` when the page/engine does not expose it (never fabricated), and
+ * `supported` is `false` when the evaluation itself was unavailable.
+ */
+export interface BrowserPerfMetrics {
+  url: string;
+  title: string;
+  supported: boolean;
+  /** Time to first byte in ms (Navigation Timing responseStart). */
+  ttfbMs: number | null;
+  domContentLoadedMs: number | null;
+  loadMs: number | null;
+  /** Largest Contentful Paint in ms when observed; null when unavailable. */
+  lcpMs: number | null;
+  /** Cumulative Layout Shift score when observed; null when unavailable. */
+  cls: number | null;
+  resourceCount: number | null;
+  /** Sum of PerformanceResourceTiming.transferSize bytes. */
+  resourceTransferBytes: number | null;
+  error?: string;
+}
+
 export interface ScreencastFrame {
   data: string;
   mimeType: "image/jpeg";
@@ -441,6 +468,8 @@ export interface BrowserDriver {
   previewVerify?(opts?: PreviewVerifyOptions): Promise<PreviewVerifyReport>;
   /** Lightweight in-page accessibility & responsive quick audit. */
   a11yAudit?(opts?: A11yAuditOptions): Promise<A11yAuditReport>;
+  /** Navigation Timing, TTFB, load, LCP/CLS and resource transfer metrics. */
+  perfMetrics?(opts?: BrowserPerfMetricsOptions): Promise<BrowserPerfMetrics>;
   /** List WebMCP tools exposed by the page via navigator.modelContext. */
   webmcpList?(opts?: WebMcpListOptions): Promise<WebMcpListResult>;
   /** Invoke a WebMCP tool exposed by the page via navigator.modelContext. */

@@ -76,6 +76,12 @@ export class ServiceManager {
     return this.repos.serviceInstances.get(id);
   }
 
+  /** Unix ms when the current child generation started, or null when not running. */
+  startedAt(id: string): number | null {
+    const rt = this.runtimes.get(id);
+    return rt && rt.child && !rt.hasExited && rt.startedAt > 0 ? rt.startedAt : null;
+  }
+
   private runtimeFor(id: string): ServiceRuntime {
     let rt = this.runtimes.get(id);
     if (!rt) {

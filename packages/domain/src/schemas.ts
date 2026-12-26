@@ -153,9 +153,13 @@ export const ProjectGitDiffSchema = z.object({
 });
 export type ProjectGitDiff = z.infer<typeof ProjectGitDiffSchema>;
 
-// ---- Open a project in an external app (POST /api/projects/:id/open-in) ----
+// ---- Open a project/thread in an external app (POST /api/.../open-in) ----
 export const OpenInAppInputSchema = z.object({
   app: z.enum(["vscode", "cursor", "zed", "files"]).default("vscode"),
+  /** Optional project-relative file path (traversal-safe) for line targets. */
+  path: z.string().trim().min(1).max(1024).optional(),
+  line: z.number().int().min(1).max(10_000_000).optional(),
+  column: z.number().int().min(1).max(10_000_000).optional(),
 });
 export type OpenInAppInput = z.infer<typeof OpenInAppInputSchema>;
 
@@ -1537,3 +1541,333 @@ export const AdminDbPruneInputSchema = z.object({
   maxResolvedSecretAgeDays: z.number().nonnegative().optional(),
 });
 export type AdminDbPruneInput = z.infer<typeof AdminDbPruneInputSchema>;
+
+// ---- Phase T9: Mesh / OAuth / PR watches / Plugins / Thread overrides / API requests / Test runs ----
+
+export const MeshModeSchema = z.enum(["local_only", "tailscale_saas", "headscale_self_hosted"]);
+export type MeshMode = z.infer<typeof MeshModeSchema>;
+
+export const HeadscaleSubmodeSchema = z.enum(["managed", "external"]);
+export type HeadscaleSubmode = z.infer<typeof HeadscaleSubmodeSchema>;
+
+export const MeshSettingsRecordSchema = z.object({
+  id: z.string(),
+  mode: MeshModeSchema,
+  headscaleSubmode: HeadscaleSubmodeSchema,
+  loginServerUrl: z.string().nullable(),
+  baseDomain: z.string().nullable(),
+  embeddedDerpEnabled: z.boolean(),
+  derpPort: z.number().int(),
+  exposeMcp: z.boolean(),
+  updatedAt: z.number(),
+});
+export type MeshSettingsRecord = z.infer<typeof MeshSettingsRecordSchema>;
+
+export const PutMeshSettingsInputSchema = z.object({
+  mode: MeshModeSchema,
+  headscaleSubmode: HeadscaleSubmodeSchema.optional(),
+  loginServerUrl: z.string().trim().max(2048).nullable().optional(),
+  baseDomain: z.string().trim().max(253).nullable().optional(),
+  embeddedDerpEnabled: z.boolean().optional(),
+  derpPort: z.number().int().min(1).max(65535).optional(),
+  exposeMcp: z.boolean().optional(),
+});
+export type PutMeshSettingsInput = z.infer<typeof PutMeshSettingsInputSchema>;
+
+export const MeshNodeRecordSchema = z.object({
+  id: z.string(),
+  nodeKey: z.string(),
+  name: z.string(),
+  dnsName: z.string().nullable(),
+  ips: z.array(z.string()),
+  userLabel: z.string().nullable(),
+  online: z.boolean(),
+  lastSeenAt: z.number().nullable(),
+  syncedAt: z.number(),
+});
+export type MeshNodeRecord = z.infer<typeof MeshNodeRecordSchema>;
+
+export const HeadscalePreauthKeyInputSchema = z.object({
+  user: z.string().trim().min(1).max(64).optional(),
+  reusable: z.boolean().optional(),
+  ephemeral: z.boolean().optional(),
+  expirationHours: z.number().int().min(1).max(24 * 365).optional(),
+});
+export type HeadscalePreauthKeyInput = z.infer<typeof HeadscalePreauthKeyInputSchema>;
+
+export const McpOauthClientRecordSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  redirectUris: z.array(z.string()),
+  scopes: z.array(z.string()),
+  createdAt: z.number(),
+  revokedAt: z.number().nullable(),
+});
+export type McpOauthClientRecord = z.infer<typeof McpOauthClientRecordSchema>;
+
+export const McpOauthTokenKindSchema = z.enum(["access", "refresh"]);
+export type McpOauthTokenKind = z.infer<typeof McpOauthTokenKindSchema>;
+
+export const McpOauthTokenRecordSchema = z.object({
+  id: z.string(),
+  clientId: z.string(),
+  tokenHash: z.string(),
+  kind: McpOauthTokenKindSchema,
+  scopes: z.array(z.string()),
+  expiresAt: z.number(),
+  revokedAt: z.number().nullable(),
+  createdAt: z.number(),
+});
+export type McpOauthTokenRecord = z.infer<typeof McpOauthTokenRecordSchema>;
+
+export const OauthClientRegistrationSchema = z.object({
+  client_name: z.string().trim().min(1).max(120).optional(),
+  name: z.string().trim().min(1).max(120).optional(),
+  redirect_uris: z.array(z.string().trim().min(1).max(2048)).min(1).max(20),
+  scopes: z.array(z.string().trim().min(1).max(128)).max(20).optional(),
+  grant_types: z.array(z.string().max(64)).max(10).optional(),
+  response_types: z.array(z.string().max(64)).max(10).optional(),
+  token_endpoint_auth_method: z.string().max(64).optional(),
+});
+export type OauthClientRegistrationInput = z.infer<typeof OauthClientRegistrationSchema>;
+
+export const PrWatchUntilStateSchema = z.enum(["checks", "merged"]);
+export type PrWatchUntilState = z.infer<typeof PrWatchUntilStateSchema>;
+
+export const PrWatchStatusSchema = z.enum(["watching", "completed", "paused"]);
+export type PrWatchStatus = z.infer<typeof PrWatchStatusSchema>;
+
+export const PrWatchRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  threadId: z.string(),
+  projectId: z.string().nullable(),
+  repository: z.string(),
+  prNumber: z.number().int(),
+  url: z.string(),
+  untilState: PrWatchUntilStateSchema,
+  status: PrWatchStatusSchema,
+  lastChecksState: z.string().nullable(),
+  lastReviewCount: z.number().int(),
+  lastCommentCount: z.number().int(),
+  lastMergeable: z.string().nullable(),
+  lastPrState: z.string().nullable(),
+  lastCheckedAt: z.number().nullable(),
+  pollIntervalMs: z.number().int(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type PrWatchRecord = z.infer<typeof PrWatchRecordSchema>;
+
+export const CreatePrWatchInputSchema = z.object({
+  threadId: z.string().trim().min(1).max(128),
+  projectId: z.string().trim().min(1).max(128).nullable().optional(),
+  repository: z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "repository must be owner/name"),
+  prNumber: z.number().int().min(1).max(10_000_000),
+  untilState: PrWatchUntilStateSchema.optional(),
+  pollIntervalMs: z.number().int().min(15_000).max(600_000).optional(),
+});
+export type CreatePrWatchInput = z.infer<typeof CreatePrWatchInputSchema>;
+
+export const PluginSourceTypeSchema = z.enum(["local", "git", "marketplace"]);
+export type PluginSourceType = z.infer<typeof PluginSourceTypeSchema>;
+
+export const PluginTrustLevelSchema = z.enum(["declarative", "code"]);
+export type PluginTrustLevel = z.infer<typeof PluginTrustLevelSchema>;
+
+export const InstalledPluginRecordSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  version: z.string(),
+  sourceType: PluginSourceTypeSchema,
+  sourceRef: z.string(),
+  installPath: z.string(),
+  manifest: z.record(z.string(), z.unknown()),
+  trustLevel: PluginTrustLevelSchema,
+  permissions: z.array(z.string()),
+  enabled: z.boolean(),
+  approved: z.boolean(),
+  installedAt: z.number(),
+  updatedAt: z.number(),
+});
+export type InstalledPluginRecord = z.infer<typeof InstalledPluginRecordSchema>;
+
+export const InstallPluginInputSchema = z.object({
+  sourceType: PluginSourceTypeSchema,
+  sourceRef: z.string().trim().min(1).max(2048),
+  pluginId: z.string().trim().min(1).max(128).optional(),
+  name: z.string().trim().min(1).max(120).optional(),
+});
+export type InstallPluginInput = z.infer<typeof InstallPluginInputSchema>;
+
+export const PluginMarketplaceRecordSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  indexUrl: z.string(),
+  enabled: z.boolean(),
+  lastSyncedAt: z.number().nullable(),
+  createdAt: z.number(),
+});
+export type PluginMarketplaceRecord = z.infer<typeof PluginMarketplaceRecordSchema>;
+
+export const CreatePluginMarketplaceInputSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  indexUrl: z.string().trim().min(1).max(2048),
+});
+export type CreatePluginMarketplaceInput = z.infer<typeof CreatePluginMarketplaceInputSchema>;
+
+export const ThreadMcpOverrideRecordSchema = z.object({
+  threadId: z.string(),
+  serverId: z.string(),
+  enabled: z.boolean().nullable(),
+  allowedTools: z.array(z.string()).nullable(),
+  deniedTools: z.array(z.string()).nullable(),
+  updatedAt: z.number(),
+});
+export type ThreadMcpOverrideRecord = z.infer<typeof ThreadMcpOverrideRecordSchema>;
+
+export const PutThreadMcpOverrideInputSchema = z.object({
+  enabled: z.boolean().nullable().optional(),
+  allowedTools: z.array(z.string().trim().min(1).max(256)).max(500).nullable().optional(),
+  deniedTools: z.array(z.string().trim().min(1).max(256)).max(500).nullable().optional(),
+});
+export type PutThreadMcpOverrideInput = z.infer<typeof PutThreadMcpOverrideInputSchema>;
+
+export const ApiCollectionRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  projectId: z.string().nullable(),
+  name: z.string(),
+  description: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type ApiCollectionRecord = z.infer<typeof ApiCollectionRecordSchema>;
+
+export const CreateApiCollectionInputSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(2000).nullable().optional(),
+  projectId: z.string().trim().min(1).max(128).nullable().optional(),
+});
+export type CreateApiCollectionInput = z.infer<typeof CreateApiCollectionInputSchema>;
+
+export const PatchApiCollectionInputSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().max(2000).nullable().optional(),
+});
+export type PatchApiCollectionInput = z.infer<typeof PatchApiCollectionInputSchema>;
+
+export const ApiHttpMethodSchema = z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
+export type ApiHttpMethod = z.infer<typeof ApiHttpMethodSchema>;
+
+export const ApiRequestHeaderSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .regex(/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/, "invalid header name"),
+    value: z.string().max(4096).optional(),
+    secretRef: z.string().trim().min(1).max(256).optional(),
+  })
+  .superRefine((header, ctx) => {
+    if (header.value === undefined && header.secretRef === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: "header requires either value or secretRef",
+        path: ["value"],
+      });
+    }
+  });
+export type ApiRequestHeader = z.infer<typeof ApiRequestHeaderSchema>;
+
+export const ApiRequestRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  projectId: z.string().nullable(),
+  collectionId: z.string().nullable(),
+  name: z.string(),
+  method: ApiHttpMethodSchema,
+  url: z.string(),
+  headers: z.array(ApiRequestHeaderSchema),
+  body: z.string().nullable(),
+  lastStatus: z.number().int().nullable(),
+  lastLatencyMs: z.number().int().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type ApiRequestRecord = z.infer<typeof ApiRequestRecordSchema>;
+
+export const CreateApiRequestInputSchema = z.object({
+  projectId: z.string().trim().min(1).max(128).nullable().optional(),
+  collectionId: z.string().trim().min(1).max(128).nullable().optional(),
+  name: z.string().trim().min(1).max(160),
+  method: ApiHttpMethodSchema.optional(),
+  url: z.string().trim().min(1).max(2048),
+  headers: z.array(ApiRequestHeaderSchema).max(50).optional(),
+  body: z.string().max(512_000).nullable().optional(),
+});
+export type CreateApiRequestInput = z.infer<typeof CreateApiRequestInputSchema>;
+
+export const PatchApiRequestInputSchema = z.object({
+  projectId: z.string().trim().min(1).max(128).nullable().optional(),
+  collectionId: z.string().trim().min(1).max(128).nullable().optional(),
+  name: z.string().trim().min(1).max(160).optional(),
+  method: ApiHttpMethodSchema.optional(),
+  url: z.string().trim().min(1).max(2048).optional(),
+  headers: z.array(ApiRequestHeaderSchema).max(50).optional(),
+  body: z.string().max(512_000).nullable().optional(),
+});
+export type PatchApiRequestInput = z.infer<typeof PatchApiRequestInputSchema>;
+
+export const RunApiRequestInputSchema = z.object({
+  allowRemote: z.boolean().optional(),
+  timeoutMs: z.number().int().min(100).max(60_000).optional(),
+});
+export type RunApiRequestInput = z.infer<typeof RunApiRequestInputSchema>;
+
+export const TestRunKindSchema = z.enum([
+  "preview_verify",
+  "a11y",
+  "playwright",
+  "checks",
+  "deploy_smoke",
+  "perf",
+]);
+export type TestRunKind = z.infer<typeof TestRunKindSchema>;
+
+export const TestRunStatusSchema = z.enum(["passed", "failed", "skipped"]);
+export type TestRunStatus = z.infer<typeof TestRunStatusSchema>;
+
+export const TestRunRecordSchema = z.object({
+  id: z.string(),
+  projectId: z.string().nullable(),
+  threadId: z.string().nullable(),
+  kind: TestRunKindSchema,
+  status: TestRunStatusSchema,
+  summary: z.record(z.string(), z.unknown()),
+  artifactIds: z.array(z.string()),
+  durationMs: z.number().int(),
+  createdAt: z.number(),
+});
+export type TestRunRecord = z.infer<typeof TestRunRecordSchema>;
+
+export const RunTestKindInputSchema = z.object({
+  kind: TestRunKindSchema,
+  projectId: z.string().trim().min(1).max(128).nullable().optional(),
+  threadId: z.string().trim().min(1).max(128).nullable().optional(),
+  url: z.string().trim().min(1).max(2048).optional(),
+  session: z.string().trim().min(1).max(128).optional(),
+  script: z.string().max(100_000).optional(),
+  check: z.string().trim().max(64).optional(),
+  checkBrowser: z.boolean().optional(),
+  allowRemote: z.boolean().optional(),
+  timeoutMs: z.number().int().min(500).max(300_000).optional(),
+});
+export type RunTestKindInput = z.infer<typeof RunTestKindInputSchema>;

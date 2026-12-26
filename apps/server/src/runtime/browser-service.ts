@@ -10,6 +10,12 @@ import {
   normalizeNavigationUrl,
   sanitizeProfileKey,
   type BrowserDriver,
+  type BrowserPerfMetrics,
+  type BrowserPerfMetricsOptions,
+  type A11yAuditOptions,
+  type A11yAuditReport,
+  type PreviewVerifyOptions,
+  type PreviewVerifyReport,
   type ComputedStylesOptions,
   type ComputedStylesResult,
   type ConsoleLogEntry,
@@ -497,6 +503,76 @@ export class BrowserService {
     const result = await driver.runPlaywright(script, opts);
     this.usage.toolCalls += 1;
     return result;
+  }
+
+  // ---- Phase D5: perf / a11y / preview pass-throughs + real-browser smoke ----
+
+  /** Multi-viewport/theme visual + error + overflow verification report. */
+  async previewVerify(sessionKey: string, opts: PreviewVerifyOptions = {}): Promise<PreviewVerifyReport> {
+    const report = await this.withActiveDriver(sessionKey, async (driver) => {
+      if (typeof driver.previewVerify !== "function") {
+        throw new BrowserInputError("preview verification is not supported by the current browser driver");
+      }
+      return await driver.previewVerify(opts);
+    });
+    this.usage.toolCalls += 1;
+    return report;
+  }
+
+  async a11yAudit(sessionKey: string, opts: A11yAuditOptions = {}): Promise<A11yAuditReport> {
+    const report = await this.withActiveDriver(sessionKey, async (driver) => {
+      if (typeof driver.a11yAudit !== "function") {
+        throw new BrowserInputError("accessibility audit is not supported by the current browser driver");
+      }
+      return await driver.a11yAudit(opts);
+    });
+    this.usage.toolCalls += 1;
+    return report;
+  }
+
+  async perfMetrics(sessionKey: string, opts: BrowserPerfMetricsOptions = {}): Promise<BrowserPerfMetrics> {
+    const metrics = await this.withActiveDriver(sessionKey, async (driver) => {
+      if (typeof driver.perfMetrics !== "function") {
+        throw new BrowserInputError("performance metrics are not supported by the current browser driver");
+      }
+      return await driver.perfMetrics(opts);
+    });
+    this.usage.toolCalls += 1;
+    return metrics;
+  }
+
+  /**
+   * Real-browser `deploy_smoke` check: open/navigate the URL, then collect
+   * console errors, network errors, and whether the snapshot mounted any nodes.
+   */
+  async checkPage(
+    sessionKey: string,
+    rawUrl: string,
+  ): Promise<{
+    ok: boolean;
+    url: string;
+    consoleErrors: ConsoleLogEntry[];
+    networkErrors: NetworkErrorEntry[];
+    rootMounted: boolean;
+    nodeCount: number;
+  }> {
+    const tab = await this.open(sessionKey, rawUrl);
+    const driver = this.liveDriverForInspection(sessionKey);
+    const consoleErrors =
+      typeof driver.consoleLogs === "function" ? await driver.consoleLogs({ limit: 50 }) : [];
+    const networkErrors =
+      typeof driver.networkErrors === "function" ? await driver.networkErrors({ limit: 50 }) : [];
+    const snapshot = await driver.snapshot({ maxNodes: 50 });
+    const nodeCount = snapshot.nodes.length;
+    const rootMounted = nodeCount > 0;
+    return {
+      ok: rootMounted && consoleErrors.length === 0 && networkErrors.length === 0,
+      url: tab.url || rawUrl,
+      consoleErrors,
+      networkErrors,
+      rootMounted,
+      nodeCount,
+    };
   }
 
   private assertUrlAllowed(rawUrl: string, sessionKey: string): void {

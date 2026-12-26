@@ -39,6 +39,12 @@ describe("noodlecup 3-primitive CLI", () => {
         if (url === "/api/threads/thr-1/messages") return json(200, { ok: true });
         if (url === "/api/threads/thr-1") return json(200, threads[0]);
         if (url === "/api/terminals") return json(200, []);
+        if (url === "/api/mesh/status" && req.method === "GET") {
+          return json(200, { mode: "local_only", headscale: { installed: false } });
+        }
+        if (url.startsWith("/api/pr-watches") && req.method === "GET") {
+          return json(200, [{ id: "prw-1", url, status: "watching" }]);
+        }
         json(404, { error: "not found" });
       });
     });
@@ -66,6 +72,14 @@ describe("noodlecup 3-primitive CLI", () => {
       const a2 = await runCli(["agent", "wait", "thr-1"], cfg);
       expect(a2.exitCode).toBe(0);
       expect(JSON.parse(a2.output).status).toBe("idle");
+
+      const m1 = await runCli(["mesh", "status"], cfg);
+      expect(m1.exitCode).toBe(0);
+      expect(JSON.parse(m1.output).mode).toBe("local_only");
+
+      const pw1 = await runCli(["pr", "watches", "--thread", "thr-1", "--status", "watching"], cfg);
+      expect(pw1.exitCode).toBe(0);
+      expect(JSON.parse(pw1.output)[0].url).toBe("/api/pr-watches?threadId=thr-1&status=watching");
     } finally {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }

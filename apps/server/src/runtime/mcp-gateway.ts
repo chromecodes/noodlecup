@@ -76,6 +76,63 @@ export function filterDiscoveredTools(
   });
 }
 
+/** One policy layer (global or project) for a server. */
+export interface McpPolicyLayer {
+  enabled: boolean;
+  allowedTools: string[] | null;
+  deniedTools: readonly string[];
+}
+
+/** Per-thread override layer: `null` means inherit from the lower layer. */
+export interface McpPolicyOverride {
+  enabled?: boolean | null;
+  allowedTools?: string[] | null;
+  deniedTools?: string[] | null;
+}
+
+export interface EffectiveMcpPolicy {
+  enabled: boolean;
+  allowedTools: string[] | null;
+  deniedTools: string[];
+}
+
+/**
+ * Pure precedence resolution for per-thread MCP overrides:
+ * - `enabled`: thread boolean wins; `null`/undefined inherits
+ *   `global.enabled && (project?.enabled ?? true)`.
+ * - `allowedTools`: most-specific non-null layer wins (thread > project > global).
+ * - `deniedTools`: union of every layer's denied list.
+ */
+export function resolveEffectiveMcpPolicy(
+  global: McpPolicyLayer,
+  project?: McpPolicyLayer | null,
+  threadOverride?: McpPolicyOverride | null,
+): EffectiveMcpPolicy {
+  const baseEnabled = project ? global.enabled && project.enabled : global.enabled;
+  const enabled =
+    threadOverride && threadOverride.enabled !== undefined && threadOverride.enabled !== null
+      ? threadOverride.enabled
+      : baseEnabled;
+  let allowedTools: string[] | null = global.allowedTools;
+  if (project && project.allowedTools !== null) allowedTools = project.allowedTools;
+  if (
+    threadOverride &&
+    threadOverride.allowedTools !== undefined &&
+    threadOverride.allowedTools !== null
+  ) {
+    allowedTools = threadOverride.allowedTools;
+  }
+  const denied = new Set<string>();
+  for (const tool of global.deniedTools) denied.add(tool);
+  for (const tool of project?.deniedTools ?? []) denied.add(tool);
+  for (const tool of threadOverride?.deniedTools ?? []) denied.add(tool);
+  return {
+    enabled,
+    allowedTools: allowedTools === null ? null : [...allowedTools],
+    deniedTools: [...denied],
+  };
+}
+
 export interface BuiltinMcpSpec {
   builtinId: string;
   name: string;
@@ -392,13 +449,44 @@ export class McpGateway {
     return out;
   }
 
+  private overrideForThread(
+    threadId: string,
+    server: McpServerRecord,
+  ): ReturnType<Repositories["threadMcpOverrides"]["get"]> {
+    const direct = this.repos.threadMcpOverrides.get(threadId, server.id);
+    if (direct) return direct;
+    if (server.builtinId) {
+      const byBuiltin = this.repos.threadMcpOverrides.get(threadId, server.builtinId);
+      if (byBuiltin) return byBuiltin;
+      return this.repos.threadMcpOverrides.get(threadId, `builtin:${server.builtinId}`);
+    }
+    return null;
+  }
+
   private serversForThread(thread: ThreadRecord): McpServerRecord[] {
     const all = this.listServers(thread.projectId);
-    return all.filter((s) => {
-      if (!s.enabled) return false;
-      if (s.scope === "project" && s.projectId !== thread.projectId) return false;
-      return true;
-    });
+    const effective: McpServerRecord[] = [];
+    for (const server of all) {
+      if (server.scope === "project" && server.projectId !== thread.projectId) continue;
+      const override = this.overrideForThread(thread.id, server);
+      const policy = resolveEffectiveMcpPolicy(
+        server.scope === "project"
+          ? { enabled: true, allowedTools: null, deniedTools: [] }
+          : { enabled: server.enabled, allowedTools: server.allowedTools, deniedTools: server.deniedTools },
+        server.scope === "project"
+          ? { enabled: server.enabled, allowedTools: server.allowedTools, deniedTools: server.deniedTools }
+          : null,
+        override,
+      );
+      if (!policy.enabled) continue;
+      effective.push({
+        ...server,
+        enabled: true,
+        allowedTools: policy.allowedTools,
+        deniedTools: policy.deniedTools,
+      });
+    }
+    return effective;
   }
 
   /**
@@ -440,6 +528,8 @@ export class McpGateway {
    */
   buildSessionConfig(thread: ThreadRecord): { mcpConfigPath: string | null; serverNames: string[]; config: McpGatewayConfig } {
     const profile = sanitizeProfileKey(thread.projectId ?? thread.id);
+    const overrides = this.repos.threadMcpOverrides.listByThread(thread.id);
+    const hasOverrides = overrides.length > 0;
     const mcpServers: Record<string, McpGatewayServerEntry> = {};
 
     for (const server of this.serversForThread(thread)) {
@@ -497,7 +587,9 @@ export class McpGateway {
     try {
       const dir = join(this.home, "mcp");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const file = join(dir, `session-${profile}.json`);
+      const file = hasOverrides
+        ? join(dir, `session-${profile}-${sanitizeProfileKey(thread.id)}.json`)
+        : join(dir, `session-${profile}.json`);
       writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
       try { chmodSync(file, 0o600); } catch { /* noop */ }
       return { mcpConfigPath: file, serverNames, config };

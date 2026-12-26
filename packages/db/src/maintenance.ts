@@ -31,6 +31,17 @@ export const DB_STATUS_TABLE_ALLOWLIST: readonly string[] = [
   "schema_migrations",
   "audit_events",
   "waitlist_signups",
+  "mesh_settings",
+  "mesh_nodes",
+  "mcp_oauth_clients",
+  "mcp_oauth_tokens",
+  "pr_watches",
+  "installed_plugins",
+  "plugin_marketplaces",
+  "thread_mcp_overrides",
+  "api_collections",
+  "api_requests",
+  "test_runs",
 ];
 
 export interface DbStatus {

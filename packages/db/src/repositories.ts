@@ -1,13 +1,20 @@
 import { randomUUID } from "node:crypto";
 import type {
+  ApiCollectionRecord,
+  ApiRequestHeader,
+  ApiRequestRecord,
   AttachmentRecord,
   AuditEventRecord,
   AuditOutcome,
   BrowserRecipe,
   ChecklistItem,
+  CreateApiCollectionInput,
+  CreateApiRequestInput,
   CreateBrowserRecipeInput,
   CreateNoteInput,
+  CreatePluginMarketplaceInput,
   CreateProfileInput,
+  CreatePrWatchInput,
   CreateProjectInput,
   CreateQueuedMessageInput,
   CreateThreadInput,
@@ -16,21 +23,38 @@ import type {
   DbConnectionRecord,
   FileLockRecord,
   HandoverRecord,
+  HeadscaleSubmode,
+  InstalledPluginRecord,
+  McpOauthClientRecord,
+  McpOauthTokenKind,
+  McpOauthTokenRecord,
   McpScope,
   McpServerRecord,
   McpTransport,
   MemoryScope,
+  MeshMode,
+  MeshNodeRecord,
+  MeshSettingsRecord,
   NormalizedEvent,
   NoteRecord,
+  PatchApiCollectionInput,
+  PatchApiRequestInput,
   PatchNoteInput,
   PatchProfileInput,
   PatchPromptInput,
   PatchProjectInput,
   PatchThreadInput,
   PatchTicketInput,
+  PluginMarketplaceRecord,
+  PluginSourceType,
+  PluginTrustLevel,
+  PrWatchRecord,
+  PrWatchStatus,
+  PrWatchUntilState,
   ProfileRecord,
   ProjectMemoryRecord,
   ProjectRecord,
+  PutThreadMcpOverrideInput,
   QueuedMessageRecord,
   SavedPromptRecord,
   ScheduledTaskRecord,
@@ -41,7 +65,11 @@ import type {
   ServiceInstanceRecord,
   ServiceStatus,
   SshHostRecord,
+  TestRunKind,
+  TestRunRecord,
+  TestRunStatus,
   ThreadEventRecord,
+  ThreadMcpOverrideRecord,
   ThreadRecord,
   ThreadSessionRecord,
   TicketRecord,
@@ -99,6 +127,17 @@ function parseJsonArray<T>(raw: unknown): T[] {
     return Array.isArray(parsed) ? (parsed as T[]) : [];
   } catch {
     return [];
+  }
+}
+function parseJsonObject(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== "string" || raw.length === 0) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
   }
 }
 function toNote(r: any): NoteRecord {
@@ -2141,6 +2180,1043 @@ export class WaitlistRepository {
   }
 }
 
+// ---- Phase T9 repositories ----
+
+function toMeshSettings(r: any): MeshSettingsRecord {
+  return {
+    id: r.id,
+    mode: r.mode as MeshMode,
+    headscaleSubmode: r.headscale_submode as HeadscaleSubmode,
+    loginServerUrl: r.login_server_url ?? null,
+    baseDomain: r.base_domain ?? null,
+    embeddedDerpEnabled: Number(r.embedded_derp_enabled ?? 0) !== 0,
+    derpPort: Number(r.derp_port ?? 3478),
+    exposeMcp: Number(r.expose_mcp ?? 0) !== 0,
+    updatedAt: Number(r.updated_at ?? 0),
+  };
+}
+
+const DEFAULT_MESH_SETTINGS: MeshSettingsRecord = {
+  id: "default",
+  mode: "local_only",
+  headscaleSubmode: "managed",
+  loginServerUrl: null,
+  baseDomain: null,
+  embeddedDerpEnabled: false,
+  derpPort: 3478,
+  exposeMcp: false,
+  updatedAt: 0,
+};
+
+export interface MeshSettingsUpsertInput {
+  mode: MeshMode;
+  headscaleSubmode?: HeadscaleSubmode;
+  loginServerUrl?: string | null;
+  baseDomain?: string | null;
+  embeddedDerpEnabled?: boolean;
+  derpPort?: number;
+  exposeMcp?: boolean;
+}
+
+/** Single-row mesh configuration (`id = "default"`), with defaults synthesized. */
+export class MeshSettingsRepository {
+  constructor(private db: SqliteDb) {}
+  get(id = "default"): MeshSettingsRecord {
+    const r = this.db.prepare(`SELECT * FROM mesh_settings WHERE id=?`).get(id) as any;
+    return r ? toMeshSettings(r) : { ...DEFAULT_MESH_SETTINGS, id };
+  }
+  upsert(input: MeshSettingsUpsertInput, id = "default"): MeshSettingsRecord {
+    const existing = this.get(id);
+    const ts = now();
+    const next: MeshSettingsRecord = {
+      id,
+      mode: input.mode,
+      headscaleSubmode: input.headscaleSubmode ?? existing.headscaleSubmode,
+      loginServerUrl:
+        input.loginServerUrl !== undefined ? input.loginServerUrl || null : existing.loginServerUrl,
+      baseDomain: input.baseDomain !== undefined ? input.baseDomain || null : existing.baseDomain,
+      embeddedDerpEnabled:
+        input.embeddedDerpEnabled !== undefined
+          ? input.embeddedDerpEnabled
+          : existing.embeddedDerpEnabled,
+      derpPort: input.derpPort ?? existing.derpPort,
+      exposeMcp: input.exposeMcp !== undefined ? input.exposeMcp : existing.exposeMcp,
+      updatedAt: ts,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO mesh_settings
+          (id, mode, headscale_submode, login_server_url, base_domain, embedded_derp_enabled, derp_port, expose_mcp, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET
+           mode=excluded.mode,
+           headscale_submode=excluded.headscale_submode,
+           login_server_url=excluded.login_server_url,
+           base_domain=excluded.base_domain,
+           embedded_derp_enabled=excluded.embedded_derp_enabled,
+           derp_port=excluded.derp_port,
+           expose_mcp=excluded.expose_mcp,
+           updated_at=excluded.updated_at`,
+      )
+      .run(
+        next.id,
+        next.mode,
+        next.headscaleSubmode,
+        next.loginServerUrl,
+        next.baseDomain,
+        next.embeddedDerpEnabled ? 1 : 0,
+        next.derpPort,
+        next.exposeMcp ? 1 : 0,
+        next.updatedAt,
+      );
+    return next;
+  }
+}
+
+function toMeshNode(r: any): MeshNodeRecord {
+  return {
+    id: r.id,
+    nodeKey: r.node_key,
+    name: r.name,
+    dnsName: r.dns_name ?? null,
+    ips: parseJsonArray<string>(r.ips_json),
+    userLabel: r.user_label ?? null,
+    online: Number(r.online ?? 0) !== 0,
+    lastSeenAt: r.last_seen_at ?? null,
+    syncedAt: Number(r.synced_at ?? 0),
+  };
+}
+
+export interface MeshNodeSyncInput {
+  nodeKey: string;
+  name: string;
+  dnsName?: string | null;
+  ips?: string[];
+  userLabel?: string | null;
+  online?: boolean;
+  lastSeenAt?: number | null;
+}
+
+/** Cached Headscale/Tailscale node inventory (replaced on sync). */
+export class MeshNodesRepository {
+  constructor(private db: SqliteDb) {}
+  list(): MeshNodeRecord[] {
+    return (this.db.prepare(`SELECT * FROM mesh_nodes ORDER BY name ASC, id ASC`).all() as any[]).map(
+      toMeshNode,
+    );
+  }
+  get(id: string): MeshNodeRecord | null {
+    const r = this.db.prepare(`SELECT * FROM mesh_nodes WHERE id=?`).get(id) as any;
+    return r ? toMeshNode(r) : null;
+  }
+  getByNodeKey(nodeKey: string): MeshNodeRecord | null {
+    const r = this.db.prepare(`SELECT * FROM mesh_nodes WHERE node_key=?`).get(nodeKey) as any;
+    return r ? toMeshNode(r) : null;
+  }
+  replaceAll(nodes: readonly MeshNodeSyncInput[], syncedAt = now()): MeshNodeRecord[] {
+    const stmt = this.db.prepare(
+      `INSERT INTO mesh_nodes
+        (id, node_key, name, dns_name, ips_json, user_label, online, last_seen_at, synced_at)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+    );
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`DELETE FROM mesh_nodes`).run();
+      for (const node of nodes) {
+        stmt.run(
+          uid(),
+          node.nodeKey,
+          node.name,
+          node.dnsName ?? null,
+          JSON.stringify(node.ips ?? []),
+          node.userLabel ?? null,
+          node.online ? 1 : 0,
+          node.lastSeenAt ?? null,
+          syncedAt,
+        );
+      }
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+    return this.list();
+  }
+}
+
+function toMcpOauthClient(r: any): McpOauthClientRecord {
+  return {
+    id: r.id,
+    name: r.name,
+    redirectUris: parseJsonArray<string>(r.redirect_uris_json),
+    scopes: parseJsonArray<string>(r.scopes_json),
+    createdAt: Number(r.created_at),
+    revokedAt: r.revoked_at ?? null,
+  };
+}
+
+export class McpOauthClientsRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: { name: string; redirectUris: string[]; scopes?: string[] }): McpOauthClientRecord {
+    const rec: McpOauthClientRecord = {
+      id: uid(),
+      name: input.name,
+      redirectUris: [...input.redirectUris],
+      scopes: [...(input.scopes ?? [])],
+      createdAt: now(),
+      revokedAt: null,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO mcp_oauth_clients (id, name, redirect_uris_json, scopes_json, created_at, revoked_at)
+         VALUES (?,?,?,?,?,?)`,
+      )
+      .run(
+        rec.id,
+        rec.name,
+        JSON.stringify(rec.redirectUris),
+        JSON.stringify(rec.scopes),
+        rec.createdAt,
+        null,
+      );
+    return rec;
+  }
+  get(id: string): McpOauthClientRecord | null {
+    const r = this.db.prepare(`SELECT * FROM mcp_oauth_clients WHERE id=?`).get(id) as any;
+    return r ? toMcpOauthClient(r) : null;
+  }
+  list(): McpOauthClientRecord[] {
+    return (
+      this.db
+        .prepare(`SELECT * FROM mcp_oauth_clients ORDER BY created_at DESC, id DESC`)
+        .all() as any[]
+    ).map(toMcpOauthClient);
+  }
+  revoke(id: string): McpOauthClientRecord | null {
+    const existing = this.get(id);
+    if (!existing) return null;
+    if (existing.revokedAt === null) {
+      this.db.prepare(`UPDATE mcp_oauth_clients SET revoked_at=? WHERE id=?`).run(now(), id);
+    }
+    return this.get(id);
+  }
+}
+
+function toMcpOauthToken(r: any): McpOauthTokenRecord {
+  return {
+    id: r.id,
+    clientId: r.client_id,
+    tokenHash: r.token_hash,
+    kind: r.kind as McpOauthTokenKind,
+    scopes: parseJsonArray<string>(r.scopes_json),
+    expiresAt: Number(r.expires_at),
+    revokedAt: r.revoked_at ?? null,
+    createdAt: Number(r.created_at),
+  };
+}
+
+export class McpOauthTokensRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: {
+    clientId: string;
+    tokenHash: string;
+    kind: McpOauthTokenKind;
+    scopes: string[];
+    expiresAt: number;
+  }): McpOauthTokenRecord {
+    const rec: McpOauthTokenRecord = {
+      id: uid(),
+      clientId: input.clientId,
+      tokenHash: input.tokenHash,
+      kind: input.kind,
+      scopes: [...input.scopes],
+      expiresAt: input.expiresAt,
+      revokedAt: null,
+      createdAt: now(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO mcp_oauth_tokens
+          (id, client_id, token_hash, kind, scopes_json, expires_at, revoked_at, created_at)
+         VALUES (?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        rec.id,
+        rec.clientId,
+        rec.tokenHash,
+        rec.kind,
+        JSON.stringify(rec.scopes),
+        rec.expiresAt,
+        null,
+        rec.createdAt,
+      );
+    return rec;
+  }
+  get(id: string): McpOauthTokenRecord | null {
+    const r = this.db.prepare(`SELECT * FROM mcp_oauth_tokens WHERE id=?`).get(id) as any;
+    return r ? toMcpOauthToken(r) : null;
+  }
+  getByHash(tokenHash: string): McpOauthTokenRecord | null {
+    const r = this.db.prepare(`SELECT * FROM mcp_oauth_tokens WHERE token_hash=?`).get(tokenHash) as any;
+    return r ? toMcpOauthToken(r) : null;
+  }
+  listByClient(clientId: string): McpOauthTokenRecord[] {
+    return (
+      this.db
+        .prepare(`SELECT * FROM mcp_oauth_tokens WHERE client_id=? ORDER BY created_at DESC, id DESC`)
+        .all(clientId) as any[]
+    ).map(toMcpOauthToken);
+  }
+  revoke(id: string): boolean {
+    const res = this.db
+      .prepare(`UPDATE mcp_oauth_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL`)
+      .run(now(), id);
+    return Number(res.changes ?? 0) > 0;
+  }
+  revokeByHash(tokenHash: string): boolean {
+    const res = this.db
+      .prepare(`UPDATE mcp_oauth_tokens SET revoked_at=? WHERE token_hash=? AND revoked_at IS NULL`)
+      .run(now(), tokenHash);
+    return Number(res.changes ?? 0) > 0;
+  }
+  revokeByClient(clientId: string): number {
+    const res = this.db
+      .prepare(`UPDATE mcp_oauth_tokens SET revoked_at=? WHERE client_id=? AND revoked_at IS NULL`)
+      .run(now(), clientId);
+    return Number(res.changes ?? 0);
+  }
+}
+
+function toPrWatch(r: any): PrWatchRecord {
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    threadId: r.thread_id,
+    projectId: r.project_id ?? null,
+    repository: r.repository,
+    prNumber: Number(r.pr_number),
+    url: r.url,
+    untilState: r.until_state as PrWatchUntilState,
+    status: r.status as PrWatchStatus,
+    lastChecksState: r.last_checks_state ?? null,
+    lastReviewCount: Number(r.last_review_count ?? 0),
+    lastCommentCount: Number(r.last_comment_count ?? 0),
+    lastMergeable: r.last_mergeable ?? null,
+    lastPrState: r.last_pr_state ?? null,
+    lastCheckedAt: r.last_checked_at ?? null,
+    pollIntervalMs: Number(r.poll_interval_ms ?? 60000),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+export interface PrWatchPatch {
+  status?: PrWatchStatus;
+  untilState?: PrWatchUntilState;
+  lastChecksState?: string | null;
+  lastReviewCount?: number;
+  lastCommentCount?: number;
+  lastMergeable?: string | null;
+  lastPrState?: string | null;
+  lastCheckedAt?: number | null;
+  pollIntervalMs?: number;
+}
+
+export class PrWatchesRepository {
+  constructor(private db: SqliteDb) {}
+  create(actorId: string, input: CreatePrWatchInput): PrWatchRecord {
+    const ts = now();
+    const repository = input.repository;
+    const rec: PrWatchRecord = {
+      id: uid(),
+      actorId,
+      threadId: input.threadId,
+      projectId: input.projectId ?? null,
+      repository,
+      prNumber: input.prNumber,
+      url: `https://github.com/${repository}/pull/${input.prNumber}`,
+      untilState: input.untilState ?? "checks",
+      status: "watching",
+      lastChecksState: null,
+      lastReviewCount: 0,
+      lastCommentCount: 0,
+      lastMergeable: null,
+      lastPrState: null,
+      lastCheckedAt: null,
+      pollIntervalMs: input.pollIntervalMs ?? 60_000,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO pr_watches
+          (id, actor_id, thread_id, project_id, repository, pr_number, url, until_state, status,
+           last_checks_state, last_review_count, last_comment_count, last_mergeable, last_pr_state,
+           last_checked_at, poll_interval_ms, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        rec.id,
+        rec.actorId,
+        rec.threadId,
+        rec.projectId,
+        rec.repository,
+        rec.prNumber,
+        rec.url,
+        rec.untilState,
+        rec.status,
+        rec.lastChecksState,
+        rec.lastReviewCount,
+        rec.lastCommentCount,
+        rec.lastMergeable,
+        rec.lastPrState,
+        rec.lastCheckedAt,
+        rec.pollIntervalMs,
+        rec.createdAt,
+        rec.updatedAt,
+      );
+    return rec;
+  }
+  get(id: string): PrWatchRecord | null {
+    const r = this.db.prepare(`SELECT * FROM pr_watches WHERE id=?`).get(id) as any;
+    return r ? toPrWatch(r) : null;
+  }
+  findByThreadPr(threadId: string, repository: string, prNumber: number): PrWatchRecord | null {
+    const r = this.db
+      .prepare(`SELECT * FROM pr_watches WHERE thread_id=? AND repository=? AND pr_number=?`)
+      .get(threadId, repository, prNumber) as any;
+    return r ? toPrWatch(r) : null;
+  }
+  list(filter: { threadId?: string; status?: PrWatchStatus; limit?: number } = {}): PrWatchRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.threadId) {
+      clauses.push(`thread_id=?`);
+      params.push(filter.threadId);
+    }
+    if (filter.status) {
+      clauses.push(`status=?`);
+      params.push(filter.status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(500, Math.max(1, Math.floor(filter.limit ?? 200)));
+    params.push(limit);
+    return (
+      this.db
+        .prepare(`SELECT * FROM pr_watches ${where} ORDER BY created_at DESC, id DESC LIMIT ?`)
+        .all(...params) as any[]
+    ).map(toPrWatch);
+  }
+  listActive(): PrWatchRecord[] {
+    return (
+      this.db
+        .prepare(`SELECT * FROM pr_watches WHERE status='watching' ORDER BY created_at ASC, id ASC`)
+        .all() as any[]
+    ).map(toPrWatch);
+  }
+  patch(id: string, patch: PrWatchPatch): PrWatchRecord | null {
+    const existing = this.get(id);
+    if (!existing) return null;
+    const next: PrWatchRecord = {
+      ...existing,
+      status: patch.status ?? existing.status,
+      untilState: patch.untilState ?? existing.untilState,
+      lastChecksState:
+        patch.lastChecksState !== undefined ? patch.lastChecksState : existing.lastChecksState,
+      lastReviewCount: patch.lastReviewCount ?? existing.lastReviewCount,
+      lastCommentCount: patch.lastCommentCount ?? existing.lastCommentCount,
+      lastMergeable: patch.lastMergeable !== undefined ? patch.lastMergeable : existing.lastMergeable,
+      lastPrState: patch.lastPrState !== undefined ? patch.lastPrState : existing.lastPrState,
+      lastCheckedAt: patch.lastCheckedAt !== undefined ? patch.lastCheckedAt : existing.lastCheckedAt,
+      pollIntervalMs: patch.pollIntervalMs ?? existing.pollIntervalMs,
+      updatedAt: now(),
+    };
+    this.db
+      .prepare(
+        `UPDATE pr_watches SET
+           status=?, until_state=?, last_checks_state=?, last_review_count=?, last_comment_count=?,
+           last_mergeable=?, last_pr_state=?, last_checked_at=?, poll_interval_ms=?, updated_at=?
+         WHERE id=?`,
+      )
+      .run(
+        next.status,
+        next.untilState,
+        next.lastChecksState,
+        next.lastReviewCount,
+        next.lastCommentCount,
+        next.lastMergeable,
+        next.lastPrState,
+        next.lastCheckedAt,
+        next.pollIntervalMs,
+        next.updatedAt,
+        id,
+      );
+    return next;
+  }
+  delete(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM pr_watches WHERE id=?`).run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+}
+
+function toInstalledPlugin(r: any): InstalledPluginRecord {
+  return {
+    id: r.id,
+    name: r.name,
+    version: r.version,
+    sourceType: r.source_type as PluginSourceType,
+    sourceRef: r.source_ref,
+    installPath: r.install_path,
+    manifest: parseJsonObject(r.manifest_json),
+    trustLevel: r.trust_level as PluginTrustLevel,
+    permissions: parseJsonArray<string>(r.permissions_json),
+    enabled: Number(r.enabled ?? 0) !== 0,
+    approved: Number(r.approved ?? 0) !== 0,
+    installedAt: Number(r.installed_at),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+export interface InstalledPluginCreateInput {
+  id?: string;
+  name: string;
+  version: string;
+  sourceType: PluginSourceType;
+  sourceRef: string;
+  installPath: string;
+  manifest: Record<string, unknown>;
+  trustLevel: PluginTrustLevel;
+  permissions: string[];
+  enabled?: boolean;
+  approved?: boolean;
+}
+
+export class InstalledPluginsRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: InstalledPluginCreateInput): InstalledPluginRecord {
+    const ts = now();
+    const rec: InstalledPluginRecord = {
+      id: input.id ?? uid(),
+      name: input.name,
+      version: input.version,
+      sourceType: input.sourceType,
+      sourceRef: input.sourceRef,
+      installPath: input.installPath,
+      manifest: { ...input.manifest },
+      trustLevel: input.trustLevel,
+      permissions: [...input.permissions],
+      enabled: input.enabled ?? true,
+      approved: input.approved ?? false,
+      installedAt: ts,
+      updatedAt: ts,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO installed_plugins
+          (id, name, version, source_type, source_ref, install_path, manifest_json, trust_level,
+           permissions_json, enabled, approved, installed_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        rec.id,
+        rec.name,
+        rec.version,
+        rec.sourceType,
+        rec.sourceRef,
+        rec.installPath,
+        JSON.stringify(rec.manifest),
+        rec.trustLevel,
+        JSON.stringify(rec.permissions),
+        rec.enabled ? 1 : 0,
+        rec.approved ? 1 : 0,
+        rec.installedAt,
+        rec.updatedAt,
+      );
+    return rec;
+  }
+  get(id: string): InstalledPluginRecord | null {
+    const r = this.db.prepare(`SELECT * FROM installed_plugins WHERE id=?`).get(id) as any;
+    return r ? toInstalledPlugin(r) : null;
+  }
+  list(): InstalledPluginRecord[] {
+    return (
+      this.db
+        .prepare(`SELECT * FROM installed_plugins ORDER BY installed_at DESC, id DESC`)
+        .all() as any[]
+    ).map(toInstalledPlugin);
+  }
+  patch(
+    id: string,
+    patch: { enabled?: boolean; approved?: boolean; manifest?: Record<string, unknown>; trustLevel?: PluginTrustLevel },
+  ): InstalledPluginRecord | null {
+    const existing = this.get(id);
+    if (!existing) return null;
+    const next: InstalledPluginRecord = {
+      ...existing,
+      enabled: patch.enabled ?? existing.enabled,
+      approved: patch.approved ?? existing.approved,
+      manifest: patch.manifest ?? existing.manifest,
+      trustLevel: patch.trustLevel ?? existing.trustLevel,
+      updatedAt: now(),
+    };
+    this.db
+      .prepare(
+        `UPDATE installed_plugins SET manifest_json=?, trust_level=?, enabled=?, approved=?, updated_at=? WHERE id=?`,
+      )
+      .run(
+        JSON.stringify(next.manifest),
+        next.trustLevel,
+        next.enabled ? 1 : 0,
+        next.approved ? 1 : 0,
+        next.updatedAt,
+        id,
+      );
+    return next;
+  }
+  delete(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM installed_plugins WHERE id=?`).run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+}
+
+function toPluginMarketplace(r: any): PluginMarketplaceRecord {
+  return {
+    id: r.id,
+    name: r.name,
+    indexUrl: r.index_url,
+    enabled: Number(r.enabled ?? 0) !== 0,
+    lastSyncedAt: r.last_synced_at ?? null,
+    createdAt: Number(r.created_at),
+  };
+}
+
+export class PluginMarketplacesRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: CreatePluginMarketplaceInput & { name?: string }): PluginMarketplaceRecord {
+    const rec: PluginMarketplaceRecord = {
+      id: uid(),
+      name: input.name?.trim() || input.indexUrl,
+      indexUrl: input.indexUrl,
+      enabled: true,
+      lastSyncedAt: null,
+      createdAt: now(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO plugin_marketplaces (id, name, index_url, enabled, last_synced_at, created_at)
+         VALUES (?,?,?,?,?,?)`,
+      )
+      .run(rec.id, rec.name, rec.indexUrl, 1, null, rec.createdAt);
+    return rec;
+  }
+  get(id: string): PluginMarketplaceRecord | null {
+    const r = this.db.prepare(`SELECT * FROM plugin_marketplaces WHERE id=?`).get(id) as any;
+    return r ? toPluginMarketplace(r) : null;
+  }
+  getByIndexUrl(indexUrl: string): PluginMarketplaceRecord | null {
+    const r = this.db.prepare(`SELECT * FROM plugin_marketplaces WHERE index_url=?`).get(indexUrl) as any;
+    return r ? toPluginMarketplace(r) : null;
+  }
+  list(): PluginMarketplaceRecord[] {
+    return (
+      this.db
+        .prepare(`SELECT * FROM plugin_marketplaces ORDER BY created_at DESC, id DESC`)
+        .all() as any[]
+    ).map(toPluginMarketplace);
+  }
+  markSynced(id: string, syncedAt = now()): PluginMarketplaceRecord | null {
+    const existing = this.get(id);
+    if (!existing) return null;
+    this.db.prepare(`UPDATE plugin_marketplaces SET last_synced_at=? WHERE id=?`).run(syncedAt, id);
+    return this.get(id);
+  }
+  delete(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM plugin_marketplaces WHERE id=?`).run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+}
+
+function toThreadMcpOverride(r: any): ThreadMcpOverrideRecord {
+  return {
+    threadId: r.thread_id,
+    serverId: r.server_id,
+    enabled: r.enabled === null || r.enabled === undefined ? null : Number(r.enabled) !== 0,
+    allowedTools:
+      r.allowed_tools_json === null || r.allowed_tools_json === undefined
+        ? null
+        : parseJsonArray<string>(r.allowed_tools_json),
+    deniedTools:
+      r.denied_tools_json === null || r.denied_tools_json === undefined
+        ? null
+        : parseJsonArray<string>(r.denied_tools_json),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+export class ThreadMcpOverridesRepository {
+  constructor(private db: SqliteDb) {}
+  listByThread(threadId: string): ThreadMcpOverrideRecord[] {
+    return (
+      this.db
+        .prepare(`SELECT * FROM thread_mcp_overrides WHERE thread_id=? ORDER BY server_id ASC`)
+        .all(threadId) as any[]
+    ).map(toThreadMcpOverride);
+  }
+  get(threadId: string, serverId: string): ThreadMcpOverrideRecord | null {
+    const r = this.db
+      .prepare(`SELECT * FROM thread_mcp_overrides WHERE thread_id=? AND server_id=?`)
+      .get(threadId, serverId) as any;
+    return r ? toThreadMcpOverride(r) : null;
+  }
+  upsert(
+    threadId: string,
+    serverId: string,
+    input: PutThreadMcpOverrideInput,
+  ): ThreadMcpOverrideRecord {
+    const existing = this.get(threadId, serverId);
+    const next: ThreadMcpOverrideRecord = {
+      threadId,
+      serverId,
+      enabled: input.enabled === undefined ? (existing?.enabled ?? null) : input.enabled,
+      allowedTools:
+        input.allowedTools === undefined ? (existing?.allowedTools ?? null) : input.allowedTools,
+      deniedTools:
+        input.deniedTools === undefined ? (existing?.deniedTools ?? null) : input.deniedTools,
+      updatedAt: now(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO thread_mcp_overrides
+          (thread_id, server_id, enabled, allowed_tools_json, denied_tools_json, updated_at)
+         VALUES (?,?,?,?,?,?)
+         ON CONFLICT(thread_id, server_id) DO UPDATE SET
+           enabled=excluded.enabled,
+           allowed_tools_json=excluded.allowed_tools_json,
+           denied_tools_json=excluded.denied_tools_json,
+           updated_at=excluded.updated_at`,
+      )
+      .run(
+        next.threadId,
+        next.serverId,
+        next.enabled === null ? null : next.enabled ? 1 : 0,
+        next.allowedTools === null ? null : JSON.stringify(next.allowedTools),
+        next.deniedTools === null ? null : JSON.stringify(next.deniedTools),
+        next.updatedAt,
+      );
+    return next;
+  }
+  delete(threadId: string, serverId: string): boolean {
+    const res = this.db
+      .prepare(`DELETE FROM thread_mcp_overrides WHERE thread_id=? AND server_id=?`)
+      .run(threadId, serverId);
+    return Number(res.changes ?? 0) > 0;
+  }
+}
+
+function toApiCollection(r: any): ApiCollectionRecord {
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    projectId: r.project_id ?? null,
+    name: r.name,
+    description: r.description ?? null,
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+export class ApiCollectionsRepository {
+  constructor(private db: SqliteDb) {}
+  create(actorId: string, input: CreateApiCollectionInput): ApiCollectionRecord {
+    const ts = now();
+    const rec: ApiCollectionRecord = {
+      id: uid(),
+      actorId,
+      projectId: input.projectId ?? null,
+      name: input.name,
+      description: input.description ?? null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO api_collections (id, actor_id, project_id, name, description, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?)`,
+      )
+      .run(rec.id, rec.actorId, rec.projectId, rec.name, rec.description, rec.createdAt, rec.updatedAt);
+    return rec;
+  }
+  get(id: string): ApiCollectionRecord | null {
+    const r = this.db.prepare(`SELECT * FROM api_collections WHERE id=?`).get(id) as any;
+    return r ? toApiCollection(r) : null;
+  }
+  list(filter: { projectId?: string | null } = {}): ApiCollectionRecord[] {
+    if (filter.projectId !== undefined) {
+      if (filter.projectId === null) {
+        return (
+          this.db
+            .prepare(`SELECT * FROM api_collections WHERE project_id IS NULL ORDER BY created_at DESC, id DESC`)
+            .all() as any[]
+        ).map(toApiCollection);
+      }
+      return (
+        this.db
+          .prepare(
+            `SELECT * FROM api_collections WHERE project_id=? OR project_id IS NULL ORDER BY created_at DESC, id DESC`,
+          )
+          .all(filter.projectId) as any[]
+      ).map(toApiCollection);
+    }
+    return (
+      this.db
+        .prepare(`SELECT * FROM api_collections ORDER BY created_at DESC, id DESC`)
+        .all() as any[]
+    ).map(toApiCollection);
+  }
+  patch(id: string, input: PatchApiCollectionInput): ApiCollectionRecord | null {
+    const existing = this.get(id);
+    if (!existing) return null;
+    const next: ApiCollectionRecord = {
+      ...existing,
+      name: input.name ?? existing.name,
+      description: input.description !== undefined ? input.description : existing.description,
+      updatedAt: now(),
+    };
+    this.db
+      .prepare(`UPDATE api_collections SET name=?, description=?, updated_at=? WHERE id=?`)
+      .run(next.name, next.description, next.updatedAt, id);
+    return next;
+  }
+  delete(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM api_collections WHERE id=?`).run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+}
+
+function toApiRequest(r: any): ApiRequestRecord {
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    projectId: r.project_id ?? null,
+    collectionId: r.collection_id ?? null,
+    name: r.name,
+    method: r.method,
+    url: r.url,
+    headers: parseJsonArray<ApiRequestHeader>(r.headers_json),
+    body: r.body ?? null,
+    lastStatus: r.last_status ?? null,
+    lastLatencyMs: r.last_latency_ms ?? null,
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+export class ApiRequestsRepository {
+  constructor(private db: SqliteDb) {}
+  create(actorId: string, input: CreateApiRequestInput): ApiRequestRecord {
+    const ts = now();
+    const rec: ApiRequestRecord = {
+      id: uid(),
+      actorId,
+      projectId: input.projectId ?? null,
+      collectionId: input.collectionId ?? null,
+      name: input.name,
+      method: input.method ?? "GET",
+      url: input.url,
+      headers: input.headers ? [...input.headers] : [],
+      body: input.body ?? null,
+      lastStatus: null,
+      lastLatencyMs: null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO api_requests
+          (id, actor_id, project_id, collection_id, name, method, url, headers_json, body,
+           last_status, last_latency_ms, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        rec.id,
+        rec.actorId,
+        rec.projectId,
+        rec.collectionId,
+        rec.name,
+        rec.method,
+        rec.url,
+        JSON.stringify(rec.headers),
+        rec.body,
+        null,
+        null,
+        rec.createdAt,
+        rec.updatedAt,
+      );
+    return rec;
+  }
+  get(id: string): ApiRequestRecord | null {
+    const r = this.db.prepare(`SELECT * FROM api_requests WHERE id=?`).get(id) as any;
+    return r ? toApiRequest(r) : null;
+  }
+  list(
+    filter: { projectId?: string; collectionId?: string; limit?: number } = {},
+  ): ApiRequestRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.projectId) {
+      clauses.push(`project_id=?`);
+      params.push(filter.projectId);
+    }
+    if (filter.collectionId) {
+      clauses.push(`collection_id=?`);
+      params.push(filter.collectionId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(500, Math.max(1, Math.floor(filter.limit ?? 200)));
+    params.push(limit);
+    return (
+      this.db
+        .prepare(`SELECT * FROM api_requests ${where} ORDER BY updated_at DESC, id DESC LIMIT ?`)
+        .all(...params) as any[]
+    ).map(toApiRequest);
+  }
+  patch(id: string, input: PatchApiRequestInput): ApiRequestRecord | null {
+    const existing = this.get(id);
+    if (!existing) return null;
+    const next: ApiRequestRecord = {
+      ...existing,
+      projectId: input.projectId !== undefined ? input.projectId : existing.projectId,
+      collectionId: input.collectionId !== undefined ? input.collectionId : existing.collectionId,
+      name: input.name ?? existing.name,
+      method: input.method ?? existing.method,
+      url: input.url ?? existing.url,
+      headers: input.headers ? [...input.headers] : existing.headers,
+      body: input.body !== undefined ? input.body : existing.body,
+      updatedAt: now(),
+    };
+    this.db
+      .prepare(
+        `UPDATE api_requests SET project_id=?, collection_id=?, name=?, method=?, url=?,
+           headers_json=?, body=?, updated_at=? WHERE id=?`,
+      )
+      .run(
+        next.projectId,
+        next.collectionId,
+        next.name,
+        next.method,
+        next.url,
+        JSON.stringify(next.headers),
+        next.body,
+        next.updatedAt,
+        id,
+      );
+    return next;
+  }
+  recordRun(id: string, result: { status: number; latencyMs: number }): ApiRequestRecord | null {
+    const existing = this.get(id);
+    if (!existing) return null;
+    const ts = now();
+    this.db
+      .prepare(`UPDATE api_requests SET last_status=?, last_latency_ms=?, updated_at=? WHERE id=?`)
+      .run(Math.floor(result.status), Math.max(0, Math.floor(result.latencyMs)), ts, id);
+    return { ...existing, lastStatus: Math.floor(result.status), lastLatencyMs: Math.max(0, Math.floor(result.latencyMs)), updatedAt: ts };
+  }
+  delete(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM api_requests WHERE id=?`).run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+}
+
+function toTestRun(r: any): TestRunRecord {
+  return {
+    id: r.id,
+    projectId: r.project_id ?? null,
+    threadId: r.thread_id ?? null,
+    kind: r.kind as TestRunKind,
+    status: r.status as TestRunStatus,
+    summary: parseJsonObject(r.summary_json),
+    artifactIds: parseJsonArray<string>(r.artifact_ids_json),
+    durationMs: Number(r.duration_ms ?? 0),
+    createdAt: Number(r.created_at),
+  };
+}
+
+export interface TestRunCreateInput {
+  projectId?: string | null;
+  threadId?: string | null;
+  kind: TestRunKind;
+  status: TestRunStatus;
+  summary?: Record<string, unknown>;
+  artifactIds?: string[];
+  durationMs?: number;
+  createdAt?: number;
+}
+
+export class TestRunsRepository {
+  constructor(private db: SqliteDb) {}
+  create(input: TestRunCreateInput): TestRunRecord {
+    const rec: TestRunRecord = {
+      id: uid(),
+      projectId: input.projectId ?? null,
+      threadId: input.threadId ?? null,
+      kind: input.kind,
+      status: input.status,
+      summary: { ...(input.summary ?? {}) },
+      artifactIds: [...(input.artifactIds ?? [])],
+      durationMs: Math.max(0, Math.floor(input.durationMs ?? 0)),
+      createdAt: input.createdAt ?? now(),
+    };
+    this.db
+      .prepare(
+        `INSERT INTO test_runs
+          (id, project_id, thread_id, kind, status, summary_json, artifact_ids_json, duration_ms, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        rec.id,
+        rec.projectId,
+        rec.threadId,
+        rec.kind,
+        rec.status,
+        JSON.stringify(rec.summary),
+        JSON.stringify(rec.artifactIds),
+        rec.durationMs,
+        rec.createdAt,
+      );
+    return rec;
+  }
+  get(id: string): TestRunRecord | null {
+    const r = this.db.prepare(`SELECT * FROM test_runs WHERE id=?`).get(id) as any;
+    return r ? toTestRun(r) : null;
+  }
+  list(
+    filter: { projectId?: string; kind?: TestRunKind; threadId?: string; limit?: number } = {},
+  ): TestRunRecord[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter.projectId) {
+      clauses.push(`project_id=?`);
+      params.push(filter.projectId);
+    }
+    if (filter.kind) {
+      clauses.push(`kind=?`);
+      params.push(filter.kind);
+    }
+    if (filter.threadId) {
+      clauses.push(`thread_id=?`);
+      params.push(filter.threadId);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limit = Math.min(500, Math.max(1, Math.floor(filter.limit ?? 50)));
+    params.push(limit);
+    return (
+      this.db
+        .prepare(`SELECT * FROM test_runs ${where} ORDER BY created_at DESC, id DESC LIMIT ?`)
+        .all(...params) as any[]
+    ).map(toTestRun);
+  }
+}
+
 export interface Repositories {
   projects: ProjectsRepository;
   profiles: ProfilesRepository;
@@ -2165,6 +3241,17 @@ export interface Repositories {
   secretRequests: SecretRequestsRepository;
   auditEvents: AuditEventsRepository;
   waitlist: WaitlistRepository;
+  meshSettings: MeshSettingsRepository;
+  meshNodes: MeshNodesRepository;
+  mcpOauthClients: McpOauthClientsRepository;
+  mcpOauthTokens: McpOauthTokensRepository;
+  prWatches: PrWatchesRepository;
+  installedPlugins: InstalledPluginsRepository;
+  pluginMarketplaces: PluginMarketplacesRepository;
+  threadMcpOverrides: ThreadMcpOverridesRepository;
+  apiCollections: ApiCollectionsRepository;
+  apiRequests: ApiRequestsRepository;
+  testRuns: TestRunsRepository;
   /** Live SQLite handle for DB maintenance/admin endpoints (zero SQL in server). */
   db: SqliteDb;
   /** Resolved on-disk path for the handle (`null` for `:memory:`). */
@@ -2195,6 +3282,17 @@ export function createRepositories(db: SqliteDb): Repositories {
     secretRequests: new SecretRequestsRepository(db),
     auditEvents: new AuditEventsRepository(db),
     waitlist: new WaitlistRepository(db),
+    meshSettings: new MeshSettingsRepository(db),
+    meshNodes: new MeshNodesRepository(db),
+    mcpOauthClients: new McpOauthClientsRepository(db),
+    mcpOauthTokens: new McpOauthTokensRepository(db),
+    prWatches: new PrWatchesRepository(db),
+    installedPlugins: new InstalledPluginsRepository(db),
+    pluginMarketplaces: new PluginMarketplacesRepository(db),
+    threadMcpOverrides: new ThreadMcpOverridesRepository(db),
+    apiCollections: new ApiCollectionsRepository(db),
+    apiRequests: new ApiRequestsRepository(db),
+    testRuns: new TestRunsRepository(db),
     db,
     dbPath: dbLocationPath(db),
   };

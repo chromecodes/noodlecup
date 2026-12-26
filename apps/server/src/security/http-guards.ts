@@ -90,6 +90,17 @@ export function isHostHeaderAllowed(
     const allowed = entry.trim().toLowerCase();
     if (!allowed) continue;
     if (allowed === normalizedRaw) return true;
+    if (allowed.startsWith("*.")) {
+      const suffix = allowed.slice(1); // ".example.com"
+      if (
+        suffix.length > 1 &&
+        parsed.hostname.endsWith(suffix) &&
+        parsed.hostname.length > suffix.length
+      ) {
+        return true;
+      }
+      continue;
+    }
     const allowedParsed = parseHostHeader(allowed);
     if (!allowedParsed) continue;
     if (allowedParsed.hostname !== parsed.hostname) continue;
@@ -123,7 +134,26 @@ export function isOriginAllowed(
 
   const normalized = normalizeOrigin(trimmed);
   for (const allowed of opts.allowedOrigins ?? []) {
-    if (normalizeOrigin(allowed) === normalized) return true;
+    const normalizedAllowed = normalizeOrigin(allowed);
+    if (normalizedAllowed === normalized) return true;
+    if (normalizedAllowed.includes("://*.")) {
+      const match = /^(https?):\/\/\*\.([^/:]+)(?::(\d{1,5}))?$/.exec(normalizedAllowed);
+      if (match) {
+        const scheme = `${match[1]}:`;
+        const baseDomain = match[2]!;
+        const requiredPort = match[3];
+        const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+        if (url.protocol !== scheme) continue;
+        if (!host.endsWith(`.${baseDomain}`) || host.length <= baseDomain.length + 1) continue;
+        if (requiredPort !== undefined) {
+          if (url.port !== requiredPort) continue;
+        } else {
+          const defaultPort = scheme === "https:" ? "443" : "80";
+          if (url.port !== "" && url.port !== defaultPort) continue;
+        }
+        return true;
+      }
+    }
   }
 
   const originHostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
@@ -162,7 +192,9 @@ export function frameOptionForPath(pathWithQuery: string): "DENY" | "SAMEORIGIN"
   const raw = String(pathWithQuery ?? "/");
   const q = raw.indexOf("?");
   const path = q >= 0 ? raw.slice(0, q) : raw;
-  return /(^|\/)preview(\/|$)/i.test(path) ? "SAMEORIGIN" : "DENY";
+  return /(^|\/)preview(\/|$)/i.test(path) || /^\/api\/artifacts\/[^/]+\/?$/i.test(path)
+    ? "SAMEORIGIN"
+    : "DENY";
 }
 
 /** Security headers applied to every response by the `onSend` hook. */
@@ -287,6 +319,9 @@ export class SlidingWindowRateLimiter {
 export interface HttpGuardsOptions {
   allowedHosts?: readonly string[];
   allowedOrigins?: readonly string[];
+  /** Dynamic allowlist sources evaluated per request (e.g. mesh settings). */
+  getAllowedHosts?: () => readonly string[] | undefined;
+  getAllowedOrigins?: () => readonly string[] | undefined;
   rateLimiter?: SlidingWindowRateLimiter;
   rules?: readonly RateLimitRule[];
   /** Override Host-guard activation (tests). */
@@ -331,8 +366,10 @@ export function installHttpGuards(
     const method = req.method.toUpperCase();
     const path = requestPath(req);
     const hostHeader = typeof req.headers.host === "string" ? req.headers.host : undefined;
+    const activeHosts = [...allowedHosts, ...(opts.getAllowedHosts?.() ?? [])];
+    const activeOrigins = [...allowedOrigins, ...(opts.getAllowedOrigins?.() ?? [])];
 
-    if (enforceHost() && !isHostHeaderAllowed(hostHeader, { allowedHosts })) {
+    if (enforceHost() && !isHostHeaderAllowed(hostHeader, { allowedHosts: activeHosts })) {
       return denyHost(reply);
     }
     if (MUTATING_METHODS.has(method)) {
@@ -340,7 +377,7 @@ export function installHttpGuards(
       if (
         !isOriginAllowed(origin, {
           ...(hostHeader !== undefined ? { hostHeader } : {}),
-          allowedOrigins,
+          allowedOrigins: activeOrigins,
         })
       ) {
         return denyOrigin(reply);

@@ -411,3 +411,165 @@ export const waitlistSignups = sqliteTable("waitlist_signups", {
   source: text("source").notNull().default("web"),
   createdAt: integer("created_at").notNull(),
 });
+
+// ---- Phase T9: Mesh/OAuth, PR watching, plugins, thread overrides, API requests, test runs ----
+
+export const meshSettings = sqliteTable("mesh_settings", {
+  id: text("id").primaryKey(),
+  mode: text("mode").notNull().default("local_only"),
+  headscaleSubmode: text("headscale_submode").notNull().default("managed"),
+  loginServerUrl: text("login_server_url"),
+  baseDomain: text("base_domain"),
+  embeddedDerpEnabled: integer("embedded_derp_enabled").notNull().default(0),
+  derpPort: integer("derp_port").notNull().default(3478),
+  exposeMcp: integer("expose_mcp").notNull().default(0),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const meshNodes = sqliteTable("mesh_nodes", {
+  id: text("id").primaryKey(),
+  nodeKey: text("node_key").notNull().unique(),
+  name: text("name").notNull(),
+  dnsName: text("dns_name"),
+  ipsJson: text("ips_json").notNull().default("[]"),
+  userLabel: text("user_label"),
+  online: integer("online").notNull().default(0),
+  lastSeenAt: integer("last_seen_at"),
+  syncedAt: integer("synced_at").notNull(),
+});
+
+export const mcpOauthClients = sqliteTable("mcp_oauth_clients", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  redirectUrisJson: text("redirect_uris_json").notNull().default("[]"),
+  scopesJson: text("scopes_json").notNull().default("[]"),
+  createdAt: integer("created_at").notNull(),
+  revokedAt: integer("revoked_at"),
+});
+
+export const mcpOauthTokens = sqliteTable(
+  "mcp_oauth_tokens",
+  {
+    id: text("id").primaryKey(),
+    clientId: text("client_id").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    kind: text("kind").notNull(),
+    scopesJson: text("scopes_json").notNull().default("[]"),
+    expiresAt: integer("expires_at").notNull(),
+    revokedAt: integer("revoked_at"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [index("idx_mcp_oauth_tokens_client").on(t.clientId, t.kind)],
+);
+
+export const prWatches = sqliteTable(
+  "pr_watches",
+  {
+    id: text("id").primaryKey(),
+    actorId: text("actor_id").notNull(),
+    threadId: text("thread_id").notNull(),
+    projectId: text("project_id"),
+    repository: text("repository").notNull(),
+    prNumber: integer("pr_number").notNull(),
+    url: text("url").notNull(),
+    untilState: text("until_state").notNull().default("checks"),
+    status: text("status").notNull().default("watching"),
+    lastChecksState: text("last_checks_state"),
+    lastReviewCount: integer("last_review_count").notNull().default(0),
+    lastCommentCount: integer("last_comment_count").notNull().default(0),
+    lastMergeable: text("last_mergeable"),
+    lastPrState: text("last_pr_state"),
+    lastCheckedAt: integer("last_checked_at"),
+    pollIntervalMs: integer("poll_interval_ms").notNull().default(60000),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [uniqueIndex("idx_pr_watches_thread_pr").on(t.threadId, t.repository, t.prNumber)],
+);
+
+export const installedPlugins = sqliteTable("installed_plugins", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  version: text("version").notNull(),
+  sourceType: text("source_type").notNull(),
+  sourceRef: text("source_ref").notNull(),
+  installPath: text("install_path").notNull(),
+  manifestJson: text("manifest_json").notNull(),
+  trustLevel: text("trust_level").notNull().default("declarative"),
+  permissionsJson: text("permissions_json").notNull().default("[]"),
+  enabled: integer("enabled").notNull().default(1),
+  approved: integer("approved").notNull().default(0),
+  installedAt: integer("installed_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const pluginMarketplaces = sqliteTable("plugin_marketplaces", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  indexUrl: text("index_url").notNull().unique(),
+  enabled: integer("enabled").notNull().default(1),
+  lastSyncedAt: integer("last_synced_at"),
+  createdAt: integer("created_at").notNull(),
+});
+
+export const threadMcpOverrides = sqliteTable(
+  "thread_mcp_overrides",
+  {
+    threadId: text("thread_id").notNull(),
+    serverId: text("server_id").notNull(),
+    enabled: integer("enabled"),
+    allowedToolsJson: text("allowed_tools_json"),
+    deniedToolsJson: text("denied_tools_json"),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.threadId, t.serverId] })],
+);
+
+export const apiCollections = sqliteTable("api_collections", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  projectId: text("project_id"),
+  name: text("name").notNull(),
+  description: text("description"),
+  createdAt: integer("created_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const apiRequests = sqliteTable(
+  "api_requests",
+  {
+    id: text("id").primaryKey(),
+    actorId: text("actor_id").notNull(),
+    projectId: text("project_id"),
+    collectionId: text("collection_id"),
+    name: text("name").notNull(),
+    method: text("method").notNull().default("GET"),
+    url: text("url").notNull(),
+    headersJson: text("headers_json").notNull().default("[]"),
+    body: text("body"),
+    lastStatus: integer("last_status"),
+    lastLatencyMs: integer("last_latency_ms"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [index("idx_api_requests_collection").on(t.collectionId)],
+);
+
+export const testRuns = sqliteTable(
+  "test_runs",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id"),
+    threadId: text("thread_id"),
+    kind: text("kind").notNull(),
+    status: text("status").notNull(),
+    summaryJson: text("summary_json").notNull().default("{}"),
+    artifactIdsJson: text("artifact_ids_json").notNull().default("[]"),
+    durationMs: integer("duration_ms").notNull().default(0),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    index("idx_test_runs_project").on(t.projectId, t.createdAt),
+    index("idx_test_runs_kind").on(t.kind, t.createdAt),
+  ],
+);

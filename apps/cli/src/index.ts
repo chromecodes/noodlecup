@@ -60,6 +60,8 @@ export async function runCli(argv: string[], cfg: CliConfig = { serverUrl: defau
         "  layout status | module <id> | nav <open|close|toggle> | sub <open|close|toggle>",
         "  pane list | open | send <id> <text> | read <id> | close <id>",
         "  agent list | start <prompt> [--profile <id>] [--project <id>] | tell <id> <text> | status <id> | wait <id> | logs <id>",
+        "  mesh status",
+        "  pr watches [--thread <id>] [--status <watching|completed|paused>]",
       ].join("\n"),
     };
   }
@@ -149,6 +151,28 @@ export async function runCli(argv: string[], cfg: CliConfig = { serverUrl: defau
         return { exitCode: 0, output: JSON.stringify(await apiJson(cfg, "GET", `/api/threads/${encodeURIComponent(arg1)}/events?afterSeq=0`), null, 2) };
       }
       return { exitCode: 2, output: "Usage: noodlecup agent list | start <prompt> | tell <id> <text> | status <id> | wait <id> | logs <id>" };
+    }
+
+    if (group === "mesh") {
+      if (!sub || sub === "status") {
+        return { exitCode: 0, output: JSON.stringify(await apiJson(cfg, "GET", "/api/mesh/status"), null, 2) };
+      }
+      return { exitCode: 2, output: "Usage: noodlecup mesh status" };
+    }
+
+    if (group === "pr") {
+      if (!sub || sub === "watches") {
+        const tokens = [arg1, ...rest].filter((t): t is string => typeof t === "string");
+        const params = new URLSearchParams();
+        for (let i = 0; i < tokens.length; i++) {
+          if (tokens[i] === "--thread" && tokens[i + 1]) { params.set("threadId", tokens[++i]!); continue; }
+          if (tokens[i] === "--status" && tokens[i + 1]) { params.set("status", tokens[++i]!); continue; }
+        }
+        const qs = params.toString();
+        const path = qs ? `/api/pr-watches?${qs}` : "/api/pr-watches";
+        return { exitCode: 0, output: JSON.stringify(await apiJson(cfg, "GET", path), null, 2) };
+      }
+      return { exitCode: 2, output: "Usage: noodlecup pr watches [--thread <id>] [--status <watching|completed|paused>]" };
     }
 
     return { exitCode: 2, output: `Unknown command group: ${group}` };

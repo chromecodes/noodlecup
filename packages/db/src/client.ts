@@ -12,6 +12,7 @@ import {
   MIGRATION_007_SQL,
   MIGRATION_008_SQL,
   MIGRATION_009_SQL,
+  MIGRATION_010_SQL,
 } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
@@ -27,6 +28,7 @@ export const MIGRATION_VERSIONS = [
   "007",
   "008",
   "009",
+  "010",
 ] as const;
 
 /**
@@ -192,6 +194,7 @@ export function migrate(db: SqliteDb): void {
   db.exec(MIGRATION_007_SQL);
   db.exec(MIGRATION_008_SQL);
   db.exec(MIGRATION_009_SQL);
+  db.exec(MIGRATION_010_SQL);
   ensureMcpServerColumns(db);
   if (threadsProjectIdIsNotNull(db)) {
     rebuildThreadsTable(db);
