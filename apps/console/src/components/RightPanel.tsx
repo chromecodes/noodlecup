@@ -41,6 +41,7 @@ import { ModuleTab } from "./panel/ModuleTab.js";
 import { ParallelChatTab } from "./panel/ParallelChatTab.js";
 import { TerminalTab } from "./panel/TerminalTab.js";
 import { TestsTab } from "./panel/TestsTab.js";
+import { BlockErrorBoundary } from "./markdown/BlockErrorBoundary.js";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "./ui/menu.js";
 
 /** Everything the panel tabs need from the shell (no prop drilling through App). */
@@ -206,6 +207,7 @@ export function RightPanel({
         return (
           <BrowserTab
             viewId={`${deps.thread?.id ?? "global"}:${tab.id}`}
+            active={tab.id === state.activeTabId}
             initialUrl={tab.url}
             onUrlChange={(url) => {
               if (tab.url !== url) onChange(updatePanelTab(state, tab.id, { url }));
@@ -398,7 +400,9 @@ export function RightPanel({
         ) : (
           state.tabs.map((tab) => (
             <div key={tab.id} className={cn("min-h-0 flex-1 overflow-hidden", tab.id !== state.activeTabId && "hidden")}>
-              {renderTab(tab)}
+              <BlockErrorBoundary label={`Could not render ${tab.title}`}>
+                {renderTab(tab)}
+              </BlockErrorBoundary>
             </div>
           ))
         )}

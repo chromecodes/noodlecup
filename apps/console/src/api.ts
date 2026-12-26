@@ -518,12 +518,15 @@ export const api = {
   exportThread: (threadId: string, format: "md" | "json") =>
     optionalText(`/api/threads/${encodeURIComponent(threadId)}/export?format=${format}`),
 
-  /** Project file search (drives the `@file` composer autocomplete). */
-  projectFiles: (projectId: string, q = "", limit = 100) =>
-    optionalReq<ProjectFileEntry[]>(
+  /** Project file search (drives FilesTab and `@file` composer autocomplete). */
+  projectFiles: async (projectId: string, q = "", limit = 100): Promise<Optional<ProjectFileEntry[]>> => {
+    const res = await optionalReq<unknown>(
       "GET",
       `/api/projects/${encodeURIComponent(projectId)}/files?q=${encodeURIComponent(q)}&limit=${limit}`,
-    ),
+    );
+    if (!res.ok) return res;
+    return { ok: true, data: normalizeProjectFilesResponse(res.data) };
+  },
 
   // ---- Git write actions (Track A; hidden quietly until the server supports them) ----
   gitStage: (projectId: string, paths: string[]) =>
@@ -751,11 +754,8 @@ export interface QueuedMessageRecord {
   createdAt?: number;
 }
 
-export interface ProjectFileEntry {
-  path: string;
-  name: string;
-  isDirectory?: boolean;
-}
+import { normalizeProjectFilesResponse, type ProjectFileEntry } from "./lib/projectFiles.js";
+export type { ProjectFileEntry };
 
 export interface CheckpointRecord {
   turn: string;

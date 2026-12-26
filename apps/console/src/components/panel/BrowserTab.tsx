@@ -126,6 +126,7 @@ const errText = (e: unknown): string => (e instanceof Error ? e.message : String
 
 export function BrowserTab({
   viewId,
+  active = true,
   initialUrl,
   onUrlChange,
   projectId,
@@ -134,6 +135,8 @@ export function BrowserTab({
 }: {
   /** Stable native WebContentsView id (threadId:tabId) from RightPanel. */
   viewId?: string;
+  /** False while another panel tab is active (immediately hides native view). */
+  active?: boolean;
   initialUrl?: string;
   /** Remember the last navigated URL on the tab (persisted prefs). */
   onUrlChange?: (url: string) => void;
@@ -178,6 +181,7 @@ export function BrowserTab({
           <NativeAgentBrowser
             bridge={desktopBridge}
             viewId={viewId ?? "global:browser"}
+            active={active}
             initialUrl={initialUrl}
             onUrlChange={onUrlChange}
             projectId={projectId}
@@ -317,6 +321,7 @@ function PartitionSelect({
 function NativeAgentBrowser({
   bridge,
   viewId,
+  active = true,
   initialUrl,
   onUrlChange,
   projectId,
@@ -325,6 +330,7 @@ function NativeAgentBrowser({
 }: {
   bridge: DesktopBridge;
   viewId: string;
+  active?: boolean;
   initialUrl?: string;
   onUrlChange?: (url: string) => void;
   projectId?: string | null;
@@ -438,6 +444,13 @@ function NativeAgentBrowser({
 
   const syncBounds = useCallback(() => {
     if (!viewRef.current) return;
+    if (!active) {
+      if (visibleRef.current) {
+        visibleRef.current = false;
+        void bridge.browser.setVisible(viewId, false).catch(() => {});
+      }
+      return;
+    }
     const el = slotRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
@@ -456,7 +469,7 @@ function NativeAgentBrowser({
       visibleRef.current = shouldShow;
       void bridge.browser.setVisible(viewId, shouldShow).catch(() => {});
     }
-  }, [bridge, viewId, occluded]);
+  }, [bridge, viewId, active, occluded]);
 
   // Sync native bounds via ResizeObserver (resize/panel drag/recipe drawer)
   // and re-evaluate visibility whenever occlusion flips.
