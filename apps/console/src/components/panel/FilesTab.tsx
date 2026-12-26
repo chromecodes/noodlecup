@@ -1,10 +1,35 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Code, FileSearch, FolderOpen, Loader2, MousePointerClick, Search, Send, Zap } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Code,
+  FileSearch,
+  Folder,
+  FolderOpen,
+  Loader2,
+  MousePointerClick,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+  Search,
+  Send,
+  X,
+  Zap,
+} from "lucide-react";
 import type { OpenInAppInput } from "@noodlecup/domain";
 import { api, ApiError, isMissingEndpoint } from "../../api.js";
 import type { ProjectFileContent } from "../../lib/phaseT9Types.js";
+import type { ProjectFileEntry } from "../../lib/projectFiles.js";
+import {
+  ancestorFolders,
+  buildFileTree,
+  collectAllDirPaths,
+  filterFileTree,
+  flattenVisibleTree,
+} from "../../lib/fileTree.js";
 import { cn } from "../../lib/cn.js";
 import { copyToClipboard } from "../../lib/clipboard.js";
+import { FileTypeIcon } from "../FileReferenceLink.js";
 import { Alert } from "../ui/alert.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
@@ -20,64 +45,102 @@ const OPEN_IN_APPS: Array<{ app: OpenInAppInput["app"]; label: string; icon: typ
   { app: "files", label: "File Manager", icon: FolderOpen },
 ];
 
+export interface FileOpenRequest {
+  path: string;
+  token: number;
+}
+
 /**
- * Phase T9 D2 — Quick Code Viewer tab.
+ * Collapsible Project File Manager + Read-only Quick Code Viewer.
  *
- * Project file search + read-only, line-numbered viewing through the bounded
- * `/api/projects/:id/file` seam. Secret files (`.env*`, keys, certificates)
- * answer 403 and render a calm banner — never an error toast. "Open in IDE"
- * and "Send snippet to chat" reuse the shell's existing seams.
+ * Displays a sorted folder-first tree of project files via
+ * `GET /api/projects/:id/files`. Clicking any file (or receiving an
+ * `openFileRequest` from a chat link) expands its ancestor folders and loads
+ * it read-only with line numbers, copy, snippet, Open in IDE, and calm 403
+ * secret-file banner.
  */
 export function FilesTab({
   projectId,
+  openFileRequest,
   onInsertComposerText,
   onError,
 }: {
   projectId: string | null;
+  openFileRequest?: FileOpenRequest | null;
   onInsertComposerText?: (text: string) => void;
   onError?: (message: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<{ path: string; name: string; isDirectory?: boolean }[] | null>(null);
-  const [searching, setSearching] = useState(false);
+  const [entries, setEntries] = useState<ProjectFileEntry[] | null>(null);
+  const [loadingTree, setLoadingTree] = useState(false);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [file, setFile] = useState<ProjectFileContent | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   /** 403 from the secret-file denylist — calm banner, not an error. */
   const [secretBlocked, setSecretBlocked] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
-  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => () => { if (searchTimerRef.current) clearTimeout(searchTimerRef.current); }, []);
-
-  // Debounced file search.
-  useEffect(() => {
+  const loadTree = useCallback(() => {
     if (!projectId) {
-      setResults(null);
+      setEntries(null);
       return;
     }
-    if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
-    searchTimerRef.current = setTimeout(() => {
-      setSearching(true);
-      void api
-        .projectFiles(projectId, query, 100)
-        .then((res) => setResults(res.ok && res.data ? res.data : []))
-        .catch(() => setResults([]))
-        .finally(() => setSearching(false));
-    }, 200);
-    return () => { if (searchTimerRef.current) clearTimeout(searchTimerRef.current); };
-  }, [projectId, query]);
+    setLoadingTree(true);
+    void api
+      .projectFiles(projectId, "", 500)
+      .then((res) => {
+        const list = res.ok && res.data ? res.data : [];
+        setEntries(list);
+      })
+      .catch(() => setEntries([]))
+      .finally(() => setLoadingTree(false));
+  }, [projectId]);
+
+  useEffect(() => {
+    loadTree();
+  }, [loadTree]);
+
+  const tree = useMemo(() => buildFileTree(entries ?? []), [entries]);
+  const filteredTree = useMemo(() => filterFileTree(tree, query), [tree, query]);
+  const isSearching = query.trim().length > 0;
+  const visibleExpanded = useMemo(
+    () => (isSearching ? new Set(collectAllDirPaths(filteredTree)) : expanded),
+    [isSearching, filteredTree, expanded],
+  );
+  const rows = useMemo(
+    () => flattenVisibleTree(filteredTree, visibleExpanded),
+    [filteredTree, visibleExpanded],
+  );
+
+  const toggleDir = useCallback((dirPath: string) => {
+    setExpanded((cur) => {
+      const next = new Set(cur);
+      if (next.has(dirPath)) next.delete(dirPath);
+      else next.add(dirPath);
+      return next;
+    });
+  }, []);
 
   const openFile = useCallback(
     async (path: string) => {
       if (!projectId) return;
-      setSelectedPath(path);
+      const clean = path.replace(/\\/g, "/").replace(/^\/+/, "");
+      setSelectedPath(clean);
+      setExpanded((cur) => {
+        const ancestors = ancestorFolders(clean);
+        if (ancestors.length === 0) return cur;
+        const next = new Set(cur);
+        for (const a of ancestors) next.add(a);
+        return next;
+      });
       setFileLoading(true);
       setSecretBlocked(null);
       setFileError(null);
       setFile(null);
       try {
-        const res = await api.projectFile(projectId, path);
+        const res = await api.projectFile(projectId, clean);
         if (res.ok && res.data) {
           setFile(res.data);
         } else {
@@ -85,7 +148,7 @@ export function FilesTab({
         }
       } catch (e: unknown) {
         if (e instanceof ApiError && e.status === 403) {
-          setSecretBlocked(path);
+          setSecretBlocked(clean);
         } else if (isMissingEndpoint(e)) {
           setFileError("Not available on this server yet — the file read seam ships with a newer Noodlecup server.");
         } else {
@@ -97,6 +160,12 @@ export function FilesTab({
     },
     [projectId],
   );
+
+  // React to external file-open requests (e.g. clicking a file link in chat).
+  useEffect(() => {
+    if (!openFileRequest || !projectId) return;
+    void openFile(openFileRequest.path);
+  }, [openFileRequest?.token, openFileRequest?.path, projectId, openFile]);
 
   const handleOpenInApp = async (app: OpenInAppInput["app"]) => {
     if (!projectId || !selectedPath) return;
@@ -138,47 +207,117 @@ export function FilesTab({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* Search bar */}
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--border-hairline)] px-2 py-1.5">
-        <Search className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" aria-hidden="true" />
-        <Input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search project files…"
-          aria-label="Search project files"
-          className="h-6 flex-1 px-2 text-[11px]"
-        />
-        {searching ? <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--subtle-foreground)]" aria-hidden="true" /> : null}
+      {/* Toolbar: toggle tree + filter input + refresh */}
+      <div className="flex shrink-0 items-center gap-1 border-b border-[var(--border-hairline)] px-2 py-1.5">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => setTreeCollapsed((v) => !v)}
+          title={treeCollapsed ? "Show file tree" : "Hide file tree"}
+          aria-label={treeCollapsed ? "Show file tree" : "Hide file tree"}
+          className="h-6 w-6 shrink-0"
+        >
+          {treeCollapsed ? <PanelLeftOpen className="h-3.5 w-3.5" /> : <PanelLeftClose className="h-3.5 w-3.5" />}
+        </Button>
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--subtle-foreground)]" aria-hidden="true" />
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter files…"
+            aria-label="Filter project files"
+            className="h-6 w-full pl-6 pr-5 text-[11px]"
+          />
+          {query ? (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label="Clear file filter"
+              className="absolute right-1 top-1/2 inline-flex h-4 w-4 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-[var(--subtle-foreground)] hover:text-[var(--foreground)]"
+            >
+              <X className="h-2.5 w-2.5" />
+            </button>
+          ) : null}
+        </div>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={loadTree}
+          title="Refresh files"
+          aria-label="Refresh files"
+          className="h-6 w-6 shrink-0"
+        >
+          {loadingTree ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
+        </Button>
       </div>
 
       <div className="flex min-h-0 flex-1">
-        {/* File list */}
-        <div className="w-44 shrink-0 overflow-y-auto border-r border-[var(--border-hairline)] py-1">
-          {results === null ? (
-            <div className="px-2 py-1 text-[11px] text-[var(--subtle-foreground)]">Searching…</div>
-          ) : results.length === 0 ? (
-            <div className="px-2 py-1 text-[11px] text-[var(--subtle-foreground)]">No files match.</div>
-          ) : (
-            results.map((entry) => (
-              <button
-                key={entry.path}
-                type="button"
-                disabled={entry.isDirectory}
-                onClick={() => void openFile(entry.path)}
-                className={cn(
-                  "block w-full cursor-pointer truncate px-2 py-1 text-left font-mono text-[11px] transition",
-                  entry.isDirectory && "cursor-not-allowed text-[var(--subtle-foreground)]",
-                  selectedPath === entry.path
-                    ? "bg-[var(--state-active)] text-[var(--foreground)]"
-                    : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
-                )}
-                title={entry.path}
-              >
-                {entry.isDirectory ? `${entry.name}/` : entry.name}
-              </button>
-            ))
-          )}
-        </div>
+        {/* Collapsible folder/file tree */}
+        {treeCollapsed ? null : (
+          <div
+            role="tree"
+            aria-label="Project files"
+            className="w-48 shrink-0 overflow-y-auto border-r border-[var(--border-hairline)] py-1"
+          >
+            {entries === null ? (
+              <div className="px-2 py-1 text-[11px] text-[var(--subtle-foreground)]">Loading tree…</div>
+            ) : rows.length === 0 ? (
+              <div className="px-2 py-1 text-[11px] text-[var(--subtle-foreground)]">
+                {isSearching ? "No matching files." : "No files found."}
+              </div>
+            ) : (
+              rows.map(({ node, depth, expanded: isExpanded }) => {
+                const paddingLeft = 6 + depth * 12;
+                if (node.type === "dir") {
+                  return (
+                    <button
+                      key={`dir:${node.path}`}
+                      type="button"
+                      role="treeitem"
+                      aria-expanded={isExpanded}
+                      onClick={() => toggleDir(node.path)}
+                      style={{ paddingLeft }}
+                      className="flex w-full cursor-pointer items-center gap-1 pr-2 py-1 text-left text-[11px] text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+                      title={node.path}
+                    >
+                      {isExpanded ? (
+                        <ChevronDown className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
+                      )}
+                      {isExpanded ? (
+                        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" aria-hidden="true" />
+                      ) : (
+                        <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" aria-hidden="true" />
+                      )}
+                      <span className="min-w-0 flex-1 truncate">{node.name}</span>
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    key={`file:${node.path}`}
+                    type="button"
+                    role="treeitem"
+                    aria-selected={selectedPath === node.path}
+                    onClick={() => void openFile(node.path)}
+                    style={{ paddingLeft: paddingLeft + 14 }}
+                    className={cn(
+                      "flex w-full cursor-pointer items-center gap-1.5 pr-2 py-1 text-left font-mono text-[11px] transition",
+                      selectedPath === node.path
+                        ? "bg-[var(--state-active)] text-[var(--foreground)]"
+                        : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+                    )}
+                    title={node.path}
+                  >
+                    <FileTypeIcon path={node.path} className="h-3 w-3 shrink-0 text-[var(--subtle-foreground)]" />
+                    <span className="min-w-0 flex-1 truncate">{node.name}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
 
         {/* Viewer */}
         <div className="min-w-0 flex-1 overflow-hidden">
@@ -209,6 +348,7 @@ export function FilesTab({
             <div className="flex h-full min-h-0 flex-col">
               {/* Viewer header */}
               <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--border-hairline)] px-2 py-1">
+                <FileTypeIcon path={file.path} className="h-3 w-3 shrink-0 text-[var(--muted-foreground)]" />
                 <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--foreground)]" title={file.path}>
                   {file.path}
                 </span>

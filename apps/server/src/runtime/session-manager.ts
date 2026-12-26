@@ -11,7 +11,11 @@ import type {
   ThreadRecord,
 } from "@noodlecup/domain";
 import type { Repositories } from "@noodlecup/db";
-import { estimateTokensFromEvents, knownContextWindow } from "./context-estimate.js";
+import {
+  computeHandoffBudget,
+  estimateTokensFromEvents,
+  knownContextWindow,
+} from "./context-estimate.js";
 import { buildHandoffPrompt, type HandoffOptions } from "./handoff.js";
 import type { McpGateway } from "./mcp-gateway.js";
 
@@ -35,6 +39,8 @@ export class UnsupportedError extends Error {
 interface LiveSession {
   session: HarnessSession;
   profileId: string;
+  /** Model snapshot this session was opened with (for sized model-switch handoffs). */
+  model: string | null;
   /** `${profile.id}|${model}|${effort}|${permissionMode}` snapshot this session was opened with. */
   configKey: string;
   lastActivityAt: number;
@@ -284,8 +290,32 @@ export class SessionManager {
     if (!profile) throw new Error(`profile not found: ${thread.profileId}`);
     const configKey = this.configKeyFor(thread, profile);
     const existing = this.sessions.get(threadId);
+    let modelSwitchHandoff: string | null = null;
     if (existing) {
       if (existing.running || existing.configKey === configKey) return existing;
+      // When switching models on the same profile with existing history, compute
+      // a bounded handoff sized to the target model's known context window.
+      const prevModel = existing.model ?? profile.defaultModel ?? null;
+      const nextModel = thread.model ?? profile.defaultModel ?? null;
+      if (existing.profileId === profile.id && prevModel !== nextModel) {
+        const history = this.repos.threadEvents.listByThread(threadId, 1000);
+        const estimatedTokens = estimateTokensFromEvents(history);
+        const budget = computeHandoffBudget({
+          fromModel: prevModel,
+          toModel: nextModel,
+          estimatedTokens,
+          ...(this.opts.handoff?.maxChars ? { defaultMaxChars: this.opts.handoff.maxChars } : {}),
+        });
+        if (budget.needsHandoff) {
+          const summary = buildHandoffPrompt(history, {
+            ...this.opts.handoff,
+            maxChars: budget.maxChars,
+            maxTurns: budget.maxTurns,
+            perMessageChars: budget.perMessageChars,
+          });
+          if (summary.trim()) modelSwitchHandoff = summary;
+        }
+      }
       // Idle session whose model/effort/profile/permissionMode changed: close it
       // cleanly and reopen with the updated configuration.
       await this.close(threadId);
@@ -314,15 +344,23 @@ export class SessionManager {
       permissionMode: thread.permissionMode,
     });
     const live: LiveSession = {
-      session, profileId: profile.id, configKey, lastActivityAt: Date.now(), running: false,
+      session, profileId: profile.id, model: thread.model ?? profile.defaultModel ?? null, configKey, lastActivityAt: Date.now(), running: false,
       deltaBuffer: "", deltaTimer: null, thinkingBuffer: "", thinkingTimer: null, turnHadDelta: false,
-      unsubscribe: () => {}, unsubSessionId: null, pendingHandoff: null, lastPersistedUsage: null,
+      unsubscribe: () => {}, unsubSessionId: null, pendingHandoff: modelSwitchHandoff, lastPersistedUsage: null,
       currentTurn: null,
     };
     live.unsubscribe = session.onEvent((e) => this.handleEvent(threadId, live, e));
     // Handoff decision happens BEFORE the session row exists: once this
     // profile has a row, the cross-harness summary would never be queued.
-    this.maybeQueueHandoff(threadId, profile, live);
+    if (modelSwitchHandoff) {
+      const rec = this.repos.threadEvents.append(threadId, "system", {
+        type: "handoff",
+        profileName: `${profile.name} (${thread.model ?? profile.defaultModel ?? "new model"})`,
+      });
+      this.onPersisted(rec);
+    } else {
+      this.maybeQueueHandoff(threadId, profile, live);
+    }
     // Persist the native session ID the moment the harness assigns it (Pi
     // creates its session lazily); also backfill the legacy column.
     if (session.onSessionIdChange) {

@@ -64,6 +64,7 @@
   --surface-warning-border: color-mix(in oklch, var(--warning) 35%, transparent);
   --attention: #d97706;
   --success: #16a34a;
+  --success-text: #15803d;
   --radius: 0.625rem;
 }
 
@@ -113,6 +114,7 @@
   --warning-text: #fbbf24;
   --attention: #f59e0b;
   --success: #22c55e;
+  --success-text: #4ade80;
 }
 
 /* Font management tokens (Settings → General → Fonts).

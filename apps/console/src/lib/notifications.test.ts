@@ -5,6 +5,7 @@ import {
   requestNotificationPermission,
   resolveNotificationLevel,
   shouldNotify,
+  shouldNotifyForTransition,
   showAgentNotification,
 } from "./notifications.js";
 
@@ -83,5 +84,37 @@ describe("browser wrappers", () => {
       }),
     });
     await expect(requestNotificationPermission()).resolves.toBe("denied");
+  });
+});
+
+describe("shouldNotifyForTransition (Bug 8)", () => {
+  it("notifies when a background thread finishes or errors", () => {
+    expect(
+      shouldNotifyForTransition("running", { id: "t2", status: "idle", notificationLevel: "inherit" }, "t1", true),
+    ).toBe("completed");
+    expect(
+      shouldNotifyForTransition("running", { id: "t2", status: "error", notificationLevel: "all" }, "t1", true),
+    ).toBe("errored");
+  });
+
+  it("suppresses notifications for the focused active thread", () => {
+    expect(
+      shouldNotifyForTransition("running", { id: "t1", status: "idle", notificationLevel: "all" }, "t1", true),
+    ).toBeNull();
+  });
+
+  it("notifies for the active thread when the window is unfocused", () => {
+    expect(
+      shouldNotifyForTransition("running", { id: "t1", status: "idle", notificationLevel: "inherit" }, "t1", false),
+    ).toBe("completed");
+  });
+
+  it("respects muted and ignores non-running previous states", () => {
+    expect(
+      shouldNotifyForTransition("idle", { id: "t2", status: "idle", notificationLevel: "all" }, "t1", false),
+    ).toBeNull();
+    expect(
+      shouldNotifyForTransition("running", { id: "t2", status: "idle", notificationLevel: "muted" }, "t1", false),
+    ).toBeNull();
   });
 });

@@ -1,9 +1,23 @@
 import { Fragment, useMemo } from "react";
-import { Code, FolderOpen, MousePointerClick, Zap } from "lucide-react";
+import {
+  Code,
+  File,
+  FileCode2,
+  FileImage,
+  FileJson,
+  FileSpreadsheet,
+  FileText,
+  FolderOpen,
+  MousePointerClick,
+  Palette,
+  Terminal,
+  Zap,
+} from "lucide-react";
 import type { OpenInAppInput } from "@noodlecup/domain";
 import { copyToClipboard } from "../lib/clipboard.js";
 import { cn } from "../lib/cn.js";
-import { splitTextByFileReferences, type FileReference } from "../lib/fileLinks.js";
+import { classifyFileIcon, type FileIconKind } from "../lib/fileIcons.js";
+import { fileBasename, splitTextByFileReferences, type FileReference } from "../lib/fileLinks.js";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "./ui/menu.js";
 
 /** Apps offered when opening a file reference (same set as the topbar). */
@@ -14,53 +28,111 @@ const OPEN_IN_APPS: Array<{ app: OpenInAppInput["app"]; label: string; icon: typ
   { app: "files", label: "File Manager", icon: FolderOpen },
 ];
 
+const ICON_MAP: Record<FileIconKind, typeof File> = {
+  markdown: FileText,
+  code: FileCode2,
+  config: FileJson,
+  data: FileSpreadsheet,
+  style: Palette,
+  shell: Terminal,
+  image: FileImage,
+  text: FileText,
+  file: File,
+};
+
+/** Monochrome T3-style file-type icon chosen by file extension. */
+export function FileTypeIcon({
+  path,
+  className,
+}: {
+  path: string;
+  className?: string;
+}) {
+  const Icon = ICON_MAP[classifyFileIcon(path)];
+  return <Icon className={cn("h-3.5 w-3.5 shrink-0 opacity-75", className)} aria-hidden="true" />;
+}
+
 /** Handler signature: which app + which validated reference to open. */
 export type OpenInAppHandler = (app: OpenInAppInput["app"], reference: FileReference) => void;
 
+/** Handler signature: open a file reference directly inside the right-panel Files tab. */
+export type OpenFileInPanelHandler = (reference: FileReference) => void;
+
 /**
- * One clickable `file:line` reference (Phase T9 D1). Clicking opens a small
- * menu (VS Code / Cursor / Zed / File Manager / copy path); the server
- * re-validates traversal-safety before launching. Without a handler the
- * reference degrades to a calm non-clickable code span — never a dead link.
+ * One clickable file reference (T3-style inline pill with file-type icon).
+ *
+ * - When `onOpenFile` is provided and the reference is inside the project root
+ *   (or relative), primary click opens it read-only in the right-panel Files tab.
+ * - When the reference points outside the project root (or no panel handler is
+ *   given), clicking opens the IDE launcher menu ("Open in VS Code / Cursor /
+ *   Zed / File Manager / Copy").
  */
 export function FileReferenceLink({
   reference,
   onOpenInApp,
+  onOpenFile,
+  displayLabel,
   className,
 }: {
   reference: FileReference;
   onOpenInApp?: OpenInAppHandler;
+  onOpenFile?: OpenFileInPanelHandler;
+  /** Optional readable label (e.g. basename for `file://` markdown links). */
+  displayLabel?: string;
   className?: string;
 }) {
-  if (!onOpenInApp) {
+  const label = displayLabel?.trim() || (reference.insideProject === false ? fileBasename(reference.path) : reference.raw);
+  const fullTooltip = reference.absolutePath ?? reference.raw;
+  const canOpenInPanel = Boolean(onOpenFile) && reference.insideProject !== false;
+
+  const pillClasses = cn(
+    "inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-1.5 py-px align-baseline font-mono text-[1em] leading-snug text-[var(--file-accent)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+    className,
+  );
+
+  if (canOpenInPanel && onOpenFile) {
     return (
-      <code className={cn("font-mono text-[0.9em] text-[var(--file-accent)]", className)}>
-        {reference.raw}
-      </code>
+      <button
+        type="button"
+        onClick={() => onOpenFile(reference)}
+        title={`Open ${fullTooltip} in Files panel`}
+        className={pillClasses}
+      >
+        <FileTypeIcon path={reference.path} className="h-3 w-3 text-[var(--muted-foreground)]" />
+        <span className="truncate">{label}</span>
+      </button>
     );
   }
+
+  if (!onOpenInApp) {
+    return (
+      <span
+        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-1.5 py-px align-baseline font-mono text-[1em] leading-snug text-[var(--file-accent)]"
+        title={fullTooltip}
+      >
+        <FileTypeIcon path={reference.path} className="h-3 w-3 text-[var(--muted-foreground)]" />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
   return (
     <Menu>
-      <MenuTrigger
-        className={cn(
-          "inline cursor-pointer font-mono text-[0.9em] text-[var(--file-accent)] underline decoration-dotted underline-offset-2 transition hover:opacity-80 outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-          className,
-        )}
-        title={`Open ${reference.raw} in…`}
-      >
-        {reference.raw}
+      <MenuTrigger className={pillClasses} title={`Open ${fullTooltip} in…`}>
+        <FileTypeIcon path={reference.path} className="h-3 w-3 text-[var(--muted-foreground)]" />
+        <span className="truncate">{label}</span>
       </MenuTrigger>
       <MenuContent side="top" align="start" className="min-w-[170px]">
-        {OPEN_IN_APPS.map(({ app, label, icon: Icon }) => (
+        {OPEN_IN_APPS.map(({ app, label: appLabel, icon: Icon }) => (
           <MenuItem key={app} onClick={() => onOpenInApp(app, reference)}>
             <Icon className="h-3.5 w-3.5 text-[var(--muted-foreground)]" aria-hidden="true" />
-            <span>{label}</span>
+            <span>{appLabel}</span>
           </MenuItem>
         ))}
         <MenuSeparator />
-        <MenuItem onClick={() => void copyToClipboard(reference.raw)}>
+        <MenuItem onClick={() => void copyToClipboard(fullTooltip)}>
           <Code className="h-3.5 w-3.5 text-[var(--muted-foreground)]" aria-hidden="true" />
-          <span>Copy reference</span>
+          <span>Copy path</span>
         </MenuItem>
       </MenuContent>
     </Menu>
@@ -74,10 +146,12 @@ export function FileReferenceLink({
 export function FileReferenceText({
   text,
   onOpenInApp,
+  onOpenFile,
   className,
 }: {
   text: string;
   onOpenInApp?: OpenInAppHandler;
+  onOpenFile?: OpenFileInPanelHandler;
   className?: string;
 }) {
   const segments = useMemo(() => splitTextByFileReferences(text), [text]);
@@ -88,7 +162,12 @@ export function FileReferenceText({
         seg.type === "text" ? (
           <Fragment key={i}>{seg.text}</Fragment>
         ) : (
-          <FileReferenceLink key={i} reference={seg.ref} {...(onOpenInApp ? { onOpenInApp } : {})} />
+          <FileReferenceLink
+            key={i}
+            reference={seg.ref}
+            {...(onOpenInApp ? { onOpenInApp } : {})}
+            {...(onOpenFile ? { onOpenFile } : {})}
+          />
         ),
       )}
     </span>

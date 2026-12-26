@@ -19,7 +19,23 @@ export interface FileReference {
   column: number | null;
   /** Original matched text (`path/to/file.ts:42:7`), for display + copy. */
   raw: string;
+  /** Optional absolute filesystem path (populated for `file://` URIs). */
+  absolutePath?: string;
+  /** False when a `file://` URI points outside the active project root. */
+  insideProject?: boolean;
 }
+
+/**
+ * Matches version-number / numeric-only dotted tokens such as
+ * `v26.14.0`, `26.14.0`, `1.2.3`, `V2.0`, `3.14.159`, `v1.2.3-rc.1`.
+ */
+const VERSION_OR_NUMERIC_RE = /^[vV]?\d+(?:\.\d+)+(?:[-+][A-Za-z0-9._-]+)?$/;
+
+/**
+ * Final segment must carry a real file extension containing at least one ASCII
+ * letter (rejects `.0`, `.14`, `.3` numeric tails found in version strings).
+ */
+const REAL_FILE_EXT_RE = /\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{1,10}$/;
 
 /** Loose candidate token: path-ish chars, optional `:line(:col)?` suffix. */
 const CANDIDATE_RE =
@@ -93,12 +109,121 @@ export function parseFileReference(raw: string): FileReference | null {
   let path = rest;
   while (path.startsWith("./")) path = path.slice(2);
   if (!isSafeRelativePath(path)) return null;
-  // Final segment must have an extension (heuristic against prose false
-  // positives like "TODO:3" or version strings).
+  // Final segment must have a real file extension (containing at least one
+  // letter) and must not be a bare version/numeric token like `v26.14.0`.
   const base = path.split("/").pop() ?? "";
-  if (!/\.[A-Za-z0-9]{1,10}$/.test(base)) return null;
+  if (!path.includes("/") && VERSION_OR_NUMERIC_RE.test(base)) return null;
+  if (!REAL_FILE_EXT_RE.test(base)) return null;
 
   return { path, line, column, raw: trimmed };
+}
+
+/**
+ * Parse a `file://` URI (e.g. `file:///home/user/proj/src/app.ts#L42` or
+ * `file:///abs/path/report.md:12:3`) into a {@link FileReference}. When
+ * `projectRootPath` is given and the resolved path sits inside it, `path` is
+ * converted to a normalized project-relative path with `insideProject: true`.
+ */
+export function parseFileUri(
+  href: string,
+  projectRootPath?: string | null,
+): FileReference | null {
+  if (!href || !/^file:\/\//i.test(href)) return null;
+  let rest = href.slice("file://".length);
+  // Strip optional `localhost` authority (`file://localhost/path`).
+  if (/^localhost\//i.test(rest)) rest = rest.slice("localhost".length);
+  if (!rest.startsWith("/")) return null;
+
+  let line: number | null = null;
+  let column: number | null = null;
+
+  // Support `#L12` / `#L12C4` fragment syntax.
+  const hashIdx = rest.indexOf("#");
+  if (hashIdx >= 0) {
+    const frag = rest.slice(hashIdx + 1);
+    rest = rest.slice(0, hashIdx);
+    const fragMatch = frag.match(/^L(\d{1,9})(?:C(\d{1,6}))?$/i);
+    if (fragMatch) {
+      const l = Number(fragMatch[1]);
+      if (Number.isInteger(l) && l >= 1 && l <= MAX_LINE) line = l;
+      if (fragMatch[2]) {
+        const c = Number(fragMatch[2]);
+        if (Number.isInteger(c) && c >= 1 && c <= MAX_COLUMN) column = c;
+      }
+    }
+  }
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rest);
+  } catch {
+    return null;
+  }
+
+  // Strip query string if any.
+  const qIdx = decoded.indexOf("?");
+  if (qIdx >= 0) decoded = decoded.slice(0, qIdx);
+
+  // Support trailing `:line(:col)?` suffix on decoded path.
+  if (line === null) {
+    const withCol = decoded.match(/^(.*):(\d{1,9}):(\d{1,6})$/);
+    if (withCol) {
+      decoded = withCol[1] ?? decoded;
+      const l = Number(withCol[2]);
+      const c = Number(withCol[3]);
+      if (Number.isInteger(l) && l >= 1 && l <= MAX_LINE) line = l;
+      if (Number.isInteger(c) && c >= 1 && c <= MAX_COLUMN) column = c;
+    } else {
+      const withLine = decoded.match(/^(.*):(\d{1,9})$/);
+      if (withLine) {
+        decoded = withLine[1] ?? decoded;
+        const l = Number(withLine[2]);
+        if (Number.isInteger(l) && l >= 1 && l <= MAX_LINE) line = l;
+      }
+    }
+  }
+
+  // eslint-disable-next-line no-control-regex
+  if (!decoded || /[\u0000-\u001f\u007f]/.test(decoded)) return null;
+  if (decoded.split("/").some((s) => s === "..")) return null;
+  // Normalize duplicate slashes.
+  const absPath = decoded.replace(/\/{2,}/g, "/");
+  const baseName = absPath.split("/").pop() ?? absPath;
+  if (!baseName) return null;
+
+  const normalizedRoot = projectRootPath
+    ? projectRootPath.replace(/\\/g, "/").replace(/\/+$/, "")
+    : null;
+
+  if (normalizedRoot && absPath.startsWith(`${normalizedRoot}/`)) {
+    const rel = absPath.slice(normalizedRoot.length + 1);
+    if (isSafeRelativePath(rel)) {
+      return {
+        path: rel,
+        line,
+        column,
+        raw: baseName,
+        absolutePath: absPath,
+        insideProject: true,
+      };
+    }
+  }
+
+  return {
+    path: absPath,
+    line,
+    column,
+    raw: baseName,
+    absolutePath: absPath,
+    insideProject: false,
+  };
+}
+
+/** Return the display basename for a path (supports `/` and `\`). */
+export function fileBasename(filePath: string): string {
+  const clean = filePath.replace(/[\\/]+$/, "");
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? filePath;
 }
 
 /** One text/reference segment for React rendering. */
@@ -186,31 +311,37 @@ export function linkifyFileReferences(markdown: string): string {
   return out.join("\n");
 }
 
-/** Linkify one line, protecting inline code spans (`` `…` ``). */
+/** Linkify one line, protecting inline code spans (`` `…` ``) and markdown links (`[text](url)`). */
 function linkifyLine(line: string): string {
   const protectedSpans: string[] = [];
-  const withoutCode = line.replace(/`[^`]*`/g, (span) => {
+  const protect = (span: string) => {
     protectedSpans.push(span);
-    return `\u0000CODE${protectedSpans.length - 1}\u0000`;
-  });
+    return `\u0000PROT${protectedSpans.length - 1}\u0000`;
+  };
+  // Protect inline code spans first, then existing markdown links/images so we
+  // never double-wrap `[report.md](file:///...)` or linkify URL text inside links.
+  const withoutProtected = line
+    .replace(/`[^`]*`/g, protect)
+    .replace(/!?\[[^\]]*\]\([^)]*\)/g, protect);
   CANDIDATE_RE.lastIndex = 0;
   let result = "";
   let cursor = 0;
   let match: RegExpExecArray | null;
-  while ((match = CANDIDATE_RE.exec(withoutCode)) !== null) {
+  while ((match = CANDIDATE_RE.exec(withoutProtected)) !== null) {
     const start = match.index;
     const token = match[0];
-    const prev = start > 0 ? withoutCode[start - 1] : "";
+    const prev = start > 0 ? withoutProtected[start - 1] : "";
     if (prev === "/" || prev === ":") continue;
     const core = tokenCore(token);
     const ref = parseFileReference(core);
     if (!ref) continue;
-    result += withoutCode.slice(cursor, start) + `[${core}](${buildFileLinkHref(ref)})`;
+    result += withoutProtected.slice(cursor, start) + `[${core}](${buildFileLinkHref(ref)})`;
     cursor = start + core.length;
   }
-  result += withoutCode.slice(cursor);
-  // Restore protected inline-code spans.
-  return result.replace(/\u0000CODE(\d+)\u0000/g, (_m, i: string) => protectedSpans[Number(i)] ?? "");
+  result += withoutProtected.slice(cursor);
+  // Restore protected spans (reverse order not strictly needed because each
+  // token maps to its exact index, and code spans inside links stay intact).
+  return result.replace(/\u0000PROT(\d+)\u0000/g, (_m, i: string) => protectedSpans[Number(i)] ?? "");
 }
 
 /** IDE launch payload for a reference (`POST …/open-in` body). */

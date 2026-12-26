@@ -15,6 +15,7 @@ import { ManageProjectsDialog } from "./components/ManageProjectsDialog.js";
 import { MessageQueueBar } from "./components/MessageQueueBar.js";
 import { NewThreadView, type NewThreadDraft } from "./components/NewThreadView.js";
 import { RightPanel, UniversalSubActions, type RightPanelDeps } from "./components/RightPanel.js";
+import type { FileOpenRequest } from "./components/panel/FilesTab.js";
 import { FourColumnShell } from "./components/shell/FourColumnShell.js";
 import { Sidebar } from "./components/Sidebar.js";
 import { Timeline } from "./components/Timeline.js";
@@ -30,10 +31,10 @@ import { deriveThreadTitle } from "./lib/format.js";
 import { dequeue, editQueueItem, enqueue, reorderQueueItem, shiftNext, type QueuedItem } from "./lib/messageQueue.js";
 import {
   requestNotificationPermission,
-  shouldNotify,
+  shouldNotifyForTransition,
   showAgentNotification,
-  type AgentNotificationKind,
 } from "./lib/notifications.js";
+import { isUnread } from "./lib/sidebar.js";
 import { readThemePref, writeThemePref, type ThemeMode } from "./lib/prefs.js";
 import { readSelectedProjectPref, writeSelectedProjectPref } from "./lib/projects.js";
 import {
@@ -484,26 +485,44 @@ export function App() {
     }
   };
 
-  // --- Notifications (blueprint §4.7) ---
+  // --- Notifications & read tracking (Bug 8) ---
   // Background threads that finish or error while the user is elsewhere
-  // notify per each thread's `notificationLevel`. Permission is requested
-  // ONLY on an explicit user action (choosing a notifying level in ThreadMenu).
+  // notify per each thread's `notificationLevel`. Focused active thread
+  // completions automatically advance `lastReadAt` so they never stay unread.
+  // Permission is requested ONLY on an explicit user action (choosing a
+  // notifying level in ThreadMenu).
   const threadStatusRef = useRef<Map<string, ThreadStatus>>(new Map());
+  const notifiedKeysRef = useRef<Set<string>>(new Set());
+  const statusesSeededRef = useRef(false);
   useEffect(() => {
     const prev = threadStatusRef.current;
+    if (!statusesSeededRef.current && ws.threads.length > 0) {
+      for (const t of ws.threads) prev.set(t.id, t.status);
+      statusesSeededRef.current = true;
+      return;
+    }
+    const windowFocused = typeof document !== "undefined" ? document.hasFocus() : false;
     for (const t of ws.threads) {
       const before = prev.get(t.id);
       prev.set(t.id, t.status);
       if (before !== "running" || t.status === "running") continue;
-      if (t.id === ws.activeThreadId && document.hasFocus()) continue;
-      const kind: AgentNotificationKind = t.status === "error" ? "errored" : "completed";
-      if (!shouldNotify(t.notificationLevel, kind)) continue;
+
+      if (t.id === ws.activeThreadId && windowFocused) {
+        void ws.markThreadRead(t.id, t.updatedAt);
+        continue;
+      }
+
+      const kind = shouldNotifyForTransition(before, t, ws.activeThreadId, windowFocused);
+      if (!kind) continue;
+      const dedupeKey = `${t.id}:${t.updatedAt}:${t.status}`;
+      if (notifiedKeysRef.current.has(dedupeKey)) continue;
+      notifiedKeysRef.current.add(dedupeKey);
       showAgentNotification(
-        t.status === "error" ? `Thread errored — ${t.title}` : `Thread finished — ${t.title}`,
-        t.status === "error" ? (t.lastError ?? "The last turn ended in error.") : "Open Noodlecup to see the result.",
+        kind === "errored" ? `Thread errored — ${t.title}` : `Thread finished — ${t.title}`,
+        kind === "errored" ? (t.lastError ?? "The last turn ended in error.") : "Open Noodlecup to see the result.",
       );
     }
-  }, [ws.threads, ws.activeThreadId]);
+  }, [ws.threads, ws.activeThreadId, ws.markThreadRead]);
 
   /** Patch a thread; choosing a notifying level is the explicit permission gesture. */
   const patchThreadWithNotifications = (id: string, patch: PatchThreadInput) => {
@@ -625,11 +644,40 @@ export function App() {
   const handleSelectThread = (id: string) => {
     setComposingNew(false);
     ws.setActiveThreadId(id);
+    const target = ws.threads.find((t) => t.id === id);
+    if (target && isUnread(target)) {
+      void ws.markThreadRead(id, target.updatedAt);
+    }
     // UI-context chips belong to the draft of the thread they were picked in.
     setUiChips([]);
     // Clicking a thread from any module lands in Chat.
     selectModule("chat");
   };
+
+  /** Transient request that opens a clicked chat file link directly in the Files tab. */
+  const [fileOpenRequest, setFileOpenRequest] = useState<FileOpenRequest | null>(null);
+  const fileOpenTokenRef = useRef(0);
+
+  const handleOpenFileInPanel = useCallback(
+    (ref: FileReference) => {
+      if (ref.insideProject === false) {
+        void handleOpenFileReference("vscode", ref);
+        return;
+      }
+      fileOpenTokenRef.current += 1;
+      setFileOpenRequest({ path: ref.path, token: fileOpenTokenRef.current });
+      // Focus existing Files tab or add one, and open the right panel.
+      const current = rightPanelRef.current;
+      const existingFilesTab = current.tabs.find((t) => t.kind === "files");
+      if (existingFilesTab) {
+        applyRightPanel({ ...current, open: true, activeTabId: existingFilesTab.id });
+      } else {
+        applyRightPanel(addPanelTab(current, { id: newTabId(), kind: "files", title: "Files" }));
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   /** Delete a thread and drop its preserved right-panel layout (no orphans). */
   const handleDeleteThread = (id: string) => {
@@ -927,6 +975,8 @@ export function App() {
           onRetry={() => void handleRetryTurn()}
           openSearchRequest={searchRequestToken}
           threadTitle={ws.activeThread.title}
+          projectRootPath={ws.activeProject?.rootPath ?? null}
+          onOpenFileInPanel={handleOpenFileInPanel}
           onOpenFileReference={handleOpenFileReference}
         />
         <MessageQueueBar
@@ -1055,6 +1105,7 @@ export function App() {
     discoverLoading: ws.discoverLoading,
     gitStatuses,
     gitDiffTick: ws.gitDiffTick,
+    fileOpenRequest,
     ensureAllDiscovered: () => { void ws.ensureAllDiscovered(); },
     createParallelThread,
     activeModuleId,

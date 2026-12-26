@@ -72,22 +72,25 @@ body {
 }
 .md-body code {
   font-family: var(--font-mono);
-  font-size: 0.84em;
+  font-size: 1em;
 }
 .md-body :not(pre) > code {
   background: var(--surface-recessed);
   border: 1px solid var(--border-hairline);
   border-radius: 5px;
-  padding: 0.1em 0.38em;
+  padding: 0.06em 0.34em;
 }
 .md-body kbd {
   background: var(--surface-recessed);
   border: 1px solid var(--border-hairline);
   border-bottom-width: 2px;
   border-radius: 5px;
-  padding: 0.08em 0.4em;
+  padding: 0.06em 0.36em;
   font-family: var(--font-mono);
-  font-size: 0.82em;
+  font-size: 1em;
+}
+.md-paren {
+  opacity: 0.66;
 }
 .md-body p { margin: 0.45em 0; }
 .md-body ul { list-style: disc; padding-left: 1.4em; margin: 0.35em 0; }
@@ -101,8 +104,8 @@ body {
   color: var(--muted-foreground);
   margin: 0.5em 0;
 }
-.md-body table { border-collapse: collapse; margin: 0.6em 0; width: auto; }
-.md-body th, .md-body td { border: 1px solid var(--border-hairline); padding: 5px 10px; font-size: 0.88em; }
+.md-body table { border-collapse: collapse; margin: 0.6em 0; width: auto; font-size: 1em; }
+.md-body th, .md-body td { border: 1px solid var(--border-hairline); padding: 5px 10px; font-size: 1em; }
 .md-body th { background: var(--surface-recessed); font-weight: 600; }
 .md-body input[type="checkbox"] { accent-color: var(--primary); margin-right: 0.4em; }
 

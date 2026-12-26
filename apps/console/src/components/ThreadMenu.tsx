@@ -23,6 +23,7 @@ import type { NotificationLevel, PatchThreadInput, ThreadRecord, ThreadStats } f
 import { api } from "../api.js";
 import { cn } from "../lib/cn.js";
 import { formatCostUsd, formatTokens } from "../lib/format.js";
+import { isUnread as isThreadUnread } from "../lib/sidebar.js";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "./ui/menu.js";
 
 const NOTIFICATION_LEVELS: Array<{ value: NotificationLevel; label: string; icon: typeof Bell }> = [
@@ -72,7 +73,7 @@ export function ThreadMenu({
 
   const isPinned = thread.pinnedAt != null;
   const isArchived = thread.archivedAt != null;
-  const isUnread = (thread.lastReadAt ?? 0) === 0;
+  const isUnread = isThreadUnread(thread);
   const notificationLevel: NotificationLevel = thread.notificationLevel ?? "inherit";
 
   const inputTokens = stats?.inputTokens ?? null;
@@ -113,7 +114,7 @@ export function ThreadMenu({
         </MenuItem>
 
         <MenuItem
-          onClick={() => onPatch({ lastReadAt: isUnread ? Date.now() : 0 })}
+          onClick={() => onPatch({ lastReadAt: isUnread ? Math.max(Date.now(), thread.updatedAt) : 0 })}
         >
           {isUnread ? <MailOpen className="h-3.5 w-3.5 text-[var(--muted-foreground)]" /> : <Mail className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />}
           <span>{isUnread ? "Mark as read" : "Mark as unread"}</span>

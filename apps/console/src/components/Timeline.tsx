@@ -7,7 +7,7 @@ import { nextHitIndex, prevHitIndex, searchTimeline } from "../lib/timelineSearc
 import { cn } from "../lib/cn.js";
 import { useSmoothStream } from "../state/useSmoothStream.js";
 import { useSpeechSynthesis } from "../state/useSpeechSynthesis.js";
-import { FileReferenceText, type OpenInAppHandler } from "./FileReferenceLink.js";
+import { FileReferenceText, type OpenFileInPanelHandler, type OpenInAppHandler } from "./FileReferenceLink.js";
 import { ProcessLoopBlock } from "./ProcessLoopBlock.js";
 import { CopyButton } from "./CopyButton.js";
 import { MessageActionBar } from "./MessageActionBar.js";
@@ -56,6 +56,8 @@ function AssistantMessage({
   onSpeakToggle,
   onForkThread,
   onAnalyzeLoop,
+  projectRootPath,
+  onOpenFileInPanel,
   onOpenFileReference,
 }: {
   item: Extract<TimelineItem, { kind: "assistant" }>;
@@ -65,13 +67,15 @@ function AssistantMessage({
   onSpeakToggle: (key: string, text: string) => void;
   onForkThread?: (upToSeq: number) => void;
   onAnalyzeLoop?: () => void;
+  projectRootPath?: string | null;
+  onOpenFileInPanel?: OpenFileInPanelHandler;
   /** Phase T9 D1: clickable `file:line` references open in an IDE. */
   onOpenFileReference?: OpenInAppHandler;
 }) {
   const { displayed, animating } = useSmoothStream(item.text, item.streaming);
   const renderedText =
     displayed || (item.streaming ? "…" : "");
-  const markdownText = onOpenFileReference ? linkifyFileReferences(renderedText) : renderedText;
+  const markdownText = onOpenFileReference || onOpenFileInPanel ? linkifyFileReferences(renderedText) : renderedText;
 
   // Follow the reveal as it prints; the callback only pins scroll while the
   // user is near the bottom, so reading earlier output is never hijacked.
@@ -85,6 +89,8 @@ function AssistantMessage({
         <MarkdownRenderer
           text={markdownText}
           streaming={item.streaming || animating}
+          projectRootPath={projectRootPath}
+          {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
           {...(onOpenFileReference ? { onOpenFileReference } : {})}
         />
       </div>
@@ -218,6 +224,8 @@ export function Timeline({
   onRetry,
   openSearchRequest,
   threadTitle,
+  projectRootPath,
+  onOpenFileInPanel,
   onOpenFileReference,
 }: {
   items: TimelineItem[];
@@ -236,6 +244,10 @@ export function Timeline({
   openSearchRequest?: number;
   /** Thread name shown in the floating TTS player. */
   threadTitle?: string;
+  /** Active project root path (resolves `file://` links to relative paths). */
+  projectRootPath?: string | null;
+  /** Opens clicked file references directly in the right-panel Files tab. */
+  onOpenFileInPanel?: OpenFileInPanelHandler;
   /** Phase T9 D1: opens clickable `file:line` references in an IDE. */
   onOpenFileReference?: OpenInAppHandler;
 }) {
@@ -420,7 +432,11 @@ export function Timeline({
                         return (
                           <div className="group flex flex-col items-end gap-1">
                             <div className="max-w-[78%] whitespace-pre-wrap rounded-2xl border border-[var(--border-hairline)] bg-[var(--secondary)] px-4 py-2 text-[14px] leading-relaxed text-[var(--foreground)]">
-                              <FileReferenceText text={item.text} {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})} />
+                              <FileReferenceText
+                                text={item.text}
+                                {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
+                                {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
+                              />
                             </div>
                             <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
                               <CopyButton text={item.text} label="Copy message" />
@@ -450,6 +466,8 @@ export function Timeline({
                             onSpeakToggle={handleSpeakToggle}
                             {...(onForkThread ? { onForkThread } : {})}
                             {...(prevLoop ? { onAnalyzeLoop: () => openLoopAnalysis(prevLoop, item.text) } : {})}
+                            projectRootPath={projectRootPath}
+                            {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
                             {...(onOpenFileReference ? { onOpenFileReference } : {})}
                           />
                         );

@@ -153,9 +153,11 @@ describe("groupActivity", () => {
     expect(groupActivity(threads)).toEqual({ hasRunning: true, hasUnread: false });
   });
 
-  it("detects an unread thread (lastReadAt null or 0)", () => {
+  it("detects an unread thread (lastReadAt null, 0, or older than updatedAt)", () => {
     expect(groupActivity([thread("a")])).toEqual({ hasRunning: false, hasUnread: true });
     expect(groupActivity([thread("a", { lastReadAt: 0 })])).toEqual({ hasRunning: false, hasUnread: true });
+    expect(groupActivity([thread("a", { lastReadAt: 10, updatedAt: 20 })])).toEqual({ hasRunning: false, hasUnread: true });
+    expect(groupActivity([thread("a", { lastReadAt: 20, updatedAt: 20 })])).toEqual({ hasRunning: false, hasUnread: false });
   });
 
   it("reports both flags when both conditions hold", () => {

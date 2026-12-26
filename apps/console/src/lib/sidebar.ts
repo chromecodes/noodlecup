@@ -35,9 +35,14 @@ export function isRunning(thread: ThreadRecord): boolean {
   return thread.status === "running";
 }
 
-/** Unread means the thread has never been read (`lastReadAt` null/0). */
+/**
+ * Unread means the thread has never been read (`lastReadAt` null/0) OR it has
+ * been updated since the user last read it (`updatedAt > lastReadAt`).
+ */
 export function isUnread(thread: ThreadRecord): boolean {
-  return (thread.lastReadAt ?? 0) === 0;
+  const readAt = thread.lastReadAt ?? 0;
+  if (readAt === 0) return true;
+  return thread.updatedAt > readAt;
 }
 
 /**
@@ -104,7 +109,7 @@ export function groupActivity(threads: readonly ThreadRecord[]): GroupActivity {
   let hasUnread = false;
   for (const t of threads) {
     if (!hasRunning && t.status === "running") hasRunning = true;
-    if (!hasUnread && (t.lastReadAt ?? 0) === 0) hasUnread = true;
+    if (!hasUnread && isUnread(t)) hasUnread = true;
     if (hasRunning && hasUnread) break;
   }
   return { hasRunning, hasUnread };

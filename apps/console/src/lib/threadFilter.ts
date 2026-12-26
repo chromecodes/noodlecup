@@ -1,4 +1,5 @@
 import type { ThreadRecord } from "@noodlecup/domain";
+import { isUnread } from "./sidebar.js";
 
 /**
  * Pure sidebar thread search + status filtering (blueprint §4.1.4):
@@ -33,7 +34,7 @@ export function matchesStatusFilter(thread: ThreadRecord, status: ThreadStatusFi
     case "pinned":
       return thread.pinnedAt != null;
     case "unread":
-      return (thread.lastReadAt ?? 0) === 0;
+      return isUnread(thread);
     case "archived":
       return thread.archivedAt != null;
     case "all":

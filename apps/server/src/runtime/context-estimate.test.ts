@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { ThreadEventRecord } from "@noodlecup/domain";
-import { estimateTokensFromEvents, knownContextWindow } from "./context-estimate.js";
+import { computeHandoffBudget, estimateTokensFromEvents, knownContextWindow } from "./context-estimate.js";
 
 /** Build a persisted event record; `raw` writes payloadJson verbatim (malformed cases). */
 function rec(seq: number, payload: unknown, raw = false): ThreadEventRecord {
@@ -148,5 +148,51 @@ describe("estimateTokensFromEvents", () => {
       rec(4, { type: "unknown_future_type", text: "a".repeat(40) }),
     ];
     expect(estimateTokensFromEvents(events)).toBe(0);
+  });
+});
+
+describe("computeHandoffBudget (Bug 7)", () => {
+  it("triggers a handoff when switching to a smaller context window", () => {
+    const budget = computeHandoffBudget({
+      fromModel: "gemini-2.5-pro",
+      toModel: "gpt-4o",
+      estimatedTokens: 5_000,
+    });
+    expect(budget.needsHandoff).toBe(true);
+    expect(budget.reason).toBe("smaller_window");
+    expect(budget.fromLimitTokens).toBe(1_000_000);
+    expect(budget.targetLimitTokens).toBe(128_000);
+    expect(budget.maxChars).toBe(24_000);
+  });
+
+  it("triggers when estimated context exceeds 80% of target window", () => {
+    const budget = computeHandoffBudget({
+      fromModel: "gpt-4o",
+      toModel: "gpt-4o-mini",
+      estimatedTokens: 110_000,
+    });
+    expect(budget.needsHandoff).toBe(true);
+    expect(budget.reason).toBe("exceeds_target_budget");
+  });
+
+  it("does not trigger when upgrading to a larger window well within budget", () => {
+    const budget = computeHandoffBudget({
+      fromModel: "gpt-4o",
+      toModel: "gemini-2.5-pro",
+      estimatedTokens: 10_000,
+    });
+    expect(budget.needsHandoff).toBe(false);
+    expect(budget.reason).toBeNull();
+  });
+
+  it("stays honest when target model context window is unknown", () => {
+    const budget = computeHandoffBudget({
+      fromModel: "gemini-2.5-pro",
+      toModel: "mystery-model",
+      estimatedTokens: 50_000,
+    });
+    expect(budget.targetLimitTokens).toBeNull();
+    expect(budget.needsHandoff).toBe(false);
+    expect(budget.maxChars).toBe(6_000);
   });
 });
