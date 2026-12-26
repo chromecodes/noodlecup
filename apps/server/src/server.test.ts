@@ -266,6 +266,84 @@ describe("server API + WS (mock bridge)", () => {
     expect((await j("PATCH", "/api/threads/missing-id", { pinnedAt: 1 })).status).toBe(404);
   });
 
+  it("read/unread & metadata PATCHes preserve updatedAt, clamp clock skew, and never reorder GET /api/threads", async () => {
+    const p = (await j("POST", "/api/projects", { name: "NavOrder", rootPath: join(dir, "nav-order") })).json;
+    const isUnread = (t: { updatedAt: number; lastReadAt?: number | null }) =>
+      (t.lastReadAt ?? 0) === 0 || t.updatedAt > (t.lastReadAt ?? 0);
+
+    const a = (await j("POST", "/api/threads", { projectId: p.id, profileId, title: "Thread A" })).json;
+    await new Promise((r) => setTimeout(r, 5));
+    const b = (await j("POST", "/api/threads", { projectId: p.id, profileId, title: "Thread B" })).json;
+    await new Promise((r) => setTimeout(r, 5));
+    const c = (await j("POST", "/api/threads", { projectId: p.id, profileId, title: "Thread C" })).json;
+
+    const listIds = async () => ((await j("GET", `/api/threads?projectId=${p.id}`)).json as Array<{ id: string }>).map((t) => t.id);
+    expect(await listIds()).toEqual([c.id, b.id, a.id]);
+
+    // Simulate background activity on A: running -> idle bumps A to the top and marks it unread.
+    await new Promise((r) => setTimeout(r, 15));
+    const aRun = await j("PATCH", `/api/threads/${a.id}`, { status: "running" });
+    expect(aRun.status).toBe(200);
+    const aDone = await j("PATCH", `/api/threads/${a.id}`, { status: "idle" });
+    expect(aDone.status).toBe(200);
+    expect(aDone.json.updatedAt).toBeGreaterThan(c.updatedAt);
+    expect(isUnread(aDone.json)).toBe(true);
+    const activeOrder = [a.id, c.id, b.id];
+    expect(await listIds()).toEqual(activeOrder);
+
+    // Wait so server Date.now() is strictly ahead of aDone.json.updatedAt.
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Read thread B with a slow client clock (5s behind B.updatedAt).
+    const bRead = await j("PATCH", `/api/threads/${b.id}`, { lastReadAt: b.updatedAt - 5000 });
+    expect(bRead.status).toBe(200);
+    expect(bRead.json.updatedAt).toBe(b.updatedAt);
+    expect(bRead.json.lastReadAt).toBeGreaterThanOrEqual(b.updatedAt);
+    expect(isUnread(bRead.json)).toBe(false);
+    expect(await listIds()).toEqual(activeOrder);
+
+    // Mark B unread over HTTP: updatedAt and order remain unchanged.
+    const bUnread = await j("PATCH", `/api/threads/${b.id}`, { lastReadAt: 0 });
+    expect(bUnread.status).toBe(200);
+    expect(bUnread.json.updatedAt).toBe(b.updatedAt);
+    expect(isUnread(bUnread.json)).toBe(true);
+    expect(await listIds()).toEqual(activeOrder);
+
+    // Metadata mutations (notificationLevel, pinnedAt/null, archivedAt/null) preserve updatedAt & unpinned order.
+    const bMuted = await j("PATCH", `/api/threads/${b.id}`, { notificationLevel: "muted" });
+    expect(bMuted.json.updatedAt).toBe(b.updatedAt);
+    expect(await listIds()).toEqual(activeOrder);
+
+    const bPinned = await j("PATCH", `/api/threads/${b.id}`, { pinnedAt: Date.now() });
+    expect(bPinned.json.updatedAt).toBe(b.updatedAt);
+    expect(await listIds()).toEqual([b.id, a.id, c.id]);
+
+    const bUnpinned = await j("PATCH", `/api/threads/${b.id}`, { pinnedAt: null });
+    expect(bUnpinned.json.updatedAt).toBe(b.updatedAt);
+    expect(await listIds()).toEqual(activeOrder);
+
+    const bArchived = await j("PATCH", `/api/threads/${b.id}`, { archivedAt: Date.now() });
+    expect(bArchived.json.updatedAt).toBe(b.updatedAt);
+    const bUnarchived = await j("PATCH", `/api/threads/${b.id}`, { archivedAt: null });
+    expect(bUnarchived.json.updatedAt).toBe(b.updatedAt);
+    expect(await listIds()).toEqual(activeOrder);
+
+    // Multi-click idempotency: reading A five times keeps updatedAt and order identical.
+    for (let i = 0; i < 5; i++) {
+      const readRes = await j("PATCH", `/api/threads/${a.id}`, { lastReadAt: aDone.json.updatedAt });
+      expect(readRes.status).toBe(200);
+      expect(readRes.json.updatedAt).toBe(aDone.json.updatedAt);
+      expect(isUnread(readRes.json)).toBe(false);
+      expect(await listIds()).toEqual(activeOrder);
+    }
+
+    // Reload persistence: fresh GET /api/threads keeps A read and order intact.
+    const reloaded = (await j("GET", `/api/threads?projectId=${p.id}`)).json as Array<any>;
+    expect(reloaded.map((t) => t.id)).toEqual(activeOrder);
+    expect(isUnread(reloaded.find((t) => t.id === a.id))).toBe(false);
+    expect(isUnread(reloaded.find((t) => t.id === b.id))).toBe(true);
+  });
+
   it("PATCH /api/projects/:id renames, moves rootPath, and guards 404/409/400", async () => {
     const a = (await j("POST", "/api/projects", { name: "PatchA", rootPath: join(dir, "patchA") })).json;
     const b = (await j("POST", "/api/projects", { name: "PatchB", rootPath: join(dir, "patchB") })).json;

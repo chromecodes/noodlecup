@@ -49,7 +49,9 @@ describe("matchesStatusFilter", () => {
     expect(matchesStatusFilter(thread({ pinnedAt: 1 }), "pinned")).toBe(true);
     expect(matchesStatusFilter(thread({ pinnedAt: null }), "pinned")).toBe(false);
     expect(matchesStatusFilter(thread({ lastReadAt: 0 }), "unread")).toBe(true);
+    expect(matchesStatusFilter(thread({ lastReadAt: null }), "unread")).toBe(true);
     expect(matchesStatusFilter(thread({ lastReadAt: 4 }), "unread")).toBe(false);
+    expect(matchesStatusFilter(thread({ lastReadAt: 4, updatedAt: 4 }), "unread")).toBe(false);
     expect(matchesStatusFilter(thread({ lastReadAt: 4, updatedAt: 10 }), "unread")).toBe(true);
     expect(matchesStatusFilter(thread({ archivedAt: 2 }), "archived")).toBe(true);
     expect(matchesStatusFilter(thread({}), "archived")).toBe(false);
