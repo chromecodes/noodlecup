@@ -404,6 +404,31 @@ if (!gotSingleInstanceLock) {
   // strand Ctrl+Shift+M / F11 / Ctrl+Shift+Q. App shortcuts (B/J/1-9) keep
   // flowing through the existing per-contents handlers — keys never overlap.
   app.on("web-contents-created", (_event, contents) => {
+    contents.on("context-menu", (_ctxEvent, params) => {
+      const hasSelection = params.selectionText.trim().length > 0;
+      const flags = params.editFlags;
+      const items: Electron.MenuItemConstructorOptions[] = params.isEditable
+        ? [
+            { role: "undo", enabled: flags.canUndo },
+            { role: "redo", enabled: flags.canRedo },
+            { type: "separator" },
+            { role: "cut", enabled: flags.canCut },
+            { role: "copy", enabled: flags.canCopy },
+            { role: "paste", enabled: flags.canPaste },
+            { type: "separator" },
+            { role: "selectAll", enabled: flags.canSelectAll },
+          ]
+        : hasSelection
+          ? [
+              { role: "copy", enabled: flags.canCopy },
+              { type: "separator" },
+              { role: "selectAll", enabled: flags.canSelectAll },
+            ]
+          : [];
+      if (items.length === 0) return;
+      const win = BrowserWindow.fromWebContents(contents) ?? mainWindow ?? undefined;
+      Menu.buildFromTemplate(items).popup(win ? { window: win } : undefined);
+    });
     contents.on("before-input-event", (event, input) => {
       const action = matchWindowShortcut(input);
       if (!action) return;

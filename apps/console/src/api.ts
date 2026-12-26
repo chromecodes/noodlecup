@@ -204,8 +204,33 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   return (await res.json()) as T;
 }
 
+export interface HarnessVersionInfo {
+  harnessId: string;
+  displayName: string;
+  binary: string;
+  installed: boolean;
+  version: string | null;
+  canUpdate: boolean;
+  updateHint: string;
+  error: string | null;
+}
+
+export interface HarnessUpdateResult {
+  ok: boolean;
+  harnessId: string;
+  previousVersion: string | null;
+  newVersion: string | null;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  error: string | null;
+}
+
 export const api = {
   harnesses: () => req<HarnessInfo[]>("GET", "/api/harnesses"),
+  harnessVersions: () => optionalReq<HarnessVersionInfo[]>("GET", "/api/harnesses/versions"),
+  updateHarness: (harnessId: string) =>
+    req<HarnessUpdateResult>("POST", `/api/harnesses/${encodeURIComponent(harnessId)}/update`, {}),
   health: () => req<{ ok: boolean; secretBackend: string }>("GET", "/api/health"),
   projects: () => req<ProjectRecord[]>("GET", "/api/projects"),
   createProject: (b: CreateProjectInput) => req<ProjectRecord>("POST", "/api/projects", b),
@@ -256,6 +281,8 @@ export const api = {
   cancel: (threadId: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/cancel`, {}),
   permission: (threadId: string, reqId: string, decision: "allow" | "deny") =>
     req<{ ok: true }>("POST", `/api/threads/${threadId}/permissions/${encodeURIComponent(reqId)}`, { decision }),
+  permissionAll: (threadId: string, decision: "allow" | "deny") =>
+    req<{ ok: true; count: number }>("POST", `/api/threads/${threadId}/permissions/all`, { decision }),
   threadContext: (threadId: string) => req<ThreadContext>("GET", `/api/threads/${threadId}/context`),
   compactThread: (threadId: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/compact`, {}),
   resetThreadContext: (threadId: string, withHandoff = false) =>

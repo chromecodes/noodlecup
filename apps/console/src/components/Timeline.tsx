@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowDown, ArrowLeftRight, Check, Loader2, PencilLine, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { groupTimelineForDisplay, type DisplayTimelineItem, type TimelineItem } from "../lib/timeline.js";
+import { resolveThreadScrollTarget } from "../lib/threadScrollTarget.js";
 import { analyzeLoop, type LoopAnalysis } from "../lib/loopAnalysis.js";
 import { linkifyFileReferences } from "../lib/fileLinks.js";
 import { nextHitIndex, prevHitIndex, searchTimeline } from "../lib/timelineSearch.js";
@@ -115,16 +116,20 @@ function AssistantMessage({
 function PermissionCard({
   item,
   onPermission,
+  onPermissionAll,
+  pendingCount,
 }: {
   item: Extract<TimelineItem, { kind: "permission" }>;
   onPermission: (reqId: string, decision: "allow" | "deny") => Promise<void>;
+  onPermissionAll?: (decision: "allow" | "deny") => Promise<void>;
+  pendingCount: number;
 }) {
   if (item.decision) {
     return (
       <div className="flex items-center gap-2 rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs text-[var(--readback-foreground)]">
         <ShieldAlert className="h-3.5 w-3.5 shrink-0 opacity-65" />
         <span className="min-w-0 flex-1 truncate font-mono">{item.title}</span>
-        <span className={`inline-flex shrink-0 items-center gap-1 ${item.decision === "allow" ? "text-[var(--success)]" : "text-[var(--destructive-text)]"}`}>
+        <span className="inline-flex shrink-0 items-center gap-1 text-[var(--muted-foreground)]">
           {item.decision === "allow" ? <Check className="h-3 w-3" /> : <X className="h-3 w-3" />}
           {item.decision === "allow" ? "allowed" : "denied"}
         </span>
@@ -133,17 +138,27 @@ function PermissionCard({
   }
 
   return (
-    <div className="rounded-[var(--radius)] border border-[var(--surface-warning-border)] bg-[var(--surface-warning)] px-3.5 py-2.5">
-      <div className="flex items-center gap-2 text-sm font-medium text-[var(--warning-text)]">
-        <ShieldAlert className="h-4 w-4 shrink-0" />
-        <span>{item.title}</span>
+    <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-raised)] px-3.5 py-2.5">
+      <div className="flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">
+        <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--muted-foreground)]" />
+        <span className="min-w-0 flex-1 truncate">{item.title}</span>
+        {pendingCount > 1 ? (
+          <span className="shrink-0 text-[11px] font-normal text-[var(--subtle-foreground)]">
+            {pendingCount} pending
+          </span>
+        ) : null}
       </div>
       {item.description ? <div className="mt-1 text-xs text-[var(--muted-foreground)]">{item.description}</div> : null}
-      <div className="mt-2.5 flex gap-2">
-        <Button variant="success" size="sm" onClick={() => void onPermission(item.requestId, "allow")}>
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        <Button variant="default" size="sm" onClick={() => void onPermission(item.requestId, "allow")}>
           <Check className="h-3 w-3" />Allow
         </Button>
-        <Button variant="destructiveSolid" size="sm" onClick={() => void onPermission(item.requestId, "deny")}>
+        {onPermissionAll ? (
+          <Button variant="secondary" size="sm" onClick={() => void onPermissionAll("allow")}>
+            <Check className="h-3 w-3" />Accept all
+          </Button>
+        ) : null}
+        <Button variant="outline" size="sm" onClick={() => void onPermission(item.requestId, "deny")}>
           <X className="h-3 w-3" />Deny
         </Button>
       </div>
@@ -213,11 +228,14 @@ function HandoffRow({ item }: { item: Extract<TimelineItem, { kind: "handoff" }>
 }
 
 export function Timeline({
+  threadId,
+  initialLastReadAt = null,
   items,
   recordsLength,
   expandThoughts = false,
   isRunning = false,
   onPermission,
+  onPermissionAll,
   onForkThread,
   onAskAI,
   onEditUserMessage,
@@ -228,11 +246,16 @@ export function Timeline({
   onOpenFileInPanel,
   onOpenFileReference,
 }: {
+  threadId?: string | null;
+  /** Thread's `lastReadAt` captured on open BEFORE `markThreadRead` advances it. `null` = already read. */
+  initialLastReadAt?: number | null;
   items: TimelineItem[];
   recordsLength: number;
   expandThoughts?: boolean;
   isRunning?: boolean;
   onPermission: (reqId: string, decision: "allow" | "deny") => Promise<void>;
+  /** Batch approve/deny all pending permission requests on the thread. */
+  onPermissionAll?: (decision: "allow" | "deny") => Promise<void>;
   /** Optional fork wiring (parent passes useWorkspace.forkThread for the active thread). */
   onForkThread?: (upToSeq: number) => void;
   onAskAI?: (prompt: string) => void;
@@ -302,6 +325,36 @@ export function Timeline({
 
   // Only pin to the bottom when the user is already near it, so scrolling up
   // to read earlier output is never hijacked by streaming updates.
+  const initialScrollDoneForRef = useRef<string | null>(null);
+  const pendingPermissionCount = useMemo(
+    () => displayItems.filter((i) => i.kind === "permission" && !i.decision).length,
+    [displayItems],
+  );
+
+  // Smart initial scroll once per opened thread (read → bottom, unread → first
+  // unread response, working → bottom live working line).
+  useEffect(() => {
+    const key = threadId ?? "__none__";
+    if (initialScrollDoneForRef.current === key) return;
+    if (displayItems.length === 0) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    initialScrollDoneForRef.current = key;
+    const target = resolveThreadScrollTarget({
+      isRunning,
+      lastReadAtAtOpen: initialLastReadAt,
+      items: displayItems,
+    });
+    if (target.kind === "item") {
+      const node = el.querySelector(`[data-item-key="${CSS.escape(target.itemKey)}"]`);
+      if (node) {
+        node.scrollIntoView({ behavior: "auto", block: "start" });
+        return;
+      }
+    }
+    el.scrollTop = el.scrollHeight;
+  }, [threadId, initialLastReadAt, isRunning, displayItems]);
+
   const scrollIfNearBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -311,8 +364,9 @@ export function Timeline({
   }, []);
 
   useEffect(() => {
+    if (initialScrollDoneForRef.current !== (threadId ?? "__none__")) return;
     scrollIfNearBottom();
-  }, [items.length, recordsLength, showWaitingLoader, scrollIfNearBottom]);
+  }, [threadId, items.length, recordsLength, showWaitingLoader, scrollIfNearBottom]);
 
   // --- In-thread search (blueprint §4.4.1): Ctrl/Cmd+F opens, Escape closes ---
   const [searchOpen, setSearchOpen] = useState(false);
@@ -484,7 +538,14 @@ export function Timeline({
                         );
                       case "permission":
                         // Only pending/undecided cards land here; decided ones live in loops.
-                        return <PermissionCard item={item} onPermission={onPermission} />;
+                        return (
+                          <PermissionCard
+                            item={item}
+                            onPermission={onPermission}
+                            {...(onPermissionAll ? { onPermissionAll } : {})}
+                            pendingCount={pendingPermissionCount}
+                          />
+                        );
                       case "error":
                         return (
                           <Alert variant="destructive" className="text-sm">
@@ -514,7 +575,7 @@ export function Timeline({
             {showWaitingLoader ? (
               <div className="flex items-center gap-2 px-1.5 py-1 text-xs" role="status" aria-live="polite">
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--muted-foreground)]" />
-                <span className="nc-shimmer-text font-medium">Cooking…</span>
+                <span className="nc-shimmer-text font-medium">Working…</span>
               </div>
             ) : null}
             <LoopAnalysisDialog open={analysisOpen} onOpenChange={setAnalysisOpen} analysis={analysis} {...(onAskAI ? { onAskAI } : {})} />

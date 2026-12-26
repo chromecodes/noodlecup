@@ -184,4 +184,27 @@ describe("full 10-step read/unread/notification/ordering scenario", () => {
     expect(isUnread(threads.find((t) => t.id === "B")!)).toBe(false);
     expect(sortSidebarGroup(threads).map((t) => t.id)).toEqual(orderAfterFinish);
   });
+
+  it("suppresses completion notifications for user-cancelled turns", () => {
+    const prevStatuses = new Map<string, ThreadStatus>([["A", "running"]]);
+    const notifiedKeys = new Set<string>();
+    const cancelled = new Set<string>(["A"]);
+    const threads = [makeThread({ id: "A", status: "idle", updatedAt: 500, lastReadAt: 100 })];
+
+    const res = evaluateThreadTransitions(prevStatuses, notifiedKeys, true, threads, "B", true, cancelled);
+    expect(res.notifications).toEqual([]);
+    expect(cancelled.has("A")).toBe(false);
+  });
+
+  it("emits errored notification (never completed) when running transitions to error", () => {
+    const prevStatuses = new Map<string, ThreadStatus>([["A", "running"]]);
+    const notifiedKeys = new Set<string>();
+    const cancelled = new Set<string>(["A"]);
+    const threads = [makeThread({ id: "A", status: "error", lastError: "HTTP 404 model not found", updatedAt: 500, lastReadAt: 100 })];
+
+    const res = evaluateThreadTransitions(prevStatuses, notifiedKeys, true, threads, "B", true, cancelled);
+    expect(res.notifications).toHaveLength(1);
+    expect(res.notifications[0]?.kind).toBe("errored");
+    expect(res.notifications[0]?.body).toContain("HTTP 404");
+  });
 });

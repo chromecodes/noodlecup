@@ -1491,3 +1491,101 @@ describe("live smoke (gated NOODLECUP_LIVE_SMOKE=1)", () => {
     expect(d2.authenticated).toBe(false);
   }, 120_000);
 });
+
+describe("ACP model selection & error surfacing (Items 2, 5, 8)", () => {
+  it("falls back to session/set_config_option with exact provider/model when set_model fails", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-model-"));
+    const script = `
+      const rl = require("node:readline").createInterface({ input: process.stdin });
+      const calls = [];
+      rl.on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+        } else if (msg.method === "session/new") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-model" } }) + "\\n");
+        } else if (msg.method === "session/set_model") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "not supported" } }) + "\\n");
+        } else if (msg.method === "session/set_config_option") {
+          calls.push(msg.params);
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { ok: true } }) + "\\n");
+        } else if (msg.method === "session/prompt") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", selectedModel: calls[0]?.value } }) + "\\n");
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: String(calls[0]?.value ?? "") } } } }) + "\\n");
+        }
+      });
+    `;
+    const client = AcpClient.spawn(process.execPath, ["-e", script], { cwd: dir });
+    const session = await openAcpSession(client, {
+      profile: profile(dir, "opencode"),
+      resolvedSecrets: {},
+      cwd: dir,
+      model: "nvidia/qwen",
+      permissionMode: "auto",
+    });
+    expect(session.pendingNotice).toBeNull();
+    const events = collect(session);
+    await session.sendMessage("hi");
+    expect(events.some((e) => e.type === "error")).toBe(false);
+    await session.close();
+  });
+
+  it("queues an explicit error notice instead of silently dropping when model selection fails completely", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-model-fail-"));
+    const script = `
+      const rl = require("node:readline").createInterface({ input: process.stdin });
+      rl.on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+        } else if (msg.method === "session/new") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-fail" } }) + "\\n");
+        } else if (msg.method === "session/set_model" || msg.method === "session/set_config_option") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "HTTP 404 model not found" } }) + "\\n");
+        }
+      });
+    `;
+    const client = AcpClient.spawn(process.execPath, ["-e", script], { cwd: dir });
+    const session = await openAcpSession(client, {
+      profile: profile(dir, "opencode"),
+      resolvedSecrets: {},
+      cwd: dir,
+      model: "nvidia/qwen",
+      permissionMode: "auto",
+    });
+    const events = collect(session);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: "error" });
+    expect((events[0] as { message: string }).message).toContain("nvidia/qwen");
+    await session.close();
+  });
+
+  it("emits error + status:error when session/prompt resolves with stopReason: error", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-err-stop-"));
+    const script = `
+      const rl = require("node:readline").createInterface({ input: process.stdin });
+      rl.on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+        } else if (msg.method === "session/new") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-err" } }) + "\\n");
+        } else if (msg.method === "session/prompt") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "error", error: "HTTP 404 Not Found" } }) + "\\n");
+        }
+      });
+    `;
+    const client = AcpClient.spawn(process.execPath, ["-e", script], { cwd: dir });
+    const session = await openAcpSession(client, {
+      profile: profile(dir, "opencode"),
+      resolvedSecrets: {},
+      cwd: dir,
+      permissionMode: "auto",
+    });
+    const events = collect(session);
+    await session.sendMessage("boom");
+    expect(events.some((e) => e.type === "error" && e.message.includes("404"))).toBe(true);
+    expect(events[events.length - 1]).toEqual({ type: "status", status: "error" });
+    await session.close();
+  });
+});

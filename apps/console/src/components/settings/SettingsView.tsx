@@ -7,6 +7,7 @@ import { cn } from "../../lib/cn.js";
 import { SIDEBAR_WIDTH_CLASS } from "../../lib/layout.js";
 import type { ThemeMode } from "../../lib/prefs.js";
 import { Button } from "../ui/button.js";
+import { BlockErrorBoundary } from "../markdown/BlockErrorBoundary.js";
 import { AppearanceSection } from "./AppearanceSection.js";
 import { AutomationsSection } from "./AutomationsSection.js";
 import { ConnectionsSection } from "./ConnectionsSection.js";
@@ -71,8 +72,16 @@ export interface SettingsSectionContentProps {
   insertComposerText?: (text: string) => void;
 }
 
-/** Renders exactly one settings section (data-driven switch, zero duplication). */
+/** Renders exactly one settings section inside an error boundary (never blanks the whole app). */
 export function SettingsSectionContent(props: SettingsSectionContentProps): ReactNode {
+  return (
+    <BlockErrorBoundary key={props.active} label={`Could not render ${props.active} settings`}>
+      {renderSettingsSection(props)}
+    </BlockErrorBoundary>
+  );
+}
+
+function renderSettingsSection(props: SettingsSectionContentProps): ReactNode {
   switch (props.active) {
     case "general":
       return <GeneralSection secretBackend={props.secretBackend} />;

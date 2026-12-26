@@ -63,6 +63,8 @@ export interface HarnessSession {
   readonly sessionId: string | null;
   sendMessage(text: string): Promise<void>;
   respondPermission(requestId: string, decision: "allow" | "deny"): Promise<void>;
+  /** Optional batch responder: approves/denies all pending permission requests. Returns count resolved. */
+  respondAllPermissions?(decision: "allow" | "deny"): Promise<number>;
   cancel(): Promise<void>;
   close(): Promise<void>;
   onEvent(listener: (event: NormalizedEvent) => void): () => void;

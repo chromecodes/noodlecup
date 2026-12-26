@@ -492,7 +492,17 @@ export function App() {
   // notifying level in ThreadMenu).
   const threadStatusRef = useRef<Map<string, ThreadStatus>>(new Map());
   const notifiedKeysRef = useRef<Set<string>>(new Set());
+  const cancelledThreadIdsRef = useRef<Set<string>>(new Set());
   const statusesSeededRef = useRef(false);
+  /** Captured `lastReadAt` per thread at open time (before `markThreadRead` advances it). */
+  const openLastReadAtRef = useRef<{ threadId: string | null; value: number | null }>({ threadId: null, value: null });
+  if (openLastReadAtRef.current.threadId !== ws.activeThreadId) {
+    const found = ws.activeThreadId ? ws.threads.find((t) => t.id === ws.activeThreadId) : undefined;
+    openLastReadAtRef.current = {
+      threadId: ws.activeThreadId,
+      value: found && (found.lastReadAt ?? 0) < found.updatedAt ? (found.lastReadAt ?? 0) : null,
+    };
+  }
   useEffect(() => {
     const windowFocused = typeof document !== "undefined" ? document.hasFocus() : false;
     const result = evaluateThreadTransitions(
@@ -502,6 +512,7 @@ export function App() {
       ws.threads,
       ws.activeThreadId,
       windowFocused,
+      cancelledThreadIdsRef.current,
     );
     statusesSeededRef.current = result.seeded;
     for (const target of result.markReadTargets) {
@@ -647,8 +658,12 @@ export function App() {
 
   const handleSelectThread = (id: string) => {
     setComposingNew(false);
-    ws.setActiveThreadId(id);
     const target = ws.threads.find((t) => t.id === id);
+    openLastReadAtRef.current = {
+      threadId: id,
+      value: target && (target.lastReadAt ?? 0) < target.updatedAt ? (target.lastReadAt ?? 0) : null,
+    };
+    ws.setActiveThreadId(id);
     if (shouldMarkReadOnSelect(target)) {
       void ws.markThreadRead(id, target!.updatedAt);
     }
@@ -965,11 +980,17 @@ export function App() {
     return (
       <>
         <Timeline
+          key={ws.activeThreadId ?? "__none__"}
+          threadId={ws.activeThreadId}
+          initialLastReadAt={openLastReadAtRef.current.threadId === ws.activeThreadId ? openLastReadAtRef.current.value : null}
           items={ws.timeline}
           recordsLength={ws.recordsLength}
           isRunning={ws.isRunning}
           onPermission={async (reqId, decision) => {
             if (ws.activeThreadId) await api.permission(ws.activeThreadId, reqId, decision);
+          }}
+          onPermissionAll={async (decision) => {
+            if (ws.activeThreadId) await api.permissionAll(ws.activeThreadId, decision);
           }}
           onForkThread={(upToSeq) => {
             if (ws.activeThreadId) void ws.forkThread(ws.activeThreadId, upToSeq);
@@ -997,7 +1018,10 @@ export function App() {
           onSend={() => void handleSend()}
           onQueue={handleQueueMessage}
           onStop={() => {
-            if (ws.activeThreadId) void api.cancel(ws.activeThreadId).then(ws.refreshAll);
+            if (ws.activeThreadId) {
+              cancelledThreadIdsRef.current.add(ws.activeThreadId);
+              void api.cancel(ws.activeThreadId).then(ws.refreshAll);
+            }
           }}
           isRunning={ws.isRunning}
           model={ws.activeThread.model ?? ""}

@@ -76,6 +76,12 @@ class MockSession implements HarnessSession {
     this.permResolvers.delete(requestId);
     r(decision);
   }
+  async respondAllPermissions(decision: "allow" | "deny"): Promise<number> {
+    const entries = [...this.permResolvers];
+    this.permResolvers.clear();
+    for (const [, r] of entries) r(decision);
+    return entries.length;
+  }
   async cancel(): Promise<void> {
     this.cancelled = true;
     for (const [, r] of this.permResolvers) r("deny");

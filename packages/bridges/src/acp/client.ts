@@ -615,12 +615,21 @@ export class AcpSession implements HarnessSession {
     this.cancelled = false;
     this.emit({ type: "status", status: "running" });
     try {
-      await this.client.request("session/prompt", {
+      const result = await this.client.request("session/prompt", {
         sessionId: this.sessionId,
         prompt: [{ type: "text", text }],
       });
       if (!this.cancelled && this.accumulated) this.emit({ type: "assistant_message", text: this.accumulated });
-      if (!this.cancelled) this.emit({ type: "status", status: "idle" });
+      if (!this.cancelled) {
+        const stopReason = typeof result?.stopReason === "string" ? result.stopReason.toLowerCase() : "";
+        const errMsg = errorTextOf(result?.error) ?? errorTextOf(result?.message);
+        if (stopReason === "error" || (result?.error !== undefined && result?.error !== null)) {
+          this.emit({ type: "error", message: errMsg ?? "Agent turn ended with an error." });
+          this.emit({ type: "status", status: "error" });
+        } else {
+          this.emit({ type: "status", status: "idle" });
+        }
+      }
     } catch (e: any) {
       if (!this.cancelled) { this.emit({ type: "error", message: String(e?.message ?? e) }); this.emit({ type: "status", status: "error" }); }
     }
@@ -659,6 +668,16 @@ export class AcpSession implements HarnessSession {
     this.pendingPerms.delete(requestId);
     this.emit({ type: "permission_response", requestId, decision });
     p.resolveDecision?.(decision);
+  }
+
+  async respondAllPermissions(decision: "allow" | "deny"): Promise<number> {
+    const entries = [...this.pendingPerms];
+    this.pendingPerms.clear();
+    for (const [requestId, p] of entries) {
+      this.emit({ type: "permission_response", requestId, decision });
+      (p as any).resolveDecision?.(decision);
+    }
+    return entries.length;
   }
 
   async cancel(): Promise<void> {
@@ -742,7 +761,20 @@ export async function openAcpSession(client: AcpClient, opts: SessionLaunchOptio
     if (sessionId) session.setSessionId(sessionId);
   }
   if (sessionId && opts.model) {
-    try { await client.request("session/set_model", { sessionId, modelId: opts.model }); } catch { /* best-effort */ }
+    try {
+      await client.request("session/set_model", { sessionId, modelId: opts.model });
+    } catch (firstErr) {
+      try {
+        await client.request("session/set_config_option", { sessionId, configId: "model", value: opts.model });
+      } catch (secondErr) {
+        // Never silently swallow a failed model switch (e.g. OpenCode staying on a free default model).
+        const detail = errorTextOf(secondErr) ?? errorTextOf(firstErr) ?? "model selection rejected by harness";
+        session.pendingNotice = {
+          type: "error",
+          message: `Failed to select model "${opts.model}": ${detail}`,
+        };
+      }
+    }
   }
   if (sessionId && opts.effort) {
     // Variant-encoded models (e.g. agy's `gemini-helium-high`) already carry the

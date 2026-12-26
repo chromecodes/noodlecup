@@ -183,7 +183,19 @@ class PiSession implements HarnessSession {
     this.sessionIdValue = sessionId;
     proc.stdout?.on("data", (d: Buffer) => this.onData(d));
     proc.stderr?.on("data", () => { /* never surface child stderr secrets */ });
-    proc.on("close", () => { this.turnResolve?.(); for (const [, p] of this.rpcPending) p.reject(new Error("pi process closed")); this.rpcPending.clear(); });
+    proc.on("close", (code) => {
+      if (this.turnResolve) {
+        const resolve = this.turnResolve;
+        this.turnResolve = null;
+        if (!this.cancelled && code !== 0 && code !== null) {
+          this.emit({ type: "error", message: `Pi process exited unexpectedly (code ${code}).` });
+          this.emit({ type: "status", status: "error" });
+        }
+        resolve();
+      }
+      for (const [, p] of this.rpcPending) p.reject(new Error("pi process closed"));
+      this.rpcPending.clear();
+    });
     // Capture the real session ID: pi assigns it lazily, so ask get_state right
     // away and again after the first turn starts.
     void this.refreshSessionId();
@@ -292,7 +304,15 @@ class PiSession implements HarnessSession {
         else p.resolve(msg.data);
         return;
       }
-      if (msg.success === false) this.emit({ type: "error", message: String(msg.error ?? "pi rpc error") });
+      if (msg.success === false) {
+        this.emit({ type: "error", message: String(msg.error ?? "pi rpc error") });
+        this.emit({ type: "status", status: "error" });
+        if (this.turnResolve) {
+          const resolve = this.turnResolve;
+          this.turnResolve = null;
+          resolve();
+        }
+      }
       return;
     }
     if (t === "message_update") {
@@ -327,7 +347,22 @@ class PiSession implements HarnessSession {
     }
     if (t === "agent_end") {
       if (!this.cancelled && this.accumulated) this.emit({ type: "assistant_message", text: this.accumulated });
-      if (!this.cancelled) this.emit({ type: "status", status: "idle" });
+      if (!this.cancelled) {
+        const errText =
+          typeof msg.error === "string" && msg.error.trim()
+            ? msg.error.trim()
+            : typeof msg.error?.message === "string" && msg.error.message.trim()
+              ? msg.error.message.trim()
+              : typeof msg.errorMessage === "string" && msg.errorMessage.trim()
+                ? msg.errorMessage.trim()
+                : null;
+        if (errText || msg.stopReason === "error") {
+          this.emit({ type: "error", message: errText ?? "Pi turn ended with an error." });
+          this.emit({ type: "status", status: "error" });
+        } else {
+          this.emit({ type: "status", status: "idle" });
+        }
+      }
       this.turnResolve?.(); this.turnResolve = null;
       // Context fill and session id are cheap to refresh once per turn end.
       void this.refreshContextUsage();

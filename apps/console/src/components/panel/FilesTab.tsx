@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  WrapText,
   X,
   Zap,
 } from "lucide-react";
@@ -27,6 +28,8 @@ import {
   filterFileTree,
   flattenVisibleTree,
 } from "../../lib/fileTree.js";
+import { readFilesWordWrapPref, writeFilesWordWrapPref } from "../../lib/prefs.js";
+import { highlightCodeToLines } from "../../lib/syntaxHighlight.js";
 import { cn } from "../../lib/cn.js";
 import { copyToClipboard } from "../../lib/clipboard.js";
 import { FileTypeIcon } from "../FileReferenceLink.js";
@@ -78,6 +81,7 @@ export function FilesTab({
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [file, setFile] = useState<ProjectFileContent | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
+  const [wordWrap, setWordWrap] = useState<boolean>(() => readFilesWordWrapPref());
   /** 403 from the secret-file denylist — calm banner, not an error. */
   const [secretBlocked, setSecretBlocked] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -185,7 +189,18 @@ export function FilesTab({
   };
 
   const lines = useMemo(() => (file ? file.content.split("\n") : []), [file]);
+  const highlighted = useMemo(
+    () => (file ? highlightCodeToLines(file.content, file.path) : null),
+    [file],
+  );
   const renderedLines = lines.length > MAX_RENDERED_LINES ? lines.slice(0, MAX_RENDERED_LINES) : lines;
+  const toggleWordWrap = () => {
+    setWordWrap((cur) => {
+      const next = !cur;
+      writeFilesWordWrapPref(next);
+      return next;
+    });
+  };
 
   const sendSnippet = () => {
     if (!file || !onInsertComposerText) return;
@@ -357,6 +372,16 @@ export function FilesTab({
                     capped
                   </span>
                 ) : null}
+                <Button
+                  variant={wordWrap ? "secondary" : "ghost"}
+                  size="xs"
+                  aria-pressed={wordWrap}
+                  onClick={toggleWordWrap}
+                  title={wordWrap ? "Disable word wrap" : "Enable word wrap"}
+                >
+                  <WrapText className="h-3 w-3" aria-hidden="true" />
+                  <span>Wrap</span>
+                </Button>
                 <Button variant="ghost" size="xs" onClick={() => void copyToClipboard(file.content)} title="Copy file contents">
                   Copy
                 </Button>
@@ -387,15 +412,32 @@ export function FilesTab({
 
               {/* Line-numbered read-only viewer */}
               <div className="min-h-0 flex-1 overflow-auto bg-[var(--surface-recessed)]">
-                <pre className="w-max min-w-full font-mono text-[11.5px] leading-[1.5] text-[var(--readback-foreground)]">
-                  {renderedLines.map((line, i) => (
-                    <div key={i} className="flex px-2 hover:bg-[var(--state-hover)]">
-                      <span className="w-12 shrink-0 select-none pr-3 text-right text-[var(--subtle-foreground)]">
-                        {i + 1}
-                      </span>
-                      <span className="whitespace-pre">{line.length > 0 ? line : " "}</span>
-                    </div>
-                  ))}
+                <pre
+                  className={cn(
+                    "hljs font-mono text-[11.5px] leading-[1.5] text-[var(--foreground)]",
+                    wordWrap ? "w-full" : "w-max min-w-full",
+                  )}
+                >
+                  {renderedLines.map((line, i) => {
+                    const hlLine = highlighted?.lines[i];
+                    return (
+                      <div key={i} className="flex px-2 hover:bg-[var(--state-hover)]">
+                        <span className="w-12 shrink-0 select-none pr-3 text-right text-[var(--subtle-foreground)]">
+                          {i + 1}
+                        </span>
+                        {hlLine !== undefined ? (
+                          <span
+                            className={cn("min-w-0 flex-1", wordWrap ? "whitespace-pre-wrap break-words" : "whitespace-pre")}
+                            dangerouslySetInnerHTML={{ __html: hlLine.length > 0 ? hlLine : " " }}
+                          />
+                        ) : (
+                          <span className={cn("min-w-0 flex-1", wordWrap ? "whitespace-pre-wrap break-words" : "whitespace-pre")}>
+                            {line.length > 0 ? line : " "}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
                 </pre>
                 {lines.length > MAX_RENDERED_LINES ? (
                   <div className="border-t border-[var(--border-hairline)] px-2 py-1 text-[10px] text-[var(--subtle-foreground)]">

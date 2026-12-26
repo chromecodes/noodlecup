@@ -41,6 +41,15 @@ const REAL_FILE_EXT_RE = /\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{1,10}$/;
 const CANDIDATE_RE =
   /[A-Za-z0-9_@][A-Za-z0-9_@.\-/]*(?::\d{1,9}(?::\d{1,6})?)?/g;
 
+/** Bare `file:///...` URI in prose (stops before whitespace, quotes, angle brackets, or closing delimiters). */
+const BARE_FILE_URI_RE =
+  /file:\/\/(?:localhost)?\/[^\s"'<>`)\]]+/gi;
+
+/** Strip trailing punctuation that belongs to the surrounding sentence (`.`, `,`, `;`, `:`). */
+function trimTrailingFileUriPunctuation(uri: string): string {
+  return uri.replace(/[.,;:]+$/, "");
+}
+
 /**
  * Strip sentence-trailing dots from a scanned token (`docs/plan.md.` at the
  * end of a sentence is really `docs/plan.md`). Internal dots are kept.
@@ -311,7 +320,11 @@ export function linkifyFileReferences(markdown: string): string {
   return out.join("\n");
 }
 
-/** Linkify one line, protecting inline code spans (`` `…` ``) and markdown links (`[text](url)`). */
+/**
+ * Linkify one line, protecting inline code spans (`` `…` ``) and markdown links (`[text](url)`).
+ * Also converts bare `file:///absolute/path/to/file.ext` URIs (including quoted
+ * `"file:///..."` and `#L10` / `:10:4` forms) into clickable markdown links.
+ */
 function linkifyLine(line: string): string {
   const protectedSpans: string[] = [];
   const protect = (span: string) => {
@@ -320,25 +333,38 @@ function linkifyLine(line: string): string {
   };
   // Protect inline code spans first, then existing markdown links/images so we
   // never double-wrap `[report.md](file:///...)` or linkify URL text inside links.
-  const withoutProtected = line
+  let working = line
     .replace(/`[^`]*`/g, protect)
     .replace(/!?\[[^\]]*\]\([^)]*\)/g, protect);
+
+  // Convert bare `file:///...` URIs into markdown links and protect them so
+  // CANDIDATE_RE never double-matches segments inside the URI.
+  working = working.replace(BARE_FILE_URI_RE, (rawMatch) => {
+    const cleaned = trimTrailingFileUriPunctuation(rawMatch);
+    const trailing = rawMatch.slice(cleaned.length);
+    const ref = parseFileUri(cleaned);
+    if (!ref) return rawMatch;
+    const base = fileBasename(ref.path);
+    const lineSuffix = ref.line !== null ? `:${ref.line}${ref.column !== null ? `:${ref.column}` : ""}` : "";
+    return protect(`[${base}${lineSuffix}](${cleaned})`) + trailing;
+  });
+
   CANDIDATE_RE.lastIndex = 0;
   let result = "";
   let cursor = 0;
   let match: RegExpExecArray | null;
-  while ((match = CANDIDATE_RE.exec(withoutProtected)) !== null) {
+  while ((match = CANDIDATE_RE.exec(working)) !== null) {
     const start = match.index;
     const token = match[0];
-    const prev = start > 0 ? withoutProtected[start - 1] : "";
+    const prev = start > 0 ? working[start - 1] : "";
     if (prev === "/" || prev === ":") continue;
     const core = tokenCore(token);
     const ref = parseFileReference(core);
     if (!ref) continue;
-    result += withoutProtected.slice(cursor, start) + `[${core}](${buildFileLinkHref(ref)})`;
+    result += working.slice(cursor, start) + `[${core}](${buildFileLinkHref(ref)})`;
     cursor = start + core.length;
   }
-  result += withoutProtected.slice(cursor);
+  result += working.slice(cursor);
   // Restore protected spans (reverse order not strictly needed because each
   // token maps to its exact index, and code spans inside links stay intact).
   return result.replace(/\u0000PROT(\d+)\u0000/g, (_m, i: string) => protectedSpans[Number(i)] ?? "");

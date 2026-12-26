@@ -120,6 +120,7 @@ import {
   validateOauthUrl,
 } from "./runtime/mcp-oauth.js";
 import { ConflictError, SessionManager, UnsupportedError } from "./runtime/session-manager.js";
+import { findHarnessUpdateSpec, getHarnessVersions, updateHarness } from "./runtime/harness-updater.js";
 import { BrowserService, DEFAULT_BROWSER_SESSION, normalizeSessionKey } from "./runtime/browser-service.js";
 import {
   EXTENSION_PAIRING_TTL_SEC,
@@ -871,6 +872,19 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   };
 
   app.get("/api/harnesses", async () => bridgeList(bridges));
+  app.get("/api/harnesses/versions", async () => getHarnessVersions());
+  app.post("/api/harnesses/:harnessId/update", async (req, reply) => {
+    const { harnessId } = req.params as { harnessId: string };
+    const spec = findHarnessUpdateSpec(harnessId);
+    if (!spec) return reply.code(400).send(bad(400, `unsupported harness: ${harnessId}`));
+    const result = await updateHarness(harnessId);
+    auditLog(repos, req, "harness.update", { type: "harness", id: harnessId }, result.ok ? "ok" : "error", {
+      previousVersion: result.previousVersion,
+      newVersion: result.newVersion,
+      exitCode: result.exitCode,
+    });
+    return reply.code(result.ok ? 200 : 502).send(result);
+  });
   app.get("/api/health", async () => ({ ok: true, secretBackend: secretStore.backend() }));
 
   // ---- Waitlist (Phase T8) ----
@@ -1783,6 +1797,21 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
     await sessionManager.cancel(id);
     return { ok: true as const };
+  });
+  app.post("/api/threads/:id/permissions/all", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const thread = repos.threads.get(id);
+    if (!thread) return reply.code(404).send(bad(404, "thread not found"));
+    const p = parse(PermissionResponseSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "decision must be allow|deny"));
+    const profile = repos.profiles.get(thread.profileId);
+    if (profile) await resolveSecretsAsync(profile);
+    try {
+      const count = await sessionManager.respondAllPermissions(id, p.data!.decision);
+      return { ok: true as const, count };
+    } catch (e: any) {
+      return reply.code(409).send(bad(409, String(e?.message ?? e)));
+    }
   });
   app.post("/api/threads/:id/permissions/:reqId", async (req, reply) => {
     const { id, reqId } = req.params as { id: string; reqId: string };

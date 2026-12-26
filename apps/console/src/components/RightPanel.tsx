@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   Database,
   FlaskConical,
@@ -6,7 +6,9 @@ import {
   GitPullRequest,
   Globe,
   Info,
+  Maximize2,
   MessagesSquare,
+  Minimize2,
   Plus,
   ScrollText,
   Send,
@@ -132,8 +134,18 @@ export function RightPanel({
 }) {
   // Live width during a drag; committed (and persisted) on pointerup.
   const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
   const dragState = useRef<{ startX: number; startWidth: number } | null>(null);
   const width = dragWidth ?? state.width;
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setFullscreen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [fullscreen]);
 
   const onHandlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -272,11 +284,14 @@ export function RightPanel({
 
   return (
     <div
-      className="relative flex h-full min-w-0 flex-1 flex-col bg-[var(--background)]"
-      style={embedded ? undefined : { width }}
+      className={cn(
+        "relative flex h-full min-w-0 flex-1 flex-col bg-[var(--background)]",
+        fullscreen && "fixed inset-0 z-50 border-l border-[var(--border-hairline)] shadow-2xl",
+      )}
+      style={embedded || fullscreen ? undefined : { width }}
     >
       {/* Drag-resize handle (left edge) — shell owns resizing when embedded */}
-      {embedded ? null : (
+      {embedded || fullscreen ? null : (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -321,6 +336,18 @@ export function RightPanel({
             );
           })}
         </div>
+
+        {/* Fullscreen toggle */}
+        <button
+          type="button"
+          onClick={() => setFullscreen((v) => !v)}
+          aria-pressed={fullscreen}
+          aria-label={fullscreen ? "Exit fullscreen panel" : "Expand panel fullscreen"}
+          title={fullscreen ? "Exit fullscreen (Esc)" : "Fullscreen panel"}
+          className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+        >
+          {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+        </button>
 
         {/* New tab menu */}
         <Menu>
