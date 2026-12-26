@@ -8,12 +8,16 @@ import { SIDEBAR_WIDTH_CLASS } from "../../lib/layout.js";
 import type { ThemeMode } from "../../lib/prefs.js";
 import { Button } from "../ui/button.js";
 import { AppearanceSection } from "./AppearanceSection.js";
+import { AutomationsSection } from "./AutomationsSection.js";
+import { ConnectionsSection } from "./ConnectionsSection.js";
 import { GeneralSection } from "./GeneralSection.js";
 import { HelpSection } from "./HelpSection.js";
 import { KeyboardSection } from "./KeyboardSection.js";
 import { ProfileSection } from "./ProfileSection.js";
 import { MemorySection } from "./MemorySection.js";
 import { ProvidersSection } from "./ProvidersSection.js";
+import { SecretsSection } from "./SecretsSection.js";
+import { ServicesSection } from "./ServicesSection.js";
 import { ToolsSection } from "./ToolsSection.js";
 import { UpdatesSection } from "./UpdatesSection.js";
 import { DEFAULT_SETTINGS_SECTION, SETTINGS_SECTIONS } from "./sections.js";
@@ -67,6 +71,14 @@ export function SettingsSectionContent(props: SettingsSectionContentProps): Reac
       );
     case "tools":
       return <ToolsSection />;
+    case "secrets":
+      return <SecretsSection />;
+    case "connections":
+      return <ConnectionsSection />;
+    case "services":
+      return <ServicesSection />;
+    case "automations":
+      return <AutomationsSection />;
     case "memory":
       return <MemorySection />;
     case "appearance":
