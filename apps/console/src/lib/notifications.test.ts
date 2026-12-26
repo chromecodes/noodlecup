@@ -114,7 +114,16 @@ describe("shouldNotifyForTransition (Bug 8)", () => {
       shouldNotifyForTransition("idle", { id: "t2", status: "idle", notificationLevel: "all" }, "t1", false),
     ).toBeNull();
     expect(
+      shouldNotifyForTransition(undefined, { id: "t2", status: "idle", notificationLevel: "all" }, "t1", false),
+    ).toBeNull();
+    expect(
+      shouldNotifyForTransition("running", { id: "t2", status: "running", notificationLevel: "all" }, "t1", false),
+    ).toBeNull();
+    expect(
       shouldNotifyForTransition("running", { id: "t2", status: "idle", notificationLevel: "muted" }, "t1", false),
+    ).toBeNull();
+    expect(
+      shouldNotifyForTransition("running", { id: "t2", status: "error", notificationLevel: "input-only" }, "t1", false),
     ).toBeNull();
   });
 });

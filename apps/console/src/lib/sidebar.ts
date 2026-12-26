@@ -39,7 +39,7 @@ export function isRunning(thread: ThreadRecord): boolean {
  * Unread means the thread has never been read (`lastReadAt` null/0) OR it has
  * been updated since the user last read it (`updatedAt > lastReadAt`).
  */
-export function isUnread(thread: ThreadRecord): boolean {
+export function isUnread(thread: Pick<ThreadRecord, "lastReadAt" | "updatedAt">): boolean {
   const readAt = thread.lastReadAt ?? 0;
   if (readAt === 0) return true;
   return thread.updatedAt > readAt;
@@ -54,8 +54,8 @@ export function sortSidebarGroup(threads: readonly ThreadRecord[]): ThreadRecord
     const aRunning = a.status === "running";
     const bRunning = b.status === "running";
     if (aRunning !== bRunning) return aRunning ? -1 : 1;
-    if (aRunning && bRunning) return b.createdAt - a.createdAt;
-    return b.updatedAt - a.updatedAt;
+    if (aRunning && bRunning) return b.createdAt - a.createdAt || a.id.localeCompare(b.id);
+    return b.updatedAt - a.updatedAt || b.createdAt - a.createdAt || a.id.localeCompare(b.id);
   });
 }
 

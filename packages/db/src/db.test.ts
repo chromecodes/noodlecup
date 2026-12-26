@@ -179,6 +179,107 @@ describe("db repositories", () => {
     db.close();
   });
 
+  it("patch preserves updatedAt for metadata/read-state/config fields and enforces clock-skew clamp", async () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const p = repos.projects.create({ name: "PI", rootPath: "/tmp/inv-test" });
+    const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: dir });
+    const t = repos.threads.create({ projectId: p.id, profileId: prof.id, title: "Original" });
+    const initialUpdatedAt = t.updatedAt;
+
+    // Wait so Date.now() strictly advances past initialUpdatedAt.
+    await new Promise((r) => setTimeout(r, 20));
+
+    // All non-activity patches MUST preserve updatedAt EXACTLY.
+    expect(repos.threads.patch(t.id, { lastReadAt: 0 })?.updatedAt).toBe(initialUpdatedAt);
+    expect(repos.threads.patch(t.id, { lastReadAt: 0 })?.lastReadAt).toBe(0);
+
+    // Slow client clock timestamp MUST clamp >= updatedAt so thread is strictly read.
+    const slowClientTs = initialUpdatedAt - 5000;
+    const afterRead = repos.threads.patch(t.id, { lastReadAt: slowClientTs })!;
+    expect(afterRead.updatedAt).toBe(initialUpdatedAt);
+    expect(afterRead.lastReadAt).toBe(initialUpdatedAt);
+    expect(afterRead.updatedAt <= (afterRead.lastReadAt ?? 0)).toBe(true);
+
+    expect(repos.threads.patch(t.id, { pinnedAt: 1234 })?.updatedAt).toBe(initialUpdatedAt);
+    expect(repos.threads.patch(t.id, { pinnedAt: null })?.updatedAt).toBe(initialUpdatedAt);
+    expect(repos.threads.patch(t.id, { archivedAt: 5678 })?.updatedAt).toBe(initialUpdatedAt);
+    expect(repos.threads.patch(t.id, { archivedAt: null })?.updatedAt).toBe(initialUpdatedAt);
+    expect(repos.threads.patch(t.id, { notificationLevel: "muted" })?.updatedAt).toBe(initialUpdatedAt);
+    expect(repos.threads.patch(t.id, { harnessSessionId: "sess_abc" })?.updatedAt).toBe(initialUpdatedAt);
+    expect(repos.threads.patch(t.id, { title: "Renamed" })?.updatedAt).toBe(initialUpdatedAt);
+    expect(repos.threads.patch(t.id, { model: "gpt-test" })?.updatedAt).toBe(initialUpdatedAt);
+    expect(repos.threads.patch(t.id, { effort: "high" })?.updatedAt).toBe(initialUpdatedAt);
+    expect(repos.threads.patch(t.id, { branchName: "feat/x" })?.updatedAt).toBe(initialUpdatedAt);
+    expect(repos.threads.patch(t.id, { permissionMode: "auto" })?.updatedAt).toBe(initialUpdatedAt);
+
+    // No-op status patch (already idle) MUST NOT bump updatedAt.
+    expect(repos.threads.patch(t.id, { status: "idle" })?.updatedAt).toBe(initialUpdatedAt);
+
+    // Real activity/turn-state transitions DO bump updatedAt strictly past lastReadAt.
+    const started = repos.threads.patch(t.id, { status: "running" })!;
+    expect(started.updatedAt).toBeGreaterThan(initialUpdatedAt);
+    const finished = repos.threads.patch(t.id, { status: "idle" })!;
+    expect(finished.updatedAt).toBeGreaterThan(started.updatedAt);
+    expect(finished.updatedAt).toBeGreaterThan(finished.lastReadAt ?? 0);
+
+    const errored = repos.threads.patch(t.id, { lastError: "boom" })!;
+    expect(errored.updatedAt).toBeGreaterThan(finished.updatedAt);
+    db.close();
+  });
+
+  it("combined activity + lastReadAt patch clamps lastReadAt against the newly bumped updatedAt", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const p = repos.projects.create({ name: "PC", rootPath: "/tmp/comb-test" });
+    const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: dir });
+    const t = repos.threads.create({ projectId: p.id, profileId: prof.id });
+    const combined = repos.threads.patch(t.id, { status: "running", lastReadAt: t.updatedAt - 100 })!;
+    expect(combined.updatedAt).toBeGreaterThan(t.updatedAt);
+    expect(combined.lastReadAt).toBe(combined.updatedAt);
+    db.close();
+  });
+
+  it("preserves exact multi-thread list order across read/unread/pin/unpin/notification patches", async () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const p = repos.projects.create({ name: "PO", rootPath: "/tmp/order-test" });
+    const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: dir });
+    const a = repos.threads.create({ projectId: p.id, profileId: prof.id, title: "A" });
+    await new Promise((r) => setTimeout(r, 5));
+    const b = repos.threads.create({ projectId: p.id, profileId: prof.id, title: "B" });
+    await new Promise((r) => setTimeout(r, 5));
+    const c = repos.threads.create({ projectId: p.id, profileId: prof.id, title: "C" });
+    const expected = [c.id, b.id, a.id];
+    expect(repos.threads.list(p.id).map((t) => t.id)).toEqual(expected);
+
+    await new Promise((r) => setTimeout(r, 15));
+    repos.threads.patch(a.id, { lastReadAt: 0 });
+    expect(repos.threads.list(p.id).map((t) => t.id)).toEqual(expected);
+
+    repos.threads.patch(a.id, { lastReadAt: a.updatedAt - 100 });
+    expect(repos.threads.list(p.id).map((t) => t.id)).toEqual(expected);
+
+    repos.threads.patch(b.id, { pinnedAt: Date.now() });
+    expect(repos.threads.list(p.id).map((t) => t.id)).toEqual([b.id, c.id, a.id]);
+
+    repos.threads.patch(b.id, { pinnedAt: null });
+    expect(repos.threads.list(p.id).map((t) => t.id)).toEqual(expected);
+
+    repos.threads.patch(a.id, { notificationLevel: "muted" });
+    expect(repos.threads.list(p.id).map((t) => t.id)).toEqual(expected);
+    db.close();
+  });
+
+  it("list breaks ties deterministically by created_at DESC, id ASC when updated_at matches", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const p = repos.projects.create({ name: "PTie", rootPath: "/tmp/tie-test" });
+    const prof = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "api_key", credentialDir: dir });
+    const t1 = repos.threads.create({ projectId: p.id, profileId: prof.id, title: "One" });
+    const t2 = repos.threads.create({ projectId: p.id, profileId: prof.id, title: "Two" });
+    db.prepare(`UPDATE threads SET updated_at=1000, created_at=500 WHERE id IN (?, ?)`).run(t1.id, t2.id);
+    const expectedIds = [t1.id, t2.id].sort((x, y) => x.localeCompare(y));
+    expect(repos.threads.list(p.id).map((t) => t.id)).toEqual(expectedIds);
+    db.close();
+  });
+
   it("legacy threads table gains new columns idempotently (PRAGMA + ALTER)", () => {
     // Simulate a database created before the post-release columns existed.
     const legacy = new DatabaseSync(dbPath);

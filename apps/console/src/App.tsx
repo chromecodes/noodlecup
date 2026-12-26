@@ -31,10 +31,9 @@ import { deriveThreadTitle } from "./lib/format.js";
 import { dequeue, editQueueItem, enqueue, reorderQueueItem, shiftNext, type QueuedItem } from "./lib/messageQueue.js";
 import {
   requestNotificationPermission,
-  shouldNotifyForTransition,
   showAgentNotification,
 } from "./lib/notifications.js";
-import { isUnread } from "./lib/sidebar.js";
+import { evaluateThreadTransitions, shouldMarkReadOnSelect } from "./lib/threadReadState.js";
 import { readThemePref, writeThemePref, type ThemeMode } from "./lib/prefs.js";
 import { readSelectedProjectPref, writeSelectedProjectPref } from "./lib/projects.js";
 import {
@@ -495,34 +494,39 @@ export function App() {
   const notifiedKeysRef = useRef<Set<string>>(new Set());
   const statusesSeededRef = useRef(false);
   useEffect(() => {
-    const prev = threadStatusRef.current;
-    if (!statusesSeededRef.current && ws.threads.length > 0) {
-      for (const t of ws.threads) prev.set(t.id, t.status);
-      statusesSeededRef.current = true;
-      return;
-    }
     const windowFocused = typeof document !== "undefined" ? document.hasFocus() : false;
-    for (const t of ws.threads) {
-      const before = prev.get(t.id);
-      prev.set(t.id, t.status);
-      if (before !== "running" || t.status === "running") continue;
-
-      if (t.id === ws.activeThreadId && windowFocused) {
-        void ws.markThreadRead(t.id, t.updatedAt);
-        continue;
-      }
-
-      const kind = shouldNotifyForTransition(before, t, ws.activeThreadId, windowFocused);
-      if (!kind) continue;
-      const dedupeKey = `${t.id}:${t.updatedAt}:${t.status}`;
-      if (notifiedKeysRef.current.has(dedupeKey)) continue;
-      notifiedKeysRef.current.add(dedupeKey);
-      showAgentNotification(
-        kind === "errored" ? `Thread errored — ${t.title}` : `Thread finished — ${t.title}`,
-        kind === "errored" ? (t.lastError ?? "The last turn ended in error.") : "Open Noodlecup to see the result.",
-      );
+    const result = evaluateThreadTransitions(
+      threadStatusRef.current,
+      notifiedKeysRef.current,
+      statusesSeededRef.current,
+      ws.threads,
+      ws.activeThreadId,
+      windowFocused,
+    );
+    statusesSeededRef.current = result.seeded;
+    for (const target of result.markReadTargets) {
+      void ws.markThreadRead(target.id, target.updatedAt);
+    }
+    for (const note of result.notifications) {
+      showAgentNotification(note.title, note.body);
     }
   }, [ws.threads, ws.activeThreadId, ws.markThreadRead]);
+
+  // If the active thread finished while the window lacked focus, mark it read
+  // when the user returns focus (never hops because updatedAt is preserved).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onFocus = () => {
+      const id = activeThreadIdRef.current;
+      if (!id) return;
+      const active = ws.threads.find((t) => t.id === id);
+      if (shouldMarkReadOnSelect(active)) {
+        void ws.markThreadRead(id, active!.updatedAt);
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [ws.threads, ws.markThreadRead]);
 
   /** Patch a thread; choosing a notifying level is the explicit permission gesture. */
   const patchThreadWithNotifications = (id: string, patch: PatchThreadInput) => {
@@ -645,8 +649,8 @@ export function App() {
     setComposingNew(false);
     ws.setActiveThreadId(id);
     const target = ws.threads.find((t) => t.id === id);
-    if (target && isUnread(target)) {
-      void ws.markThreadRead(id, target.updatedAt);
+    if (shouldMarkReadOnSelect(target)) {
+      void ws.markThreadRead(id, target!.updatedAt);
     }
     // UI-context chips belong to the draft of the thread they were picked in.
     setUiChips([]);

@@ -140,12 +140,43 @@ describe("sortSidebarGroup", () => {
     expect(ids(grouped.general)).toEqual(["g-run", "g-idle"]);
     expect(ids(grouped.byProject.get("p1") ?? [])).toEqual(["p-run", "p-idle"]);
   });
+
+  it("keeps exact index across a 5-thread group when marking threads read/unread and breaks ties deterministically", () => {
+    const group = [
+      thread("t1", { updatedAt: 100, createdAt: 10, lastReadAt: 100 }),
+      thread("t2", { updatedAt: 200, createdAt: 20, lastReadAt: 0 }),
+      thread("t3", { updatedAt: 300, createdAt: 30, lastReadAt: 150 }),
+      thread("t4", { updatedAt: 400, createdAt: 40, lastReadAt: 400 }),
+      thread("t5", { updatedAt: 500, createdAt: 50, lastReadAt: 500 }),
+    ];
+    const before = ids(sortSidebarGroup(group));
+    expect(before).toEqual(["t5", "t4", "t3", "t2", "t1"]);
+    const afterRead = group.map((t) => (t.id === "t2" || t.id === "t3" ? { ...t, lastReadAt: t.updatedAt } : t));
+    expect(ids(sortSidebarGroup(afterRead))).toEqual(before);
+
+    // Deterministic tie-breaker when updatedAt and createdAt match
+    const tied = [
+      thread("z-id", { updatedAt: 100, createdAt: 50 }),
+      thread("a-id", { updatedAt: 100, createdAt: 50 }),
+    ];
+    expect(ids(sortSidebarGroup(tied))).toEqual(["a-id", "z-id"]);
+  });
 });
 
 describe("groupActivity", () => {
   it("reports no activity for an all-read idle group", () => {
     const threads = [thread("a", { lastReadAt: 5 }), thread("b", { lastReadAt: 6 })];
     expect(groupActivity(threads)).toEqual({ hasRunning: false, hasUnread: false });
+  });
+
+  it("flips hasUnread from true to false once all unread threads are read", () => {
+    const unreadGroup = [
+      thread("a", { updatedAt: 10, lastReadAt: 10 }),
+      thread("b", { updatedAt: 20, lastReadAt: 0 }),
+    ];
+    expect(groupActivity(unreadGroup).hasUnread).toBe(true);
+    const readGroup = unreadGroup.map((t) => ({ ...t, lastReadAt: t.updatedAt }));
+    expect(groupActivity(readGroup).hasUnread).toBe(false);
   });
 
   it("detects a running thread", () => {

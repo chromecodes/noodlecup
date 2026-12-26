@@ -9,6 +9,12 @@ import type {
 } from "@noodlecup/domain";
 import { api, wsUrl, type HarnessInfo, type ThreadContext } from "../api.js";
 import { foldTimeline } from "../lib/timeline.js";
+import {
+  computeReadTarget,
+  reconcileThreadsWithPending,
+  resolvePendingOnPatchError,
+  resolvePendingOnPatchSuccess,
+} from "../lib/threadReadState.js";
 
 export type WsState = "connecting" | "open" | "closed";
 
@@ -42,27 +48,10 @@ export function useWorkspace() {
    */
   const pendingReadRef = useRef<Map<string, number>>(new Map());
 
-  const reconcileThreads = useCallback((incoming: ThreadRecord[]): ThreadRecord[] => {
-    const pending = pendingReadRef.current;
-    if (pending.size === 0) return incoming;
-    return incoming.map((t) => {
-      const target = pending.get(t.id);
-      if (target === undefined) return t;
-      const serverRead = t.lastReadAt ?? 0;
-      if (target === 0) {
-        if (serverRead === 0) {
-          pending.delete(t.id);
-          return t;
-        }
-        return { ...t, lastReadAt: 0 };
-      }
-      if (serverRead >= target) {
-        pending.delete(t.id);
-        return t;
-      }
-      return { ...t, lastReadAt: target };
-    });
-  }, []);
+  const reconcileThreads = useCallback(
+    (incoming: ThreadRecord[]): ThreadRecord[] => reconcileThreadsWithPending(incoming, pendingReadRef.current),
+    [],
+  );
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
   const activeProfile = profiles.find((p) => p.id === activeThread?.profileId) ?? null;
@@ -233,21 +222,30 @@ export function useWorkspace() {
 
   /** Patch any thread (not just the active one) and merge the result into state. */
   const patchThread = useCallback(async (id: string, patch: Parameters<typeof api.patchThread>[1]) => {
-    if (patch.lastReadAt !== undefined) {
-      const target = patch.lastReadAt ?? 0;
-      pendingReadRef.current.set(id, target);
-      setThreads((cur) => cur.map((x) => (x.id === id ? { ...x, lastReadAt: target } : x)));
+    const hasReadPatch = patch.lastReadAt !== undefined;
+    const sentTarget = hasReadPatch ? (patch.lastReadAt ?? 0) : 0;
+    let prevLastReadAt: number | undefined;
+    if (hasReadPatch) {
+      pendingReadRef.current.set(id, sentTarget);
+      setThreads((cur) =>
+        cur.map((x) => {
+          if (x.id !== id) return x;
+          prevLastReadAt = x.lastReadAt ?? 0;
+          return { ...x, lastReadAt: sentTarget };
+        }),
+      );
     }
     try {
       const updated = await api.patchThread(id, patch);
-      if (patch.lastReadAt !== undefined) {
-        pendingReadRef.current.delete(id);
+      if (hasReadPatch) {
+        resolvePendingOnPatchSuccess(pendingReadRef.current, id, sentTarget);
       }
       setThreads((cur) => cur.map((x) => (x.id === updated.id ? updated : x)));
       return updated;
     } catch (e: unknown) {
-      if (patch.lastReadAt !== undefined) {
-        pendingReadRef.current.delete(id);
+      if (hasReadPatch && resolvePendingOnPatchError(pendingReadRef.current, id, sentTarget) && prevLastReadAt !== undefined) {
+        const rollback = prevLastReadAt;
+        setThreads((cur) => cur.map((x) => (x.id === id ? { ...x, lastReadAt: rollback } : x)));
       }
       setError(e instanceof Error ? e.message : String(e));
       return null;
@@ -257,21 +255,26 @@ export function useWorkspace() {
   /** Mark a thread as read up to at least `updatedAt` (Bug 8). */
   const markThreadRead = useCallback(
     async (id: string, minTimestamp = 0) => {
-      const target = Math.max(Date.now(), minTimestamp);
+      const target = computeReadTarget(minTimestamp);
       const existing = pendingReadRef.current.get(id);
       if (existing !== undefined && existing >= target) return;
+      let prevLastReadAt: number | undefined;
       pendingReadRef.current.set(id, target);
-      setThreads((cur) => cur.map((x) => (x.id === id ? { ...x, lastReadAt: target } : x)));
+      setThreads((cur) =>
+        cur.map((x) => {
+          if (x.id !== id) return x;
+          prevLastReadAt = x.lastReadAt ?? 0;
+          return { ...x, lastReadAt: target };
+        }),
+      );
       try {
         const updated = await api.patchThread(id, { lastReadAt: target });
-        if ((pendingReadRef.current.get(id) ?? 0) <= target) {
-          pendingReadRef.current.delete(id);
-        }
+        resolvePendingOnPatchSuccess(pendingReadRef.current, id, target);
         setThreads((cur) => cur.map((x) => (x.id === updated.id ? updated : x)));
       } catch {
-        // Keep best-effort: clear stale pending marker on failure.
-        if (pendingReadRef.current.get(id) === target) {
-          pendingReadRef.current.delete(id);
+        if (resolvePendingOnPatchError(pendingReadRef.current, id, target) && prevLastReadAt !== undefined) {
+          const rollback = prevLastReadAt;
+          setThreads((cur) => cur.map((x) => (x.id === id ? { ...x, lastReadAt: rollback } : x)));
         }
       }
     },

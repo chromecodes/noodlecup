@@ -405,20 +405,34 @@ export class ThreadsRepository {
   /** `undefined` → all threads, `null` → projectless only, id → that project's threads. Pinned first. */
   list(projectId?: string | null): ThreadRecord[] {
     const rows = (projectId === undefined
-      ? this.db.prepare(`SELECT * FROM threads ORDER BY pinned_at IS NULL, updated_at DESC`).all()
+      ? this.db.prepare(`SELECT * FROM threads ORDER BY pinned_at IS NULL, updated_at DESC, created_at DESC, id ASC`).all()
       : projectId === null
-        ? this.db.prepare(`SELECT * FROM threads WHERE project_id IS NULL ORDER BY pinned_at IS NULL, updated_at DESC`).all()
-        : this.db.prepare(`SELECT * FROM threads WHERE project_id=? ORDER BY pinned_at IS NULL, updated_at DESC`).all(projectId)) as any[];
+        ? this.db.prepare(`SELECT * FROM threads WHERE project_id IS NULL ORDER BY pinned_at IS NULL, updated_at DESC, created_at DESC, id ASC`).all()
+        : this.db.prepare(`SELECT * FROM threads WHERE project_id=? ORDER BY pinned_at IS NULL, updated_at DESC, created_at DESC, id ASC`).all(projectId)) as any[];
     return rows.map(toThread);
   }
   listByProfile(profileId: string): ThreadRecord[] {
-    return (this.db.prepare(`SELECT * FROM threads WHERE profile_id=? ORDER BY updated_at DESC`).all(profileId) as any[]).map(toThread);
+    return (this.db.prepare(`SELECT * FROM threads WHERE profile_id=? ORDER BY updated_at DESC, created_at DESC, id ASC`).all(profileId) as any[]).map(toThread);
   }
   get(id: string): ThreadRecord | null { const r = this.db.prepare(`SELECT * FROM threads WHERE id=?`).get(id) as any; return r ? toThread(r) : null; }
   patch(id: string, input: PatchThreadInput): ThreadRecord | null {
     const cur = this.get(id); if (!cur) return null;
-    const clean = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
-    const next = { ...cur, ...clean, updatedAt: now() } as ThreadRecord;
+    const clean = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as Partial<PatchThreadInput>;
+    // Only activity/turn-state transitions bump updatedAt. Metadata, read-state,
+    // config, and bookkeeping patches MUST preserve updatedAt so sidebar order
+    // and unread state remain invariant.
+    const activityChanged =
+      (clean.status !== undefined && clean.status !== cur.status) ||
+      (clean.lastError !== undefined && clean.lastError !== cur.lastError);
+    const updatedAt = activityChanged ? Math.max(now(), cur.updatedAt + 1) : cur.updatedAt;
+    const next = { ...cur, ...clean, updatedAt } as ThreadRecord;
+    // Clock-skew invariant: explicit unread (0/null) stays 0; positive lastReadAt
+    // is clamped >= updatedAt so a slow client clock never leaves a freshly-read
+    // thread unread. Computed after updatedAt so combined patches stay consistent.
+    if (clean.lastReadAt !== undefined) {
+      const rawRead = clean.lastReadAt === null ? 0 : clean.lastReadAt;
+      next.lastReadAt = rawRead > 0 ? Math.max(rawRead, next.updatedAt) : 0;
+    }
     this.db.prepare(`UPDATE threads SET title=?,profile_id=?,model=?,effort=?,branch_name=?,permission_mode=?,status=?,harness_session_id=?,last_error=?,pinned_at=?,archived_at=?,last_read_at=?,notification_level=?,updated_at=? WHERE id=?`)
       .run(next.title, next.profileId, next.model ?? null, next.effort ?? null, next.branchName ?? null, next.permissionMode, next.status, next.harnessSessionId ?? null, next.lastError ?? null, next.pinnedAt ?? null, next.archivedAt ?? null, next.lastReadAt ?? 0, next.notificationLevel ?? "inherit", next.updatedAt, id);
     return this.get(id);
@@ -474,7 +488,7 @@ export class ThreadEventsRepository {
       const rec: ThreadEventRecord = { id: uid(), threadId, seq, actorId, type: event.type, payloadJson: JSON.stringify(event), createdAt: ts };
       this.db.prepare(`INSERT INTO thread_events (id,thread_id,seq,actor_id,type,payload_json,created_at) VALUES (?,?,?,?,?,?,?)`)
         .run(rec.id, rec.threadId, rec.seq, rec.actorId, rec.type, rec.payloadJson, rec.createdAt);
-      this.db.prepare(`UPDATE threads SET updated_at=? WHERE id=?`).run(ts, threadId);
+      this.db.prepare(`UPDATE threads SET updated_at=MAX(updated_at, ?) WHERE id=?`).run(ts, threadId);
       this.db.exec("COMMIT");
       return rec;
     } catch (e) { this.db.exec("ROLLBACK"); throw e; }
