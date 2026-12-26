@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
@@ -14,8 +13,14 @@ import {
   validateReadonlySql,
   type DbConnectionTarget,
   type Repositories,
+  type TestRunCreateInput,
 } from "@noodlecup/db";
-import { CreateSecretRequestSchema } from "@noodlecup/domain";
+import {
+  CreatePrWatchInputSchema,
+  CreateSecretRequestSchema,
+  type TestRunKind,
+  type TestRunStatus,
+} from "@noodlecup/domain";
 import { assertMemoryHasNoSecrets } from "./memory-guard.js";
 import type { JsonRpcResponse } from "./orchestration/mcp-server.js";
 import { createSecretStore } from "../secrets/store.js";
@@ -24,14 +29,31 @@ import { auditLog } from "../security/audit.js";
 import { dbConnectionSecretRef, type SecretRequestsService } from "./secret-requests.js";
 import { Scheduler } from "./scheduler.js";
 import { ServiceManager } from "./service-manager.js";
+import { parseCheckErrors } from "./check-output.js";
+import {
+  MAX_HTTP_OUTPUT_CHARS,
+  executeSafeHttpRequest,
+  isAllowedHttpTarget,
+  isAllowedHttpTargetWithOrigins,
+  redactValues,
+} from "./http-request.js";
+import { runSpawnCapture, spawnMissingCli } from "./spawn-capture.js";
+import { ArtifactStore, readHtmlFileBounded } from "./artifacts.js";
+import { PrWatcher } from "./pr-watcher.js";
+import { PluginLoader, scaffoldPluginDirectory } from "./plugins/plugin-loader.js";
+import { InfraTools } from "./infra-tools.js";
+import { TestRunService } from "./test-runs.js";
+import { ProcessMonitor } from "./process-monitor.js";
+import { TerminalManager } from "./terminal-manager.js";
+
+export { parseCheckErrors, isAllowedHttpTarget, isAllowedHttpTargetWithOrigins, redactValues };
 
 const SERVER_INFO = {
   name: "noodlecup-devtools-mcp",
   version: "0.1.0",
 };
 
-const MAX_OUTPUT_CHARS = 8_000;
-const MAX_ERROR_LINES = 50;
+const MAX_OUTPUT_CHARS = MAX_HTTP_OUTPUT_CHARS;
 const DEFAULT_CHECK_TIMEOUT_MS = 120_000;
 
 const DEVTOOLS_TOOL_DEFINITIONS = [
@@ -44,6 +66,8 @@ const DEVTOOLS_TOOL_DEFINITIONS = [
         cwd: { type: "string" },
         check: { type: "string", enum: ["build", "typecheck", "test", "lint"] },
         filter: { type: "string" },
+        projectId: { type: "string" },
+        threadId: { type: "string" },
         timeoutMs: { type: "integer", minimum: 1000, maximum: 300_000 },
       },
       required: ["check"],
@@ -180,6 +204,8 @@ const DEVTOOLS_TOOL_DEFINITIONS = [
       type: "object",
       properties: {
         url: { type: "string" },
+        projectId: { type: "string" },
+        threadId: { type: "string" },
         timeoutMs: { type: "integer", minimum: 500, maximum: 30_000 },
         checkBrowser: { type: "boolean" },
       },
@@ -308,15 +334,214 @@ const DEVTOOLS_TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "html_preview",
+    description: "Store a bounded (<=512 KB) HTML artifact under ~/.noodlecup/artifacts as a sandboxed preview and emit an html_artifact thread event.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        html: { type: "string" },
+        filePath: { type: "string" },
+        title: { type: "string" },
+        heightPx: { type: "integer", minimum: 60, maximum: 20000 },
+        threadId: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "html_render",
+    description: "Render an HTML artifact or inline HTML to a PNG screenshot via the browser engine (honest render_unavailable when Chromium is missing).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        artifactId: { type: "string" },
+        html: { type: "string" },
+        filePath: { type: "string" },
+        width: { type: "integer", minimum: 320, maximum: 2560 },
+        height: { type: "integer", minimum: 240, maximum: 4096 },
+        fullPage: { type: "boolean" },
+        allowExternal: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "watch_pull_request",
+    description: "Watch a GitHub PR and wake the bound thread on checks failure/pass, new comments/reviews, merge conflicts, or merge/close.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string" },
+        projectId: { type: "string" },
+        repository: { type: "string" },
+        prNumber: { type: "integer", minimum: 1, maximum: 10000000 },
+        untilState: { type: "string", enum: ["checks", "merged"] },
+        pollIntervalMs: { type: "integer", minimum: 15000, maximum: 600000 },
+      },
+      required: ["repository", "prNumber"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "unwatch_pull_request",
+    description: "Stop watching a GitHub PR by watch id or thread + repository + PR number.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        threadId: { type: "string" },
+        repository: { type: "string" },
+        prNumber: { type: "integer", minimum: 1, maximum: 10000000 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "list_watched_pull_requests",
+    description: "List active/completed PR watches, optionally filtered by thread or status.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        threadId: { type: "string" },
+        status: { type: "string", enum: ["watching", "completed", "paused"] },
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "plugin_scaffold",
+    description: "Scaffold a safe Noodlecup plugin directory (manifest + optional SKILL.md + code entry staged for explicit human approval).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        name: { type: "string" },
+        description: { type: "string" },
+        trustLevel: { type: "string", enum: ["declarative", "code"] },
+      },
+      required: ["id", "name"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "processes_list",
+    description: "List managed services, live terminals, and Noodlecup tmux sessions with honest PID-tree RSS memory, CPU %, uptime, and child counts.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "process_read",
+    description: "Read recent service logs, terminal scrollback, or tmux pane output for one monitored process id.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        lines: { type: "integer", minimum: 1, maximum: 2000 },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "docker_compose_status",
+    description: "Read-only docker compose ps --format json; returns honest available:false when docker is not installed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string" },
+        file: { type: "string" },
+        all: { type: "boolean" },
+        timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "docker_compose_action",
+    description: "Run docker compose up/down/restart (requires explicit confirm:true; never uses a shell).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["up", "down", "restart"] },
+        confirm: { type: "boolean" },
+        cwd: { type: "string" },
+        file: { type: "string" },
+        projectName: { type: "string" },
+        services: { type: "array", items: { type: "string" } },
+        timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "k8s_pods",
+    description: "List Kubernetes pods via kubectl get pods -o json; honest available:false when kubectl is not installed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string" },
+        namespace: { type: "string" },
+        allNamespaces: { type: "boolean" },
+        timeoutMs: { type: "integer", minimum: 1000, maximum: 60000 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "k8s_logs",
+    description: "Read Kubernetes pod logs via kubectl logs; honest available:false when kubectl is not installed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pod: { type: "string" },
+        cwd: { type: "string" },
+        namespace: { type: "string" },
+        container: { type: "string" },
+        tail: { type: "integer", minimum: 1, maximum: 2000 },
+        previous: { type: "boolean" },
+        timestamps: { type: "boolean" },
+        timeoutMs: { type: "integer", minimum: 1000, maximum: 60000 },
+      },
+      required: ["pod"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "k8s_events",
+    description: "List Kubernetes events via kubectl get events -o json; honest available:false when kubectl is not installed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        cwd: { type: "string" },
+        namespace: { type: "string" },
+        timeoutMs: { type: "integer", minimum: 1000, maximum: 60000 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "k8s_rollout_status",
+    description: "Check Kubernetes deployment/statefulset/daemonset rollout status; honest available:false when kubectl is not installed.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["deployment", "statefulset", "daemonset", "deploy"] },
+        name: { type: "string" },
+        cwd: { type: "string" },
+        namespace: { type: "string" },
+        timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+  },
 ] as const;
-
-const REDACTED_HEADERS = new Set([
-  "authorization",
-  "cookie",
-  "set-cookie",
-  "proxy-authorization",
-  "x-api-key",
-]);
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -335,27 +560,6 @@ export function parseEnvKeyNames(content: string): string[] {
     if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) keys.push(key);
   }
   return [...new Set(keys)];
-}
-
-/** Parses compact file:line error lines from TypeScript / Vitest / ESLint output. */
-export function parseCheckErrors(output: string): string[] {
-  const errors: string[] = [];
-  const lines = output.split(/\r?\n/);
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    if (
-      /error TS\d+:/i.test(line) ||
-      /^FAIL\s+/.test(line) ||
-      /^AssertionError:/i.test(line) ||
-      /\.(ts|tsx|js|jsx|mjs|cjs):\d+:\d+/.test(line) ||
-      /\.(ts|tsx|js|jsx)\(\d+,\d+\):\s*error/i.test(line)
-    ) {
-      errors.push(line.slice(0, 240));
-      if (errors.length >= MAX_ERROR_LINES) break;
-    }
-  }
-  return errors;
 }
 
 /** Compares `.env.example` keys against `.env` and `process.env` (names & booleans only!). */
@@ -402,105 +606,6 @@ function probePort(port: number, timeoutMs = 400): Promise<{ port: number; liste
   });
 }
 
-function runSpawn(
-  cmd: string,
-  args: string[],
-  opts: { cwd: string; timeoutMs: number },
-): Promise<{ code: number | null; stdout: string; stderr: string; durationMs: number; timedOut: boolean }> {
-  const start = Date.now();
-  return new Promise((resolveDone) => {
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    let settled = false;
-    const child = spawn(cmd, args, { cwd: opts.cwd, stdio: ["ignore", "pipe", "pipe"] });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try { child.kill("SIGTERM"); } catch { /* noop */ }
-      setTimeout(() => {
-        try { child.kill("SIGKILL"); } catch { /* noop */ }
-      }, 1000).unref?.();
-    }, opts.timeoutMs);
-    timer.unref?.();
-
-    const finish = (code: number | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolveDone({ code, stdout, stderr, durationMs: Date.now() - start, timedOut });
-    };
-    child.stdout?.on("data", (d: Buffer) => {
-      if (stdout.length < 200_000) stdout += d.toString("utf8");
-    });
-    child.stderr?.on("data", (d: Buffer) => {
-      if (stderr.length < 200_000) stderr += d.toString("utf8");
-    });
-    child.on("error", (err) => {
-      stderr += err.message;
-      finish(-1);
-    });
-    child.on("close", (code) => finish(code));
-  });
-}
-
-export function isAllowedHttpTarget(rawUrl: string, allowRemote = false): URL {
-  const parsed = new URL(rawUrl);
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`Unsupported protocol: ${parsed.protocol}`);
-  }
-  if (!allowRemote) {
-    const h = parsed.hostname.toLowerCase();
-    const isLoopback = h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
-    if (!isLoopback) {
-      throw new Error(`http_request defaults to loopback URLs (got ${parsed.hostname})`);
-    }
-  }
-  return parsed;
-}
-
-/**
- * URL validator for explicit `allowedOrigins`: the target must be http(s)
- * and its exact origin must appear in the caller-provided allowlist.
- */
-export function isAllowedHttpTargetWithOrigins(rawUrl: string, allowedOrigins: readonly string[]): URL {
-  const parsed = new URL(rawUrl);
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`Unsupported protocol: ${parsed.protocol}`);
-  }
-  const normalized: string[] = [];
-  for (const rawOrigin of allowedOrigins) {
-    const value = String(rawOrigin ?? "").trim();
-    if (!value) continue;
-    let origin: string;
-    try {
-      const parsedOrigin = new URL(value);
-      if (parsedOrigin.protocol !== "http:" && parsedOrigin.protocol !== "https:") continue;
-      origin = parsedOrigin.origin.toLowerCase();
-    } catch {
-      continue;
-    }
-    normalized.push(origin);
-  }
-  if (normalized.length === 0) throw new Error("allowedOrigins must contain at least one valid http(s) origin");
-  if (!normalized.includes(parsed.origin.toLowerCase())) {
-    throw new Error(`URL origin ${parsed.origin} is not in allowedOrigins`);
-  }
-  return parsed;
-}
-
-function spawnMissingCli(cmd: string, res: { code: number | null; stderr: string }): boolean {
-  if (res.code !== -1) return false;
-  return new RegExp(`spawn ${cmd} ENOENT|ENOENT|${cmd}: (command )?not found`, "i").test(res.stderr);
-}
-
-function redactValues(text: string, values: readonly string[]): string {
-  let out = text;
-  for (const value of values) {
-    if (value.length > 0) out = out.split(value).join("[redacted]");
-  }
-  return out;
-}
-
 function safeGhArg(value: string, label: string): string {
   const trimmed = value.trim();
   if (!trimmed || trimmed.startsWith("-") || trimmed.length > 256 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
@@ -526,6 +631,19 @@ export interface DevtoolsMcpContext {
   scheduler?: Scheduler;
   /** Optional browser console/network check hook for deploy_smoke checkBrowser. */
   browserCheck?: (url: string) => Promise<DeploySmokeBrowserResult | boolean | null | undefined>;
+  artifactStore?: ArtifactStore;
+  prWatcher?: PrWatcher;
+  pluginLoader?: PluginLoader;
+  /** Directory root allowed for `plugin_scaffold` writes. */
+  pluginScaffoldRoot?: string;
+  infraTools?: InfraTools;
+  testRunService?: TestRunService;
+  processMonitor?: ProcessMonitor;
+  terminals?: TerminalManager;
+  /** Optional default project/thread/actor binding for context-aware tools. */
+  projectId?: string;
+  threadId?: string;
+  actorId?: string;
 }
 
 /**
@@ -564,6 +682,15 @@ export class DevtoolsMcpHandler {
     };
   }
 
+  private infra(): InfraTools {
+    return (
+      this.ctx.infraTools ??
+      new InfraTools({
+        ...(this.ctx.defaultCwd ? { defaultCwd: this.ctx.defaultCwd } : {}),
+      })
+    );
+  }
+
   private async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
     switch (name) {
       case "run_checks": {
@@ -577,11 +704,41 @@ export class DevtoolsMcpHandler {
           : DEFAULT_CHECK_TIMEOUT_MS;
         const filter = typeof args.filter === "string" && args.filter.trim() ? args.filter.trim() : undefined;
         const pnpmArgs = filter ? ["--filter", filter, "run", check] : ["run", check];
-        const res = await runSpawn("pnpm", pnpmArgs, { cwd, timeoutMs });
+        const res = await runSpawnCapture("pnpm", pnpmArgs, { cwd, timeoutMs });
+        const missingPnpm = spawnMissingCli("pnpm", res);
         const combined = `${res.stdout}\n${res.stderr}`;
         const errors = parseCheckErrors(combined);
         const passed = !res.timedOut && res.code === 0;
         const tail = combined.trim().slice(-Math.min(1200, MAX_OUTPUT_CHARS));
+        const summaryTail = passed ? tail.split(/\r?\n/).slice(-8).join("\n") : tail;
+        if (this.ctx.testRunService) {
+          const projectId =
+            typeof args.projectId === "string" && args.projectId.trim()
+              ? args.projectId.trim()
+              : (this.ctx.projectId ?? null);
+          const threadId =
+            typeof args.threadId === "string" && args.threadId.trim()
+              ? args.threadId.trim()
+              : (this.ctx.threadId ?? null);
+          const run: TestRunCreateInput = {
+            projectId,
+            threadId,
+            kind: "checks",
+            status: missingPnpm ? "skipped" : passed ? "passed" : "failed",
+            summary: {
+              check,
+              ...(filter ? { filter } : {}),
+              exitCode: res.code,
+              timedOut: res.timedOut,
+              errorCount: errors.length,
+              errors,
+              summaryTail,
+              ...(missingPnpm ? { skipped: true, reason: "pnpm_not_installed" } : {}),
+            },
+            durationMs: res.durationMs,
+          };
+          this.ctx.testRunService.record(run);
+        }
         return {
           ok: passed,
           check,
@@ -590,7 +747,8 @@ export class DevtoolsMcpHandler {
           durationMs: res.durationMs,
           errorCount: errors.length,
           errors,
-          summaryTail: passed ? tail.split(/\r?\n/).slice(-8).join("\n") : tail,
+          summaryTail,
+          ...(missingPnpm ? { skipped: true, reason: "pnpm_not_installed" } : {}),
         };
       }
       case "logs_tail": {
@@ -651,10 +809,7 @@ export class DevtoolsMcpHandler {
         const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
         const allowedOrigins = Array.isArray(args.allowedOrigins)
           ? args.allowedOrigins.filter((o): o is string => typeof o === "string")
-          : null;
-        const target = allowedOrigins !== null
-          ? isAllowedHttpTargetWithOrigins(rawUrl, allowedOrigins)
-          : isAllowedHttpTarget(rawUrl, false);
+          : undefined;
         const method = typeof args.method === "string" ? args.method.toUpperCase() : "GET";
         const timeoutMs = typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs)
           ? Math.min(30_000, Math.max(500, Math.floor(args.timeoutMs)))
@@ -665,49 +820,22 @@ export class DevtoolsMcpHandler {
             if (typeof v === "string") headers[k] = v;
           }
         }
-        const secretValues: string[] = [];
+        const headerSecretRefs: Record<string, string> = {};
         if (isObject(args.headerSecretRefs)) {
-          for (const [rawName, rawRef] of Object.entries(args.headerSecretRefs)) {
-            const headerName = rawName.trim();
-            const ref = typeof rawRef === "string" ? rawRef.trim() : "";
-            if (!headerName || !ref) continue;
-            if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(headerName)) {
-              throw new Error(`Invalid header name in headerSecretRefs: ${headerName}`);
-            }
-            if (!this.ctx.secretStore) {
-              throw new Error("SecretStore is not available for headerSecretRefs");
-            }
-            const value = await this.ctx.secretStore.get(ref);
-            if (typeof value !== "string" || value.length === 0) {
-              throw new Error(`Secret not found for header ${headerName}`);
-            }
-            headers[headerName] = value;
-            secretValues.push(value);
+          for (const [k, v] of Object.entries(args.headerSecretRefs)) {
+            if (typeof v === "string") headerSecretRefs[k] = v;
           }
         }
-        const body = typeof args.body === "string" && method !== "GET" && method !== "HEAD" ? args.body : undefined;
-        const start = Date.now();
-        const res = await fetch(target.toString(), {
+        return executeSafeHttpRequest({
+          url: rawUrl,
           method,
-          headers,
-          ...(body !== undefined ? { body } : {}),
-          signal: AbortSignal.timeout(timeoutMs),
+          timeoutMs,
+          ...(Object.keys(headers).length > 0 ? { headers } : {}),
+          ...(Object.keys(headerSecretRefs).length > 0 ? { headerSecretRefs } : {}),
+          ...(typeof args.body === "string" ? { body: args.body } : {}),
+          ...(this.ctx.secretStore ? { secretStore: this.ctx.secretStore } : {}),
+          ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
         });
-        const safeHeaders: Record<string, string> = {};
-        res.headers.forEach((v, k) => {
-          safeHeaders[k] = REDACTED_HEADERS.has(k.toLowerCase()) ? "[redacted]" : redactValues(v, secretValues);
-        });
-        const rawText = await res.text();
-        const redactedText = redactValues(rawText, secretValues);
-        const truncated = redactedText.length > MAX_OUTPUT_CHARS;
-        return {
-          status: res.status,
-          ok: res.ok,
-          latencyMs: Date.now() - start,
-          headers: safeHeaders,
-          body: truncated ? redactedText.slice(0, MAX_OUTPUT_CHARS) : redactedText,
-          truncated,
-        };
       }
       case "env_check": {
         const cwd = typeof args.cwd === "string" && args.cwd.trim() ? resolve(args.cwd) : (this.ctx.defaultCwd ?? process.cwd());
@@ -727,15 +855,15 @@ export class DevtoolsMcpHandler {
           ? safeGhArg(args.job, "job")
           : null;
         if (action === "status") {
-          const r = await runSpawn("gh", ["pr", "view", "--json", "number,title,state,url,headRefName,baseRefName,mergeable"], { cwd, timeoutMs: 20_000 });
+          const r = await runSpawnCapture("gh", ["pr", "view", "--json", "number,title,state,url,headRefName,baseRefName,mergeable"], { cwd, timeoutMs: 20_000 });
           return { ok: r.code === 0, stdout: r.stdout.slice(0, MAX_OUTPUT_CHARS), stderr: r.stderr.slice(0, 1000) };
         }
         if (action === "checks") {
-          const r = await runSpawn("gh", ["pr", "checks"], { cwd, timeoutMs: 20_000 });
+          const r = await runSpawnCapture("gh", ["pr", "checks"], { cwd, timeoutMs: 20_000 });
           return { ok: r.code === 0, stdout: r.stdout.slice(0, MAX_OUTPUT_CHARS), stderr: r.stderr.slice(0, 1000) };
         }
         if (action === "comments") {
-          const r = await runSpawn("gh", ["pr", "view", "--comments"], { cwd, timeoutMs: 20_000 });
+          const r = await runSpawnCapture("gh", ["pr", "view", "--comments"], { cwd, timeoutMs: 20_000 });
           return { ok: r.code === 0, stdout: r.stdout.slice(0, MAX_OUTPUT_CHARS), stderr: r.stderr.slice(0, 1000) };
         }
         if (action === "create_draft") {
@@ -744,7 +872,7 @@ export class DevtoolsMcpHandler {
           const ghArgs = ["pr", "create", "--draft", "--title", title];
           if (typeof args.body === "string") ghArgs.push("--body", args.body);
           if (typeof args.base === "string" && args.base.trim()) ghArgs.push("--base", args.base.trim());
-          const r = await runSpawn("gh", ghArgs, { cwd, timeoutMs: 30_000 });
+          const r = await runSpawnCapture("gh", ghArgs, { cwd, timeoutMs: 30_000 });
           return { ok: r.code === 0, stdout: r.stdout.slice(0, MAX_OUTPUT_CHARS), stderr: r.stderr.slice(0, 1000) };
         }
         if (action === "ci_logs") {
@@ -752,7 +880,7 @@ export class DevtoolsMcpHandler {
           if (runId) ghArgs.push(runId);
           if (job) ghArgs.push("--job", job);
           ghArgs.push("--log-failed");
-          const r = await runSpawn("gh", ghArgs, { cwd, timeoutMs: 30_000 });
+          const r = await runSpawnCapture("gh", ghArgs, { cwd, timeoutMs: 30_000 });
           return {
             ok: r.code === 0 && !r.timedOut,
             timedOut: r.timedOut,
@@ -766,7 +894,7 @@ export class DevtoolsMcpHandler {
           if (runId) ghArgs.push(runId);
           if (job) ghArgs.push("--job", job);
           if (args.failed === true) ghArgs.push("--failed");
-          const r = await runSpawn("gh", ghArgs, { cwd, timeoutMs: 30_000 });
+          const r = await runSpawnCapture("gh", ghArgs, { cwd, timeoutMs: 30_000 });
           return {
             ok: r.code === 0 && !r.timedOut,
             timedOut: r.timedOut,
@@ -783,7 +911,7 @@ export class DevtoolsMcpHandler {
           if (typeof args.base === "string" && args.base.trim()) ghArgs.push("--base", args.base.trim());
           if (typeof args.head === "string" && args.head.trim()) ghArgs.push("--head", safeGhArg(args.head, "head"));
           if (args.draft === true) ghArgs.push("--draft");
-          const r = await runSpawn("gh", ghArgs, { cwd, timeoutMs: 30_000 });
+          const r = await runSpawnCapture("gh", ghArgs, { cwd, timeoutMs: 30_000 });
           return { ok: r.code === 0, stdout: r.stdout.slice(0, MAX_OUTPUT_CHARS), stderr: r.stderr.slice(0, 1000) };
         }
         if (action === "pr_merge") {
@@ -806,7 +934,7 @@ export class DevtoolsMcpHandler {
           }
           ghArgs.push(`--${strategy}`);
           if (args.deleteBranch === true) ghArgs.push("--delete-branch");
-          const r = await runSpawn("gh", ghArgs, { cwd, timeoutMs: 30_000 });
+          const r = await runSpawnCapture("gh", ghArgs, { cwd, timeoutMs: 30_000 });
           auditLog(
             this.ctx.repos,
             "devtools-mcp",
@@ -831,12 +959,13 @@ export class DevtoolsMcpHandler {
             : pr
               ? `Linked to PR #${pr}`
               : "Linked from Noodlecup";
-          const r = await runSpawn("gh", ["issue", "comment", issue, "--body", body], { cwd, timeoutMs: 20_000 });
+          const r = await runSpawnCapture("gh", ["issue", "comment", issue, "--body", body], { cwd, timeoutMs: 20_000 });
           return { ok: r.code === 0, stdout: r.stdout.slice(0, MAX_OUTPUT_CHARS), stderr: r.stderr.slice(0, 1000) };
         }
         throw new Error(`Unsupported git_pr action: ${action}`);
       }
       case "deploy_smoke": {
+        const smokeStartedAt = Date.now();
         const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
         const target = new URL(rawUrl);
         if (target.protocol !== "http:" && target.protocol !== "https:") {
@@ -888,6 +1017,24 @@ export class DevtoolsMcpHandler {
           result.browserCheck = browserCheck;
           if (browserCheck !== "skipped") result.browserErrors = browserErrors;
           if (browserCheck === "failed") result.ok = false;
+        }
+        if (this.ctx.testRunService) {
+          const projectId =
+            typeof args.projectId === "string" && args.projectId.trim()
+              ? args.projectId.trim()
+              : (this.ctx.projectId ?? null);
+          const threadId =
+            typeof args.threadId === "string" && args.threadId.trim()
+              ? args.threadId.trim()
+              : (this.ctx.threadId ?? null);
+          this.ctx.testRunService.record({
+            projectId,
+            threadId,
+            kind: "deploy_smoke",
+            status: result.ok === true ? "passed" : "failed",
+            summary: { ...result },
+            durationMs: Math.max(0, Date.now() - smokeStartedAt),
+          });
         }
         return result;
       }
@@ -1001,7 +1148,7 @@ export class DevtoolsMcpHandler {
         const dockerArgs = ["ps"];
         if (args.all !== false) dockerArgs.push("-a");
         dockerArgs.push("--format", "{{json .}}");
-        const r = await runSpawn("docker", dockerArgs, { cwd, timeoutMs: 20_000 });
+        const r = await runSpawnCapture("docker", dockerArgs, { cwd, timeoutMs: 20_000 });
         if (spawnMissingCli("docker", r)) {
           return { available: false, containers: [], count: 0, error: "docker CLI not installed" };
         }
@@ -1053,7 +1200,7 @@ export class DevtoolsMcpHandler {
         const dockerArgs = ["logs", "--tail", String(tail)];
         if (args.timestamps === true) dockerArgs.push("--timestamps");
         dockerArgs.push(container);
-        const r = await runSpawn("docker", dockerArgs, { cwd, timeoutMs: 20_000 });
+        const r = await runSpawnCapture("docker", dockerArgs, { cwd, timeoutMs: 20_000 });
         if (spawnMissingCli("docker", r)) {
           return {
             available: false,
@@ -1120,6 +1267,280 @@ export class DevtoolsMcpHandler {
           return { ok: true, cancelled: id };
         }
         throw new Error(`Unsupported schedule_task action: ${action}`);
+      }
+      case "html_preview": {
+        if (!this.ctx.artifactStore) {
+          throw new Error("Artifact store is not available");
+        }
+        let html: string;
+        if (typeof args.html === "string" && args.html.trim()) {
+          html = args.html;
+        } else if (typeof args.filePath === "string" && args.filePath.trim()) {
+          const filePath = resolve(this.ctx.defaultCwd ?? process.cwd(), args.filePath.trim());
+          html = await readHtmlFileBounded(filePath);
+        } else {
+          throw new Error('html_preview requires "html" or "filePath"');
+        }
+        const threadId =
+          typeof args.threadId === "string" && args.threadId.trim()
+            ? args.threadId.trim()
+            : this.ctx.threadId;
+        const meta = await this.ctx.artifactStore.createFromHtml({
+          html,
+          ...(typeof args.title === "string" ? { title: args.title } : {}),
+          ...(typeof args.heightPx === "number" && Number.isFinite(args.heightPx)
+            ? { heightPx: args.heightPx }
+            : {}),
+          ...(threadId ? { threadId } : {}),
+        });
+        return {
+          ok: true,
+          artifactId: meta.id,
+          artifact: meta,
+          previewUrl: `/api/artifacts/${meta.id}`,
+          imageUrl: `/api/artifacts/${meta.id}/image`,
+        };
+      }
+      case "html_render": {
+        if (!this.ctx.artifactStore) {
+          throw new Error("Artifact store is not available");
+        }
+        const artifactId =
+          typeof args.artifactId === "string" && args.artifactId.trim()
+            ? args.artifactId.trim()
+            : undefined;
+        let html: string | undefined;
+        if (typeof args.html === "string" && args.html.trim()) {
+          html = args.html;
+        } else if (typeof args.filePath === "string" && args.filePath.trim()) {
+          html = await readHtmlFileBounded(
+            resolve(this.ctx.defaultCwd ?? process.cwd(), args.filePath.trim()),
+          );
+        }
+        const summary = await this.ctx.artifactStore.render({
+          ...(artifactId !== undefined ? { artifactId } : {}),
+          ...(html !== undefined ? { html } : {}),
+          ...(typeof args.width === "number" && Number.isFinite(args.width) ? { width: args.width } : {}),
+          ...(typeof args.height === "number" && Number.isFinite(args.height) ? { height: args.height } : {}),
+          ...(typeof args.fullPage === "boolean" ? { fullPage: args.fullPage } : {}),
+          ...(typeof args.allowExternal === "boolean" ? { allowExternal: args.allowExternal } : {}),
+        });
+        return { ok: true, ...summary, imageUrl: `/api/artifacts/${summary.artifactId}/image` };
+      }
+      case "watch_pull_request": {
+        if (!this.ctx.prWatcher) {
+          throw new Error("PR watcher is not available");
+        }
+        const raw: Record<string, unknown> = {
+          repository: args.repository,
+          prNumber: args.prNumber,
+          threadId:
+            typeof args.threadId === "string" && args.threadId.trim()
+              ? args.threadId.trim()
+              : this.ctx.threadId,
+        };
+        if (args.projectId !== undefined) raw.projectId = args.projectId;
+        else if (this.ctx.projectId) raw.projectId = this.ctx.projectId;
+        if (args.untilState !== undefined) raw.untilState = args.untilState;
+        if (args.pollIntervalMs !== undefined) raw.pollIntervalMs = args.pollIntervalMs;
+        const parsed = CreatePrWatchInputSchema.safeParse(raw);
+        if (!parsed.success) {
+          throw new Error(
+            parsed.error.issues
+              .map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
+              .join("; "),
+          );
+        }
+        const watch = this.ctx.prWatcher.addWatch(this.ctx.actorId ?? "devtools-mcp", parsed.data);
+        return { ok: true, watch };
+      }
+      case "unwatch_pull_request": {
+        if (!this.ctx.prWatcher) {
+          throw new Error("PR watcher is not available");
+        }
+        let id = typeof args.id === "string" && args.id.trim() ? args.id.trim() : "";
+        if (!id) {
+          const threadId =
+            typeof args.threadId === "string" && args.threadId.trim()
+              ? args.threadId.trim()
+              : this.ctx.threadId;
+          const repository = typeof args.repository === "string" ? args.repository.trim() : "";
+          const prNumber =
+            typeof args.prNumber === "number" && Number.isFinite(args.prNumber)
+              ? Math.floor(args.prNumber)
+              : NaN;
+          if (!threadId || !repository || !Number.isFinite(prNumber)) {
+            throw new Error('unwatch_pull_request requires "id" or threadId + repository + prNumber');
+          }
+          const existing = this.ctx.repos.prWatches.findByThreadPr(threadId, repository, prNumber);
+          if (!existing) return { ok: true, removed: false, id: null };
+          id = existing.id;
+        }
+        const removed = this.ctx.prWatcher.removeWatch(id);
+        return { ok: true, removed, id };
+      }
+      case "list_watched_pull_requests": {
+        if (!this.ctx.prWatcher) {
+          throw new Error("PR watcher is not available");
+        }
+        const filter: {
+          threadId?: string;
+          status?: "watching" | "completed" | "paused";
+          limit?: number;
+        } = {};
+        const threadId =
+          typeof args.threadId === "string" && args.threadId.trim()
+            ? args.threadId.trim()
+            : this.ctx.threadId;
+        if (threadId) filter.threadId = threadId;
+        if (args.status === "watching" || args.status === "completed" || args.status === "paused") {
+          filter.status = args.status;
+        }
+        if (typeof args.limit === "number" && Number.isFinite(args.limit)) {
+          filter.limit = Math.min(200, Math.max(1, Math.floor(args.limit)));
+        }
+        const watches = this.ctx.prWatcher.list(filter);
+        return { ok: true, watches, count: watches.length };
+      }
+      case "plugin_scaffold": {
+        if (!this.ctx.pluginScaffoldRoot) {
+          throw new Error("Plugin scaffold root is not configured");
+        }
+        const input: {
+          id: string;
+          name: string;
+          description?: string;
+          trustLevel?: "declarative" | "code";
+        } = {
+          id: typeof args.id === "string" ? args.id : "",
+          name: typeof args.name === "string" ? args.name : "",
+        };
+        if (typeof args.description === "string") input.description = args.description;
+        if (args.trustLevel === "declarative" || args.trustLevel === "code") {
+          input.trustLevel = args.trustLevel;
+        }
+        const result = await scaffoldPluginDirectory(this.ctx.pluginScaffoldRoot, input);
+        return { ok: true, ...result };
+      }
+      case "processes_list": {
+        if (!this.ctx.processMonitor) {
+          throw new Error("Process monitor is not available");
+        }
+        const listed = this.ctx.processMonitor.list();
+        return { ok: true, ...listed };
+      }
+      case "process_read": {
+        if (!this.ctx.processMonitor) {
+          throw new Error("Process monitor is not available");
+        }
+        const id = typeof args.id === "string" ? args.id.trim() : "";
+        if (!id) throw new Error('process_read requires "id"');
+        const output = this.ctx.processMonitor.readOutput(id, args.lines);
+        if (!output) throw new Error("Process not found");
+        return { ok: true, ...output };
+      }
+      case "docker_compose_status": {
+        const infra = this.infra();
+        return infra.dockerComposeStatus({
+          cwd: this.resolveCwd(args),
+          ...(typeof args.file === "string" && args.file.trim() ? { file: args.file } : {}),
+          ...(typeof args.all === "boolean" ? { all: args.all } : {}),
+          ...(typeof args.timeoutMs === "number" ? { timeoutMs: args.timeoutMs } : {}),
+        });
+      }
+      case "docker_compose_action": {
+        const infra = this.infra();
+        const action = typeof args.action === "string" ? args.action : "";
+        const cwd = this.resolveCwd(args);
+        const services = Array.isArray(args.services)
+          ? args.services.filter((s): s is string => typeof s === "string")
+          : undefined;
+        try {
+          const result = await infra.dockerComposeAction({
+            action,
+            confirm: args.confirm === true,
+            cwd,
+            ...(typeof args.file === "string" && args.file.trim() ? { file: args.file } : {}),
+            ...(typeof args.projectName === "string" && args.projectName.trim()
+              ? { projectName: args.projectName }
+              : {}),
+            ...(services !== undefined ? { services } : {}),
+            ...(typeof args.timeoutMs === "number" ? { timeoutMs: args.timeoutMs } : {}),
+          });
+          auditLog(
+            this.ctx.repos,
+            "devtools-mcp",
+            "docker.compose.action",
+            { type: "docker_compose", id: typeof args.projectName === "string" ? args.projectName : cwd },
+            result.ok ? "ok" : "error",
+            { action, exitCode: result.exitCode, timedOut: result.timedOut },
+          );
+          return result;
+        } catch (err) {
+          auditLog(
+            this.ctx.repos,
+            "devtools-mcp",
+            "docker.compose.action",
+            { type: "docker_compose", id: typeof args.projectName === "string" ? args.projectName : cwd },
+            "denied",
+            { action, error: err instanceof Error ? err.message.slice(0, 200) : "invalid" },
+          );
+          throw err;
+        }
+      }
+      case "k8s_pods": {
+        const infra = this.infra();
+        return infra.k8sPods({
+          cwd: this.resolveCwd(args),
+          ...(typeof args.namespace === "string" && args.namespace.trim()
+            ? { namespace: args.namespace.trim() }
+            : {}),
+          ...(typeof args.allNamespaces === "boolean" ? { allNamespaces: args.allNamespaces } : {}),
+          ...(typeof args.timeoutMs === "number" ? { timeoutMs: args.timeoutMs } : {}),
+        });
+      }
+      case "k8s_logs": {
+        const infra = this.infra();
+        const pod = typeof args.pod === "string" ? args.pod.trim() : "";
+        return infra.k8sLogs({
+          pod,
+          cwd: this.resolveCwd(args),
+          ...(typeof args.namespace === "string" && args.namespace.trim()
+            ? { namespace: args.namespace.trim() }
+            : {}),
+          ...(typeof args.container === "string" && args.container.trim()
+            ? { container: args.container.trim() }
+            : {}),
+          ...(typeof args.tail === "number" && Number.isFinite(args.tail) ? { tail: args.tail } : {}),
+          ...(typeof args.previous === "boolean" ? { previous: args.previous } : {}),
+          ...(typeof args.timestamps === "boolean" ? { timestamps: args.timestamps } : {}),
+          ...(typeof args.timeoutMs === "number" ? { timeoutMs: args.timeoutMs } : {}),
+        });
+      }
+      case "k8s_events": {
+        const infra = this.infra();
+        return infra.k8sEvents({
+          cwd: this.resolveCwd(args),
+          ...(typeof args.namespace === "string" && args.namespace.trim()
+            ? { namespace: args.namespace.trim() }
+            : {}),
+          ...(typeof args.timeoutMs === "number" ? { timeoutMs: args.timeoutMs } : {}),
+        });
+      }
+      case "k8s_rollout_status": {
+        const infra = this.infra();
+        const kind =
+          typeof args.kind === "string" && args.kind.trim() ? args.kind.trim() : "deployment";
+        const name = typeof args.name === "string" ? args.name.trim() : "";
+        return infra.k8sRolloutStatus({
+          kind,
+          name,
+          cwd: this.resolveCwd(args),
+          ...(typeof args.namespace === "string" && args.namespace.trim()
+            ? { namespace: args.namespace.trim() }
+            : {}),
+          ...(typeof args.timeoutMs === "number" ? { timeoutMs: args.timeoutMs } : {}),
+        });
       }
       default:
         throw new Error(`unknown tool: ${name}`);

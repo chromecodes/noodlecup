@@ -1,11 +1,55 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
-import { platform, tmpdir } from "node:os";
+import { platform as osPlatform, tmpdir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import type { TerminalSessionRecord } from "@noodlecup/domain";
 
 export type TerminalStream = "stdout" | "stderr";
+export type TerminalBackend = "pty" | "tmux";
+
+/** Dedicated tmux socket so Noodlecup never touches the user's sessions. */
+export const TMUX_SOCKET = "noodlecup";
+
+/** Deterministic, traversal-safe tmux session name: `nc-<kind>-<sanitized id>`. */
+export function tmuxSessionName(kind: "term" | "service", id: string): string {
+  const safe =
+    String(id)
+      .trim()
+      .replace(/[^A-Za-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48) || "session";
+  return `nc-${kind}-${safe}`;
+}
+
+/** Honest availability probe: tmux is never available on Windows. */
+export function detectTmuxAvailable(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = osPlatform(),
+): boolean {
+  if (platform === "win32") return false;
+  try {
+    const res = spawnSync("which", ["tmux"], {
+      env,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+export interface TerminalManagerOptions {
+  /** Preferred backend; falls back to `pty` honestly when tmux is unavailable. */
+  backend?: TerminalBackend;
+  /** Override tmux detection (tests). */
+  tmuxAvailable?: boolean;
+  /** Environment used for tmux child commands (tests). */
+  env?: NodeJS.ProcessEnv;
+  /** Platform override for availability checks (tests). */
+  platform?: NodeJS.Platform;
+}
 
 export type TerminalOutputListener = (termId: string, data: string, stream: TerminalStream) => void;
 export type TerminalExitListener = (termId: string, code: number | null) => void;
@@ -28,12 +72,14 @@ const FRAME_EXIT = 2;
 const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 
 interface TerminalSession {
-  child: ChildProcessWithoutNullStreams;
+  child: ChildProcessWithoutNullStreams | null;
   scrollback: string;
   exited: boolean;
   decoder: StringDecoder;
   frameBuffer: Buffer;
   record: TerminalSessionRecord;
+  backend: TerminalBackend;
+  tmuxName: string | null;
 }
 
 export interface TerminalOpenOptions {
@@ -61,7 +107,7 @@ function clampInt(value: number | undefined, min: number, max: number, fallback:
 export function resolveShell(explicit?: string | null): string {
   const candidate = explicit ?? process.env.SHELL;
   if (candidate && existsSync(candidate)) return candidate;
-  return platform() === "win32" ? "powershell" : "/bin/sh";
+  return osPlatform() === "win32" ? "powershell" : "/bin/sh";
 }
 
 /**
@@ -99,6 +145,50 @@ export class TerminalManager {
   private archivedScrollback = new Map<string, string>();
   private outputListeners = new Set<TerminalOutputListener>();
   private exitListeners = new Set<TerminalExitListener>();
+  private readonly backends = new Map<string, TerminalBackend>();
+  private readonly extraEnv: NodeJS.ProcessEnv | undefined;
+  /** Effective backend for newly opened terminals (`pty` after honest fallback). */
+  readonly backend: TerminalBackend;
+  /** Honest tmux binary availability report. */
+  readonly tmuxAvailable: boolean;
+  /** Preferred backend requested by the caller. */
+  readonly preferredBackend: TerminalBackend;
+
+  constructor(opts: TerminalManagerOptions = {}) {
+    this.extraEnv = opts.env;
+    this.preferredBackend = opts.backend === "tmux" ? "tmux" : "pty";
+    this.tmuxAvailable =
+      opts.tmuxAvailable ??
+      detectTmuxAvailable(opts.env ?? process.env, opts.platform ?? osPlatform());
+    this.backend = this.preferredBackend === "tmux" && this.tmuxAvailable ? "tmux" : "pty";
+  }
+
+  private tmuxEnv(): NodeJS.ProcessEnv {
+    return { ...(this.extraEnv ?? process.env), TERM: "xterm-256color" };
+  }
+
+  private runTmux(args: string[]): { ok: boolean; code: number | null; stdout: string; stderr: string } {
+    try {
+      const res = spawnSync("tmux", ["-L", TMUX_SOCKET, ...args], {
+        env: this.tmuxEnv(),
+        encoding: "utf8",
+        windowsHide: true,
+      });
+      return {
+        ok: res.status === 0,
+        code: res.status,
+        stdout: typeof res.stdout === "string" ? res.stdout : "",
+        stderr: typeof res.stderr === "string" ? res.stderr : "",
+      };
+    } catch (e) {
+      return { ok: false, code: null, stdout: "", stderr: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  /** Backend used by a specific session (falls back to configured backend). */
+  backendFor(termId: string): TerminalBackend {
+    return this.backends.get(termId) ?? this.backend;
+  }
 
   onOutput(listener: TerminalOutputListener): () => void {
     this.outputListeners.add(listener);
@@ -112,7 +202,25 @@ export class TerminalManager {
 
   /** Current scrollback for a session (`""` when unknown); capped at 128 KB. */
   scrollback(termId: string): string {
-    return this.sessions.get(termId)?.scrollback ?? this.archivedScrollback.get(termId) ?? "";
+    const session = this.sessions.get(termId);
+    if (session?.backend === "tmux" && session.tmuxName) {
+      const res = this.runTmux([
+        "capture-pane",
+        "-p",
+        "-t",
+        session.tmuxName,
+        "-S",
+        "-2000",
+      ]);
+      if (res.ok && res.stdout.length > 0) {
+        session.scrollback = appendCapped("", res.stdout, TERMINAL_SCROLLBACK_BYTES);
+        return session.scrollback;
+      }
+      if (!res.ok && /can't find session|no server running/i.test(res.stderr)) {
+        this.finish(termId, session, null);
+      }
+    }
+    return session?.scrollback ?? this.archivedScrollback.get(termId) ?? "";
   }
 
   has(termId: string): boolean {
@@ -154,7 +262,12 @@ export class TerminalManager {
     const workingDir = cwd && existsSync(cwd) ? cwd : tmpdir();
     const cols = clampInt(opts.cols, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS, DEFAULT_COLS);
     const rows = clampInt(opts.rows, TERMINAL_MIN_ROWS, TERMINAL_MAX_ROWS, DEFAULT_ROWS);
-    const child = spawn(platform() === "win32" ? "python" : "python3", [
+    if (this.backend === "tmux") {
+      const opened = this.openTmux(termId, workingDir, shell, cols, rows, opts);
+      if (opened) return true;
+      // Honest fallback to the portable PTY bridge when tmux fails to start.
+    }
+    const child = spawn(osPlatform() === "win32" ? "python" : "python3", [
       resolvePtyBridgePath(),
       shell,
       String(cols),
@@ -191,7 +304,10 @@ export class TerminalManager {
       decoder: new StringDecoder("utf8"),
       frameBuffer: Buffer.alloc(0),
       record,
+      backend: "pty",
+      tmuxName: null,
     };
+    this.backends.set(termId, "pty");
     this.sessions.set(termId, session);
     this.records.set(termId, record);
     this.archivedScrollback.delete(termId);
@@ -239,6 +355,61 @@ export class TerminalManager {
     return true;
   }
 
+  private openTmux(
+    termId: string,
+    workingDir: string,
+    shell: string,
+    cols: number,
+    rows: number,
+    opts: TerminalOpenOptions,
+  ): boolean {
+    const tmuxName = tmuxSessionName("term", termId);
+    const created = this.runTmux([
+      "new-session",
+      "-d",
+      "-s",
+      tmuxName,
+      "-x",
+      String(cols),
+      "-y",
+      String(rows),
+      "-c",
+      workingDir,
+      shell,
+    ]);
+    if (!created.ok) return false;
+    const pane = this.runTmux(["display-message", "-p", "-t", tmuxName, "#{pane_pid}"]);
+    const paneText = pane.stdout.trim();
+    const pid = /^\d+$/.test(paneText) ? Number(paneText) : null;
+    const record: TerminalSessionRecord = {
+      id: termId,
+      termId,
+      projectId: opts.projectId ?? null,
+      threadId: opts.threadId ?? null,
+      cols,
+      rows,
+      pid,
+      alive: true,
+      exitCode: null,
+      createdAt: Date.now(),
+    };
+    const session: TerminalSession = {
+      child: null,
+      scrollback: "",
+      exited: false,
+      decoder: new StringDecoder("utf8"),
+      frameBuffer: Buffer.alloc(0),
+      record,
+      backend: "tmux",
+      tmuxName,
+    };
+    this.backends.set(termId, "tmux");
+    this.sessions.set(termId, session);
+    this.records.set(termId, record);
+    this.archivedScrollback.delete(termId);
+    return true;
+  }
+
   private append(termId: string, session: TerminalSession, text: string, stream: TerminalStream): void {
     if (!text) return;
     session.scrollback = appendCapped(session.scrollback, text, TERMINAL_SCROLLBACK_BYTES);
@@ -265,7 +436,12 @@ export class TerminalManager {
   /** Write raw input bytes to a session's PTY. False when the session is gone. */
   write(termId: string, data: string): boolean {
     const session = this.sessions.get(termId);
-    if (!session || session.exited || !session.child.stdin.writable) return false;
+    if (!session || session.exited) return false;
+    if (session.backend === "tmux" && session.tmuxName) {
+      const res = this.runTmux(["send-keys", "-t", session.tmuxName, "-l", "--", data]);
+      return res.ok;
+    }
+    if (!session.child || !session.child.stdin.writable) return false;
     try {
       session.child.stdin.write(`${JSON.stringify({ type: "input", data })}\n`);
       return true;
@@ -277,10 +453,29 @@ export class TerminalManager {
   /** Resize a session's PTY (`TIOCSWINSZ`). False when the session is gone. */
   resize(termId: string, cols: number, rows: number): boolean {
     const session = this.sessions.get(termId);
-    if (!session || session.exited || !session.child.stdin.writable) return false;
+    if (!session || session.exited) return false;
     if (!Number.isInteger(cols) || !Number.isInteger(rows)) return false;
     if (cols < TERMINAL_MIN_COLS || cols > TERMINAL_MAX_COLS) return false;
     if (rows < TERMINAL_MIN_ROWS || rows > TERMINAL_MAX_ROWS) return false;
+    if (session.backend === "tmux" && session.tmuxName) {
+      const res = this.runTmux([
+        "resize-window",
+        "-t",
+        session.tmuxName,
+        "-x",
+        String(cols),
+        "-y",
+        String(rows),
+      ]);
+      if (!res.ok) return false;
+      const record = this.records.get(termId);
+      if (record && record.alive) {
+        record.cols = cols;
+        record.rows = rows;
+      }
+      return true;
+    }
+    if (!session.child || !session.child.stdin.writable) return false;
     try {
       session.child.stdin.write(`${JSON.stringify({ type: "resize", cols, rows })}\n`);
       const record = this.records.get(termId);
@@ -298,9 +493,18 @@ export class TerminalManager {
   kill(termId: string): boolean {
     const session = this.sessions.get(termId);
     if (!session || session.exited) return false;
+    if (session.backend === "tmux" && session.tmuxName) {
+      const res = this.runTmux(["kill-session", "-t", session.tmuxName]);
+      this.finish(termId, session, 0);
+      return res.ok || /can't find session|no server running/i.test(res.stderr);
+    }
+    if (!session.child) {
+      this.finish(termId, session, null);
+      return true;
+    }
     try { session.child.kill("SIGTERM"); } catch { /* already gone */ }
     const timer = setTimeout(() => {
-      if (!session.exited) { try { session.child.kill("SIGKILL"); } catch { /* already gone */ } }
+      if (!session.exited) { try { session.child?.kill("SIGKILL"); } catch { /* already gone */ } }
     }, 2000);
     timer.unref();
     return true;
@@ -316,14 +520,20 @@ export class TerminalManager {
     if (!session && !known) return false;
     if (session && !session.exited) {
       this.sessions.delete(termId);
-      try { session.child.kill("SIGTERM"); } catch { /* already gone */ }
-      const timer = setTimeout(() => {
-        if (!session.exited) { try { session.child.kill("SIGKILL"); } catch { /* already gone */ } }
-      }, 2000);
-      timer.unref();
+      session.exited = true;
+      if (session.backend === "tmux" && session.tmuxName) {
+        this.runTmux(["kill-session", "-t", session.tmuxName]);
+      } else if (session.child) {
+        try { session.child.kill("SIGTERM"); } catch { /* already gone */ }
+        const timer = setTimeout(() => {
+          if (!session.exited) { try { session.child?.kill("SIGKILL"); } catch { /* already gone */ } }
+        }, 2000);
+        timer.unref();
+      }
     }
     this.records.delete(termId);
     this.archivedScrollback.delete(termId);
+    this.backends.delete(termId);
     return true;
   }
 

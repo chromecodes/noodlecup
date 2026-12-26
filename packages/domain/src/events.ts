@@ -72,6 +72,14 @@ export const NormalizedEventSchema = z.discriminatedUnion("type", [
     outputTokens: z.number().nonnegative().nullable().optional(),
     costUsd: z.number().nonnegative().nullable().optional(),
   }),
+  /** Inline HTML artifact preview surfaced as a timeline card (Phase T9.1). */
+  z.object({
+    type: z.literal("html_artifact"),
+    artifactId: z.string(),
+    title: z.string(),
+    previewUrl: z.string(),
+    heightPx: z.number().optional(),
+  }),
 ]);
 export type NormalizedEvent = z.infer<typeof NormalizedEventSchema>;
 export type NormalizedEventType = NormalizedEvent["type"];

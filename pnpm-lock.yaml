@@ -330,6 +330,9 @@ importers:
       '@noodlecup/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@noodlecup/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
       fastify:
         specifier: ^5.12.10
         version: 5.12.10
@@ -375,6 +378,12 @@ importers:
         version: 0.45.4
 
   packages/domain:
+    dependencies:
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
+  packages/plugin-sdk:
     dependencies:
       zod:
         specifier: ^4.6.7

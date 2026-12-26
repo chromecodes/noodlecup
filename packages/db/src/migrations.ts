@@ -411,3 +411,155 @@ CREATE TABLE IF NOT EXISTS waitlist_signups (
   created_at INTEGER NOT NULL
 );
 `;
+
+/**
+ * Phase T9: mesh/Headscale settings, OAuth 2.0 tokens (hashes only), PR
+ * watches, plugin marketplace, per-thread MCP overrides, API request
+ * collections, and test run history. Append-only: MIGRATION_001_SQL..009_SQL
+ * are never rewritten.
+ */
+export const MIGRATION_010_SQL = `
+CREATE TABLE IF NOT EXISTS mesh_settings (
+  id TEXT PRIMARY KEY,
+  mode TEXT NOT NULL DEFAULT 'local_only',
+  headscale_submode TEXT NOT NULL DEFAULT 'managed',
+  login_server_url TEXT,
+  base_domain TEXT,
+  embedded_derp_enabled INTEGER NOT NULL DEFAULT 0,
+  derp_port INTEGER NOT NULL DEFAULT 3478,
+  expose_mcp INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mesh_nodes (
+  id TEXT PRIMARY KEY,
+  node_key TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  dns_name TEXT,
+  ips_json TEXT NOT NULL DEFAULT '[]',
+  user_label TEXT,
+  online INTEGER NOT NULL DEFAULT 0,
+  last_seen_at INTEGER,
+  synced_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  redirect_uris_json TEXT NOT NULL DEFAULT '[]',
+  scopes_json TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  revoked_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS mcp_oauth_tokens (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  scopes_json TEXT NOT NULL DEFAULT '[]',
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_oauth_tokens_client ON mcp_oauth_tokens(client_id, kind);
+
+CREATE TABLE IF NOT EXISTS pr_watches (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  project_id TEXT,
+  repository TEXT NOT NULL,
+  pr_number INTEGER NOT NULL,
+  url TEXT NOT NULL,
+  until_state TEXT NOT NULL DEFAULT 'checks',
+  status TEXT NOT NULL DEFAULT 'watching',
+  last_checks_state TEXT,
+  last_review_count INTEGER NOT NULL DEFAULT 0,
+  last_comment_count INTEGER NOT NULL DEFAULT 0,
+  last_mergeable TEXT,
+  last_pr_state TEXT,
+  last_checked_at INTEGER,
+  poll_interval_ms INTEGER NOT NULL DEFAULT 60000,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pr_watches_thread_pr ON pr_watches(thread_id, repository, pr_number);
+CREATE INDEX IF NOT EXISTS idx_pr_watches_status ON pr_watches(status, last_checked_at);
+
+CREATE TABLE IF NOT EXISTS installed_plugins (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  version TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  source_ref TEXT NOT NULL,
+  install_path TEXT NOT NULL,
+  manifest_json TEXT NOT NULL,
+  trust_level TEXT NOT NULL DEFAULT 'declarative',
+  permissions_json TEXT NOT NULL DEFAULT '[]',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  approved INTEGER NOT NULL DEFAULT 0,
+  installed_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plugin_marketplaces (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  index_url TEXT NOT NULL UNIQUE,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_synced_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS thread_mcp_overrides (
+  thread_id TEXT NOT NULL,
+  server_id TEXT NOT NULL,
+  enabled INTEGER,
+  allowed_tools_json TEXT,
+  denied_tools_json TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (thread_id, server_id)
+);
+
+CREATE TABLE IF NOT EXISTS api_collections (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  project_id TEXT,
+  name TEXT NOT NULL,
+  description TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS api_requests (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  project_id TEXT,
+  collection_id TEXT,
+  name TEXT NOT NULL,
+  method TEXT NOT NULL DEFAULT 'GET',
+  url TEXT NOT NULL,
+  headers_json TEXT NOT NULL DEFAULT '[]',
+  body TEXT,
+  last_status INTEGER,
+  last_latency_ms INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_api_requests_collection ON api_requests(collection_id);
+
+CREATE TABLE IF NOT EXISTS test_runs (
+  id TEXT PRIMARY KEY,
+  project_id TEXT,
+  thread_id TEXT,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  summary_json TEXT NOT NULL DEFAULT '{}',
+  artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_test_runs_project ON test_runs(project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_test_runs_kind ON test_runs(kind, created_at DESC);
+`;

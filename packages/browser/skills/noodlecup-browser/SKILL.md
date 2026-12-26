@@ -13,6 +13,6 @@ Use the cheapest, highest-signal tool for the question:
 4. **Debugging broken UI or styling:**
    - Runtime errors: `browser_console_logs` and `browser_network_errors`.
    - Layout/theme/CSS bugs: `browser_computed_styles` on the exact selector.
-5. **Visual verification:** After editing frontend UI, call `browser_preview_verify` before finishing (reload + desktop/mobile + dark/light + overflow + console/network errors in one call). Call `browser_a11y_audit` for quick accessibility/tap-target checks. Use `browser_screenshot` only for ad-hoc spot checks.
+5. **Visual & Perf verification:** After editing frontend UI, call `browser_preview_verify` before finishing (reload + desktop/mobile + dark/light + overflow + console/network errors in one call). Call `browser_a11y_audit` for quick accessibility/tap-target checks, and `browser_perf_metrics` for honest Navigation Timing, TTFB, LCP/CLS (when supported), and resource transfer stats. Use `browser_screenshot` only for ad-hoc spot checks.
 6. **Multi-step assertions:** Use `browser_run_playwright` when chaining several interactions and checks in one round-trip.
 7. **Human gates (login, 2FA, CAPTCHA):** Stop and call `browser_request_takeover` — never try to bypass verification gates.

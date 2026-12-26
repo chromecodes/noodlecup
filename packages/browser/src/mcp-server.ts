@@ -30,6 +30,7 @@ export const TOOL_NAMES = [
   "browser_screenshot",
   "browser_preview_verify",
   "browser_a11y_audit",
+  "browser_perf_metrics",
   "browser_read_markdown",
   "browser_extract_table",
   "browser_click",
@@ -161,6 +162,13 @@ export const TOOL_DEFINITIONS: readonly McpToolDefinition[] = Object.freeze([
   {
     name: "browser_a11y_audit",
     description: "Run a lightweight in-page accessibility and responsive audit (missing alt, unlabeled controls, duplicate IDs, title/lang, overflow, tiny tap targets).",
+    inputSchema: objectSchema({
+      tabId: TAB_ID_SCHEMA,
+    }),
+  },
+  {
+    name: "browser_perf_metrics",
+    description: "Collect Navigation Timing (TTFB, DOMContentLoaded, load), LCP/CLS when observable, and resource count/transfer bytes as honest ms/bytes or null.",
     inputSchema: objectSchema({
       tabId: TAB_ID_SCHEMA,
     }),
@@ -862,6 +870,16 @@ export class BrowserMcpServer {
             throw new Error("accessibility audit is not supported by the current browser driver");
           }
           return driver.a11yAudit({ ...(tabId ? { tabId } : {}) });
+        });
+        return toolOk(result);
+      }
+      case "browser_perf_metrics": {
+        const tabId = optionalString(args, "tabId");
+        const result = await this.useDriver((driver) => {
+          if (typeof driver.perfMetrics !== "function") {
+            throw new Error("performance metrics are not supported by the current browser driver");
+          }
+          return driver.perfMetrics({ ...(tabId ? { tabId } : {}) });
         });
         return toolOk(result);
       }

@@ -14,6 +14,7 @@
     "@noodlecup/browser": "workspace:*",
     "@noodlecup/db": "workspace:*",
     "@noodlecup/domain": "workspace:*",
+    "@noodlecup/plugin-sdk": "workspace:*",
     "fastify": "^5.12.10",
     "ws": "^8.23.4"
   },

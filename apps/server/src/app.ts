@@ -22,15 +22,19 @@ import {
   BrowserPolicySchema,
   BrowserTakeoverResumeInputSchema,
   BrowserViewportInputSchema,
+  CreateApiCollectionInputSchema,
+  CreateApiRequestInputSchema,
   CreateAttachmentSchema,
   CreateBrowserRecipeSchema,
   CreateDbConnectionSchema,
   CreateMcpServerSchema,
   CreateMemorySchema,
   CreateNoteSchema,
+  CreatePluginMarketplaceInputSchema,
   CreateProfileSchema,
   CreateProjectSchema,
   CreatePromptSchema,
+  CreatePrWatchInputSchema,
   CreateQueuedMessageSchema,
   CreateScheduledTaskSchema,
   CreateSecretRequestSchema,
@@ -47,10 +51,14 @@ import {
   GitCreateBranchInputSchema,
   GitPushInputSchema,
   GitStageInputSchema,
+  HeadscalePreauthKeyInputSchema,
+  InstallPluginInputSchema,
   LoginStartSchema,
   McpImportApplySchema,
   McpOauthStatusInputSchema,
+  OauthClientRegistrationSchema,
   OpenInAppInputSchema,
+  PatchApiRequestInputSchema,
   PatchDbConnectionSchema,
   PatchMcpServerSchema,
   PatchMemorySchema,
@@ -64,15 +72,21 @@ import {
   PatchThreadSchema,
   PatchTicketSchema,
   PermissionResponseSchema,
+  PrWatchStatusSchema,
+  PutMeshSettingsInputSchema,
+  PutThreadMcpOverrideInputSchema,
   PutVaultFileSchema,
   ResizeTerminalSchema,
   ResolveHandoverSchema,
   RetryMessageSchema,
+  RunApiRequestInputSchema,
+  RunTestKindInputSchema,
   SecretInputSchema,
   SendMessageSchema,
   SshExecInputSchema,
   TailscaleServeInputSchema,
   TerminalInputSchema,
+  TestRunKindSchema,
   UpdateBrowserRecipeSchema,
   VaultArchiveInputSchema,
   VaultRestoreInputSchema,
@@ -184,6 +198,27 @@ import {
 } from "./runtime/terminal-manager.js";
 import { deriveThreadTitle } from "./runtime/title-gen.js";
 import { VaultError, VaultService } from "./runtime/vault-service.js";
+import { ArtifactError, ArtifactStore, HTML_ARTIFACT_CSP } from "./runtime/artifacts.js";
+import {
+  HeadscaleService,
+  buildHeadscaleComposeTemplate,
+} from "./runtime/connections/headscale-service.js";
+import {
+  McpOAuthServer,
+  appendOAuthRedirect,
+  parseFormBody,
+  renderOAuthConsentHtml,
+} from "./runtime/mcp-oauth-server.js";
+import { PrWatcher, verifyGithubWebhookSignature } from "./runtime/pr-watcher.js";
+import { PluginError, PluginLoader } from "./runtime/plugins/plugin-loader.js";
+import { MarketplaceError, PluginMarketplaceService } from "./runtime/plugins/plugin-marketplace.js";
+import { FileReadError, readProjectTextFile } from "./runtime/file-reader.js";
+import { detectDevScripts } from "./runtime/dev-scripts.js";
+import { PortKillError, PortKiller } from "./runtime/port-killer.js";
+import { ApiRequestError, ApiRequestRunner } from "./runtime/api-requests.js";
+import { InfraToolError, InfraTools } from "./runtime/infra-tools.js";
+import { TestRunError, TestRunService } from "./runtime/test-runs.js";
+import { ProcessMonitor, ProcessMonitorError } from "./runtime/process-monitor.js";
 
 export interface BuildAppOptions {
   repos: Repositories;
@@ -334,9 +369,61 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   };
 
   const app = Fastify({ logger: opts.logger ?? false });
-  // Phase T8: security headers, Host/Origin guards, and per-bucket rate limits
-  // run before any route handler (including static mounts).
-  const rateLimiter = installHttpGuards(app);
+  // Support OAuth 2.0 HTML form POSTs (`application/x-www-form-urlencoded`).
+  app.addContentTypeParser(
+    "application/x-www-form-urlencoded",
+    { parseAs: "string" },
+    (_req, body, done) => {
+      done(null, typeof body === "string" ? body : "");
+    },
+  );
+  const repos = opts.repos;
+  // Phase T8+T9: security headers, Host/Origin guards (extended dynamically
+  // from mesh_settings for Headscale/Tailscale domains), and rate limits.
+  const meshAllowedHosts = (): string[] => {
+    const ms = repos.meshSettings.get();
+    const out: string[] = [];
+    if (ms.mode !== "local_only") {
+      if (ms.baseDomain) {
+        const d = ms.baseDomain.trim().toLowerCase().replace(/^\.+/, "");
+        if (d) {
+          out.push(d, `*.${d}`);
+        }
+      }
+      if (ms.loginServerUrl) {
+        try {
+          const u = new URL(ms.loginServerUrl);
+          if (u.hostname) out.push(u.hostname.toLowerCase());
+        } catch {
+          /* ignore malformed loginServerUrl */
+        }
+      }
+    }
+    return out;
+  };
+  const meshAllowedOrigins = (): string[] => {
+    const ms = repos.meshSettings.get();
+    const out: string[] = [];
+    if (ms.mode !== "local_only") {
+      if (ms.baseDomain) {
+        const d = ms.baseDomain.trim().toLowerCase().replace(/^\.+/, "");
+        if (d) out.push(`https://*.${d}`);
+      }
+      if (ms.loginServerUrl) {
+        try {
+          const u = new URL(ms.loginServerUrl);
+          out.push(u.origin.toLowerCase());
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    return out;
+  };
+  const rateLimiter = installHttpGuards(app, {
+    getAllowedHosts: meshAllowedHosts,
+    getAllowedOrigins: meshAllowedOrigins,
+  });
   app.setErrorHandler((err, _req, reply) => {
     const payload = safeErrorResponse(err);
     return reply.code(payload.statusCode).send(payload);
@@ -470,7 +557,6 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     onDriverChange: (driver) => browserService.setExtensionDriver(driver),
   });
 
-  const repos = opts.repos;
   const runtimeDbPath = repos.dbPath ?? opts.dbPath ?? process.env.NOODLECUP_DB ?? null;
   const orchestrationConfig = resolveOrchestrationConfig(opts.orchestrationConfig ?? {});
   let broadcastAll: (payload: unknown) => void = () => {};
@@ -540,10 +626,37 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     },
   });
 
+  // ---- Phase T9 runtime services ----
+  const artifactStore = new ArtifactStore({
+    repos,
+    home,
+    onThreadEvent: (record) => broadcastThread(record),
+  });
+  const headscaleService = new HeadscaleService({ repos, secretStore, home });
+  const mcpOauthServer = new McpOAuthServer({ repos });
+  const prWatcher = new PrWatcher({
+    repos,
+    home,
+    sessionManager: {
+      sendMessage: (threadId, text) => sessionManager.sendMessage(threadId, text),
+    },
+    onUpdate: (watch) => broadcastAll({ type: "pr_watch_updated", watch }),
+  });
+  const pluginLoader = new PluginLoader({ repos, secretStore, home });
+  const pluginMarketplace = new PluginMarketplaceService({ repos, home });
+  const apiRequestRunner = new ApiRequestRunner({ repos, secretStore });
+  const portKiller = new PortKiller();
+  const infraTools = new InfraTools();
+  const testRunService = new TestRunService({ repos, browserService });
+
   // Detached PTY registry shared by REST `/api/terminals` and `/ws` clients.
   // REST-created sessions have no owning socket and survive socket closes;
   // socket-opened sessions are killed when their opener closes (unless detached).
   const terminals = new TerminalManager();
+  const processMonitor = new ProcessMonitor({
+    serviceManager,
+    terminalManager: terminals,
+  });
   const termOwners = new Map<string, Set<WebSocket>>();
   const validTermId = (v: unknown): v is string =>
     typeof v === "string" && v.length > 0 && v.length <= 128 && !/[\u0000-\u001f\u007f]/.test(v);
@@ -970,15 +1083,40 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
 
   // Launch an external app (VS Code / Cursor / Zed / OS file manager) on the
-  // project root. Data-driven table, never a shell; 404 when the project or
-  // its root is missing, 501 when the launcher binary is not on PATH.
+  // project root or a traversal-safe file:line:col target (Phase T9 D1).
   app.post("/api/projects/:id/open-in", async (req, reply) => {
     const { id } = req.params as { id: string };
     const project = repos.projects.get(id);
     if (!project) return reply.code(404).send(bad(404, "project not found"));
     const p = parse(OpenInAppInputSchema, req.body ?? {});
     if (!p.success) return reply.code(400).send(bad(400, "invalid open-in payload"));
-    const result = openProjectInApp(project.rootPath, p.data!.app);
+    const data = p.data!;
+    const result = openProjectInApp(project.rootPath, data.app, {
+      ...(data.path !== undefined ? { path: data.path } : {}),
+      ...(data.line !== undefined ? { line: data.line } : {}),
+      ...(data.column !== undefined ? { column: data.column } : {}),
+    });
+    if (!result.ok) return reply.code(result.statusCode).send(bad(result.statusCode, result.error));
+    return reply.code(200).send({ ok: true as const, app: result.app });
+  });
+  app.post("/api/threads/:id/open-in", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const thread = repos.threads.get(id);
+    if (!thread) return reply.code(404).send(bad(404, "thread not found"));
+    const project = thread.projectId ? repos.projects.get(thread.projectId) : null;
+    const ticket = thread.projectId
+      ? repos.tickets.list({ projectId: thread.projectId }).find((t) => t.threadId === id && t.worktreePath)
+      : undefined;
+    const rootPath = ticket?.worktreePath ?? project?.rootPath ?? null;
+    if (!rootPath) return reply.code(404).send(bad(404, "thread has no project or worktree path"));
+    const p = parse(OpenInAppInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid open-in payload"));
+    const data = p.data!;
+    const result = openProjectInApp(rootPath, data.app, {
+      ...(data.path !== undefined ? { path: data.path } : {}),
+      ...(data.line !== undefined ? { line: data.line } : {}),
+      ...(data.column !== undefined ? { column: data.column } : {}),
+    });
     if (!result.ok) return reply.code(result.statusCode).send(bad(result.statusCode, result.error));
     return reply.code(200).send({ ok: true as const, app: result.app });
   });
@@ -2703,20 +2841,583 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     return { ok: true as const, cols, rows };
   });
 
-  // Opt-in loopback-only HTTP MCP server (disabled by default; CSPRNG bearer token).
+  // HTTP MCP server: supports both legacy loopback bearer token (`NOODLECUP_EXPOSE_MCP=1`)
+  // and Phase T9.2 mesh OAuth 2.0 Bearer access tokens (`mesh_settings.expose_mcp`).
   app.post("/mcp", async (req, reply) => {
-    if (!exposeMcp) return reply.code(404).send(bad(404, "MCP HTTP endpoint is disabled"));
-    if (!isLoopbackRemoteAddress(req.raw.socket.remoteAddress)) {
-      return reply.code(403).send(bad(403, "MCP HTTP endpoint accepts loopback connections only"));
+    const meshCfg = repos.meshSettings.get();
+    const meshMcpEnabled = meshCfg.exposeMcp && meshCfg.mode !== "local_only";
+    if (!exposeMcp && !meshMcpEnabled) {
+      return reply.code(404).send(bad(404, "MCP HTTP endpoint is disabled"));
     }
-    const expectedToken = await ensureHttpMcpToken(secretStore);
     const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
-    if (!verifyBearerToken(authHeader, expectedToken)) {
+    const isLoopback = isLoopbackRemoteAddress(req.raw.socket.remoteAddress);
+
+    let authorized = false;
+    if (meshMcpEnabled && authHeader?.startsWith("Bearer ")) {
+      const token = authHeader.slice(7).trim();
+      const verified = mcpOauthServer.verifyAccessToken(token);
+      if (verified) authorized = true;
+    }
+    if (!authorized && exposeMcp && isLoopback) {
+      const expectedToken = await ensureHttpMcpToken(secretStore);
+      if (verifyBearerToken(authHeader, expectedToken)) authorized = true;
+    }
+    if (!authorized) {
+      if (!meshMcpEnabled && !isLoopback) {
+        return reply.code(403).send(bad(403, "MCP HTTP endpoint accepts loopback connections only"));
+      }
       return reply.code(401).send(bad(401, "unauthorized"));
     }
     const res = await handleHttpMcpRequest({ repos, sessionManager }, req.body);
     if (res.body === null) return reply.code(res.status).send();
     return reply.code(res.status).send(res.body);
+  });
+
+  // ---- Phase T9.1: HTML Preview / Render Artifacts ----
+  app.get("/api/artifacts/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      const loaded = await artifactStore.readHtml(id);
+      if (!loaded) return reply.code(404).send(bad(404, "artifact not found"));
+      reply.header("Content-Security-Policy", HTML_ARTIFACT_CSP);
+      reply.header("Content-Type", "text/html; charset=utf-8");
+      return reply.code(200).send(loaded.html);
+    } catch (e) {
+      if (e instanceof ArtifactError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+  app.get("/api/artifacts/:id/image", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      const loaded = await artifactStore.readImage(id);
+      if (!loaded) return reply.code(404).send(bad(404, "artifact image not found"));
+      reply.header("Content-Type", "image/png");
+      return reply.code(200).send(loaded.png);
+    } catch (e) {
+      if (e instanceof ArtifactError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+
+  // ---- Phase T9.2: OAuth 2.0 Authorization Server for /mcp ----
+  const oauthBaseUrl = (req: { protocol?: string; headers: Record<string, unknown> }): string => {
+    const proto = typeof req.headers["x-forwarded-proto"] === "string"
+      ? req.headers["x-forwarded-proto"].split(",")[0]!.trim()
+      : (req.protocol || "http");
+    const host = typeof req.headers.host === "string" ? req.headers.host : "127.0.0.1:4317";
+    return mcpOauthServer.resolveBaseUrl(`${proto}://${host}`);
+  };
+  app.get("/.well-known/oauth-protected-resource", async (req) =>
+    mcpOauthServer.protectedResourceMetadata(oauthBaseUrl(req)),
+  );
+  app.get("/.well-known/oauth-authorization-server", async (req) =>
+    mcpOauthServer.authorizationServerMetadata(oauthBaseUrl(req)),
+  );
+  app.post("/oauth/register", async (req, reply) => {
+    const p = parse(OauthClientRegistrationSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid oauth client registration payload"));
+    const res = mcpOauthServer.registerClient(p.data!, oauthBaseUrl(req));
+    return reply.code(res.status).send(res.body);
+  });
+  app.get("/oauth/authorize", async (req, reply) => {
+    const rawUrl = req.raw.url ?? "/oauth/authorize";
+    const qIndex = rawUrl.indexOf("?");
+    const params = new URLSearchParams(qIndex >= 0 ? rawUrl.slice(qIndex + 1) : "");
+    const check = mcpOauthServer.validateAuthorizeParams(params);
+    if (!check.ok) {
+      return reply.code(400).send({ error: check.error, error_description: check.errorDescription });
+    }
+    const html = renderOAuthConsentHtml({
+      clientName: check.client.name,
+      clientId: check.client.id,
+      redirectUri: check.redirectUri,
+      state: check.state,
+      codeChallenge: check.codeChallenge,
+      codeChallengeMethod: check.codeChallengeMethod,
+      scopes: check.scopes,
+    });
+    reply.header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
+    reply.header("Content-Type", "text/html; charset=utf-8");
+    return reply.code(200).send(html);
+  });
+  app.post("/oauth/authorize", async (req, reply) => {
+    const form = parseFormBody(req.body);
+    const check = mcpOauthServer.validateAuthorizeParams(form);
+    if (!check.ok) {
+      return reply.code(400).send({ error: check.error, error_description: check.errorDescription });
+    }
+    const decision = (form.get("decision") ?? "approve").toLowerCase();
+    if (decision === "deny") {
+      const target = appendOAuthRedirect(check.redirectUri, {
+        error: "access_denied",
+        ...(check.state ? { state: check.state } : {}),
+      });
+      return reply.redirect(target, 302);
+    }
+    const minted = mcpOauthServer.mintAuthorizationCode({
+      clientId: check.client.id,
+      redirectUri: check.redirectUri,
+      scopes: check.scopes,
+      codeChallenge: check.codeChallenge,
+    });
+    const target = appendOAuthRedirect(check.redirectUri, {
+      code: minted.code,
+      ...(check.state ? { state: check.state } : {}),
+    });
+    return reply.redirect(target, 302);
+  });
+  app.post("/oauth/token", async (req, reply) => {
+    const res = mcpOauthServer.exchangeToken(req.body);
+    return reply.code(res.status).send(res.body);
+  });
+  app.get("/api/mcp/oauth/clients", async () => mcpOauthServer.listClients());
+  app.delete("/api/mcp/oauth/clients/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const revoked = mcpOauthServer.revokeClient(id);
+    if (!revoked) return reply.code(404).send(bad(404, "oauth client not found"));
+    auditLog(repos, req, "mcp.oauth.client.revoke", { type: "mcp_oauth_client", id }, "ok", {
+      revokedTokens: revoked.revokedTokens,
+    });
+    return revoked;
+  });
+
+  // ---- Phase T9.2: Mesh (Local / Tailscale SaaS / Headscale Self-Hosted) ----
+  app.get("/api/mesh/settings", async () => repos.meshSettings.get());
+  app.put("/api/mesh/settings", async (req, reply) => {
+    const p = parse(PutMeshSettingsInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid mesh settings payload"));
+    const updated = repos.meshSettings.upsert(p.data!);
+    auditLog(repos, req, "mesh.settings.update", { type: "mesh_settings", id: updated.id }, "ok", {
+      mode: updated.mode,
+      headscaleSubmode: updated.headscaleSubmode,
+      exposeMcp: updated.exposeMcp,
+    });
+    return updated;
+  });
+  app.get("/api/mesh/status", async () => headscaleService.fullStatus());
+  app.get("/api/mesh/nodes", async () => headscaleService.syncNodes());
+  app.post("/api/mesh/headscale/preauth-key", async (req, reply) => {
+    const p = parse(HeadscalePreauthKeyInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid headscale preauth-key payload"));
+    const result = await headscaleService.mintPreauthKey(p.data!);
+    auditLog(repos, req, "mesh.headscale.preauth_key", { type: "mesh", id: "headscale" }, result.ok ? "ok" : "error", {
+      user: p.data!.user,
+      reusable: p.data!.reusable,
+    });
+    if (!result.ok) return reply.code(502).send(result);
+    return result;
+  });
+  app.get("/api/mesh/headscale/compose-template", async (req, reply) => {
+    const settings = repos.meshSettings.get();
+    const yaml = buildHeadscaleComposeTemplate(settings);
+    reply.header("Content-Type", "text/yaml; charset=utf-8");
+    return reply.code(200).send(yaml);
+  });
+  app.post("/api/mesh/headscale/start", async (req, reply) => {
+    const res = await headscaleService.startManaged();
+    auditLog(repos, req, "mesh.headscale.start", { type: "mesh", id: "headscale" }, res.ok ? "ok" : "error");
+    return reply.code(res.ok ? 200 : 501).send(res);
+  });
+  app.post("/api/mesh/headscale/stop", async (req) => {
+    const res = await headscaleService.stopManaged();
+    auditLog(repos, req, "mesh.headscale.stop", { type: "mesh", id: "headscale" }, res.ok ? "ok" : "error");
+    return res;
+  });
+
+  // ---- Phase T9.3: PR Watch Push Wakeups ----
+  app.get("/api/pr-watches", async (req) => {
+    const q = req.query as { threadId?: string; status?: string; limit?: string };
+    const statusParsed = q.status ? PrWatchStatusSchema.safeParse(q.status) : null;
+    const limit = q.limit ? Number(q.limit) : undefined;
+    return prWatcher.list({
+      ...(q.threadId ? { threadId: q.threadId } : {}),
+      ...(statusParsed?.success ? { status: statusParsed.data } : {}),
+      ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+    });
+  });
+  app.post("/api/pr-watches", async (req, reply) => {
+    const p = parse(CreatePrWatchInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid pr watch payload"));
+    const watch = prWatcher.addWatch("user", p.data!);
+    return reply.code(201).send(watch);
+  });
+  app.delete("/api/pr-watches/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!prWatcher.removeWatch(id)) return reply.code(404).send(bad(404, "pr watch not found"));
+    return { ok: true as const, id };
+  });
+  app.post("/api/pr-watches/:id/check-now", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const res = await prWatcher.checkWatch(id, { manual: true });
+    if (!res.watch && res.error === "watch not found") {
+      return reply.code(404).send(bad(404, "pr watch not found"));
+    }
+    return res;
+  });
+  app.post("/api/webhooks/github", async (req, reply) => {
+    const secret = await secretStore.get("github:webhook_secret");
+    if (!secret) return reply.code(503).send(bad(503, "github webhook secret is not configured"));
+    const sig = typeof req.headers["x-hub-signature-256"] === "string"
+      ? req.headers["x-hub-signature-256"]
+      : undefined;
+    const rawBody = typeof req.body === "string" ? req.body : JSON.stringify(req.body ?? {});
+    if (!verifyGithubWebhookSignature(rawBody, sig, secret)) {
+      return reply.code(401).send(bad(401, "invalid webhook signature"));
+    }
+    const event = typeof req.headers["x-github-event"] === "string" ? req.headers["x-github-event"] : "";
+    const payload = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+    return prWatcher.handleWebhookEvent(event, payload);
+  });
+
+  // ---- Phase T9.4: Self-Building Plugin SDK & Marketplace ----
+  app.get("/api/plugins", async () => pluginLoader.list());
+  app.post("/api/plugins/install", async (req, reply) => {
+    const p = parse(InstallPluginInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid plugin install payload"));
+    try {
+      const installed = await pluginLoader.install(p.data!);
+      return reply.code(201).send(installed);
+    } catch (e) {
+      if (e instanceof PluginError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+  app.post("/api/plugins/:id/approve", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return await pluginLoader.approve(id);
+    } catch (e) {
+      if (e instanceof PluginError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+  app.post("/api/plugins/:id/enable", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return await pluginLoader.enable(id);
+    } catch (e) {
+      if (e instanceof PluginError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+  app.post("/api/plugins/:id/disable", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return await pluginLoader.disable(id);
+    } catch (e) {
+      if (e instanceof PluginError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+  app.delete("/api/plugins/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const removed = await pluginLoader.remove(id);
+    if (!removed) return reply.code(404).send(bad(404, "plugin not found"));
+    return { ok: true as const, id };
+  });
+  app.get("/api/plugins/:id/skill", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      const skill = await pluginLoader.getSkill(id);
+      if (skill === null) return reply.code(404).send(bad(404, "plugin skill not found"));
+      reply.header("Content-Type", "text/markdown; charset=utf-8");
+      return reply.code(200).send(skill);
+    } catch (e) {
+      if (e instanceof PluginError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+  app.get("/api/plugins/marketplaces", async () => pluginMarketplace.list());
+  app.post("/api/plugins/marketplaces", async (req, reply) => {
+    const p = parse(CreatePluginMarketplaceInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid marketplace payload"));
+    try {
+      return reply.code(201).send(pluginMarketplace.add(p.data!));
+    } catch (e) {
+      if (e instanceof MarketplaceError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+  app.delete("/api/plugins/marketplaces/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!pluginMarketplace.remove(id)) return reply.code(404).send(bad(404, "marketplace not found"));
+    return { ok: true as const, id };
+  });
+  app.post("/api/plugins/marketplaces/:id/sync", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return await pluginMarketplace.sync(id);
+    } catch (e) {
+      if (e instanceof MarketplaceError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+
+  // ---- Phase T9.5: Per-Thread MCP Tool Overrides ----
+  app.get("/api/threads/:id/mcp-overrides", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    return repos.threadMcpOverrides.listByThread(id);
+  });
+  app.put("/api/threads/:id/mcp-overrides/:serverId", async (req, reply) => {
+    const { id, serverId } = req.params as { id: string; serverId: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    const p = parse(PutThreadMcpOverrideInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid mcp override payload"));
+    return repos.threadMcpOverrides.upsert(id, serverId, p.data!);
+  });
+  app.delete("/api/threads/:id/mcp-overrides/:serverId", async (req, reply) => {
+    const { id, serverId } = req.params as { id: string; serverId: string };
+    if (!repos.threadMcpOverrides.delete(id, serverId)) {
+      return reply.code(404).send(bad(404, "mcp override not found"));
+    }
+    return { ok: true as const, threadId: id, serverId };
+  });
+
+  // ---- Phase T9 D2: Project File Read, Dev Scripts, Port Killer ----
+  app.get("/api/projects/:id/file", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const q = req.query as { path?: string };
+    if (!q.path || !q.path.trim()) return reply.code(400).send(bad(400, "path query parameter is required"));
+    try {
+      return await readProjectTextFile(project.rootPath, q.path);
+    } catch (e) {
+      if (e instanceof FileReadError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+  app.get("/api/projects/:id/dev-scripts", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    return detectDevScripts(project.rootPath);
+  });
+  app.post("/api/services/kill-port", async (req, reply) => {
+    const body = (req.body ?? {}) as { port?: unknown; confirm?: unknown };
+    const port = typeof body.port === "number" ? body.port : Number.NaN;
+    const confirm = body.confirm === true;
+    try {
+      const result = await portKiller.killPort({ port, confirm });
+      auditLog(repos, req, "services.kill_port", { type: "port", id: String(port) }, "ok", {
+        killedCount: result.killed.length,
+        stillRunning: result.stillRunning.length,
+      });
+      return result;
+    } catch (e) {
+      if (e instanceof PortKillError) {
+        auditLog(repos, req, "services.kill_port", { type: "port", id: String(body.port ?? "") }, "denied", {
+          reason: e.message,
+        });
+        return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      }
+      throw e;
+    }
+  });
+
+  // ---- Phase T9 D3: API Request Collections (Postman-lite) ----
+  app.get("/api/api-collections", async (req) => {
+    const q = req.query as { projectId?: string };
+    return repos.apiCollections.list(q.projectId ? { projectId: q.projectId } : undefined);
+  });
+  app.post("/api/api-collections", async (req, reply) => {
+    const p = parse(CreateApiCollectionInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid api collection payload"));
+    return reply.code(201).send(repos.apiCollections.create("user", p.data!));
+  });
+  app.delete("/api/api-collections/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.apiCollections.delete(id)) return reply.code(404).send(bad(404, "api collection not found"));
+    return { ok: true as const, id };
+  });
+  app.get("/api/api-requests", async (req) => {
+    const q = req.query as { projectId?: string; collectionId?: string };
+    return repos.apiRequests.list({
+      ...(q.projectId ? { projectId: q.projectId } : {}),
+      ...(q.collectionId ? { collectionId: q.collectionId } : {}),
+    });
+  });
+  app.post("/api/api-requests", async (req, reply) => {
+    const p = parse(CreateApiRequestInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid api request payload"));
+    return reply.code(201).send(repos.apiRequests.create("user", p.data!));
+  });
+  app.patch("/api/api-requests/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(PatchApiRequestInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid api request patch"));
+    const updated = repos.apiRequests.patch(id, p.data!);
+    if (!updated) return reply.code(404).send(bad(404, "api request not found"));
+    return updated;
+  });
+  app.delete("/api/api-requests/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.apiRequests.delete(id)) return reply.code(404).send(bad(404, "api request not found"));
+    return { ok: true as const, id };
+  });
+  app.post("/api/api-requests/:id/run", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(RunApiRequestInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid api request run payload"));
+    try {
+      return await apiRequestRunner.run(id, p.data!);
+    } catch (e) {
+      if (e instanceof ApiRequestError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+
+  // ---- Phase T9 D4: Docker Compose & Kubernetes Infra Tools ----
+  app.get("/api/infra/docker-compose", async (req) => {
+    const q = req.query as { cwd?: string; file?: string; all?: string };
+    return infraTools.dockerComposeStatus({
+      ...(q.cwd ? { cwd: q.cwd } : {}),
+      ...(q.file ? { file: q.file } : {}),
+      ...(q.all === "1" || q.all === "true" ? { all: true } : {}),
+    });
+  });
+  app.post("/api/infra/docker-compose/action", async (req, reply) => {
+    const body = (req.body ?? {}) as {
+      action?: string;
+      confirm?: boolean;
+      cwd?: string;
+      file?: string;
+      projectName?: string;
+      services?: string[];
+    };
+    if (!body.action || !["up", "down", "restart"].includes(body.action)) {
+      return reply.code(400).send(bad(400, "action must be up, down, or restart"));
+    }
+    try {
+      const res = await infraTools.dockerComposeAction({
+        action: body.action as "up" | "down" | "restart",
+        ...(body.confirm !== undefined ? { confirm: body.confirm } : {}),
+        ...(body.cwd ? { cwd: body.cwd } : {}),
+        ...(body.file ? { file: body.file } : {}),
+        ...(body.projectName ? { projectName: body.projectName } : {}),
+        ...(body.services ? { services: body.services } : {}),
+      });
+      auditLog(repos, req, "infra.docker_compose", { type: "docker_compose", id: body.action }, res.ok ? "ok" : "error");
+      return res;
+    } catch (e) {
+      if (e instanceof InfraToolError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+  app.get("/api/infra/k8s/pods", async (req) => {
+    const q = req.query as { cwd?: string; namespace?: string; allNamespaces?: string };
+    return infraTools.k8sPods({
+      ...(q.cwd ? { cwd: q.cwd } : {}),
+      ...(q.namespace ? { namespace: q.namespace } : {}),
+      ...(q.allNamespaces === "1" || q.allNamespaces === "true" ? { allNamespaces: true } : {}),
+    });
+  });
+  app.get("/api/infra/k8s/logs", async (req, reply) => {
+    const q = req.query as {
+      pod?: string;
+      cwd?: string;
+      namespace?: string;
+      container?: string;
+      tail?: string;
+      previous?: string;
+      timestamps?: string;
+    };
+    if (!q.pod) return reply.code(400).send(bad(400, "pod query parameter is required"));
+    try {
+      return await infraTools.k8sLogs({
+        pod: q.pod,
+        ...(q.cwd ? { cwd: q.cwd } : {}),
+        ...(q.namespace ? { namespace: q.namespace } : {}),
+        ...(q.container ? { container: q.container } : {}),
+        ...(q.tail ? { tail: Number(q.tail) } : {}),
+        ...(q.previous === "1" || q.previous === "true" ? { previous: true } : {}),
+        ...(q.timestamps === "1" || q.timestamps === "true" ? { timestamps: true } : {}),
+      });
+    } catch (e) {
+      if (e instanceof InfraToolError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+  app.get("/api/infra/k8s/events", async (req) => {
+    const q = req.query as { cwd?: string; namespace?: string };
+    return infraTools.k8sEvents({
+      ...(q.cwd ? { cwd: q.cwd } : {}),
+      ...(q.namespace ? { namespace: q.namespace } : {}),
+    });
+  });
+  app.get("/api/infra/k8s/rollout-status", async (req, reply) => {
+    const q = req.query as { kind?: string; name?: string; cwd?: string; namespace?: string };
+    if (!q.name) return reply.code(400).send(bad(400, "name query parameter is required"));
+    try {
+      return await infraTools.k8sRolloutStatus({
+        name: q.name,
+        kind:
+          q.kind === "deployment" || q.kind === "statefulset" || q.kind === "daemonset" || q.kind === "deploy"
+            ? q.kind
+            : "deployment",
+        ...(q.cwd ? { cwd: q.cwd } : {}),
+        ...(q.namespace ? { namespace: q.namespace } : {}),
+      });
+    } catch (e) {
+      if (e instanceof InfraToolError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+
+  // ---- Phase T9 D5: Test Runs History & Runner ----
+  app.get("/api/test-runs", async (req) => {
+    const q = req.query as { projectId?: string; kind?: string; threadId?: string; limit?: string };
+    const kindParsed = q.kind ? TestRunKindSchema.safeParse(q.kind) : null;
+    const limit = q.limit ? Number(q.limit) : undefined;
+    return testRunService.list({
+      ...(q.projectId ? { projectId: q.projectId } : {}),
+      ...(kindParsed?.success ? { kind: kindParsed.data } : {}),
+      ...(q.threadId ? { threadId: q.threadId } : {}),
+      ...(limit !== undefined && Number.isFinite(limit) ? { limit } : {}),
+    });
+  });
+  app.post("/api/test-runs/run", async (req, reply) => {
+    const p = parse(RunTestKindInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid test run payload"));
+    try {
+      return reply.code(201).send(await testRunService.run(p.data!));
+    } catch (e) {
+      if (e instanceof TestRunError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+
+  // ---- Phase T9 D8: Background Process & Memory Monitor (+ optional tmux) ----
+  app.get("/api/processes", async () => processMonitor.list());
+  app.get("/api/processes/:id/output", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const q = req.query as { lines?: string };
+    try {
+      const out = processMonitor.readOutput(id, q.lines ? Number(q.lines) : undefined);
+      if (!out) return reply.code(404).send(bad(404, "process not found"));
+      return out;
+    } catch (e) {
+      if (e instanceof ProcessMonitorError) return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      throw e;
+    }
+  });
+  app.post("/api/processes/:id/kill", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as { confirm?: unknown };
+    try {
+      const res = await processMonitor.kill(id, { confirm: body.confirm === true });
+      if (!res) return reply.code(404).send(bad(404, "process not found"));
+      auditLog(repos, req, "processes.kill", { type: "process", id }, "ok", { stopped: res.stopped });
+      return res;
+    } catch (e) {
+      if (e instanceof ProcessMonitorError) {
+        auditLog(repos, req, "processes.kill", { type: "process", id }, "denied", { reason: e.message });
+        return reply.code(e.statusCode).send(bad(e.statusCode, e.message));
+      }
+      throw e;
+    }
   });
 
   // ---- Persistent Project Memory (Phase T3 blueprint §2.2) ----
@@ -3235,6 +3936,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
 
   const stopOrchestration = () => {
     leaseWatchdog.stop();
+    prWatcher.stop();
     conflictRadar.cancelAll();
     for (const timer of gitDiffTimers.values()) clearTimeout(timer);
     gitDiffTimers.clear();
@@ -3244,6 +3946,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     stopOrchestration();
     scheduler.close();
     terminals.closeAll();
+    await pluginLoader.closeAll().catch(() => {});
+    await headscaleService.stopManaged().catch(() => {});
     await serviceManager.closeAll().catch(() => {});
     await loginRunner.cancelAll().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
@@ -3261,6 +3965,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     stopOrchestration();
     scheduler.close();
     terminals.closeAll();
+    await pluginLoader.closeAll().catch(() => {});
+    await headscaleService.stopManaged().catch(() => {});
     await serviceManager.closeAll().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
     await extensionBridgeHub.close().catch(() => {});
@@ -3268,6 +3974,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
 
   leaseWatchdog.start();
+  prWatcher.start();
   // Recover any tickets that were open/in_progress/verifying before restart
   // using SQLite state alone (blueprint §5.10). Fire-and-forget: boot never blocks.
   void orchestrator.resumePending().catch(() => undefined);
