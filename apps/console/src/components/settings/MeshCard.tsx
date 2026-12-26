@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   KeyRound,
@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api.js";
+import { normalizeMeshNodes, normalizeMeshStatus } from "../../lib/connectionsNormalize.js";
 import type {
   MeshMode,
   MeshNode,
@@ -107,6 +108,8 @@ export function MeshCard() {
 
   const [form, setForm] = useState<MeshFormState>(EMPTY_FORM);
   const [dirty, setDirty] = useState(false);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
 
   // One-time pre-auth key (shown once, never persisted).
   const [preauthKey, setPreauthKey] = useState<MeshPreauthKeyResult | null>(null);
@@ -131,20 +134,19 @@ export function MeshCard() {
       ]);
       const nextSettings = settingsRes.ok ? settingsRes.data : null;
       setSettings(nextSettings);
-      setForm((cur) => (dirty ? cur : settingsToForm(nextSettings)));
-      setStatus(statusRes.ok ? statusRes.data : null);
-      setNodes(nodesRes.ok ? nodesRes.data : null);
+      setForm((cur) => (dirtyRef.current ? cur : settingsToForm(nextSettings)));
+      setStatus(statusRes.ok ? normalizeMeshStatus(statusRes.data) : null);
+      setNodes(nodesRes.ok ? normalizeMeshNodes(nodesRes.data) : null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setLoading(false);
     }
-  }, [dirty]);
+  }, []);
 
   useEffect(() => {
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [load]);
 
   const updateForm = (patch: Partial<MeshFormState>) => {
     setDirty(true);

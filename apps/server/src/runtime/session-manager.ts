@@ -45,6 +45,8 @@ interface LiveSession {
   configKey: string;
   lastActivityAt: number;
   running: boolean;
+  cancelled: boolean;
+  errored: boolean;
   deltaBuffer: string;
   deltaTimer: ReturnType<typeof setTimeout> | null;
   thinkingBuffer: string;
@@ -213,6 +215,10 @@ export class SessionManager {
       return;
     }
     if (event.type === "status") {
+      if (event.status === "running") {
+        live.errored = false;
+        live.cancelled = false;
+      }
       const thread = this.repos.threads.get(threadId);
       if (thread) {
         this.repos.threads.patch(threadId, {
@@ -223,6 +229,7 @@ export class SessionManager {
       live.running = event.status === "running";
     }
     if (event.type === "error") {
+      live.errored = true;
       this.repos.threads.patch(threadId, { status: "error", lastError: event.message });
     }
     if (event.type === "compaction" && event.status === "completed") {
@@ -345,6 +352,7 @@ export class SessionManager {
     });
     const live: LiveSession = {
       session, profileId: profile.id, model: thread.model ?? profile.defaultModel ?? null, configKey, lastActivityAt: Date.now(), running: false,
+      cancelled: false, errored: false,
       deltaBuffer: "", deltaTimer: null, thinkingBuffer: "", thinkingTimer: null, turnHadDelta: false,
       unsubscribe: () => {}, unsubSessionId: null, pendingHandoff: modelSwitchHandoff, lastPersistedUsage: null,
       currentTurn: null,
@@ -405,9 +413,12 @@ export class SessionManager {
     try {
       live = await this.getOrCreate(threadId);
     } catch (e) {
-      // Session creation failed (e.g. profile not signed in): surface the
-      // error on the thread instead of leaving it stuck in "running".
+      // Session creation failed (e.g. profile not signed in or invalid model):
+      // persist a visible error event and surface it on the thread instead of
+      // leaving it stuck in "running" or blank in the timeline.
       const msg = e instanceof Error ? e.message : String(e);
+      const errRec = this.repos.threadEvents.append(threadId, thread.profileId, { type: "error", message: msg });
+      this.onPersisted(errRec);
       this.repos.threads.patch(threadId, { status: "error", lastError: msg });
       throw e;
     }
@@ -418,6 +429,8 @@ export class SessionManager {
       /* pre-turn hooks are best-effort */
     }
     live.running = true;
+    live.cancelled = false;
+    live.errored = false;
     live.lastActivityAt = Date.now();
     // Prepend a one-shot bounded handoff summary when this profile takes over
     // a thread that already has history (blueprint §6).
@@ -443,7 +456,9 @@ export class SessionManager {
         live.running = false;
         live.lastActivityAt = Date.now();
         const t = this.repos.threads.get(threadId);
-        if (t && t.status === "running") this.repos.threads.patch(threadId, { status: "idle" });
+        if (t && t.status === "running" && !live.errored) {
+          this.repos.threads.patch(threadId, { status: "idle" });
+        }
         try {
           await this.opts.afterTurn?.(threadId, cwd);
         } catch {
@@ -522,6 +537,7 @@ export class SessionManager {
   async cancel(threadId: string): Promise<void> {
     const live = this.sessions.get(threadId);
     if (!live) return;
+    live.cancelled = true;
     this.flushBuffers(threadId, live);
     await live.session.cancel();
     live.running = false;
@@ -532,6 +548,32 @@ export class SessionManager {
   async respondPermission(threadId: string, requestId: string, decision: "allow" | "deny"): Promise<void> {
     const live = await this.getOrCreate(threadId);
     await live.session.respondPermission(requestId, decision);
+  }
+
+  async respondAllPermissions(threadId: string, decision: "allow" | "deny"): Promise<number> {
+    const live = this.sessions.get(threadId);
+    if (!live) return 0;
+    if (live.session.respondAllPermissions) {
+      return await live.session.respondAllPermissions(decision);
+    }
+    // Fallback for sessions without batch responder: approve/deny undecided permission_request events.
+    const events = this.repos.threadEvents.listByThread(threadId, 1000);
+    const pending = new Set<string>();
+    for (const ev of events) {
+      try {
+        const payload = JSON.parse(ev.payloadJson) as { type?: string; requestId?: string };
+        if (payload.type === "permission_request" && payload.requestId) pending.add(payload.requestId);
+        else if (payload.type === "permission_response" && payload.requestId) pending.delete(payload.requestId);
+      } catch { /* ignore */ }
+    }
+    let count = 0;
+    for (const reqId of pending) {
+      try {
+        await live.session.respondPermission(reqId, decision);
+        count += 1;
+      } catch { /* already resolved */ }
+    }
+    return count;
   }
 
   /**

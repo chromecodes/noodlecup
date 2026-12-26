@@ -1,5 +1,4 @@
 @import "tailwindcss";
-@import "highlight.js/styles/github-dark.css";
 @import "./theme.css";
 @import "katex/dist/katex.min.css";
 
@@ -118,11 +117,100 @@ body {
 .md-body .katex { color: var(--foreground); font-size: 1.04em; }
 .md-body .katex-display { margin: 0.4em 0; }
 
-/* Light mode code readability */
-:root:not(.dark) .md-body pre code.hljs,
-.light .md-body pre code.hljs {
-  filter: invert(0.92) hue-rotate(180deg);
+/* Theme-aware IDE-style syntax highlighting (OKLCH, zero hardcoded hex).
+   Shared by MarkdownRenderer code blocks and the FilesTab read-only viewer. */
+:root,
+.light {
+  --hl-comment: oklch(0.55 0.01 286);
+  --hl-keyword: oklch(0.47 0.16 290);
+  --hl-string: oklch(0.44 0.14 150);
+  --hl-number: oklch(0.48 0.15 45);
+  --hl-title: oklch(0.46 0.17 255);
+  --hl-attr: oklch(0.48 0.13 215);
+  --hl-type: oklch(0.48 0.14 25);
+  --hl-meta: oklch(0.50 0.09 260);
+  --hl-addition: oklch(0.44 0.14 150);
+  --hl-deletion: oklch(0.48 0.18 25);
 }
+
+.dark {
+  --hl-comment: oklch(0.60 0.01 286);
+  --hl-keyword: oklch(0.76 0.13 300);
+  --hl-string: oklch(0.78 0.12 145);
+  --hl-number: oklch(0.80 0.13 65);
+  --hl-title: oklch(0.78 0.12 245);
+  --hl-attr: oklch(0.78 0.10 205);
+  --hl-type: oklch(0.78 0.12 25);
+  --hl-meta: oklch(0.72 0.08 260);
+  --hl-addition: oklch(0.78 0.12 145);
+  --hl-deletion: oklch(0.72 0.16 25);
+}
+
+.hljs {
+  background: transparent;
+  color: var(--foreground);
+}
+.hljs-comment,
+.hljs-quote {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-section,
+.hljs-link {
+  color: var(--hl-keyword);
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-template-variable,
+.hljs-template-tag {
+  color: var(--hl-string);
+}
+.hljs-number,
+.hljs-symbol,
+.hljs-bullet,
+.hljs-variable.constant_ {
+  color: var(--hl-number);
+}
+.hljs-title,
+.hljs-title.function_,
+.hljs-title.class_,
+.hljs-function .hljs-title {
+  color: var(--hl-title);
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-property,
+.hljs-selector-attr,
+.hljs-selector-pseudo,
+.hljs-variable {
+  color: var(--hl-attr);
+}
+.hljs-type,
+.hljs-built_in,
+.hljs-name,
+.hljs-tag,
+.hljs-selector-id,
+.hljs-selector-class {
+  color: var(--hl-type);
+}
+.hljs-meta,
+.hljs-doctag,
+.hljs-params {
+  color: var(--hl-meta);
+}
+.hljs-addition {
+  color: var(--hl-addition);
+  background: color-mix(in oklch, var(--success) 12%, transparent);
+}
+.hljs-deletion {
+  color: var(--hl-deletion);
+  background: color-mix(in oklch, var(--destructive) 12%, transparent);
+}
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 600; }
 
 /* Pure-CSS shimmering text loader for active agent turns */
 @keyframes nc-shimmer {

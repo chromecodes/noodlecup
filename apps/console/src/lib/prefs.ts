@@ -38,3 +38,13 @@ export function readCollapsedProjectsPref(): string[] {
 export function writeCollapsedProjectsPref(ids: string[]): void {
   try { localStorage.setItem(COLLAPSED_PROJECTS_KEY, JSON.stringify(ids)); } catch { /* ignore */ }
 }
+
+const FILES_WORD_WRAP_KEY = "noodlecup:files-word-wrap";
+
+export function readFilesWordWrapPref(): boolean {
+  try { return localStorage.getItem(FILES_WORD_WRAP_KEY) === "1"; } catch { return false; }
+}
+
+export function writeFilesWordWrapPref(wrapped: boolean): void {
+  try { localStorage.setItem(FILES_WORD_WRAP_KEY, wrapped ? "1" : "0"); } catch { /* ignore */ }
+}

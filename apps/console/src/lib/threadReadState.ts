@@ -128,6 +128,7 @@ export function evaluateThreadTransitions(
   threads: readonly ThreadRecord[],
   activeThreadId: string | null,
   windowFocused: boolean,
+  cancelledThreadIds?: Set<string>,
 ): ThreadTransitionResult {
   if (!alreadySeeded && threads.length > 0) {
     for (const t of threads) prevStatuses.set(t.id, t.status);
@@ -141,6 +142,13 @@ export function evaluateThreadTransitions(
     const before = prevStatuses.get(t.id);
     prevStatuses.set(t.id, t.status);
     if (before !== "running" || t.status === "running") continue;
+
+    // User-cancelled/killed turn: never fire a fake "Thread finished" completion notification.
+    if (t.status !== "error" && cancelledThreadIds?.has(t.id)) {
+      cancelledThreadIds.delete(t.id);
+      continue;
+    }
+    cancelledThreadIds?.delete(t.id);
 
     if (t.id === activeThreadId && windowFocused) {
       if (isUnread(t)) {

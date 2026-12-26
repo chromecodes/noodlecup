@@ -11,8 +11,6 @@ import { MathBlock } from "./MathBlock.js";
 import { MermaidBlock } from "./MermaidBlock.js";
 import { RichCodeBlock } from "./RichCodeBlock.js";
 import { RichTable } from "./RichTable.js";
-import { HeadingSection } from "./HeadingSection.js";
-import { splitMarkdownByHeadings } from "./headingSections.js";
 import { parseCallout, type CalloutKind } from "./parseCallout.js";
 import {
   FileReferenceLink,
@@ -237,9 +235,20 @@ function MarkdownContent({
             }
           }
           const external = href !== undefined && /^(https?:)?\/\//.test(href);
-          return external
-            ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
-            : <a href={href}>{children}</a>;
+          if (external) {
+            return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+          }
+          return (
+            <a
+              href={href}
+              onClick={(e) => {
+                // Never allow non-http(s) / unrecognized links in chat markdown to trigger a full app reload.
+                if (!href || !href.startsWith("#")) e.preventDefault();
+              }}
+            >
+              {children}
+            </a>
+          );
         },
         span: ({ className, children }) => {
           if (className && /(^|\s)math(\s|$)/.test(className) && !className.includes("math-display")) {
@@ -284,36 +293,17 @@ export function MarkdownRenderer({
   const dollarCount = (text.match(/\$\$/g) ?? []).length;
   const deferMath = streaming && dollarCount % 2 === 1;
 
-  const sections = useMemo(() => splitMarkdownByHeadings(transformCallouts(text)), [text]);
+  const transformedText = useMemo(() => transformCallouts(text), [text]);
 
   return (
-    <>
-      {sections.map((section, i) =>
-        section.heading ? (
-          <HeadingSection key={`${section.heading.level}-${section.heading.title}-${i}`} level={section.heading.level} title={section.heading.title}>
-            <MarkdownContent
-              text={section.source}
-              deferFence={deferFence}
-              deferMath={deferMath}
-              streaming={streaming}
-              projectRootPath={projectRootPath}
-              {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
-              {...(onOpenFileReference ? { onOpenFileReference } : {})}
-            />
-          </HeadingSection>
-        ) : (
-          <MarkdownContent
-            key={`intro-${i}`}
-            text={section.source}
-            deferFence={deferFence}
-            deferMath={deferMath}
-            streaming={streaming}
-            projectRootPath={projectRootPath}
-            {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
-            {...(onOpenFileReference ? { onOpenFileReference } : {})}
-          />
-        ),
-      )}
-    </>
+    <MarkdownContent
+      text={transformedText}
+      deferFence={deferFence}
+      deferMath={deferMath}
+      streaming={streaming}
+      projectRootPath={projectRootPath}
+      {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
+      {...(onOpenFileReference ? { onOpenFileReference } : {})}
+    />
   );
 }

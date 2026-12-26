@@ -94,7 +94,11 @@ export function FileReferenceLink({
     return (
       <button
         type="button"
-        onClick={() => onOpenFile(reference)}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenFile(reference);
+        }}
         title={`Open ${fullTooltip} in Files panel`}
         className={pillClasses}
       >

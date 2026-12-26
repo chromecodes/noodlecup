@@ -452,7 +452,7 @@ export function Composer({
         />
 
         <div
-          className="relative rounded-2xl border border-[var(--border)] bg-[var(--surface-raised)] p-2 shadow-xs transition focus-within:border-[var(--ring)]"
+          className="relative rounded-2xl border border-[var(--border)] bg-[var(--surface-raised)] p-2 shadow-xs transition"
           onDragOver={(e) => {
             e.preventDefault();
             setDragOver(true);
@@ -622,7 +622,7 @@ export function Composer({
                     </Button>
                   ) : null}
                   <Button
-                    variant="destructiveSolid"
+                    variant="default"
                     size="icon"
                     className="rounded-xl"
                     onClick={onStop}

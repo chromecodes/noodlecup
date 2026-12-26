@@ -237,3 +237,26 @@ describe("parseFileUri & fileBasename (Bug 2/5)", () => {
     expect(fileBasename("src/app.ts")).toBe("app.ts");
   });
 });
+
+describe("linkifyFileReferences bare file:/// URIs (Item 15)", () => {
+  it("converts bare file:/// URI into a clickable markdown link with basename", () => {
+    const input = 'See "file:///home/hameed/projects/noodlecup/apps/console/src/App.tsx".';
+    expect(linkifyFileReferences(input)).toBe(
+      'See "[App.tsx](file:///home/hameed/projects/noodlecup/apps/console/src/App.tsx)".',
+    );
+  });
+
+  it("preserves #L line fragment and trailing sentence punctuation", () => {
+    const input = "Check file:///home/me/proj/src/app.ts#L42, then continue.";
+    expect(linkifyFileReferences(input)).toBe(
+      "Check [app.ts:42](file:///home/me/proj/src/app.ts#L42), then continue.",
+    );
+  });
+
+  it("leaves bare file:/// URIs inside inline code and fenced blocks untouched", () => {
+    const inline = "Raw `file:///home/me/proj/src/app.ts` stays literal.";
+    expect(linkifyFileReferences(inline)).toBe(inline);
+    const fenced = "```\nfile:///home/me/proj/src/app.ts\n```";
+    expect(linkifyFileReferences(fenced)).toBe(fenced);
+  });
+});

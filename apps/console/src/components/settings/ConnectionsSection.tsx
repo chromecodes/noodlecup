@@ -15,6 +15,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "../../api.js";
+import { normalizeArrayResponse } from "../../lib/connectionsNormalize.js";
 import type { SshConfigAlias, SshHostRecord, SshTestResult, TailscaleStatus } from "../../lib/connectionsTypes.js";
 import { cn } from "../../lib/cn.js";
 import { MeshCard } from "./MeshCard.js";
@@ -89,7 +90,7 @@ export function ConnectionsSection() {
     setError(null);
     try {
       const res = await api.listSshHosts();
-      setHosts(res.ok ? res.data : null);
+      setHosts(res.ok ? normalizeArrayResponse<SshHostRecord>(res.data) : null);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setHosts(null);
@@ -123,7 +124,7 @@ export function ConnectionsSection() {
     setSelectedAliases(new Set());
     try {
       const res = await api.listSshConfigAliases();
-      setAliases(res.ok ? res.data : null);
+      setAliases(res.ok ? normalizeArrayResponse<SshConfigAlias>(res.data) : null);
     } catch (e) {
       setAliases(null);
       setError(e instanceof Error ? e.message : String(e));

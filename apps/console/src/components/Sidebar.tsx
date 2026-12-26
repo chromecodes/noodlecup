@@ -9,6 +9,7 @@ import {
   CirclePlus,
   FolderPlus,
   ListFilter,
+  Loader2,
   Moon,
   PanelLeft,
   Plus,
@@ -129,11 +130,9 @@ function ThreadRow({
           : "text-[var(--readback-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
       )}
     >
-      {/* Fixed left slot: running pulse → unread dot → monochrome harness glyph. */}
-      <span className="flex w-4 shrink-0 items-center justify-center" aria-hidden={!running && !unread}>
-        {running ? (
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--attention)]" title="Running" aria-label="Running" />
-        ) : unread ? (
+      {/* Fixed left slot: unread dot → monochrome harness glyph. */}
+      <span className="flex w-4 shrink-0 items-center justify-center" aria-hidden={!unread}>
+        {unread && !running ? (
           <span className="h-1.5 w-1.5 rounded-full bg-[var(--primary)]" title="Unread" aria-label="Unread" />
         ) : (
           <ProviderIcon
@@ -150,6 +149,16 @@ function ThreadRow({
       >
         {thread.title}
       </span>
+      {running ? (
+        <span
+          className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-medium"
+          title="Working…"
+          aria-label="Working"
+        >
+          <span className="nc-shimmer-text">Working…</span>
+          <Loader2 className="h-3 w-3 animate-spin text-[var(--muted-foreground)]" aria-hidden="true" />
+        </span>
+      ) : null}
       <button
         type="button"
         data-thread-quick-action
