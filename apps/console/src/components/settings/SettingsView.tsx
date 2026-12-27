@@ -84,7 +84,7 @@ export function SettingsSectionContent(props: SettingsSectionContentProps): Reac
 function renderSettingsSection(props: SettingsSectionContentProps): ReactNode {
   switch (props.active) {
     case "general":
-      return <GeneralSection secretBackend={props.secretBackend} />;
+      return <GeneralSection secretBackend={props.secretBackend} onDataChanged={props.onChanged} />;
     case "profile":
       return <ProfileSection profiles={props.profiles} onNavigate={props.onNavigate} />;
     case "providers":

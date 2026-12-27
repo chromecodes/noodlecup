@@ -402,6 +402,36 @@ export class ThreadsRepository {
       .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.pinnedAt ?? null, rec.archivedAt ?? null, rec.lastReadAt ?? 0, rec.notificationLevel ?? "inherit", rec.createdAt, rec.updatedAt);
     return rec;
   }
+  /** Dedupe lookup for the Old Session Importer (`import:<source>:<id>` keys). */
+  findByHarnessSessionId(harnessSessionId: string): ThreadRecord | null {
+    const r = this.db.prepare(`SELECT * FROM threads WHERE harness_session_id=? LIMIT 1`).get(harnessSessionId) as any;
+    return r ? toThread(r) : null;
+  }
+  /**
+   * Import an external historical session (docs/session-import-blueprint.md §2):
+   * real source timestamps, `harnessSessionId` dedupe key, and
+   * `lastReadAt = updatedAt` so imported history never raises unread badges.
+   */
+  createImported(input: {
+    title: string;
+    harnessSessionId: string;
+    profileId: string;
+    projectId?: string | null;
+    model?: string | null;
+    createdAt: number;
+    updatedAt: number;
+  }): ThreadRecord {
+    const rec: ThreadRecord = {
+      id: uid(), actorId: DEFAULT_ACTOR, projectId: input.projectId ?? null, profileId: input.profileId,
+      title: input.title, harnessSessionId: input.harnessSessionId, model: input.model ?? null, effort: null,
+      branchName: null, permissionMode: "prompt", status: "idle", lastError: null,
+      pinnedAt: null, archivedAt: null, lastReadAt: input.updatedAt, notificationLevel: "inherit",
+      createdAt: input.createdAt, updatedAt: input.updatedAt,
+    };
+    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.pinnedAt ?? null, rec.archivedAt ?? null, rec.lastReadAt ?? 0, rec.notificationLevel ?? "inherit", rec.createdAt, rec.updatedAt);
+    return rec;
+  }
   /** `undefined` → all threads, `null` → projectless only, id → that project's threads. Pinned first. */
   list(projectId?: string | null): ThreadRecord[] {
     const rows = (projectId === undefined
@@ -489,6 +519,24 @@ export class ThreadEventsRepository {
       this.db.prepare(`INSERT INTO thread_events (id,thread_id,seq,actor_id,type,payload_json,created_at) VALUES (?,?,?,?,?,?,?)`)
         .run(rec.id, rec.threadId, rec.seq, rec.actorId, rec.type, rec.payloadJson, rec.createdAt);
       this.db.prepare(`UPDATE threads SET updated_at=MAX(updated_at, ?) WHERE id=?`).run(ts, threadId);
+      this.db.exec("COMMIT");
+      return rec;
+    } catch (e) { this.db.exec("ROLLBACK"); throw e; }
+  }
+  /**
+   * Import path (Old Session Importer): same monotonic seq append, but with
+   * the real historical `createdAt` from the source session. Never bumps
+   * `threads.updated_at` backwards (MAX guard keeps the import timestamp).
+   */
+  appendImported(threadId: string, actorId: string, event: NormalizedEvent, createdAt: number): ThreadEventRecord {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS m FROM thread_events WHERE thread_id=?`).get(threadId) as any;
+      const seq = Number(row.m) + 1;
+      const rec: ThreadEventRecord = { id: uid(), threadId, seq, actorId, type: event.type, payloadJson: JSON.stringify(event), createdAt };
+      this.db.prepare(`INSERT INTO thread_events (id,thread_id,seq,actor_id,type,payload_json,created_at) VALUES (?,?,?,?,?,?,?)`)
+        .run(rec.id, rec.threadId, rec.seq, rec.actorId, rec.type, rec.payloadJson, rec.createdAt);
+      this.db.prepare(`UPDATE threads SET updated_at=MAX(updated_at, ?) WHERE id=?`).run(createdAt, threadId);
       this.db.exec("COMMIT");
       return rec;
     } catch (e) { this.db.exec("ROLLBACK"); throw e; }

@@ -56,6 +56,7 @@ import type {
   ThreadMcpOverrideInput,
   ThreadMcpOverrideRow,
 } from "./lib/phaseT9Types.js";
+import type { SessionImportItem, SessionImportResponse, SessionScanResponse } from "./lib/sessionImport.js";
 import type {
   BrowserDriverSource,
   BrowserExtensionPairResult,
@@ -544,6 +545,13 @@ export const api = {
   /** Server-rendered thread export (Markdown or JSON); raw text, never JSON-parsed. */
   exportThread: (threadId: string, format: "md" | "json") =>
     optionalText(`/api/threads/${encodeURIComponent(threadId)}/export?format=${format}`),
+
+  /** Old Session Importer: read-only scan of local Pi/OpenCode/Antigravity sessions. */
+  scanSessionImports: (source: "all" | "pi" | "opencode" | "antigravity" = "all", limit = 200) =>
+    req<SessionScanResponse>("GET", `/api/sessions/import/scan?source=${encodeURIComponent(source)}&limit=${limit}`),
+  /** Old Session Importer: idempotent import of selected discovered sessions. */
+  importSessions: (b: { items: SessionImportItem[]; projectId?: string | null; profileId?: string | null }) =>
+    req<SessionImportResponse>("POST", "/api/sessions/import", b),
 
   /** Project file search (drives FilesTab and `@file` composer autocomplete). */
   projectFiles: async (projectId: string, q = "", limit = 100): Promise<Optional<ProjectFileEntry[]>> => {

@@ -1,0 +1,106 @@
+/**
+ * Old Session Importer — shared types (docs/session-import-blueprint.md §4/§5).
+ * Pure types only; no I/O here.
+ */
+
+export type ImportSource = "pi" | "opencode" | "antigravity";
+
+export const IMPORT_SOURCES: readonly ImportSource[] = ["pi", "opencode", "antigravity"] as const;
+
+export function isImportSource(value: unknown): value is ImportSource {
+  return value === "pi" || value === "opencode" || value === "antigravity";
+}
+
+/** Deterministic dedupe key stored in `threads.harness_session_id` (§2). */
+export function importKey(source: ImportSource, externalId: string): string {
+  return `import:${source}:${externalId}`;
+}
+
+/** A session discovered on disk, ready for preview in the Settings UI. */
+export interface DiscoveredSession {
+  source: ImportSource;
+  id: string;
+  title: string;
+  /** Honest secondary line: source cwd/directory or null. */
+  subtitle: string | null;
+  model: string | null;
+  /** Epoch ms from the real source; null when absent (never fabricated). */
+  createdAt: number | null;
+  updatedAt: number | null;
+  messageCount: number;
+  alreadyImported: boolean;
+}
+
+/** One normalized conversation turn produced by a source parser. */
+export interface ImportedMessage {
+  role: "user" | "assistant";
+  text: string;
+  /** Assistant thinking text, when the source preserved it. */
+  thinking?: string;
+  /** Tool calls/results attached to this message (summaries only). */
+  tools?: ImportedToolCall[];
+  /** Epoch ms from the source; null when absent. */
+  createdAt: number | null;
+  model?: string | null;
+  /** Real per-message usage; every missing field stays null (Rule 5). */
+  usage?: {
+    inputTokens: number | null;
+    outputTokens: number | null;
+    costUsd: number | null;
+  } | null;
+}
+
+export interface ImportedToolCall {
+  id: string;
+  name: string;
+  /** Result output text when the source recorded one (redacted on import). */
+  output?: string;
+  isError?: boolean;
+}
+
+/** Full parse result of one external session file/store row. */
+export interface ParsedExternalSession {
+  id: string;
+  title: string | null;
+  subtitle: string | null;
+  model: string | null;
+  createdAt: number | null;
+  updatedAt: number | null;
+  messages: ImportedMessage[];
+}
+
+/** Per-source availability report for the scan endpoint. */
+export interface SourceScanStatus {
+  available: boolean;
+  /** Allowlisted root the scanner looked at (null when not found). */
+  root: string | null;
+  sessionCount: number;
+  error: string | null;
+}
+
+export interface SessionScanResult {
+  sources: Record<ImportSource, SourceScanStatus>;
+  sessions: DiscoveredSession[];
+}
+
+export interface ImportItemInput {
+  source: ImportSource;
+  id: string;
+}
+
+export interface ImportOutcome {
+  imported: number;
+  skippedAlreadyImported: number;
+  failed: number;
+  threadIds: string[];
+  /** Honest per-item failure reasons (no message bodies ever). */
+  failures: Array<{ source: ImportSource; id: string; reason: string }>;
+}
+
+/** Injectable source roots (tests + future configuration); defaults to host paths. */
+export interface SessionImportRoots {
+  piSessionsDir: string;
+  opencodeDbPath: string;
+  /** Antigravity brain roots scanned for `<uuid>/.system_generated/logs/transcript.jsonl`. */
+  antigravityBrainDirs: string[];
+}

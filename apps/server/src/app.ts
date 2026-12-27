@@ -111,6 +111,8 @@ import { createSecretStore, type SecretStore } from "./secrets/store.js";
 import { installHttpGuards, SlidingWindowRateLimiter } from "./security/http-guards.js";
 import { safeErrorResponse } from "./security/redact.js";
 import { auditLog } from "./security/audit.js";
+import { importSessions, scanLocalSessions } from "./runtime/session-import/importer.js";
+import { SessionImportInputSchema, SessionImportScanQuerySchema } from "./runtime/session-import/schema.js";
 import {
   McpOauthStateStore,
   exchangeMcpOauthCode,
@@ -1484,6 +1486,34 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   app.delete("/api/notes/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
     return repos.notes.delete(id) ? reply.code(204).send() : reply.code(404).send(bad(404, "note not found"));
+  });
+
+  // ---- Old Session Importer (docs/session-import-blueprint.md §4) ----
+  // Read-only scans + idempotent imports of local Pi/OpenCode/Antigravity
+  // sessions. Callers only pass { source, id }; the importer re-resolves ids
+  // inside allowlisted roots — arbitrary paths are never accepted.
+  app.get("/api/sessions/import/scan", async (req, reply) => {
+    const p = parse(SessionImportScanQuerySchema, req.query ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid scan query"));
+    try {
+      return scanLocalSessions({ repos, source: p.data!.source, limit: p.data!.limit });
+    } catch (e) {
+      return reply.code(500).send(bad(500, safeErrorResponse(e).error));
+    }
+  });
+  app.post("/api/sessions/import", async (req, reply) => {
+    const p = parse(SessionImportInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid import payload"));
+    const body = p.data!;
+    const result = importSessions({ repos, items: body.items, projectId: body.projectId ?? null, profileId: body.profileId ?? null });
+    // Audit: counts only — never message bodies (blueprint §3.3).
+    auditLog(repos, req, "session.import", { type: "thread", id: result.threadIds[0] ?? null }, result.failed === 0 ? "ok" : "error", {
+      requested: body.items.length,
+      imported: result.imported,
+      skippedAlreadyImported: result.skippedAlreadyImported,
+      failed: result.failed,
+    });
+    return { imported: result.imported, skippedAlreadyImported: result.skippedAlreadyImported, failed: result.failed, threadIds: result.threadIds };
   });
 
   // ---- Vault (Obsidian-style local markdown vault; allowlisted roots only) ----
