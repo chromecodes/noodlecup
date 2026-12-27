@@ -135,9 +135,9 @@ describe("quotaRemainingTone", () => {
   });
 
   it("maps tones to strict CSS token classes only", () => {
-    expect(quotaToneBarClass("blue")).toBe("bg-[var(--primary)]");
-    expect(quotaToneBarClass("yellow")).toBe("bg-[var(--warning)]");
-    expect(quotaToneBarClass("red")).toBe("bg-[var(--destructive)]");
+    expect(quotaToneBarClass("blue")).toBe("bg-[var(--chart-primary)]");
+    expect(quotaToneBarClass("yellow")).toBe("bg-[var(--chart-warning)]");
+    expect(quotaToneBarClass("red")).toBe("bg-[var(--chart-destructive)]");
     expect(quotaToneTextClass("blue")).toBe("text-[var(--primary)]");
     expect(quotaToneTextClass("yellow")).toBe("text-[var(--warning-text)]");
     expect(quotaToneTextClass("red")).toBe("text-[var(--destructive-text)]");

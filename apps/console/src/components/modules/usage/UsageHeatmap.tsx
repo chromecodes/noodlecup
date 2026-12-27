@@ -4,7 +4,7 @@ import { formatCostUsd, formatTokens } from "../../../lib/format.js";
 import { cn } from "../../../lib/cn.js";
 import { heatmapIntensityTier, heatmapMaxValue, heatmapMetricPick, type UsageMetric } from "../../../lib/usageAnalytics.js";
 
-/** Five intensity steps over `var(--primary)` — zero hardcoded hex. */
+/** Five intensity steps over `var(--chart-primary)` (theme-isolated, blueprint §Addendum A2) — zero hardcoded hex. */
 const TIER_MIX = ["", "16%", "34%", "58%", "86%"];
 
 interface HoverState {
@@ -18,7 +18,7 @@ interface HoverState {
 /**
  * Real day×hour activity heatmap (Tokens + Cost tabs). Intensity comes only
  * from persisted events: zero cells use `var(--surface-recessed)`, ascending
- * tiers use `color-mix` steps of `var(--primary)`. Hover reveals the exact
+ * tiers use `color-mix` steps of the theme-isolated `var(--chart-primary)`. Hover reveals the exact
  * date/hour, turns, tokens, and cost — nothing is interpolated or guessed.
  */
 export function UsageHeatmap({
@@ -97,7 +97,7 @@ export function UsageHeatmap({
                   const cell = cellByPosition.get(`${row.dayIndex}:${hour}`);
                   const value = cell ? pick(cell) : null;
                   const tier = heatmapIntensityTier(value, max);
-                  const background = tier === 0 ? "var(--surface-recessed)" : `color-mix(in oklch, var(--primary) ${TIER_MIX[tier]}, transparent)`;
+                  const background = tier === 0 ? "var(--surface-recessed)" : `color-mix(in oklch, var(--chart-primary) ${TIER_MIX[tier]}, transparent)`;
                   const ariaLabel = cell
                     ? `${row.weekday} ${row.label} ${String(hour).padStart(2, "0")}:00 — ${cell.eventCount} turn${cell.eventCount === 1 ? "" : "s"}, ${formatTokens(cell.totalTokens)} tokens`
                     : `${row.weekday} ${row.label} ${String(hour).padStart(2, "0")}:00 — no activity`;
@@ -142,7 +142,7 @@ export function UsageHeatmap({
                 background:
                   tier === 0
                     ? "var(--surface-recessed)"
-                    : `color-mix(in oklch, var(--primary) ${TIER_MIX[tier]}, transparent)`,
+                    : `color-mix(in oklch, var(--chart-primary) ${TIER_MIX[tier]}, transparent)`,
               }}
             />
           ))}

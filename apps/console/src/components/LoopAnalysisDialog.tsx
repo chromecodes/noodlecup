@@ -63,12 +63,12 @@ export function LoopAnalysisDialog({ open, onOpenChange, analysis, onAskAI }: Lo
               <section>
                 <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">Step breakdown</h3>
                 <Bar segments={[
-                  { label: "Reads", value: analysis.breakdown.reads, color: "var(--primary)" },
-                  { label: "Lists", value: analysis.breakdown.lists, color: "var(--file-accent)" },
-                  { label: "Searches", value: analysis.breakdown.searches, color: "var(--success)" },
-                  { label: "Commands", value: analysis.breakdown.commands, color: "var(--warning)" },
-                  { label: "Edits", value: analysis.breakdown.edits, color: "color-mix(in oklch, var(--primary) 55%, var(--success))" },
-                  { label: "Thoughts", value: analysis.breakdown.thoughts, color: "var(--muted-foreground)" },
+                  { label: "Reads", value: analysis.breakdown.reads, color: "var(--chart-primary)" },
+                  { label: "Lists", value: analysis.breakdown.lists, color: "var(--chart-file-accent)" },
+                  { label: "Searches", value: analysis.breakdown.searches, color: "var(--chart-success)" },
+                  { label: "Commands", value: analysis.breakdown.commands, color: "var(--chart-warning)" },
+                  { label: "Edits", value: analysis.breakdown.edits, color: "color-mix(in oklch, var(--chart-primary) 55%, var(--chart-success))" },
+                  { label: "Thoughts", value: analysis.breakdown.thoughts, color: "var(--chart-muted)" },
                   { label: "Approvals", value: analysis.breakdown.approvals, color: "var(--subtle-foreground)" },
                   ...(analysis.breakdown.other > 0 ? [{ label: "Other", value: analysis.breakdown.other, color: "var(--border)" }] : []),
                 ]} />
@@ -77,10 +77,10 @@ export function LoopAnalysisDialog({ open, onOpenChange, analysis, onAskAI }: Lo
               <section>
                 <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--muted-foreground)]">Token composition (estimated)</h3>
                 <Bar segments={[
-                  { label: "Thinking", value: analysis.tokenComposition.thinking, color: "var(--primary)" },
-                  { label: "Tool inputs", value: analysis.tokenComposition.toolInputs, color: "var(--file-accent)" },
-                  { label: "Tool outputs", value: analysis.tokenComposition.toolOutputs, color: "var(--success)" },
-                  { label: "Assistant reply", value: analysis.tokenComposition.assistantReply, color: "var(--warning)" },
+                  { label: "Thinking", value: analysis.tokenComposition.thinking, color: "var(--chart-primary)" },
+                  { label: "Tool inputs", value: analysis.tokenComposition.toolInputs, color: "var(--chart-file-accent)" },
+                  { label: "Tool outputs", value: analysis.tokenComposition.toolOutputs, color: "var(--chart-success)" },
+                  { label: "Assistant reply", value: analysis.tokenComposition.assistantReply, color: "var(--chart-warning)" },
                 ]} />
                 <div className="mt-1 text-[11px] text-[var(--subtle-foreground)]">~4 chars per token — estimates, not harness-reported usage.</div>
               </section>

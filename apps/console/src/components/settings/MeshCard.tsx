@@ -27,6 +27,7 @@ import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { Dialog, DialogContent, DialogDescription } from "../ui/dialog.js";
 import { Input } from "../ui/input.js";
+import { Switch } from "../ui/switch.js";
 import {
   Select,
   SelectContent,
@@ -369,24 +370,11 @@ export function MeshCard() {
                   </label>
                 ) : (
                   <div className="flex items-end gap-2">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={form.embeddedDerp}
-                      aria-label="Embedded DERP relay"
-                      onClick={() => updateForm({ embeddedDerp: !form.embeddedDerp })}
-                      className={cn(
-                        "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-hairline)] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-                        form.embeddedDerp ? "bg-[var(--primary)]" : "bg-[var(--surface-recessed)]",
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          "inline-block h-3.5 w-3.5 rounded-full bg-[var(--foreground)] transition-transform",
-                          form.embeddedDerp ? "translate-x-[18px]" : "translate-x-[2px]",
-                        )}
-                      />
-                    </button>
+                    <Switch
+                      checked={form.embeddedDerp}
+                      onCheckedChange={() => updateForm({ embeddedDerp: !form.embeddedDerp })}
+                      ariaLabel="Embedded DERP relay"
+                    />
                     <span className="pb-0.5 text-xs text-[var(--muted-foreground)]">Embedded DERP relay</span>
                     {form.embeddedDerp ? (
                       <label className="w-24 space-y-1 text-xs">
@@ -439,24 +427,11 @@ export function MeshCard() {
           {/* Opt-in /mcp expose with explicit warning */}
           <div className="space-y-2">
             <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={form.exposeMcp}
-                aria-label="Expose /mcp on mesh"
-                onClick={() => updateForm({ exposeMcp: !form.exposeMcp })}
-                className={cn(
-                  "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-hairline)] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-                  form.exposeMcp ? "bg-[var(--primary)]" : "bg-[var(--surface-recessed)]",
-                )}
-              >
-                <span
-                  className={cn(
-                    "inline-block h-3.5 w-3.5 rounded-full bg-[var(--foreground)] transition-transform",
-                    form.exposeMcp ? "translate-x-[18px]" : "translate-x-[2px]",
-                  )}
-                />
-              </button>
+              <Switch
+                checked={form.exposeMcp}
+                onCheckedChange={() => updateForm({ exposeMcp: !form.exposeMcp })}
+                ariaLabel="Expose /mcp on mesh"
+              />
               <span className="text-xs text-[var(--muted-foreground)]">Expose /mcp on Mesh (OAuth 2.0)</span>
             </div>
             {form.exposeMcp ? (
@@ -482,24 +457,11 @@ export function MeshCard() {
           <div className="space-y-2 border-t border-[var(--border-hairline)] pt-3">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium text-[var(--foreground)]">Pair a device</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={reusable}
-                aria-label="Reusable pre-auth key"
-                onClick={() => setReusable((v) => !v)}
-                className={cn(
-                  "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-hairline)] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-                  reusable ? "bg-[var(--primary)]" : "bg-[var(--surface-recessed)]",
-                )}
-              >
-                <span
-                  className={cn(
-                    "inline-block h-3.5 w-3.5 rounded-full bg-[var(--foreground)] transition-transform",
-                    reusable ? "translate-x-[18px]" : "translate-x-[2px]",
-                  )}
-                />
-              </button>
+              <Switch
+                checked={reusable}
+                onCheckedChange={() => setReusable((v) => !v)}
+                ariaLabel="Reusable pre-auth key"
+              />
               <span className="text-[11px] text-[var(--muted-foreground)]">{reusable ? "Reusable key" : "Single-use key"}</span>
               <Button variant="secondary" size="sm" disabled={minting} onClick={() => void handleMintKey()}>
                 {minting ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />}

@@ -3,6 +3,7 @@ import { TTS_POSITIONS, TTS_SPEEDS, TTS_UI_MODES, type TtsPrefs, type TtsPositio
 import { cn } from "../lib/cn.js";
 import { Card } from "./ui/card.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "./ui/select.js";
+import { Switch } from "./ui/switch.js";
 
 export interface TtsSettingsSectionProps {
   prefs: TtsPrefs;
@@ -32,27 +33,7 @@ function formatRate(rate: number): string {
 }
 
 function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (next: boolean) => void; label: string }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      title={label}
-      onClick={() => onChange(!checked)}
-      className={cn(
-        "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-        checked ? "border-[var(--primary)] bg-[var(--primary)]" : "border-[var(--border)] bg-[var(--surface-recessed)]",
-      )}
-    >
-      <span
-        className={cn(
-          "inline-block h-3.5 w-3.5 rounded-full bg-[var(--popover)] shadow-sm transition",
-          checked ? "translate-x-[18px]" : "translate-x-[3px]",
-        )}
-      />
-    </button>
-  );
+  return <Switch checked={checked} onCheckedChange={onChange} ariaLabel={label} title={label} />;
 }
 
 function Row({ label, hint, control }: { label: string; hint?: string; control: ReactNode }) {

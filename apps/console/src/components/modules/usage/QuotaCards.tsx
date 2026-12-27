@@ -16,7 +16,7 @@ import { ProviderIcon } from "../../ProviderIcon.js";
 /**
  * Shared remaining-quota progress bar across ALL Limits views.
  * Width and color both reflect `% left` using `quotaRemainingTone`:
- * 100–40% blue (`--primary`), <40% yellow (`--warning`), <=10% red (`--destructive`).
+ * 100–40% blue (`--chart-primary`), <40% yellow (`--chart-warning`), <=10% red (`--chart-destructive`).
  */
 export function QuotaBar({ leftPct, label }: { leftPct: number; label?: string }) {
   const clampedLeft = Math.min(100, Math.max(0, Number.isFinite(leftPct) ? leftPct : 0));

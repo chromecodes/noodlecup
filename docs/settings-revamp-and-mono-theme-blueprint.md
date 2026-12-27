@@ -73,6 +73,73 @@ Pure group helpers live in `lib/settingsGroups.ts` with colocated tests.
 
 `lib/fileLinks*`, `lib/fileIcons`, `FileReferenceLink`, `markdown/MarkdownRenderer`, `panel/FilesTab`, `Timeline`, `index.css`, `apps/server/src/runtime/open-in-app*`. `App.tsx` touched only for theme class application + `onSetTheme` wiring.
 
+## Addendum — high-contrast switch tokens + theme-isolated chart palette
+
+Follow-up on `a6f4534`: two mono-theme regressions to fix without touching UI chrome.
+
+### A1. Shared `<Switch />` primitive (`components/ui/switch.tsx`)
+
+One accessible pill switch (`role="switch"`, `aria-checked`, `onCheckedChange`, optional
+`ariaLabel`/`title`/`disabled`, `size: "sm" | "md"`) replacing every duplicated inline
+`role="switch"` implementation. It consumes **dedicated switch tokens** (never `--primary`
+/ `--surface-recessed` / `--popover`, which collapse to near-identical lightness under
+`.theme-mono`):
+
+| Token | `:root`/`.light` | `.dark` | `.light.theme-mono` | `.dark.theme-mono` |
+|---|---|---|---|---|
+| `--switch-track-off` | `oklch(0.87 0.004 286.3)` | `oklch(0.32 0.006 286)` | `oklch(0.88 0 0)` | `oklch(0.30 0 0)` |
+| `--switch-border-off` | `oklch(0.70 0.005 286.1)` | `oklch(0.44 0.007 286)` | `oklch(0.70 0 0)` | `oklch(0.46 0 0)` |
+| `--switch-track-on` | `oklch(0.40 0.19 262.9)` | `oklch(0.701 0.139 262.1)` (≈ #6e9df5) | `oklch(0.17 0 0)` | `oklch(0.93 0 0)` |
+| `--switch-thumb-off` | `oklch(0.30 0.006 285.9)` | `oklch(0.93 0.003 286)` | `oklch(0.20 0 0)` | `oklch(0.92 0 0)` |
+| `--switch-thumb-on` | `oklch(0.985 0.001 286)` | `oklch(0.07 0.01 262)` | `oklch(0.98 0 0)` | `oklch(0.12 0 0)` |
+
+Required `|L_thumb − L_track| ≥ 0.55` in **every** state × theme:
+light ON `0.585` / OFF `0.570`; dark ON `0.631` / OFF `0.610`; mono-light ON `0.810` /
+OFF `0.680`; mono-dark ON `0.810` / OFF `0.620`.
+
+Consumers: `SettingsSwitchRow`, `AutomationsSection`, `MeshCard` (×3), `PluginsSection`,
+`ServicesSection`, `ToolsSection`, `ConnectionsSection`, `AppearanceSection`/`UpdatesSection`
+(if switch markup exists), plus non-settings pill toggles `CustomizeRailDialog`,
+`TtsSettingsSection`, `panel/LogsTab`. `Sidebar` `FilterToggle` keeps its checkbox-styled
+affordance (not a pill switch, no duplication).
+
+### A2. Theme-isolated chart palette (`--chart-*`)
+
+`.theme-mono` must keep UI chrome graphite while **every graph keeps its exact original
+vibrant colors**. Chart colors therefore never reference `--primary`/`--warning`/
+`--success`/`--destructive` (mono-overridden); they get dedicated tokens defined as
+concrete OKLCH literals (round-trip verified against the original hexes) and are
+**explicitly re-declared identical** inside both `.theme-mono` blocks:
+
+| Token | light (and `.light.theme-mono`) | dark (and `.dark.theme-mono`) |
+|---|---|---|
+| `--chart-primary` | `oklch(0.546 0.215 262.9)` (= #2563eb) | `oklch(0.701 0.139 262.1)` (= #6e9df5) |
+| `--chart-warning` | `oklch(0.6658 0.1574 58.32)` (= #d97706) | `oklch(0.7686 0.1647 70.08)` (= #f59e0b) |
+| `--chart-success` | `oklch(0.627 0.170 149.2)` (= #16a34a) | `oklch(0.723 0.192 149.6)` (= #22c55e) |
+| `--chart-destructive` | `oklch(0.577 0.215 27.3)` (= #dc2626) | `oklch(0.637 0.208 25.3)` (= #ef4444) |
+| `--chart-file-accent` | `oklch(0.546 0.215 262.9)` (= #2563eb) | `oklch(0.729 0.127 261.4)` (= #7aa7f7) |
+| `--chart-muted` | `oklch(0.436 0.0045 286)` (= light muted-fg) | `oklch(0.72 0.004 286)` |
+| `--chart-{primary,success,warning}-dim` | `color-mix(in oklch, var(--chart-*) 45%, var(--chart-muted))` (pinned inputs — mono cannot alter them) | same |
+
+Consumers (series colors only; grid/axis/tooltip chrome stays on theme tokens):
+`lib/usageAnalytics.ts` (`TOKEN_MIX_SEGMENT_COLORS`, `COST_MIX_PALETTE`),
+`UsageTrendChart.tsx` (strokes, gradient stops, dots), `UsageHeatmap.tsx` (tier
+color-mixes), `UsageHeroCard.tsx` (provider share bars), `QuotaBar` via
+`quotaToneBarClass` in `lib/quotaSummary.ts` (bar fill only; text/badge tones stay
+chrome), `LoopAnalysisDialog.tsx` (step/token-composition `Bar` series),
+`markdown/ChartBlock.tsx` (Recharts series palette). Status dots/badges/text outside
+graphs deliberately stay on `--status` tokens (mono keeps them restrained).
+
+### Verification (addendum)
+
+1. `pnpm -r build`, `pnpm -r typecheck`, `pnpm vitest run apps/console`
+   (update `quotaSummary.test.ts` bar-class expectations to `--chart-*`).
+2. Grep audits: zero hex/rgb/hsl in touched `.ts`/`.tsx` and new `theme.css` lines;
+   `role="switch"` under `components/settings/` only via `SettingsSwitchRow`/`<Switch />`;
+   usage charts reference `--chart-*`, never mono-overridden status tokens; zero native
+   `<select>`, zero `window.confirm`, zero SQL outside `packages/db/`.
+3. Commit on the worktree branch only; no push, no merge, held branches untouched.
+
 ## Verification
 
 1. `pnpm -r build`, `pnpm -r typecheck`, `pnpm vitest run apps/console`

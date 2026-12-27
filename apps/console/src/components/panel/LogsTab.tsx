@@ -14,6 +14,7 @@ import { Alert } from "../ui/alert.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
+import { Switch } from "../ui/switch.js";
 import { ProcessPill } from "../ProcessPill.js";
 import {
   Select,
@@ -255,25 +256,13 @@ export function LogsTab({ onError }: { onError?: (message: string) => void }) {
           className={cn("h-6 min-w-0 flex-1 px-2 font-mono text-[11px]", filterError && "border-[var(--surface-destructive-border)]")}
         />
 
-        <button
-          type="button"
-          role="switch"
-          aria-checked={autoRefresh}
-          aria-label="Auto-refresh every 5 seconds"
+        <Switch
+          size="sm"
+          checked={autoRefresh}
+          onCheckedChange={() => setAutoRefresh((v) => !v)}
+          ariaLabel="Auto-refresh every 5 seconds"
           title="Auto-refresh every 5s"
-          onClick={() => setAutoRefresh((v) => !v)}
-          className={cn(
-            "relative inline-flex h-4.5 w-8 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-hairline)] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-            autoRefresh ? "bg-[var(--primary)]" : "bg-[var(--surface-recessed)]",
-          )}
-        >
-          <span
-            className={cn(
-              "inline-block h-3 w-3 rounded-full bg-[var(--foreground)] transition-transform",
-              autoRefresh ? "translate-x-[16px]" : "translate-x-[2px]",
-            )}
-          />
-        </button>
+        />
 
         <Button
           variant="ghost"

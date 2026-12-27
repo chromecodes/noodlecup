@@ -87,9 +87,9 @@ function round1(value: number): number {
 /**
  * Consistent 3-tier color tone for remaining quota percentage across ALL
  * Limits metrics:
- * - 100% to 40% left (`>= 40`) → `"blue"` (`--primary`)
- * - below 40% and above 10% left (`> 10 && < 40`) → `"yellow"` (`--warning`)
- * - 10% and below left (`<= 10`) → `"red"` (`--destructive`)
+ * - 100% to 40% left (`>= 40`) → `"blue"` (`--chart-primary` for bar fills)
+ * - below 40% and above 10% left (`> 10 && < 40`) → `"yellow"` (`--chart-warning` for bar fills)
+ * - 10% and below left (`<= 10`) → `"red"` (`--chart-destructive` for bar fills)
  * - `null` / non-finite → `"muted"`
  */
 export function quotaRemainingTone(leftPct: number | null | undefined): QuotaTone {
@@ -103,11 +103,11 @@ export function quotaRemainingTone(leftPct: number | null | undefined): QuotaTon
 export function quotaToneBarClass(tone: QuotaTone): string {
   switch (tone) {
     case "blue":
-      return "bg-[var(--primary)]";
+      return "bg-[var(--chart-primary)]";
     case "yellow":
-      return "bg-[var(--warning)]";
+      return "bg-[var(--chart-warning)]";
     case "red":
-      return "bg-[var(--destructive)]";
+      return "bg-[var(--chart-destructive)]";
     default:
       return "bg-[var(--subtle-foreground)]";
   }

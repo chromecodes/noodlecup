@@ -35,6 +35,7 @@ import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { Dialog, DialogContent, DialogDescription } from "../ui/dialog.js";
 import { Input } from "../ui/input.js";
+import { Switch } from "../ui/switch.js";
 import {
   Select,
   SelectContent,
@@ -760,24 +761,11 @@ export function ServicesSection({ projectId = null }: { projectId?: string | nul
                 <Input className="w-full font-mono text-xs" inputMode="numeric" placeholder="5173" value={svcForm.port} onChange={(e) => setSvcForm((f) => ({ ...f, port: e.target.value }))} />
               </label>
               <div className="flex items-center gap-2.5 pt-4">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={svcForm.autoRestart}
-                  aria-label="Auto-restart on exit"
-                  onClick={() => setSvcForm((f) => ({ ...f, autoRestart: !f.autoRestart }))}
-                  className={cn(
-                    "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-hairline)] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-                    svcForm.autoRestart ? "bg-[var(--primary)]" : "bg-[var(--surface-recessed)]",
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "inline-block h-3.5 w-3.5 rounded-full bg-[var(--foreground)] transition-transform",
-                      svcForm.autoRestart ? "translate-x-[18px]" : "translate-x-[2px]",
-                    )}
-                  />
-                </button>
+                <Switch
+                  checked={svcForm.autoRestart}
+                  onCheckedChange={() => setSvcForm((f) => ({ ...f, autoRestart: !f.autoRestart }))}
+                  ariaLabel="Auto-restart on exit"
+                />
                 <span className="text-xs text-[var(--muted-foreground)]">Auto-restart on exit</span>
               </div>
               {/* Phase T9 D7: PTY vs tmux persistence backend */}

@@ -66,7 +66,7 @@ export const ChartBlock = memo(function ChartBlock({ code, defer = false }: Char
     if (!lib) return <div className="flex h-full items-center px-3 text-xs"><span className="nc-shimmer-text">Preparing chart…</span></div>;
     const R = lib as any;
     const { ResponsiveContainer, BarChart, LineChart, AreaChart, PieChart, Bar, Line, Area, Pie, Cell, LabelList, XAxis, YAxis, CartesianGrid, Tooltip, Legend } = R;
-    const colors = ["var(--primary)", "var(--success)", "var(--warning)", "var(--file-accent)", "var(--muted-foreground)"];
+    const colors = ["var(--chart-primary)", "var(--chart-success)", "var(--chart-warning)", "var(--chart-file-accent)", "var(--chart-muted)"];
     const tickStyle = { fill: "var(--muted-foreground)", fontSize: 11 };
     const tooltipProps = {
       cursor: spec.type === "bar" ? { fill: "var(--state-hover)" } : { stroke: "var(--border-hairline)", strokeDasharray: "3 3" },

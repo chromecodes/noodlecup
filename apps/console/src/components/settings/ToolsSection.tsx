@@ -28,6 +28,7 @@ import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { Input } from "../ui/input.js";
+import { Switch } from "../ui/switch.js";
 import {
   Select,
   SelectContent,
@@ -662,25 +663,12 @@ export function ToolsSection() {
                         <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </Button>
                     ) : null}
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={srv.enabled}
-                      aria-label={`${srv.enabled ? "Disable" : "Enable"} ${srv.name}`}
+                    <Switch
+                      checked={srv.enabled}
+                      onCheckedChange={() => void handleToggle(srv)}
+                      ariaLabel={`${srv.enabled ? "Disable" : "Enable"} ${srv.name}`}
                       disabled={isBusy}
-                      onClick={() => void handleToggle(srv)}
-                      className={cn(
-                        "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-hairline)] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:opacity-50",
-                        srv.enabled ? "bg-[var(--primary)]" : "bg-[var(--surface-recessed)]",
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          "inline-block h-3.5 w-3.5 rounded-full bg-[var(--foreground)] transition-transform",
-                          srv.enabled ? "translate-x-[18px]" : "translate-x-[2px]",
-                        )}
-                      />
-                    </button>
+                    />
                     {!srv.builtinId ? (
                       <Button
                         variant="ghost"

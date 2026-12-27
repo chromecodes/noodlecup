@@ -26,6 +26,7 @@ import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { Dialog, DialogContent, DialogDescription } from "../ui/dialog.js";
 import { Input } from "../ui/input.js";
+import { Switch } from "../ui/switch.js";
 
 /** `user@hostname:port` display (port omitted when the SSH default 22). */
 function sshTarget(host: Pick<SshHostRecord, "user" | "hostname" | "port">): string {
@@ -413,25 +414,12 @@ export function ConnectionsSection() {
                       <Button variant="ghost" size="icon-sm" aria-label={`Edit ${host.label}`} onClick={() => startEdit(host)}>
                         <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                       </Button>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={host.enabled}
-                        aria-label={`${host.enabled ? "Disable" : "Enable"} ${host.label}`}
+                      <Switch
+                        checked={host.enabled}
+                        onCheckedChange={() => void handleToggle(host)}
+                        ariaLabel={`${host.enabled ? "Disable" : "Enable"} ${host.label}`}
                         disabled={isBusy}
-                        onClick={() => void handleToggle(host)}
-                        className={cn(
-                          "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-hairline)] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:opacity-50",
-                          host.enabled ? "bg-[var(--primary)]" : "bg-[var(--surface-recessed)]",
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            "inline-block h-3.5 w-3.5 rounded-full bg-[var(--foreground)] transition-transform",
-                            host.enabled ? "translate-x-[18px]" : "translate-x-[2px]",
-                          )}
-                        />
-                      </button>
+                      />
                       <Button
                         variant="ghost"
                         size="icon-sm"

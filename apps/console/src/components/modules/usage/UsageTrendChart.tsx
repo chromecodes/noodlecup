@@ -94,8 +94,8 @@ function MultiProviderAreaChart({
           <AreaChart data={fallbackData} margin={{ top: 10, right: 12, bottom: 0, left: 0 }}>
             <defs>
               <linearGradient id={isCost ? "ncUsageCostFill" : "ncUsageInputFill"} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={isCost ? "var(--warning)" : "var(--primary)"} stopOpacity={0.28} />
-                <stop offset="100%" stopColor={isCost ? "var(--warning)" : "var(--primary)"} stopOpacity={0.02} />
+                <stop offset="0%" stopColor={isCost ? "var(--chart-warning)" : "var(--chart-primary)"} stopOpacity={0.28} />
+                <stop offset="100%" stopColor={isCost ? "var(--chart-warning)" : "var(--chart-primary)"} stopOpacity={0.02} />
               </linearGradient>
             </defs>
             <CartesianGrid vertical={false} stroke="var(--border-hairline)" strokeDasharray="3 6" />
@@ -109,9 +109,9 @@ function MultiProviderAreaChart({
               formatter={(value: unknown, name: unknown) => [isCost ? formatCostTooltip(value as number | null) : formatTokens(value as number | null), String(name)]}
             />
             {isCost ? (
-              <Area type="monotone" dataKey="cost" name="Cost" stroke="var(--warning)" fill="url(#ncUsageCostFill)" strokeWidth={2} connectNulls={false} dot={renderActiveDot("var(--warning)")} activeDot={{ r: 4.5, fill: "var(--warning)", stroke: "var(--popover)", strokeWidth: 2 }} isAnimationActive={false} />
+              <Area type="monotone" dataKey="cost" name="Cost" stroke="var(--chart-warning)" fill="url(#ncUsageCostFill)" strokeWidth={2} connectNulls={false} dot={renderActiveDot("var(--chart-warning)")} activeDot={{ r: 4.5, fill: "var(--chart-warning)", stroke: "var(--popover)", strokeWidth: 2 }} isAnimationActive={false} />
             ) : (
-              <Area type="monotone" dataKey="input" name="Input" stroke="var(--primary)" fill="url(#ncUsageInputFill)" strokeWidth={2} connectNulls={false} dot={renderActiveDot("var(--primary)")} activeDot={{ r: 4.5, fill: "var(--primary)", stroke: "var(--popover)", strokeWidth: 2 }} isAnimationActive={false} />
+              <Area type="monotone" dataKey="input" name="Input" stroke="var(--chart-primary)" fill="url(#ncUsageInputFill)" strokeWidth={2} connectNulls={false} dot={renderActiveDot("var(--chart-primary)")} activeDot={{ r: 4.5, fill: "var(--chart-primary)", stroke: "var(--popover)", strokeWidth: 2 }} isAnimationActive={false} />
             )}
           </AreaChart>
         </ResponsiveContainer>

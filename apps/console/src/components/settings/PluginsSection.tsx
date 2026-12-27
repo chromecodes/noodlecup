@@ -33,6 +33,7 @@ import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { Dialog, DialogContent, DialogDescription } from "../ui/dialog.js";
 import { Input } from "../ui/input.js";
+import { Switch } from "../ui/switch.js";
 import { SettingsToolbar } from "./SettingsPrimitives.js";
 import {
   Select,
@@ -401,25 +402,12 @@ export function PluginsSection({ insertComposerText }: { insertComposerText?: (t
                           <span>Approve &amp; Enable…</span>
                         </Button>
                       ) : (
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={plugin.enabled}
-                          aria-label={`${plugin.enabled ? "Disable" : "Enable"} ${plugin.name}`}
+                        <Switch
+                          checked={plugin.enabled}
+                          onCheckedChange={() => void handleToggleEnabled(plugin)}
+                          ariaLabel={`${plugin.enabled ? "Disable" : "Enable"} ${plugin.name}`}
                           disabled={isBusy}
-                          onClick={() => void handleToggleEnabled(plugin)}
-                          className={cn(
-                            "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-hairline)] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:opacity-50",
-                            plugin.enabled ? "bg-[var(--primary)]" : "bg-[var(--surface-recessed)]",
-                          )}
-                        >
-                          <span
-                            className={cn(
-                              "inline-block h-3.5 w-3.5 rounded-full bg-[var(--foreground)] transition-transform",
-                              plugin.enabled ? "translate-x-[18px]" : "translate-x-[2px]",
-                            )}
-                          />
-                        </button>
+                        />
                       )}
                       <Button
                         variant="ghost"

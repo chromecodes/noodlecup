@@ -15,6 +15,7 @@ import { cn } from "../lib/cn.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogDescription } from "./ui/dialog.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "./ui/select.js";
+import { Switch } from "./ui/switch.js";
 
 export interface CustomizeRailDialogProps {
   open: boolean;
@@ -46,26 +47,12 @@ function ToggleSwitch({
   label: string;
 }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
+    <Switch
+      checked={checked}
+      onCheckedChange={() => onToggle()}
+      ariaLabel={label}
       disabled={disabled}
-      onClick={onToggle}
-      className={cn(
-        "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:cursor-not-allowed disabled:opacity-40",
-        checked ? "bg-[var(--primary)]" : "bg-[var(--state-hover)]",
-      )}
-    >
-      <span
-        className={cn(
-          "inline-block h-4 w-4 rounded-full bg-[var(--primary-foreground)] transition-transform",
-          checked ? "translate-x-4" : "translate-x-0.5 bg-[var(--muted-foreground)]",
-        )}
-        aria-hidden
-      />
-    </button>
+    />
   );
 }
 

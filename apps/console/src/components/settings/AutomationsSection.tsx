@@ -20,6 +20,7 @@ import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { Input, Textarea } from "../ui/input.js";
+import { Switch } from "../ui/switch.js";
 import {
   Select,
   SelectContent,
@@ -442,25 +443,12 @@ export function AutomationsSection({ onOpenThread }: { onOpenThread?: (threadId:
                     <Button variant="ghost" size="icon-sm" aria-label={`Edit ${task.name}`} onClick={() => startEdit(task)}>
                       <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     </Button>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={task.enabled}
-                      aria-label={`${task.enabled ? "Disable" : "Enable"} ${task.name}`}
+                    <Switch
+                      checked={task.enabled}
+                      onCheckedChange={() => void handleToggle(task)}
+                      ariaLabel={`${task.enabled ? "Disable" : "Enable"} ${task.name}`}
                       disabled={isBusy}
-                      onClick={() => void handleToggle(task)}
-                      className={cn(
-                        "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border-hairline)] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:opacity-50",
-                        task.enabled ? "bg-[var(--primary)]" : "bg-[var(--surface-recessed)]",
-                      )}
-                    >
-                      <span
-                        className={cn(
-                          "inline-block h-3.5 w-3.5 rounded-full bg-[var(--foreground)] transition-transform",
-                          task.enabled ? "translate-x-[18px]" : "translate-x-[2px]",
-                        )}
-                      />
-                    </button>
+                    />
                     <Button
                       variant="ghost"
                       size="icon-sm"

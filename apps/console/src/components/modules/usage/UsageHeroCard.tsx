@@ -71,7 +71,7 @@ export function UsageHeroCard({
                     className="block h-full rounded-full"
                     style={{
                       width: `${share !== null ? Math.min(100, Math.max(0, share)) : 0}%`,
-                      background: isCost ? "var(--warning)" : "var(--primary)",
+                      background: isCost ? "var(--chart-warning)" : "var(--chart-primary)",
                     }}
                   />
                 </span>

@@ -235,15 +235,18 @@ export interface MixSegment {
 }
 
 /**
- * Token-mix strip colors: Thinking = `--warning`, Input = `--primary`,
- * Cache read = a recessed `--primary`/`--muted-foreground` mix, Output =
- * `--success`. Pure CSS tokens — zero hardcoded hex.
+ * Token-mix strip colors (blueprint §Addendum A2): Thinking = `--chart-warning`,
+ * Input = `--chart-primary`, Cache read = the pinned `--chart-primary-dim` mix,
+ * Output = `--chart-success`. Dedicated theme-isolated `--chart-*` tokens keep
+ * the exact original vibrant colors in ALL four themes (including `.theme-mono`,
+ * which overrides `--primary`/`--warning`/`--success` for UI chrome only).
+ * Pure CSS tokens — zero hardcoded hex.
  */
 export const TOKEN_MIX_SEGMENT_COLORS: Record<"thinking" | "input" | "cacheRead" | "output", string> = {
-  thinking: "var(--warning)",
-  input: "var(--primary)",
-  cacheRead: "color-mix(in oklch, var(--primary) 45%, var(--muted-foreground))",
-  output: "var(--success)",
+  thinking: "var(--chart-warning)",
+  input: "var(--chart-primary)",
+  cacheRead: "var(--chart-primary-dim)",
+  output: "var(--chart-success)",
 };
 
 /**
@@ -281,14 +284,19 @@ export function buildTokenMixSegments(overall: UsageOverallTotals): MixSegment[]
   }));
 }
 
-/** Distinct, token-based colors shared by multi-provider area charts & mix strip (zero hex). */
+/**
+ * Distinct, token-based colors shared by multi-provider area charts & mix strip
+ * (zero hex). Theme-isolated `--chart-*` tokens (blueprint §Addendum A2): the
+ * dim variants are pinned color-mixes over concrete chart literals, so
+ * `.theme-mono` can never mute the series palette.
+ */
 const COST_MIX_PALETTE: readonly string[] = [
-  "var(--primary)",
-  "var(--success)",
-  "var(--warning)",
-  "color-mix(in oklch, var(--primary) 45%, var(--muted-foreground))",
-  "color-mix(in oklch, var(--success) 45%, var(--muted-foreground))",
-  "color-mix(in oklch, var(--warning) 45%, var(--muted-foreground))",
+  "var(--chart-primary)",
+  "var(--chart-success)",
+  "var(--chart-warning)",
+  "var(--chart-primary-dim)",
+  "var(--chart-success-dim)",
+  "var(--chart-warning-dim)",
 ];
 
 export interface ProviderSeriesMeta {
