@@ -1589,19 +1589,29 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const p = parse(SessionImportInputSchema, req.body ?? {});
     if (!p.success) return reply.code(400).send(bad(400, "invalid import payload"));
     const body = p.data!;
-    const result = importSessions({ repos, items: body.items, projectId: body.projectId ?? null, profileId: body.profileId ?? null });
+    const result = importSessions({
+      repos,
+      items: body.items,
+      projectId: body.projectId ?? null,
+      profileId: body.profileId ?? null,
+      includeSubagents: body.includeSubagents,
+      forkMode: body.forkMode,
+    });
     // Audit: counts only — never message bodies (blueprint §3.3).
     auditLog(repos, req, "session.import", { type: "thread", id: result.threadIds[0] ?? null }, result.failed === 0 ? "ok" : "error", {
       requested: body.items.length,
       imported: result.imported,
       skippedAlreadyImported: result.skippedAlreadyImported,
       failed: result.failed,
+      subagents: result.subagentThreadIds.length,
+      forkMode: body.forkMode,
     });
     return {
       imported: result.imported,
       skippedAlreadyImported: result.skippedAlreadyImported,
       failed: result.failed,
       threadIds: result.threadIds,
+      subagentThreadIds: result.subagentThreadIds,
       failures: result.failures,
     };
   });

@@ -2,7 +2,15 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRepositories, openDb, writeSyntheticOpencodeDb, type Repositories } from "@noodlecup/db";
+import {
+  createRepositories,
+  openDb,
+  writeSyntheticBbDb,
+  writeSyntheticOpencodeDb,
+  writeSyntheticT3Db,
+  type Repositories,
+} from "@noodlecup/db";
+import { buildHandoffPrompt } from "../handoff.js";
 import { importSessions, previewLocalSession, scanLocalSessions } from "./importer.js";
 import type { SessionImportRoots } from "./types.js";
 
@@ -51,10 +59,18 @@ beforeAll(() => {
   const ocPath = join(home, "opencode.db");
   writeSyntheticOpencodeDb(ocPath, { sessionId: "ses_x", title: "Imported task", directory: "/tmp/x", model: "m", userText: "run it", createdAt: 5000, updatedAt: 6000 });
 
+  // BB & T3 Code fixture DBs (synthetic builders live in packages/db — SQL boundary)
+  const bbPath = join(home, "bb.db");
+  writeSyntheticBbDb(bbPath);
+  const t3Path = join(home, "statev2.sqlite");
+  writeSyntheticT3Db(t3Path);
+
   roots = {
     piSessionsDir: join(home, "pi-sessions"),
     opencodeDbPath: ocPath,
     antigravityBrainDirs: [agyBrain],
+    bbDbPath: bbPath,
+    t3DbPath: t3Path,
   };
 });
 
@@ -63,7 +79,7 @@ afterAll(() => {
 });
 
 describe("scanLocalSessions", () => {
-  it("discovers all three synthetic sources with honest availability", () => {
+  it("discovers all five synthetic sources with honest availability and subagentCount", () => {
     const scan = scanLocalSessions({ repos, roots });
     expect(scan.sources.pi.available).toBe(true);
     expect(scan.sources.pi.sessionCount).toBe(1);
@@ -71,18 +87,39 @@ describe("scanLocalSessions", () => {
     expect(scan.sources.opencode.sessionCount).toBe(1);
     expect(scan.sources.antigravity.available).toBe(true);
     expect(scan.sources.antigravity.sessionCount).toBe(1);
-    expect(scan.sessions).toHaveLength(3);
+    expect(scan.sources.bb.available).toBe(true);
+    expect(scan.sources.bb.sessionCount).toBe(1);
+    expect(scan.sources.t3.available).toBe(true);
+    expect(scan.sources.t3.sessionCount).toBe(1);
+    expect(scan.sessions).toHaveLength(5);
     expect(scan.sessions.every((s) => s.alreadyImported === false)).toBe(true);
     const pi = scan.sessions.find((s) => s.source === "pi")!;
     expect(pi.id).toBe("sess-pi-1");
     expect(pi.title).toContain(SYNTHETIC_TOKEN.slice(0, 6)); // scan previews are not redacted…
+    const bb = scan.sessions.find((s) => s.source === "bb")!;
+    expect(bb.subagentCount).toBe(2);
+    expect(bb.subtitle).toBe("/work/demo");
+    const t3 = scan.sessions.find((s) => s.source === "t3")!;
+    expect(t3.subagentCount).toBe(2);
+    expect(t3.subtitle).toBe("/work/noodlecup");
   });
 
   it("missing roots are honest empty statuses, never throws", () => {
-    const scan = scanLocalSessions({ repos, roots: { piSessionsDir: join(home, "nope"), opencodeDbPath: join(home, "nope.db"), antigravityBrainDirs: [join(home, "nope2")] } });
+    const scan = scanLocalSessions({
+      repos,
+      roots: {
+        piSessionsDir: join(home, "nope"),
+        opencodeDbPath: join(home, "nope.db"),
+        antigravityBrainDirs: [join(home, "nope2")],
+        bbDbPath: join(home, "nope-bb.db"),
+        t3DbPath: join(home, "nope-t3.sqlite"),
+      },
+    });
     expect(scan.sources.pi).toEqual({ available: false, root: null, sessionCount: 0, truncated: false, error: null });
     expect(scan.sources.opencode.available).toBe(false);
     expect(scan.sources.antigravity.available).toBe(false);
+    expect(scan.sources.bb.available).toBe(false);
+    expect(scan.sources.t3.available).toBe(false);
     expect(scan.sessions).toEqual([]);
   });
 
@@ -95,14 +132,16 @@ describe("scanLocalSessions", () => {
 });
 
 describe("importSessions", () => {
-  it("imports a session into threads + thread_events with real timestamps", () => {
+  it("imports a session into threads + thread_events with real timestamps and fork-mode defaults", () => {
     const result = importSessions({ repos, roots, items: [{ source: "antigravity", id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" }], profileId });
     expect(result.imported).toBe(1);
     expect(result.failed).toBe(0);
     const thread = repos.threads.get(result.threadIds[0]!)!;
     expect(thread).not.toBeNull();
     expect(thread.title).toBe("hello antigravity");
-    expect(thread.harnessSessionId).toBe("import:antigravity:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    expect(thread.harnessSessionId).toBeNull();
+    expect(thread.importKey).toBe("import:antigravity:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    expect(repos.threadSessions.get(thread.id, profileId)).toBeNull();
     expect(thread.createdAt).toBe(Date.parse("2026-02-01T00:00:00Z"));
     expect(thread.updatedAt).toBe(thread.createdAt);
     // Imported history must not raise unread badges.
@@ -117,7 +156,7 @@ describe("importSessions", () => {
     const again = importSessions({ repos, roots, items, profileId });
     expect(again.imported).toBe(0);
     expect(again.skippedAlreadyImported).toBe(1);
-    const threads = repos.threads.list().filter((t) => t.harnessSessionId === "import:pi:sess-pi-1");
+    const threads = repos.threads.list().filter((t) => t.importKey === "import:pi:sess-pi-1");
     expect(threads).toHaveLength(1);
   });
 
@@ -189,5 +228,93 @@ describe("importSessions", () => {
     const scan = scanLocalSessions({ repos, roots, source: "pi", limit: 1 });
     expect(scan.sources.pi.truncated).toBe(true);
     expect(scan.sources.pi.sessionCount).toBe(1);
+  });
+
+  it("recursively clones bb thread tree in fork mode with handoff readiness and secret redaction", () => {
+    const preview = previewLocalSession({ repos, roots, source: "bb", id: "bb_root" });
+    expect(preview).not.toBeNull();
+    expect(preview!.children.map((c) => [c.id, c.depth])).toEqual([
+      ["bb_child", 1],
+      ["bb_grandchild", 2],
+    ]);
+    expect(preview!.messages.map((m) => m.text).join("\n")).not.toContain("sk-secret1234567890");
+
+    const res = importSessions({
+      repos,
+      roots,
+      items: [{ source: "bb", id: "bb_root" }],
+      profileId,
+      includeSubagents: true,
+      forkMode: true,
+    });
+    expect(res.imported).toBe(3);
+    expect(res.subagentThreadIds).toHaveLength(2);
+    const root = repos.threads.get(res.threadIds[0]!)!;
+    expect(root.harnessSessionId).toBeNull();
+    expect(root.importKey).toBe("import:bb:bb_root");
+    expect(repos.threadSessions.get(root.id, profileId)).toBeNull();
+    const forkMeta = JSON.parse(root.forkSourceJson ?? "{}") as { source: string; childCount: number; forkMode: boolean };
+    expect(forkMeta).toMatchObject({ source: "bb", childCount: 2, forkMode: true });
+
+    const children = repos.threads.listChildren(root.id);
+    expect(children).toHaveLength(1);
+    expect(children[0]!.importKey).toBe("import:bb:bb_child");
+    const grandchildren = repos.threads.listChildren(children[0]!.id);
+    expect(grandchildren).toHaveLength(1);
+    expect(grandchildren[0]!.importKey).toBe("import:bb:bb_grandchild");
+
+    const events = repos.threadEvents.listByThread(root.id);
+    const allText = events.map((e) => e.payloadJson).join("\n");
+    expect(allText).not.toContain("sk-secret1234567890");
+    expect(allText).toContain("[REDACTED]");
+    expect(allText).toContain("Cloned 2 subagent threads from bb");
+
+    // Handoff readiness: next user turn sees prior assistant turns under actorId !== profileId
+    const handoff = buildHandoffPrompt(events);
+    expect(handoff).toContain("Feature X is ready!");
+    expect(events.some((e) => e.type === "assistant_message" && e.actorId !== profileId)).toBe(true);
+
+    // Idempotent re-import skips cleanly
+    const again = importSessions({ repos, roots, items: [{ source: "bb", id: "bb_root" }], profileId });
+    expect(again.imported).toBe(0);
+    expect(again.skippedAlreadyImported).toBe(1);
+  });
+
+  it("recursively clones T3 Code thread tree in fork mode with handoff readiness and secret redaction", () => {
+    const preview = previewLocalSession({ repos, roots, source: "t3", id: "t3_root" });
+    expect(preview).not.toBeNull();
+    expect(preview!.children.map((c) => [c.id, c.depth])).toEqual([
+      ["t3_child", 1],
+      ["t3_grand", 2],
+    ]);
+
+    const res = importSessions({
+      repos,
+      roots,
+      items: [{ source: "t3", id: "t3_root" }],
+      profileId,
+      includeSubagents: true,
+      forkMode: true,
+    });
+    expect(res.imported).toBe(3);
+    expect(res.subagentThreadIds).toHaveLength(2);
+    const root = repos.threads.get(res.threadIds[0]!)!;
+    expect(root.harnessSessionId).toBeNull();
+    expect(root.importKey).toBe("import:t3:t3_root");
+    expect(repos.threadSessions.get(root.id, profileId)).toBeNull();
+
+    const children = repos.threads.listChildren(root.id);
+    expect(children).toHaveLength(1);
+    const grandchildren = repos.threads.listChildren(children[0]!.id);
+    expect(grandchildren).toHaveLength(1);
+
+    const events = repos.threadEvents.listByThread(root.id);
+    const allText = events.map((e) => e.payloadJson).join("\n");
+    expect(allText).not.toContain("abcdefghijklmnopqrstuvwxyz");
+    expect(allText).toContain("Cloned 2 subagent threads from t3");
+
+    const handoff = buildHandoffPrompt(events);
+    expect(handoff).toContain("delegating schema audit");
+    expect(events.some((e) => e.type === "assistant_message" && e.actorId !== profileId)).toBe(true);
   });
 });

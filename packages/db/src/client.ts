@@ -14,6 +14,7 @@ import {
   MIGRATION_009_SQL,
   MIGRATION_010_SQL,
   MIGRATION_011_SQL,
+  MIGRATION_012_SQL,
 } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
@@ -31,6 +32,7 @@ export const MIGRATION_VERSIONS = [
   "009",
   "010",
   "011",
+  "012",
 ] as const;
 
 /**
@@ -66,6 +68,9 @@ export const THREADS_ADDED_COLUMNS: ReadonlyArray<{ name: string; ddl: string }>
   { name: "auto_resume_at", ddl: "INTEGER" },
   { name: "auto_resume_cancelled", ddl: "INTEGER NOT NULL DEFAULT 0" },
   { name: "workspace_mode", ddl: "TEXT NOT NULL DEFAULT 'shared'" },
+  { name: "parent_thread_id", ddl: "TEXT NULL REFERENCES threads(id)" },
+  { name: "fork_source_json", ddl: "TEXT NULL" },
+  { name: "import_key", ddl: "TEXT NULL" },
 ];
 
 /** Add a column only when `PRAGMA table_info` reports it missing (idempotent). */
@@ -211,6 +216,8 @@ export function migrate(db: SqliteDb): void {
   }
   // Covers both rebuilt legacy tables and fresh databases missing post-v1 columns.
   ensureThreadColumns(db);
+  // Indexes over the newly ensured fork-import columns.
+  db.exec(MIGRATION_012_SQL);
   // Diagnostics + upgrade tracking (idempotent across reopens).
   recordMigrationVersions(db);
 }

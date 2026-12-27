@@ -106,10 +106,26 @@ export const ThreadSchema = z.object({
   autoResumeCancelled: z.boolean().optional(),
   /** Default workspace mode for the thread (`shared` or `worktree`). */
   workspaceMode: WorkspaceModeSchema.optional(),
+  /** Parent thread ID for cloned/subagent thread trees (`null` for root threads). */
+  parentThreadId: z.string().nullable().optional(),
+  /** Structured provenance JSON for forked external imports. */
+  forkSourceJson: z.string().nullable().optional(),
+  /** Idempotent import deduplication key (`import:<source>:<externalId>`). */
+  importKey: z.string().nullable().optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
 });
 export type ThreadRecord = z.infer<typeof ThreadSchema>;
+
+export const ForkSourceMetaSchema = z.object({
+  source: z.string(),
+  externalId: z.string(),
+  originalTitle: z.string().nullable().optional(),
+  childCount: z.number().int().min(0).optional(),
+  importedAt: z.number(),
+  forkMode: z.boolean().optional(),
+});
+export type ForkSourceMeta = z.infer<typeof ForkSourceMetaSchema>;
 
 export const ThreadEventRecordSchema = z.object({
   id: z.string(),

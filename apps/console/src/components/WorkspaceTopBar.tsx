@@ -3,8 +3,10 @@ import { AppWindow, ChevronDown, Code, FolderOpen, MousePointerClick, ShieldAler
 import type { OpenInAppInput, PatchThreadInput, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
 import { api, type GitConflictRecord } from "../api.js";
 import { cn } from "../lib/cn.js";
+import { formatForkSourceLabel } from "../lib/sessionImport.js";
 import { countActiveOverrides } from "../lib/threadMcpPolicy.js";
 import { AgentMonitorStrip } from "./AgentMonitorStrip.js";
+import { Badge } from "./ui/badge.js";
 import { Input } from "./ui/input.js";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "./ui/menu.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
@@ -142,6 +144,11 @@ export function WorkspaceTopBar({
             {thread.title}
           </h1>
         )}
+        {formatForkSourceLabel(thread.forkSourceJson) ? (
+          <Badge variant="outline" className="shrink-0 text-[10px]">
+            {formatForkSourceLabel(thread.forkSourceJson)}
+          </Badge>
+        ) : null}
         {/* `group/thread` lets the shared ThreadMenu trigger reveal on hover. */}
         <span className="group/thread flex shrink-0 items-center">
           <ThreadMenu

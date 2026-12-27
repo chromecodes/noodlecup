@@ -589,8 +589,8 @@ export const api = {
   exportThread: (threadId: string, format: "md" | "json") =>
     optionalText(`/api/threads/${encodeURIComponent(threadId)}/export?format=${format}`),
 
-  /** Old Session Importer: read-only scan of local Pi/OpenCode/Antigravity sessions. */
-  scanSessionImports: (source: "all" | "pi" | "opencode" | "antigravity" = "all", limit = 200) =>
+  /** Old Session Importer: read-only scan of local Pi/OpenCode/Antigravity/BB/T3 Code sessions. */
+  scanSessionImports: (source: "all" | SessionImportSource = "all", limit = 200) =>
     req<SessionScanResponse>("GET", `/api/sessions/import/scan?source=${encodeURIComponent(source)}&limit=${limit}`),
   /** Old Session Importer: read-only redacted metadata & snippet preview. */
   previewSessionImport: (source: SessionImportSource, id: string) =>
@@ -598,8 +598,14 @@ export const api = {
       "GET",
       `/api/sessions/import/preview?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}`,
     ),
-  /** Old Session Importer: idempotent import of selected discovered sessions. */
-  importSessions: (b: { items: SessionImportItem[]; projectId?: string | null; profileId?: string | null }) =>
+  /** Old Session Importer: idempotent import/fork of selected discovered sessions. */
+  importSessions: (b: {
+    items: SessionImportItem[];
+    projectId?: string | null;
+    profileId?: string | null;
+    includeSubagents?: boolean;
+    forkMode?: boolean;
+  }) =>
     req<SessionImportResponse>("POST", "/api/sessions/import", b),
 
   /** Project file search (drives FilesTab and `@file` composer autocomplete). */

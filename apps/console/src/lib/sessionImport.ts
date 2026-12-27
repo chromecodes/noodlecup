@@ -4,11 +4,20 @@
  * React-free filtering, sorting, grouping, auto-matching, and formatting logic.
  */
 
-export type SessionImportSource = "pi" | "opencode" | "antigravity";
+export type SessionImportSource = "pi" | "opencode" | "antigravity" | "bb" | "t3";
 export type SessionImportSourceFilter = "all" | SessionImportSource;
 export type SessionImportStatusFilter = "unimported" | "all" | "imported";
 export type SessionImportSort = "newest" | "oldest" | "most_messages";
 export type SessionImportGroupBy = "none" | "folder" | "date";
+
+export interface DiscoveredChildSummary {
+  id: string;
+  parentId: string;
+  title: string | null;
+  model: string | null;
+  status: string | null;
+  depth: number;
+}
 
 export interface DiscoveredSessionRow {
   source: SessionImportSource;
@@ -19,6 +28,8 @@ export interface DiscoveredSessionRow {
   createdAt: number | null;
   updatedAt: number | null;
   messageCount: number;
+  /** Recursive descendant subagent/child thread count (0 when flat). */
+  subagentCount?: number;
   alreadyImported: boolean;
 }
 
@@ -55,6 +66,7 @@ export interface SessionPreviewResponse {
   alreadyImported: boolean;
   messages: SessionPreviewMessage[];
   truncatedMessages: boolean;
+  children?: DiscoveredChildSummary[];
 }
 
 export interface SessionImportFailure {
@@ -68,6 +80,7 @@ export interface SessionImportResponse {
   skippedAlreadyImported: number;
   failed: number;
   threadIds: string[];
+  subagentThreadIds?: string[];
   failures?: SessionImportFailure[];
 }
 
@@ -80,7 +93,28 @@ const KNOWN_SOURCE_LABELS: Record<string, string> = {
   pi: "Pi",
   opencode: "OpenCode",
   antigravity: "Antigravity",
+  bb: "BB",
+  t3: "T3 Code",
 };
+
+/** Parse `thread.forkSourceJson` into a concise provenance chip label, or `null`. */
+export function formatForkSourceLabel(forkSourceJson: string | null | undefined): string | null {
+  if (!forkSourceJson) return null;
+  try {
+    const parsed = JSON.parse(forkSourceJson) as { source?: unknown; forkMode?: unknown };
+    if (typeof parsed.source !== "string" || !parsed.source.trim()) return null;
+    const label = sourceDisplayLabel(parsed.source);
+    return parsed.forkMode === false ? `Imported from ${label}` : `Forked from ${label}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Honest subagent badge label (`+2 subagents`), or `null` when flat. */
+export function formatSubagentBadge(count: number | undefined): string | null {
+  if (!count || count <= 0) return null;
+  return count === 1 ? "+1 subagent" : `+${count} subagents`;
+}
 
 /** Display label for a source key returned by the server (never crashes on new sources). */
 export function sourceDisplayLabel(source: string): string {

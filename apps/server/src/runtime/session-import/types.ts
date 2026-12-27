@@ -3,17 +3,27 @@
  * Pure types only; no I/O here.
  */
 
-export type ImportSource = "pi" | "opencode" | "antigravity";
+export type ImportSource = "pi" | "opencode" | "antigravity" | "bb" | "t3";
 
-export const IMPORT_SOURCES: readonly ImportSource[] = ["pi", "opencode", "antigravity"] as const;
+export const IMPORT_SOURCES: readonly ImportSource[] = ["pi", "opencode", "antigravity", "bb", "t3"] as const;
 
 export function isImportSource(value: unknown): value is ImportSource {
-  return value === "pi" || value === "opencode" || value === "antigravity";
+  return value === "pi" || value === "opencode" || value === "antigravity" || value === "bb" || value === "t3";
 }
 
-/** Deterministic dedupe key stored in `threads.harness_session_id` (§2). */
+/** Deterministic dedupe key stored in `threads.import_key` (and legacy `harness_session_id`). */
 export function importKey(source: ImportSource, externalId: string): string {
   return `import:${source}:${externalId}`;
+}
+
+/** Child/subagent thread reference previewed before recursive import. */
+export interface DiscoveredChildSummary {
+  id: string;
+  parentId: string;
+  title: string | null;
+  model: string | null;
+  status: string | null;
+  depth: number;
 }
 
 /** A session discovered on disk, ready for preview in the Settings UI. */
@@ -28,6 +38,8 @@ export interface DiscoveredSession {
   createdAt: number | null;
   updatedAt: number | null;
   messageCount: number;
+  /** Total recursive descendant subagent/child threads (0 when flat). */
+  subagentCount: number;
   alreadyImported: boolean;
 }
 
@@ -111,6 +123,8 @@ export interface SessionPreviewResult {
   alreadyImported: boolean;
   messages: SessionPreviewMessage[];
   truncatedMessages: boolean;
+  /** Child/subagent threads discovered recursively for `bb` / `t3` roots. */
+  children: DiscoveredChildSummary[];
 }
 
 export interface ImportItemInput {
@@ -123,6 +137,7 @@ export interface ImportOutcome {
   skippedAlreadyImported: number;
   failed: number;
   threadIds: string[];
+  subagentThreadIds: string[];
   /** Honest per-item failure reasons (no message bodies ever). */
   failures: Array<{ source: ImportSource; id: string; reason: string }>;
 }
@@ -133,4 +148,8 @@ export interface SessionImportRoots {
   opencodeDbPath: string;
   /** Antigravity brain roots scanned for `<uuid>/.system_generated/logs/transcript.jsonl`. */
   antigravityBrainDirs: string[];
+  /** `bb` SQLite store (`~/.bb/bb.db`, strictly read-only). */
+  bbDbPath?: string;
+  /** T3 Code SQLite store (`~/.t3/userdata/statev2.sqlite`, strictly read-only). */
+  t3DbPath?: string;
 }

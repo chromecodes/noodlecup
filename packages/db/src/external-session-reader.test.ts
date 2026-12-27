@@ -4,7 +4,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { scanOpencodeSessions, readOpencodeSessionMessages } from "./external-session-reader.js";
+import {
+  scanOpencodeSessions,
+  readOpencodeSessionMessages,
+  scanBbThreads,
+  readBbThreadMeta,
+  readBbThreadChildrenTree,
+  readBbThreadEvents,
+  writeSyntheticBbDb,
+  scanT3Threads,
+  readT3ThreadMeta,
+  readT3ThreadChildrenTree,
+  readT3ThreadMessages,
+  readT3ThreadTurnItems,
+  writeSyntheticT3Db,
+} from "./external-session-reader.js";
+import { openDb, migrate } from "./client.js";
+import { createRepositories } from "./repositories.js";
 
 /**
  * Synthetic OpenCode-shaped SQLite fixture (zero private data). The fixture
@@ -225,5 +241,138 @@ describe("OpenCode reasoning/cache passthrough (newer schema, verified on disk)"
     expect(assistant.cacheReadTokens).toBe(90000);
     expect(assistant.cacheWriteTokens).toBe(40);
     expect(assistant.costUsd).toBe(0.03);
+  });
+});
+
+describe("bb & t3 read-only readers + MIGRATION_012", () => {
+  let tmp: string;
+
+  beforeAll(() => {
+    tmp = mkdtempSync(join(tmpdir(), "nc-bb-t3-"));
+  });
+
+  afterAll(() => {
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it("scans bb root threads, computes recursive subagentCount, reads events, and preserves SHA-256", () => {
+    const bbDb = join(tmp, "bb.db");
+    writeSyntheticBbDb(bbDb);
+    const before = createHash("sha256").update(readFileSync(bbDb)).digest("hex");
+
+    const roots = scanBbThreads(bbDb);
+    expect(roots).toHaveLength(1);
+    expect(roots[0]!.id).toBe("bb_root");
+    expect(roots[0]!.cwd).toBe("/work/demo");
+    expect(roots[0]!.model).toBe("claude-sonnet-4");
+    expect(roots[0]!.subagentCount).toBe(2);
+    expect(roots[0]!.messageCount).toBe(2);
+
+    const children = readBbThreadChildrenTree(bbDb, "bb_root");
+    expect(children.map((c) => [c.id, c.parentId, c.depth])).toEqual([
+      ["bb_child", "bb_root", 1],
+      ["bb_grandchild", "bb_child", 2],
+    ]);
+
+    const events = readBbThreadEvents(bbDb, "bb_root");
+    expect(events.length).toBe(4);
+    expect(events.map((e) => e.sequence)).toEqual([1, 2, 3, 4]);
+
+    expect(readBbThreadMeta(bbDb, "bb_child")?.parentThreadId).toBe("bb_root");
+    expect(scanBbThreads(join(tmp, "missing-bb.db"))).toEqual([]);
+
+    const after = createHash("sha256").update(readFileSync(bbDb)).digest("hex");
+    expect(after).toBe(before);
+  });
+
+  it("guards bb recursion against parent_thread_id cycles", () => {
+    const bbCycle = join(tmp, "bb-cycle.db");
+    writeSyntheticBbDb(bbCycle, { withCycle: true });
+    const children = readBbThreadChildrenTree(bbCycle, "bb_root");
+    expect(children.map((c) => c.id)).toEqual(["bb_child", "bb_grandchild"]);
+  });
+
+  it("scans t3 root threads, parses ISO timestamps, reads subagent tree/messages/items, and preserves SHA-256", () => {
+    const t3Db = join(tmp, "statev2.sqlite");
+    writeSyntheticT3Db(t3Db);
+    const before = createHash("sha256").update(readFileSync(t3Db)).digest("hex");
+
+    const roots = scanT3Threads(t3Db);
+    expect(roots).toHaveLength(1);
+    expect(roots[0]!.id).toBe("t3_root");
+    expect(roots[0]!.cwd).toBe("/work/noodlecup");
+    expect(roots[0]!.model).toBe("qwen4-35b");
+    expect(roots[0]!.subagentCount).toBe(2);
+    expect(roots[0]!.messageCount).toBe(2);
+    expect(typeof roots[0]!.createdAt).toBe("number");
+
+    const children = readT3ThreadChildrenTree(t3Db, "t3_root");
+    expect(children.map((c) => [c.id, c.parentId, c.depth])).toEqual([
+      ["t3_child", "t3_root", 1],
+      ["t3_grand", "t3_child", 2],
+    ]);
+
+    const msgs = readT3ThreadMessages(t3Db, "t3_root");
+    expect(msgs.map((m) => m.role)).toEqual(["user", "assistant"]);
+    const items = readT3ThreadTurnItems(t3Db, "t3_root");
+    expect(items).toHaveLength(2);
+
+    expect(readT3ThreadMeta(t3Db, "t3_child")?.parentThreadId).toBe("t3_root");
+    expect(scanT3Threads(join(tmp, "missing-t3.sqlite"))).toEqual([]);
+
+    const after = createHash("sha256").update(readFileSync(t3Db)).digest("hex");
+    expect(after).toBe(before);
+  });
+
+  it("guards t3 recursion against subagent cycles", () => {
+    const t3Cycle = join(tmp, "t3-cycle.sqlite");
+    writeSyntheticT3Db(t3Cycle, { withCycle: true });
+    const children = readT3ThreadChildrenTree(t3Cycle, "t3_root");
+    expect(children.map((c) => c.id)).toEqual(["t3_child", "t3_grand"]);
+  });
+
+  it("MIGRATION_012 is idempotent and enforces unique non-null import_key while allowing null harness_session_id", () => {
+    const db = openDb(":memory:");
+    migrate(db); // re-run idempotently
+    const repos = createRepositories(db);
+    const profile = repos.profiles.create({
+      name: "P",
+      harnessId: "mock",
+      authMethod: "api_key",
+    });
+    const root = repos.threads.createImported({
+      title: "Root",
+      harnessSessionId: null,
+      importKey: "import:bb:r1",
+      forkSourceJson: JSON.stringify({ source: "bb", externalId: "r1", importedAt: 1000, forkMode: true }),
+      profileId: profile.id,
+      createdAt: 1000,
+      updatedAt: 2000,
+    });
+    const child = repos.threads.createImported({
+      title: "Child",
+      harnessSessionId: null,
+      importKey: "import:bb:c1",
+      parentThreadId: root.id,
+      profileId: profile.id,
+      createdAt: 1500,
+      updatedAt: 2000,
+    });
+    expect(root.harnessSessionId).toBeNull();
+    expect(root.importKey).toBe("import:bb:r1");
+    expect(repos.threads.findByImportKey("import:bb:r1")?.id).toBe(root.id);
+    expect(repos.threads.listChildren(root.id).map((c) => c.id)).toEqual([child.id]);
+    expect(repos.threads.listImportedSessionKeys().has("import:bb:r1")).toBe(true);
+    expect(() =>
+      repos.threads.createImported({
+        title: "Dup",
+        harnessSessionId: null,
+        importKey: "import:bb:r1",
+        profileId: profile.id,
+        createdAt: 1000,
+        updatedAt: 2000,
+      }),
+    ).toThrow();
+    db.close();
   });
 });

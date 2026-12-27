@@ -86,6 +86,8 @@ const SOURCE_LABELS: Record<ImportSource, string> = {
   pi: "Pi (local)",
   opencode: "OpenCode (local)",
   antigravity: "Antigravity (local)",
+  bb: "BB (local)",
+  t3: "T3 Code (local)",
 };
 
 function finiteNonNeg(value: number | null | undefined): number | null {

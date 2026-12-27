@@ -1,6 +1,6 @@
 # BB & T3 Code Thread-Tree Fork Importer — Blueprint
 
-Status: **Planned (waiting for `Settings → Threads` runtime merge to avoid file overlap)**  
+Status: **Implemented & Verified on branch `t3/implement-bb-t3-code-thread-tree-fork`**  
 Scope: `packages/domain`, `packages/db`, `apps/server`, `apps/console`
 
 ## 1. Goals

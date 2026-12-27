@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ThreadRecord } from "@noodlecup/domain";
 import {
   DEFAULT_SIDEBAR_FILTERS,
+  buildThreadTree,
   groupActivity,
   groupThreadsForSidebar,
   sortSidebarGroup,
@@ -239,5 +240,26 @@ describe("groupThreadsForSidebar — snoozed & settled", () => {
     expect(new Set(ids(grouped.snoozed))).toEqual(new Set(["snoozed-timed", "snoozed-indef"]));
     expect(ids(grouped.settled)).toEqual(["settled"]);
     expect(new Set(ids(grouped.byProject.get("p1") ?? []))).toEqual(new Set(["active", "snoozed-expired"]));
+  });
+});
+
+describe("buildThreadTree", () => {
+  it("nests child/subagent threads beneath their parent and keeps orphans as roots", () => {
+    const list = [
+      thread("root"),
+      thread("child", { parentThreadId: "root" }),
+      thread("grandchild", { parentThreadId: "child" }),
+      thread("orphan", { parentThreadId: "missing-parent" }),
+    ];
+    const tree = buildThreadTree(list);
+    expect(ids(tree.roots)).toEqual(["root", "orphan"]);
+    expect(ids(tree.childrenByParent.get("root") ?? [])).toEqual(["child"]);
+    expect(ids(tree.childrenByParent.get("child") ?? [])).toEqual(["grandchild"]);
+  });
+
+  it("ignores self-parent edges", () => {
+    const tree = buildThreadTree([thread("self", { parentThreadId: "self" })]);
+    expect(ids(tree.roots)).toEqual(["self"]);
+    expect(tree.childrenByParent.size).toBe(0);
   });
 });

@@ -578,3 +578,14 @@ CREATE TABLE IF NOT EXISTS thread_settings (
   updated_at INTEGER NOT NULL
 );
 `;
+
+/**
+ * BB & T3 Code thread-tree fork importer indexes.
+ * Columns (`parent_thread_id`, `fork_source_json`, `import_key`) are added
+ * idempotently via `ensureThreadColumns` in `client.ts` before this SQL runs.
+ * Append-only: MIGRATION_001_SQL..011_SQL are never rewritten.
+ */
+export const MIGRATION_012_SQL = `
+CREATE INDEX IF NOT EXISTS idx_threads_parent_thread ON threads(parent_thread_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_threads_import_key ON threads(import_key) WHERE import_key IS NOT NULL;
+`;

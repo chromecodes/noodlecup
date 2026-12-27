@@ -6,8 +6,10 @@ import {
   folderBasename,
   formatImportFailure,
   formatImportSummary,
+  formatForkSourceLabel,
   formatRelativeTime,
   formatSessionTime,
+  formatSubagentBadge,
   groupSessions,
   hasTruncatedSource,
   matchProjectForSessions,
@@ -15,6 +17,7 @@ import {
   selectionKey,
   sortSessions,
   sourceBadgeLabel,
+  sourceDisplayLabel,
   sourceKeysFromScan,
   type DiscoveredSessionRow,
   type SessionScanResponse,
@@ -104,10 +107,12 @@ describe("dynamic sources, truncation honesty, and formatting", () => {
         pi: { available: true, root: "/pi", sessionCount: 1, error: null },
         opencode: { available: true, root: "/oc", sessionCount: 200, truncated: true, error: null },
         antigravity: { available: false, root: null, sessionCount: 0, error: null },
+        bb: { available: true, root: "/bb", sessionCount: 3, error: null },
+        t3: { available: true, root: "/t3", sessionCount: 2, error: null },
       },
       sessions: rows,
     };
-    expect(sourceKeysFromScan(scan)).toEqual(["pi", "opencode", "antigravity"]);
+    expect(sourceKeysFromScan(scan)).toEqual(["pi", "opencode", "antigravity", "bb", "t3"]);
     expect(countImportedForSource(rows, "opencode")).toBe(1);
     expect(hasTruncatedSource(scan)).toBe(true);
   });
@@ -123,5 +128,20 @@ describe("dynamic sources, truncation honesty, and formatting", () => {
     expect(formatRelativeTime(0, 120_000)).toBe("2m ago");
     expect(formatSessionTime(null)).toBe("—");
     expect(formatSessionTime(Number.NaN)).toBe("—");
+  });
+});
+
+describe("bb & t3 dynamic source labels, subagent badges, and fork provenance", () => {
+  it("renders dynamic labels and badges for bb and t3", () => {
+    expect(sourceDisplayLabel("bb")).toBe("BB");
+    expect(sourceDisplayLabel("t3")).toBe("T3 Code");
+    expect(formatSubagentBadge(0)).toBeNull();
+    expect(formatSubagentBadge(undefined)).toBeNull();
+    expect(formatSubagentBadge(1)).toBe("+1 subagent");
+    expect(formatSubagentBadge(4)).toBe("+4 subagents");
+    expect(formatForkSourceLabel(JSON.stringify({ source: "bb", forkMode: true }))).toBe("Forked from BB");
+    expect(formatForkSourceLabel(JSON.stringify({ source: "t3", forkMode: false }))).toBe("Imported from T3 Code");
+    expect(formatForkSourceLabel(null)).toBeNull();
+    expect(formatForkSourceLabel("{bad")).toBeNull();
   });
 });

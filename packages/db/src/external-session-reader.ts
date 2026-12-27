@@ -319,3 +319,764 @@ export function readOpencodeSessionMessages(dbPath: string, sessionId: string): 
     }
   }
 }
+
+// ============================================================================
+// BB (`~/.bb/bb.db`) & T3 Code (`~/.t3/userdata/statev2.sqlite`) Read-Only Readers
+// docs/bb-and-t3-fork-import-blueprint.md
+//
+// HARD INVARIANTS:
+// - Opened strictly with `{ readOnly: true }`.
+// - BB only queries: threads, events, projects, project_sources.
+// - T3 only queries: orchestration_v2_projection_threads,
+//   orchestration_v2_projection_messages, orchestration_v2_projection_subagents,
+//   orchestration_v2_projection_turn_items, projection_projects.
+// - Credential/auth tables are NEVER opened or referenced.
+// - Cycle guard (`visited: Set<string>`) protects every parent→child traversal.
+// ============================================================================
+
+export interface ExternalChildRef {
+  id: string;
+  parentId: string;
+  title: string | null;
+  model: string | null;
+  status: string | null;
+  depth: number;
+  createdAt: number | null;
+  updatedAt: number | null;
+}
+
+export interface ExternalBbThreadMeta {
+  source: "bb";
+  id: string;
+  title: string | null;
+  projectId: string | null;
+  cwd: string | null;
+  model: string | null;
+  providerId: string | null;
+  parentThreadId: string | null;
+  status: string | null;
+  createdAt: number | null;
+  updatedAt: number | null;
+  messageCount: number;
+  subagentCount: number;
+}
+
+export interface ExternalBbEventRow {
+  id: string;
+  threadId: string;
+  sequence: number;
+  type: string;
+  itemId: string | null;
+  itemKind: string | null;
+  data: string | null;
+  createdAt: number | null;
+}
+
+export interface ExternalT3ThreadMeta {
+  source: "t3";
+  id: string;
+  title: string | null;
+  projectId: string | null;
+  cwd: string | null;
+  model: string | null;
+  provider: string | null;
+  parentThreadId: string | null;
+  createdAt: number | null;
+  updatedAt: number | null;
+  messageCount: number;
+  subagentCount: number;
+}
+
+export interface ExternalT3MessageRow {
+  id: string;
+  threadId: string;
+  role: string;
+  payloadJson: string;
+  createdAt: number | null;
+}
+
+export interface ExternalT3TurnItemRow {
+  id: string;
+  threadId: string;
+  runId: string | null;
+  ordinal: number;
+  status: string | null;
+  payloadJson: string;
+  startedAt: number | null;
+  completedAt: number | null;
+}
+
+/** Parse epoch ms or ISO-8601 string timestamps honestly (`null` when invalid). */
+export function parseExternalTimestampMs(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim().length > 0) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+    const asNum = Number(value);
+    if (Number.isFinite(asNum)) return asNum;
+  }
+  return null;
+}
+
+/** BFS descendant counter with cycle guard (`visited: Set<string>`). */
+function collectDescendants(
+  rootId: string,
+  childrenByParent: ReadonlyMap<string, readonly string[]>,
+): Array<{ id: string; parentId: string; depth: number }> {
+  const visited = new Set<string>([rootId]);
+  const result: Array<{ id: string; parentId: string; depth: number }> = [];
+  const queue: Array<{ id: string; depth: number }> = [{ id: rootId, depth: 0 }];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const kids = childrenByParent.get(current.id);
+    if (!kids) continue;
+    for (const childId of kids) {
+      if (visited.has(childId)) continue;
+      visited.add(childId);
+      const depth = current.depth + 1;
+      result.push({ id: childId, parentId: current.id, depth });
+      queue.push({ id: childId, depth });
+    }
+  }
+  return result;
+}
+
+function loadBbProjectCwds(db: DatabaseSync, tables: Set<string>): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!tables.has("project_sources")) return out;
+  if (!hasAllColumns(db, "project_sources", ["project_id", "path"])) return out;
+  const orderCol = hasAllColumns(db, "project_sources", ["is_default"]) ? "ORDER BY is_default DESC" : "";
+  const rows = db.prepare(`SELECT project_id, path FROM project_sources ${orderCol}`).all() as Array<{
+    project_id: string;
+    path: string | null;
+  }>;
+  for (const r of rows) {
+    if (r.project_id && typeof r.path === "string" && r.path.trim() && !out.has(r.project_id)) {
+      out.set(r.project_id, r.path.trim());
+    }
+  }
+  return out;
+}
+
+function loadBbChildrenMap(db: DatabaseSync): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  if (!hasAllColumns(db, "threads", ["id", "parent_thread_id"])) return out;
+  const deletedFilter = hasAllColumns(db, "threads", ["deleted_at"]) ? "AND deleted_at IS NULL" : "";
+  const rows = db
+    .prepare(`SELECT id, parent_thread_id FROM threads WHERE parent_thread_id IS NOT NULL ${deletedFilter} ORDER BY created_at ASC, id ASC`)
+    .all() as Array<{ id: string; parent_thread_id: string }>;
+  for (const r of rows) {
+    if (!r.parent_thread_id || !r.id) continue;
+    const list = out.get(r.parent_thread_id) ?? [];
+    list.push(r.id);
+    out.set(r.parent_thread_id, list);
+  }
+  return out;
+}
+
+function loadBbMessageCounts(db: DatabaseSync, tables: Set<string>): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!tables.has("events") || !hasAllColumns(db, "events", ["thread_id", "type", "item_kind"])) return out;
+  const rows = db
+    .prepare(
+      `SELECT thread_id, COUNT(*) AS c FROM events
+       WHERE type = 'client/turn/requested' OR (type = 'item/completed' AND item_kind = 'agentMessage')
+       GROUP BY thread_id`,
+    )
+    .all() as Array<{ thread_id: string; c: number }>;
+  for (const r of rows) {
+    out.set(String(r.thread_id), Number(r.c));
+  }
+  return out;
+}
+
+/**
+ * Scan root `bb` threads (newest first), computing real `cwd`, `messageCount`,
+ * and recursive cycle-guarded `subagentCount` for each root.
+ */
+export function scanBbThreads(dbPath: string, opts: { limit?: number } = {}): ExternalBbThreadMeta[] {
+  if (!dbPath || !existsSync(dbPath)) return [];
+  let db: DatabaseSync | null = null;
+  try {
+    db = openReadOnly(dbPath);
+    const tables = tableNames(db);
+    if (!tables.has("threads")) return [];
+    if (!hasAllColumns(db, "threads", ["id", "title", "created_at", "updated_at"])) return [];
+    const limit = Math.max(1, Math.min(opts.limit ?? 200, 2000));
+    const hasParent = hasAllColumns(db, "threads", ["parent_thread_id"]);
+    const hasDeleted = hasAllColumns(db, "threads", ["deleted_at"]);
+    const hasProject = hasAllColumns(db, "threads", ["project_id"]);
+    const hasModel = hasAllColumns(db, "threads", ["model_override", "provider_id"]);
+    const hasStatus = hasAllColumns(db, "threads", ["status"]);
+    const whereClauses: string[] = [];
+    if (hasParent) whereClauses.push("parent_thread_id IS NULL");
+    if (hasDeleted) whereClauses.push("deleted_at IS NULL");
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
+    const extraCols = [
+      hasProject ? "project_id" : "NULL AS project_id",
+      hasModel ? "model_override, provider_id" : "NULL AS model_override, NULL AS provider_id",
+      hasParent ? "parent_thread_id" : "NULL AS parent_thread_id",
+      hasStatus ? "status" : "NULL AS status",
+    ].join(", ");
+    const rows = db
+      .prepare(`SELECT id, title, ${extraCols}, created_at, updated_at FROM threads ${whereSql} ORDER BY updated_at DESC LIMIT ?`)
+      .all(limit) as Array<Record<string, unknown>>;
+    const cwds = loadBbProjectCwds(db, tables);
+    const childrenMap = loadBbChildrenMap(db);
+    const msgCounts = loadBbMessageCounts(db, tables);
+    return rows.map((r) => {
+      const id = String(r.id);
+      const projectId = typeof r.project_id === "string" && r.project_id ? r.project_id : null;
+      return {
+        source: "bb" as const,
+        id,
+        title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : null,
+        projectId,
+        cwd: projectId ? (cwds.get(projectId) ?? null) : null,
+        model: typeof r.model_override === "string" && r.model_override ? r.model_override : null,
+        providerId: typeof r.provider_id === "string" && r.provider_id ? r.provider_id : null,
+        parentThreadId: typeof r.parent_thread_id === "string" && r.parent_thread_id ? r.parent_thread_id : null,
+        status: typeof r.status === "string" && r.status ? r.status : null,
+        createdAt: parseExternalTimestampMs(r.created_at),
+        updatedAt: parseExternalTimestampMs(r.updated_at),
+        messageCount: msgCounts.get(id) ?? 0,
+        subagentCount: collectDescendants(id, childrenMap).length,
+      };
+    });
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+/** Read metadata for a single `bb` thread (root or child). */
+export function readBbThreadMeta(dbPath: string, threadId: string): ExternalBbThreadMeta | null {
+  if (!dbPath || !threadId || !existsSync(dbPath)) return null;
+  let db: DatabaseSync | null = null;
+  try {
+    db = openReadOnly(dbPath);
+    const tables = tableNames(db);
+    if (!tables.has("threads") || !hasAllColumns(db, "threads", ["id", "title", "created_at", "updated_at"])) return null;
+    const hasParent = hasAllColumns(db, "threads", ["parent_thread_id"]);
+    const hasProject = hasAllColumns(db, "threads", ["project_id"]);
+    const hasModel = hasAllColumns(db, "threads", ["model_override", "provider_id"]);
+    const hasStatus = hasAllColumns(db, "threads", ["status"]);
+    const extraCols = [
+      hasProject ? "project_id" : "NULL AS project_id",
+      hasModel ? "model_override, provider_id" : "NULL AS model_override, NULL AS provider_id",
+      hasParent ? "parent_thread_id" : "NULL AS parent_thread_id",
+      hasStatus ? "status" : "NULL AS status",
+    ].join(", ");
+    const r = db
+      .prepare(`SELECT id, title, ${extraCols}, created_at, updated_at FROM threads WHERE id = ? LIMIT 1`)
+      .get(threadId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    const cwds = loadBbProjectCwds(db, tables);
+    const childrenMap = loadBbChildrenMap(db);
+    const msgCounts = loadBbMessageCounts(db, tables);
+    const projectId = typeof r.project_id === "string" && r.project_id ? r.project_id : null;
+    return {
+      source: "bb",
+      id: String(r.id),
+      title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : null,
+      projectId,
+      cwd: projectId ? (cwds.get(projectId) ?? null) : null,
+      model: typeof r.model_override === "string" && r.model_override ? r.model_override : null,
+      providerId: typeof r.provider_id === "string" && r.provider_id ? r.provider_id : null,
+      parentThreadId: typeof r.parent_thread_id === "string" && r.parent_thread_id ? r.parent_thread_id : null,
+      status: typeof r.status === "string" && r.status ? r.status : null,
+      createdAt: parseExternalTimestampMs(r.created_at),
+      updatedAt: parseExternalTimestampMs(r.updated_at),
+      messageCount: msgCounts.get(String(r.id)) ?? 0,
+      subagentCount: collectDescendants(String(r.id), childrenMap).length,
+    };
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+/** Recursively list all descendant subagent/child threads of a `bb` root thread (cycle-guarded). */
+export function readBbThreadChildrenTree(dbPath: string, rootThreadId: string): ExternalChildRef[] {
+  if (!dbPath || !rootThreadId || !existsSync(dbPath)) return [];
+  let db: DatabaseSync | null = null;
+  try {
+    db = openReadOnly(dbPath);
+    const tables = tableNames(db);
+    if (!tables.has("threads") || !hasAllColumns(db, "threads", ["id", "parent_thread_id"])) return [];
+    const childrenMap = loadBbChildrenMap(db);
+    const desc = collectDescendants(rootThreadId, childrenMap);
+    if (desc.length === 0) return [];
+    const stmt = db.prepare(`SELECT id, title, model_override, status, created_at, updated_at FROM threads WHERE id = ? LIMIT 1`);
+    const out: ExternalChildRef[] = [];
+    for (const d of desc) {
+      const r = stmt.get(d.id) as Record<string, unknown> | undefined;
+      if (!r) continue;
+      out.push({
+        id: d.id,
+        parentId: d.parentId,
+        title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : null,
+        model: typeof r.model_override === "string" && r.model_override ? r.model_override : null,
+        status: typeof r.status === "string" && r.status ? r.status : null,
+        depth: d.depth,
+        createdAt: parseExternalTimestampMs(r.created_at),
+        updatedAt: parseExternalTimestampMs(r.updated_at),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+/** Read conversation-relevant events for one `bb` thread in sequence order. */
+export function readBbThreadEvents(dbPath: string, threadId: string): ExternalBbEventRow[] {
+  if (!dbPath || !threadId || !existsSync(dbPath)) return [];
+  let db: DatabaseSync | null = null;
+  try {
+    db = openReadOnly(dbPath);
+    const tables = tableNames(db);
+    if (!tables.has("events")) return [];
+    if (!hasAllColumns(db, "events", ["id", "thread_id", "sequence", "type", "item_id", "item_kind", "data", "created_at"])) return [];
+    const rows = db
+      .prepare(
+        `SELECT id, thread_id, sequence, type, item_id, item_kind, data, created_at
+         FROM events
+         WHERE thread_id = ?
+           AND type IN ('client/turn/requested', 'item/completed', 'turn/completed', 'provider/error')
+         ORDER BY sequence ASC`,
+      )
+      .all(threadId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      threadId: String(r.thread_id),
+      sequence: Number(r.sequence ?? 0),
+      type: String(r.type ?? ""),
+      itemId: typeof r.item_id === "string" ? r.item_id : null,
+      itemKind: typeof r.item_kind === "string" ? r.item_kind : null,
+      data: typeof r.data === "string" ? r.data : null,
+      createdAt: parseExternalTimestampMs(r.created_at),
+    }));
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+function loadT3ProjectCwds(db: DatabaseSync, tables: Set<string>): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!tables.has("projection_projects") || !hasAllColumns(db, "projection_projects", ["project_id", "workspace_root"])) return out;
+  const rows = db.prepare(`SELECT project_id, workspace_root FROM projection_projects`).all() as Array<{
+    project_id: string;
+    workspace_root: string | null;
+  }>;
+  for (const r of rows) {
+    if (r.project_id && typeof r.workspace_root === "string" && r.workspace_root.trim()) {
+      out.set(r.project_id, r.workspace_root.trim());
+    }
+  }
+  return out;
+}
+
+function loadT3SubagentEdges(
+  db: DatabaseSync,
+  tables: Set<string>,
+): {
+  childrenByParent: Map<string, string[]>;
+  parentByChild: Map<string, string>;
+  metaByChild: Map<string, { title: string | null; model: string | null; status: string | null }>;
+} {
+  const childrenByParent = new Map<string, string[]>();
+  const parentByChild = new Map<string, string>();
+  const metaByChild = new Map<string, { title: string | null; model: string | null; status: string | null }>();
+  if (!tables.has("orchestration_v2_projection_subagents")) return { childrenByParent, parentByChild, metaByChild };
+  if (!hasAllColumns(db, "orchestration_v2_projection_subagents", ["thread_id", "child_thread_id"])) {
+    return { childrenByParent, parentByChild, metaByChild };
+  }
+  const hasStatus = hasAllColumns(db, "orchestration_v2_projection_subagents", ["status"]);
+  const hasPayload = hasAllColumns(db, "orchestration_v2_projection_subagents", ["payload_json"]);
+  const rows = db
+    .prepare(
+      `SELECT thread_id, child_thread_id${hasStatus ? ", status" : ""}${hasPayload ? ", payload_json" : ""}
+       FROM orchestration_v2_projection_subagents
+       WHERE child_thread_id IS NOT NULL`,
+    )
+    .all() as Array<Record<string, unknown>>;
+  for (const r of rows) {
+    const parentId = typeof r.thread_id === "string" ? r.thread_id : "";
+    const childId = typeof r.child_thread_id === "string" ? r.child_thread_id : "";
+    if (!parentId || !childId) continue;
+    const list = childrenByParent.get(parentId) ?? [];
+    if (!list.includes(childId)) list.push(childId);
+    childrenByParent.set(parentId, list);
+    if (!parentByChild.has(childId)) parentByChild.set(childId, parentId);
+    const payload = hasPayload ? safeJson(r.payload_json) : {};
+    const ms = payload.modelSelection as Record<string, unknown> | undefined;
+    metaByChild.set(childId, {
+      title: typeof payload.title === "string" && payload.title.trim() ? payload.title.trim() : null,
+      model:
+        typeof payload.model === "string" && payload.model
+          ? payload.model
+          : ms && typeof ms.model === "string" && ms.model
+            ? ms.model
+            : null,
+      status: typeof r.status === "string" && r.status ? r.status : null,
+    });
+  }
+  return { childrenByParent, parentByChild, metaByChild };
+}
+
+function loadT3MessageCounts(db: DatabaseSync, tables: Set<string>): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!tables.has("orchestration_v2_projection_messages") || !hasAllColumns(db, "orchestration_v2_projection_messages", ["thread_id"])) return out;
+  const rows = db
+    .prepare(`SELECT thread_id, COUNT(*) AS c FROM orchestration_v2_projection_messages GROUP BY thread_id`)
+    .all() as Array<{ thread_id: string; c: number }>;
+  for (const r of rows) {
+    out.set(String(r.thread_id), Number(r.c));
+  }
+  return out;
+}
+
+function extractT3Model(payloadJson: unknown): string | null {
+  const payload = safeJson(payloadJson);
+  const ms = payload.modelSelection as Record<string, unknown> | undefined;
+  if (ms && typeof ms.model === "string" && ms.model.trim()) return ms.model.trim();
+  if (typeof payload.model === "string" && payload.model.trim()) return payload.model.trim();
+  return null;
+}
+
+/** Scan root T3 Code threads (newest first), excluding child subagent threads. */
+export function scanT3Threads(dbPath: string, opts: { limit?: number } = {}): ExternalT3ThreadMeta[] {
+  if (!dbPath || !existsSync(dbPath)) return [];
+  let db: DatabaseSync | null = null;
+  try {
+    db = openReadOnly(dbPath);
+    const tables = tableNames(db);
+    if (!tables.has("orchestration_v2_projection_threads")) return [];
+    if (!hasAllColumns(db, "orchestration_v2_projection_threads", ["thread_id", "title", "created_at", "updated_at"])) return [];
+    const limit = Math.max(1, Math.min(opts.limit ?? 200, 2000));
+    const hasDeleted = hasAllColumns(db, "orchestration_v2_projection_threads", ["deleted_at"]);
+    const hasProject = hasAllColumns(db, "orchestration_v2_projection_threads", ["project_id"]);
+    const hasProvider = hasAllColumns(db, "orchestration_v2_projection_threads", ["default_provider"]);
+    const hasPayload = hasAllColumns(db, "orchestration_v2_projection_threads", ["payload_json"]);
+    const whereSql = hasDeleted ? "WHERE deleted_at IS NULL" : "";
+    const extraCols = [
+      hasProject ? "project_id" : "NULL AS project_id",
+      hasProvider ? "default_provider" : "NULL AS default_provider",
+      hasPayload ? "payload_json" : "NULL AS payload_json",
+    ].join(", ");
+    const rows = db
+      .prepare(
+        `SELECT thread_id, title, ${extraCols}, created_at, updated_at
+         FROM orchestration_v2_projection_threads ${whereSql}`,
+      )
+      .all() as Array<Record<string, unknown>>;
+    const cwds = loadT3ProjectCwds(db, tables);
+    const { childrenByParent, parentByChild } = loadT3SubagentEdges(db, tables);
+    const msgCounts = loadT3MessageCounts(db, tables);
+    const results: ExternalT3ThreadMeta[] = [];
+    for (const r of rows) {
+      const id = String(r.thread_id);
+      if (parentByChild.has(id)) continue; // keep child subagents nested under roots
+      const projectId = typeof r.project_id === "string" && r.project_id ? r.project_id : null;
+      results.push({
+        source: "t3",
+        id,
+        title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : null,
+        projectId,
+        cwd: projectId ? (cwds.get(projectId) ?? null) : null,
+        model: extractT3Model(r.payload_json),
+        provider: typeof r.default_provider === "string" && r.default_provider ? r.default_provider : null,
+        parentThreadId: null,
+        createdAt: parseExternalTimestampMs(r.created_at),
+        updatedAt: parseExternalTimestampMs(r.updated_at),
+        messageCount: msgCounts.get(id) ?? 0,
+        subagentCount: collectDescendants(id, childrenByParent).length,
+      });
+    }
+    results.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    return results.slice(0, limit);
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+/** Read metadata for a single T3 Code thread (root or child). */
+export function readT3ThreadMeta(dbPath: string, threadId: string): ExternalT3ThreadMeta | null {
+  if (!dbPath || !threadId || !existsSync(dbPath)) return null;
+  let db: DatabaseSync | null = null;
+  try {
+    db = openReadOnly(dbPath);
+    const tables = tableNames(db);
+    if (!tables.has("orchestration_v2_projection_threads")) return null;
+    const hasProject = hasAllColumns(db, "orchestration_v2_projection_threads", ["project_id"]);
+    const hasProvider = hasAllColumns(db, "orchestration_v2_projection_threads", ["default_provider"]);
+    const hasPayload = hasAllColumns(db, "orchestration_v2_projection_threads", ["payload_json"]);
+    const extraCols = [
+      hasProject ? "project_id" : "NULL AS project_id",
+      hasProvider ? "default_provider" : "NULL AS default_provider",
+      hasPayload ? "payload_json" : "NULL AS payload_json",
+    ].join(", ");
+    const r = db
+      .prepare(`SELECT thread_id, title, ${extraCols}, created_at, updated_at FROM orchestration_v2_projection_threads WHERE thread_id = ? LIMIT 1`)
+      .get(threadId) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    const cwds = loadT3ProjectCwds(db, tables);
+    const { childrenByParent, parentByChild } = loadT3SubagentEdges(db, tables);
+    const msgCounts = loadT3MessageCounts(db, tables);
+    const id = String(r.thread_id);
+    const projectId = typeof r.project_id === "string" && r.project_id ? r.project_id : null;
+    return {
+      source: "t3",
+      id,
+      title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : null,
+      projectId,
+      cwd: projectId ? (cwds.get(projectId) ?? null) : null,
+      model: extractT3Model(r.payload_json),
+      provider: typeof r.default_provider === "string" && r.default_provider ? r.default_provider : null,
+      parentThreadId: parentByChild.get(id) ?? null,
+      createdAt: parseExternalTimestampMs(r.created_at),
+      updatedAt: parseExternalTimestampMs(r.updated_at),
+      messageCount: msgCounts.get(id) ?? 0,
+      subagentCount: collectDescendants(id, childrenByParent).length,
+    };
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+/** Recursively list all descendant subagent threads of a T3 Code root thread (cycle-guarded). */
+export function readT3ThreadChildrenTree(dbPath: string, rootThreadId: string): ExternalChildRef[] {
+  if (!dbPath || !rootThreadId || !existsSync(dbPath)) return [];
+  let db: DatabaseSync | null = null;
+  try {
+    db = openReadOnly(dbPath);
+    const tables = tableNames(db);
+    if (!tables.has("orchestration_v2_projection_threads")) return [];
+    const { childrenByParent, metaByChild } = loadT3SubagentEdges(db, tables);
+    const desc = collectDescendants(rootThreadId, childrenByParent);
+    if (desc.length === 0) return [];
+    const hasPayload = hasAllColumns(db, "orchestration_v2_projection_threads", ["payload_json"]);
+    const stmt = db.prepare(
+      `SELECT thread_id, title${hasPayload ? ", payload_json" : ""}, created_at, updated_at FROM orchestration_v2_projection_threads WHERE thread_id = ? LIMIT 1`,
+    );
+    const out: ExternalChildRef[] = [];
+    for (const d of desc) {
+      const r = stmt.get(d.id) as Record<string, unknown> | undefined;
+      const edgeMeta = metaByChild.get(d.id);
+      if (!r && !edgeMeta) continue;
+      out.push({
+        id: d.id,
+        parentId: d.parentId,
+        title:
+          (r && typeof r.title === "string" && r.title.trim() ? r.title.trim() : null) ??
+          edgeMeta?.title ??
+          null,
+        model: (r ? extractT3Model(r.payload_json) : null) ?? edgeMeta?.model ?? null,
+        status: edgeMeta?.status ?? null,
+        depth: d.depth,
+        createdAt: r ? parseExternalTimestampMs(r.created_at) : null,
+        updatedAt: r ? parseExternalTimestampMs(r.updated_at) : null,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+/** Read messages for one T3 Code thread in chronological order. */
+export function readT3ThreadMessages(dbPath: string, threadId: string): ExternalT3MessageRow[] {
+  if (!dbPath || !threadId || !existsSync(dbPath)) return [];
+  let db: DatabaseSync | null = null;
+  try {
+    db = openReadOnly(dbPath);
+    const tables = tableNames(db);
+    if (!tables.has("orchestration_v2_projection_messages")) return [];
+    if (!hasAllColumns(db, "orchestration_v2_projection_messages", ["message_id", "thread_id", "role", "payload_json", "created_at"])) return [];
+    const rows = db
+      .prepare(
+        `SELECT message_id, thread_id, role, payload_json, created_at
+         FROM orchestration_v2_projection_messages
+         WHERE thread_id = ?
+         ORDER BY created_at ASC, message_id ASC`,
+      )
+      .all(threadId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.message_id),
+      threadId: String(r.thread_id),
+      role: String(r.role ?? ""),
+      payloadJson: typeof r.payload_json === "string" ? r.payload_json : "{}",
+      createdAt: parseExternalTimestampMs(r.created_at),
+    }));
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+/** Read turn items for one T3 Code thread in ordinal order. */
+export function readT3ThreadTurnItems(dbPath: string, threadId: string): ExternalT3TurnItemRow[] {
+  if (!dbPath || !threadId || !existsSync(dbPath)) return [];
+  let db: DatabaseSync | null = null;
+  try {
+    db = openReadOnly(dbPath);
+    const tables = tableNames(db);
+    if (!tables.has("orchestration_v2_projection_turn_items")) return [];
+    if (!hasAllColumns(db, "orchestration_v2_projection_turn_items", ["thread_id", "ordinal", "payload_json"])) return [];
+    const hasRunId = hasAllColumns(db, "orchestration_v2_projection_turn_items", ["run_id"]);
+    const hasStatus = hasAllColumns(db, "orchestration_v2_projection_turn_items", ["status"]);
+    const hasStarted = hasAllColumns(db, "orchestration_v2_projection_turn_items", ["started_at"]);
+    const hasCompleted = hasAllColumns(db, "orchestration_v2_projection_turn_items", ["completed_at"]);
+    const rows = db
+      .prepare(
+        `SELECT rowid AS rid, thread_id, ${hasRunId ? "run_id" : "NULL AS run_id"}, ordinal,
+                ${hasStatus ? "status" : "NULL AS status"}, payload_json,
+                ${hasStarted ? "started_at" : "NULL AS started_at"},
+                ${hasCompleted ? "completed_at" : "NULL AS completed_at"}
+         FROM orchestration_v2_projection_turn_items
+         WHERE thread_id = ?
+         ORDER BY ordinal ASC, rowid ASC`,
+      )
+      .all(threadId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: `item_${String(r.rid)}`,
+      threadId: String(r.thread_id),
+      runId: typeof r.run_id === "string" ? r.run_id : null,
+      ordinal: Number(r.ordinal ?? 0),
+      status: typeof r.status === "string" ? r.status : null,
+      payloadJson: typeof r.payload_json === "string" ? r.payload_json : "{}",
+      startedAt: parseExternalTimestampMs(r.started_at),
+      completedAt: parseExternalTimestampMs(r.completed_at),
+    }));
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+/**
+ * Write a synthetic `bb`-shaped SQLite database for unit tests ONLY.
+ * Includes a parent → child → grandchild tree, optional cycle edge, and
+ * project_sources cwd mapping.
+ */
+export function writeSyntheticBbDb(dbPath: string, opts: { withCycle?: boolean } = {}): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, created_at INTEGER, updated_at INTEGER, deleted_at INTEGER, git_remote_url TEXT);
+      CREATE TABLE project_sources (id TEXT PRIMARY KEY, project_id TEXT, type TEXT, host_id TEXT, path TEXT, is_default INTEGER, created_at INTEGER, updated_at INTEGER);
+      CREATE TABLE threads (id TEXT PRIMARY KEY, project_id TEXT, provider_id TEXT, model_override TEXT, title TEXT, status TEXT, parent_thread_id TEXT, created_at INTEGER, updated_at INTEGER, deleted_at INTEGER);
+      CREATE TABLE events (id TEXT PRIMARY KEY, thread_id TEXT, turn_id TEXT, sequence INTEGER, type TEXT, item_id TEXT, item_kind TEXT, data TEXT, created_at INTEGER);
+    `);
+    db.prepare(`INSERT INTO projects VALUES (?,?,?,?,?,?)`).run("proj_1", "Demo", 1000, 2000, null, null);
+    db.prepare(`INSERT INTO project_sources VALUES (?,?,?,?,?,?,?,?)`).run("ps_1", "proj_1", "local", "h1", "/work/demo", 1, 1000, 2000);
+    const insT = db.prepare(`INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?,?)`);
+    insT.run("bb_root", "proj_1", "claude", "claude-sonnet-4", "Build feature X", "idle", opts.withCycle ? "bb_grandchild" : null, 1000, 5000, null);
+    insT.run("bb_child", "proj_1", "claude", "claude-sonnet-4", "Subagent: Research", "idle", "bb_root", 2000, 4000, null);
+    insT.run("bb_grandchild", "proj_1", "claude", "claude-haiku-4", "Subagent: Check tests", "idle", "bb_child", 3000, 3500, null);
+    insT.run("bb_deleted", "proj_1", "claude", null, "Deleted thread", "idle", null, 500, 600, 999);
+    const insE = db.prepare(`INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?)`);
+    insE.run("e1", "bb_root", "t1", 1, "client/turn/requested", null, null, JSON.stringify({ input: [{ type: "text", text: "Please build feature X with token sk-secret1234567890" }] }), 1000);
+    insE.run("e2", "bb_root", "t1", 2, "item/completed", "r1", "reasoning", JSON.stringify({ item: { type: "reasoning", id: "r1", summary: ["Planning feature X"] } }), 1100);
+    insE.run("e3", "bb_root", "t1", 3, "item/completed", "c1", "commandExecution", JSON.stringify({ item: { type: "commandExecution", id: "c1", command: "pnpm test", aggregatedOutput: "ok", exitCode: 0 } }), 1200);
+    insE.run("e4", "bb_root", "t1", 4, "item/completed", "a1", "agentMessage", JSON.stringify({ item: { type: "agentMessage", id: "a1", text: "Feature X is ready!" } }), 1300);
+    insE.run("e5", "bb_child", "t2", 1, "client/turn/requested", null, null, JSON.stringify({ input: [{ type: "text", text: "Research existing patterns" }] }), 2000);
+    insE.run("e6", "bb_child", "t2", 2, "item/completed", "a2", "agentMessage", JSON.stringify({ item: { type: "agentMessage", id: "a2", text: "Found 3 patterns." } }), 2100);
+    insE.run("e7", "bb_grandchild", "t3", 1, "client/turn/requested", null, null, JSON.stringify({ input: [{ type: "text", text: "Verify unit tests" }] }), 3000);
+    insE.run("e8", "bb_grandchild", "t3", 2, "item/completed", "a3", "agentMessage", JSON.stringify({ item: { type: "agentMessage", id: "a3", text: "All tests pass." } }), 3100);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Write a synthetic T3 Code `statev2.sqlite` database for unit tests ONLY.
+ * Includes a parent → child → grandchild subagent tree and optional cycle edge.
+ */
+export function writeSyntheticT3Db(dbPath: string, opts: { withCycle?: boolean } = {}): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT);
+      CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT, created_at TEXT, updated_at TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, child_thread_id TEXT, origin TEXT, status TEXT, provider TEXT, driver TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_turn_items (thread_id TEXT, run_id TEXT, ordinal INTEGER, status TEXT, started_at TEXT, completed_at TEXT, payload_json TEXT);
+    `);
+    db.prepare(`INSERT INTO projection_projects VALUES (?,?,?)`).run("p1", "Noodlecup", "/work/noodlecup");
+    const insT = db.prepare(`INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)`);
+    insT.run("t3_root", "p1", "Implement importer", "pi", "2026-12-20T10:00:00.000Z", "2026-12-20T12:00:00.000Z", null, JSON.stringify({ modelSelection: { instanceId: "pi", model: "qwen4-35b" } }));
+    insT.run("t3_child", "p1", "Audit schemas", "pi", "2026-12-20T10:05:00.000Z", "2026-12-20T11:00:00.000Z", null, JSON.stringify({ modelSelection: { instanceId: "pi", model: "qwen4-35b" } }));
+    insT.run("t3_grand", "p1", "Check edge cases", "pi", "2026-12-20T10:10:00.000Z", "2026-12-20T10:30:00.000Z", null, JSON.stringify({ modelSelection: { instanceId: "pi", model: "qwen4-35b" } }));
+    insT.run("t3_del", "p1", "Deleted", "pi", "2026-12-19T10:00:00.000Z", "2026-12-19T10:00:00.000Z", "2026-12-19T11:00:00.000Z", "{}");
+    const insS = db.prepare(`INSERT INTO orchestration_v2_projection_subagents VALUES (?,?,?,?,?,?,?,?,?)`);
+    insS.run("sub_1", "t3_root", "r1", "t3_child", "delegate", "completed", "pi", "pi", JSON.stringify({ title: "Audit schemas", model: "qwen4-35b" }));
+    insS.run("sub_2", "t3_child", "r2", "t3_grand", "delegate", "completed", "pi", "pi", JSON.stringify({ title: "Check edge cases", model: "qwen4-35b" }));
+    if (opts.withCycle) {
+      insS.run("sub_cyc", "t3_grand", "r3", "t3_root", "delegate", "completed", "pi", "pi", JSON.stringify({ title: "Cycle" }));
+    }
+    const insM = db.prepare(`INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?)`);
+    insM.run("m1", "t3_root", "r1", "user", "2026-12-20T10:00:00.000Z", "2026-12-20T10:00:00.000Z", JSON.stringify({ text: "Implement bb importer with Bearer abcdefghijklmnopqrstuvwxyz" }));
+    insM.run("m2", "t3_root", "r1", "assistant", "2026-12-20T10:01:00.000Z", "2026-12-20T10:01:00.000Z", JSON.stringify({ text: "On it — delegating schema audit." }));
+    insM.run("m3", "t3_child", "r2", "user", "2026-12-20T10:05:00.000Z", "2026-12-20T10:05:00.000Z", JSON.stringify({ text: "Audit bb and t3 schemas" }));
+    insM.run("m4", "t3_child", "r2", "assistant", "2026-12-20T10:06:00.000Z", "2026-12-20T10:06:00.000Z", JSON.stringify({ text: "Schemas verified." }));
+    insM.run("m5", "t3_grand", "r3", "user", "2026-12-20T10:10:00.000Z", "2026-12-20T10:10:00.000Z", JSON.stringify({ text: "Check cycle guards" }));
+    insM.run("m6", "t3_grand", "r3", "assistant", "2026-12-20T10:11:00.000Z", "2026-12-20T10:11:00.000Z", JSON.stringify({ text: "Cycle guard solid." }));
+    const insI = db.prepare(`INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?)`);
+    insI.run("t3_root", "r1", 1, "completed", "2026-12-20T10:00:30.000Z", "2026-12-20T10:00:40.000Z", JSON.stringify({ type: "reasoning", text: "Checking live schema" }));
+    insI.run("t3_root", "r1", 2, "completed", "2026-12-20T10:00:45.000Z", "2026-12-20T10:00:50.000Z", JSON.stringify({ type: "dynamic_tool", toolName: "read_file", output: "ok" }));
+  } finally {
+    db.close();
+  }
+}

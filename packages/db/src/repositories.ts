@@ -123,6 +123,9 @@ function toThread(r: any): ThreadRecord {
     autoResumeAt: r.auto_resume_at ?? null,
     autoResumeCancelled: Number(r.auto_resume_cancelled ?? 0) !== 0,
     workspaceMode: (r.workspace_mode === "worktree" ? "worktree" : "shared") as WorkspaceMode,
+    parentThreadId: r.parent_thread_id ?? null,
+    forkSourceJson: r.fork_source_json ?? null,
+    importKey: r.import_key ?? null,
     createdAt: r.created_at, updatedAt: r.updated_at,
   };
 }
@@ -425,21 +428,42 @@ export class ThreadsRepository {
     const r = this.db.prepare(`SELECT * FROM threads WHERE harness_session_id=? LIMIT 1`).get(harnessSessionId) as any;
     return r ? toThread(r) : null;
   }
+  /** Dedupe lookup for forked external imports (`import_key` column, independent of `harness_session_id`). */
+  findByImportKey(importKey: string): ThreadRecord | null {
+    const r = this.db.prepare(`SELECT * FROM threads WHERE import_key=? LIMIT 1`).get(importKey) as any;
+    return r ? toThread(r) : null;
+  }
+  /** List direct child/subagent threads for a given parent thread ID. */
+  listChildren(parentThreadId: string): ThreadRecord[] {
+    return (this.db.prepare(`SELECT * FROM threads WHERE parent_thread_id=? ORDER BY created_at ASC, id ASC`).all(parentThreadId) as any[]).map(toThread);
+  }
   /** All `import:<source>:<id>` keys currently stored on Noodlecup threads. */
   listImportedSessionKeys(): Set<string> {
     const rows = this.db
-      .prepare(`SELECT harness_session_id FROM threads WHERE harness_session_id LIKE 'import:%'`)
-      .all() as Array<{ harness_session_id: string }>;
-    return new Set(rows.map((r) => r.harness_session_id));
+      .prepare(`SELECT harness_session_id, import_key FROM threads WHERE harness_session_id LIKE 'import:%' OR import_key IS NOT NULL`)
+      .all() as Array<{ harness_session_id: string | null; import_key: string | null }>;
+    const out = new Set<string>();
+    for (const r of rows) {
+      if (r.harness_session_id && r.harness_session_id.startsWith("import:")) out.add(r.harness_session_id);
+      if (r.import_key) out.add(r.import_key);
+    }
+    return out;
   }
   /**
-   * Import an external historical session (docs/session-import-blueprint.md §2):
-   * real source timestamps, `harnessSessionId` dedupe key, and
-   * `lastReadAt = updatedAt` so imported history never raises unread badges.
+   * Import an external historical session (docs/session-import-blueprint.md §2,
+   * docs/bb-and-t3-fork-import-blueprint.md §3):
+   * real source timestamps, optional `harnessSessionId` (null in fork mode so
+   * the next user turn starts a live session seeded with handoff context),
+   * `importKey` for idempotent deduplication, optional `parentThreadId` and
+   * `forkSourceJson`, and `lastReadAt = updatedAt` so imported history never
+   * raises unread badges.
    */
   createImported(input: {
     title: string;
-    harnessSessionId: string;
+    harnessSessionId: string | null;
+    importKey?: string | null;
+    parentThreadId?: string | null;
+    forkSourceJson?: string | null;
     profileId: string;
     projectId?: string | null;
     model?: string | null;
@@ -453,10 +477,13 @@ export class ThreadsRepository {
       pinnedAt: null, archivedAt: null, lastReadAt: input.updatedAt, notificationLevel: "inherit",
       snoozedUntil: null, settledAt: null, autoResumeAt: null, autoResumeCancelled: false,
       workspaceMode: "shared",
+      parentThreadId: input.parentThreadId ?? null,
+      forkSourceJson: input.forkSourceJson ?? null,
+      importKey: input.importKey ?? null,
       createdAt: input.createdAt, updatedAt: input.updatedAt,
     };
-    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,snoozed_until,settled_at,auto_resume_at,auto_resume_cancelled,workspace_mode,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.pinnedAt ?? null, rec.archivedAt ?? null, rec.lastReadAt ?? 0, rec.notificationLevel ?? "inherit", rec.snoozedUntil ?? null, rec.settledAt ?? null, rec.autoResumeAt ?? null, rec.autoResumeCancelled ? 1 : 0, rec.workspaceMode ?? "shared", rec.createdAt, rec.updatedAt);
+    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,snoozed_until,settled_at,auto_resume_at,auto_resume_cancelled,workspace_mode,parent_thread_id,fork_source_json,import_key,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.pinnedAt ?? null, rec.archivedAt ?? null, rec.lastReadAt ?? 0, rec.notificationLevel ?? "inherit", rec.snoozedUntil ?? null, rec.settledAt ?? null, rec.autoResumeAt ?? null, rec.autoResumeCancelled ? 1 : 0, rec.workspaceMode ?? "shared", rec.parentThreadId ?? null, rec.forkSourceJson ?? null, rec.importKey ?? null, rec.createdAt, rec.updatedAt);
     return rec;
   }
   /** `undefined` → all threads, `null` → projectless only, id → that project's threads. Pinned first. */

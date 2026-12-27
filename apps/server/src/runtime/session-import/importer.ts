@@ -7,8 +7,12 @@ import { redactSecrets } from "../../security/redact.js";
 import { loadOpencodeSession, scanOpencode } from "./opencode-parser.js";
 import { discoverAntigravityTranscripts, parseAntigravityTranscriptFile } from "./antigravity-parser.js";
 import { discoverPiSessionFiles, parsePiSessionFile } from "./pi-parser.js";
+import { loadBbChildren, loadBbSession, scanBb } from "./bb-parser.js";
+import { loadT3Children, loadT3Session, scanT3 } from "./t3-parser.js";
 import {
+  IMPORT_SOURCES,
   importKey,
+  type DiscoveredChildSummary,
   type DiscoveredSession,
   type ImportItemInput,
   type ImportOutcome,
@@ -55,7 +59,13 @@ export function defaultSessionImportRoots(): SessionImportRoots {
     piSessionsDir: join(home, ".pi", "agent", "sessions"),
     opencodeDbPath: join(home, ".local", "share", "opencode", "opencode.db"),
     antigravityBrainDirs,
+    bbDbPath: join(home, ".bb", "bb.db"),
+    t3DbPath: join(home, ".t3", "userdata", "statev2.sqlite"),
   };
+}
+
+function isAlreadyImported(repos: Repositories, key: string): boolean {
+  return repos.threads.findByImportKey(key) !== null || repos.threads.findByHarnessSessionId(key) !== null;
 }
 
 function statusFor(
@@ -102,11 +112,36 @@ function loadParsed(source: ImportSource, item: ImportItemInput, roots: SessionI
     if (!metas.some((m) => m.id === item.id)) return null;
     return loadOpencodeSession(roots.opencodeDbPath, item.id);
   }
+  if (source === "bb") {
+    if (!roots.bbDbPath || !existsSync(roots.bbDbPath)) return null;
+    return loadBbSession(roots.bbDbPath, item.id);
+  }
+  if (source === "t3") {
+    if (!roots.t3DbPath || !existsSync(roots.t3DbPath)) return null;
+    return loadT3Session(roots.t3DbPath, item.id);
+  }
   const { files } = discoverAntigravityTranscripts(roots.antigravityBrainDirs, { limit: 2000 });
   const match = files.find((f) => f.id === item.id);
   if (!match) return null;
   if (!roots.antigravityBrainDirs.some((dir) => isWithinRoot(dir, match.path))) return null;
   return parseAntigravityTranscriptFile(resolve(match.path), match.id);
+}
+
+function loadChildrenForSource(source: ImportSource, id: string, roots: SessionImportRoots): DiscoveredChildSummary[] {
+  const raw =
+    source === "bb" && roots.bbDbPath
+      ? loadBbChildren(roots.bbDbPath, id)
+      : source === "t3" && roots.t3DbPath
+        ? loadT3Children(roots.t3DbPath, id)
+        : [];
+  return raw.map((c) => ({
+    id: c.id,
+    parentId: c.parentId,
+    title: c.title ? redactSecrets(c.title) : null,
+    model: c.model,
+    status: c.status,
+    depth: c.depth,
+  }));
 }
 
 /**
@@ -127,7 +162,7 @@ export function previewLocalSession(input: {
   const parsed = loadParsed(input.source, { source: input.source, id: input.id }, roots);
   if (!parsed) return null;
   const resolvedId = parsed.id || input.id;
-  const alreadyImported = input.repos.threads.findByHarnessSessionId(importKey(input.source, resolvedId)) !== null;
+  const alreadyImported = isAlreadyImported(input.repos, importKey(input.source, resolvedId));
   const messages: SessionPreviewMessage[] = parsed.messages.slice(0, maxMessages).map((msg) => {
     const redacted = redactSecrets(msg.text ?? "").trim();
     const truncated = redacted.length > maxChars;
@@ -139,6 +174,7 @@ export function previewLocalSession(input: {
       truncated,
     };
   });
+  const children = loadChildrenForSource(input.source, resolvedId, roots);
   return {
     source: input.source,
     id: resolvedId,
@@ -151,6 +187,7 @@ export function previewLocalSession(input: {
     alreadyImported,
     messages,
     truncatedMessages: parsed.messages.length > maxMessages,
+    children,
   };
 }
 
@@ -163,17 +200,16 @@ export function scanLocalSessions(input: {
 }): SessionScanResult {
   const roots = input.roots ?? defaultSessionImportRoots();
   const limit = Math.max(1, input.limit ?? 200);
-  const wanted: ImportSource[] = input.source && input.source !== "all" ? [input.source] : ["pi", "opencode", "antigravity"];
+  const wanted: ImportSource[] = input.source && input.source !== "all" ? [input.source] : [...IMPORT_SOURCES];
   const sources = {} as Record<ImportSource, SourceScanStatus>;
-  for (const s of ["pi", "opencode", "antigravity"] as const) {
+  for (const s of IMPORT_SOURCES) {
     if (!wanted.includes(s)) sources[s] = { available: false, root: null, sessionCount: 0, error: null };
   }
   const sessions: DiscoveredSession[] = [];
 
   const markImported = (list: DiscoveredSession[]): void => {
     for (const s of list) {
-      const found = input.repos.threads.findByHarnessSessionId(importKey(s.source, s.id));
-      s.alreadyImported = found !== null;
+      s.alreadyImported = isAlreadyImported(input.repos, importKey(s.source, s.id));
     }
   };
 
@@ -194,6 +230,7 @@ export function scanLocalSessions(input: {
         createdAt: parsed.createdAt,
         updatedAt: parsed.updatedAt,
         messageCount: parsed.messages.length,
+        subagentCount: 0,
         alreadyImported: false,
       });
     }
@@ -217,6 +254,7 @@ export function scanLocalSessions(input: {
       createdAt: m.createdAt,
       updatedAt: m.updatedAt,
       messageCount: m.messageCount,
+      subagentCount: 0,
       alreadyImported: false,
     }));
     markImported(list);
@@ -240,6 +278,7 @@ export function scanLocalSessions(input: {
         createdAt: parsed.createdAt,
         updatedAt: parsed.updatedAt,
         messageCount: parsed.messages.length,
+        subagentCount: 0,
         alreadyImported: false,
       });
     }
@@ -247,6 +286,52 @@ export function scanLocalSessions(input: {
     sessions.push(...list);
     const anyRoot = roots.antigravityBrainDirs.find((d) => existsSync(d)) ?? null;
     sources.antigravity = statusFor(anyRoot, anyRoot !== null, list.length, error, truncated);
+  }
+
+  if (wanted.includes("bb")) {
+    const dbPath = roots.bbDbPath ?? "";
+    const dbExists = Boolean(dbPath) && existsSync(dbPath);
+    const metas = dbExists ? scanBb(dbPath, limit + 1) : [];
+    const truncated = metas.length > limit;
+    const bounded = truncated ? metas.slice(0, limit) : metas;
+    const list: DiscoveredSession[] = bounded.map((m) => ({
+      source: "bb" as const,
+      id: m.id,
+      title: m.title ? truncateTitle(m.title) : `bb thread ${m.id.slice(0, 8)}`,
+      subtitle: m.cwd,
+      model: m.model,
+      createdAt: m.createdAt,
+      updatedAt: m.updatedAt,
+      messageCount: m.messageCount,
+      subagentCount: m.subagentCount,
+      alreadyImported: false,
+    }));
+    markImported(list);
+    sessions.push(...list);
+    sources.bb = statusFor(dbExists ? dbPath : null, dbExists, list.length, null, truncated);
+  }
+
+  if (wanted.includes("t3")) {
+    const dbPath = roots.t3DbPath ?? "";
+    const dbExists = Boolean(dbPath) && existsSync(dbPath);
+    const metas = dbExists ? scanT3(dbPath, limit + 1) : [];
+    const truncated = metas.length > limit;
+    const bounded = truncated ? metas.slice(0, limit) : metas;
+    const list: DiscoveredSession[] = bounded.map((m) => ({
+      source: "t3" as const,
+      id: m.id,
+      title: m.title ? truncateTitle(m.title) : `T3 Code thread ${m.id.slice(0, 8)}`,
+      subtitle: m.cwd,
+      model: m.model,
+      createdAt: m.createdAt,
+      updatedAt: m.updatedAt,
+      messageCount: m.messageCount,
+      subagentCount: m.subagentCount,
+      alreadyImported: false,
+    }));
+    markImported(list);
+    sessions.push(...list);
+    sources.t3 = statusFor(dbExists ? dbPath : null, dbExists, list.length, null, truncated);
   }
 
   sessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
@@ -325,11 +410,22 @@ export function importSessions(input: {
   items: ImportItemInput[];
   projectId?: string | null;
   profileId?: string | null;
+  includeSubagents?: boolean;
+  forkMode?: boolean;
   roots?: SessionImportRoots;
 }): ImportOutcome {
   const roots = input.roots ?? defaultSessionImportRoots();
+  const includeSubagents = input.includeSubagents ?? true;
+  const forkMode = input.forkMode ?? true;
   const { repos } = input;
-  const outcome: ImportOutcome = { imported: 0, skippedAlreadyImported: 0, failed: 0, threadIds: [], failures: [] };
+  const outcome: ImportOutcome = {
+    imported: 0,
+    skippedAlreadyImported: 0,
+    failed: 0,
+    threadIds: [],
+    subagentThreadIds: [],
+    failures: [],
+  };
 
   // Target resolution: explicit profile must exist; otherwise the first
   // existing profile is used; projectless threads are allowed (§4).
@@ -358,10 +454,59 @@ export function importSessions(input: {
     return outcome;
   }
 
+  const persistParsedThread = (opts: {
+    source: ImportSource;
+    externalId: string;
+    parsed: ParsedExternalSession;
+    parentThreadId: string | null;
+    childCount: number;
+  }) => {
+    const key = importKey(opts.source, opts.externalId);
+    const now = Date.now();
+    const createdAt = opts.parsed.createdAt ?? now;
+    const updatedAt = opts.parsed.updatedAt ?? createdAt;
+    const forkSourceJson = JSON.stringify({
+      source: opts.source,
+      externalId: opts.externalId,
+      originalTitle: opts.parsed.title,
+      childCount: opts.childCount,
+      importedAt: now,
+      forkMode,
+    });
+    // Fork mode: leave harnessSessionId = null and skip writing a fake
+    // `import:...` thread_sessions row so the user's VERY NEXT message starts
+    // a live provider session seeded via SessionManager.maybeQueueHandoff!
+    const thread = repos.threads.createImported({
+      title: fallbackTitle(opts.source, opts.parsed),
+      harnessSessionId: forkMode ? null : key,
+      importKey: key,
+      parentThreadId: opts.parentThreadId,
+      forkSourceJson,
+      profileId: profileId!,
+      projectId,
+      model: opts.parsed.model,
+      createdAt,
+      updatedAt,
+    });
+    if (!forkMode) {
+      // Legacy archive mode: non-resumable `import:` marker in thread_sessions.
+      repos.threadSessions.upsert({ threadId: thread.id, profileId: profileId!, harnessSessionId: key });
+    }
+    let seqFallback = updatedAt;
+    for (const msg of opts.parsed.messages) {
+      const at = msg.createdAt ?? seqFallback;
+      seqFallback = at;
+      for (const event of messagesToEvents(msg)) {
+        repos.threadEvents.appendImported(thread.id, IMPORT_ACTOR, event, at);
+      }
+    }
+    return thread;
+  };
+
   for (const item of input.items) {
     const key = importKey(item.source, item.id);
     try {
-      if (repos.threads.findByHarnessSessionId(key)) {
+      if (isAlreadyImported(repos, key)) {
         outcome.skippedAlreadyImported += 1;
         continue;
       }
@@ -371,30 +516,64 @@ export function importSessions(input: {
         outcome.failures.push({ source: item.source, id: item.id, reason: "unknown session id" });
         continue;
       }
-      const now = Date.now();
-      const createdAt = parsed.createdAt ?? now;
-      const updatedAt = parsed.updatedAt ?? createdAt;
-      const thread = repos.threads.createImported({
-        title: fallbackTitle(item.source, parsed),
-        harnessSessionId: key,
-        profileId,
-        projectId,
-        model: parsed.model,
-        createdAt,
-        updatedAt,
+      const children =
+        includeSubagents && (item.source === "bb" || item.source === "t3")
+          ? loadChildrenForSource(item.source, item.id, roots)
+          : [];
+      const rootThread = persistParsedThread({
+        source: item.source,
+        externalId: item.id,
+        parsed,
+        parentThreadId: null,
+        childCount: children.length,
       });
-      // Resume-compat mapping (deliberately non-resumable `import:` prefix).
-      repos.threadSessions.upsert({ threadId: thread.id, profileId, harnessSessionId: key });
-      let seqFallback = updatedAt;
-      for (const msg of parsed.messages) {
-        const at = msg.createdAt ?? seqFallback;
-        seqFallback = at;
-        for (const event of messagesToEvents(msg)) {
-          repos.threadEvents.appendImported(thread.id, IMPORT_ACTOR, event, at);
+      outcome.imported += 1;
+      outcome.threadIds.push(rootThread.id);
+
+      if (children.length > 0) {
+        const importedIdByExternal = new Map<string, string>([[item.id, rootThread.id]]);
+        const visited = new Set<string>([item.id]);
+        const clonedSummaryLines: string[] = [];
+
+        for (const child of children) {
+          if (visited.has(child.id)) continue;
+          visited.add(child.id);
+          const childKey = importKey(item.source, child.id);
+          const existingChild = repos.threads.findByImportKey(childKey) ?? repos.threads.findByHarnessSessionId(childKey);
+          if (existingChild) {
+            importedIdByExternal.set(child.id, existingChild.id);
+            outcome.skippedAlreadyImported += 1;
+            continue;
+          }
+          const childParsed = loadParsed(item.source, { source: item.source, id: child.id }, roots);
+          if (!childParsed) continue;
+          const mappedParentId = importedIdByExternal.get(child.parentId) ?? rootThread.id;
+          const childThread = persistParsedThread({
+            source: item.source,
+            externalId: child.id,
+            parsed: childParsed,
+            parentThreadId: mappedParentId,
+            childCount: 0,
+          });
+          importedIdByExternal.set(child.id, childThread.id);
+          outcome.imported += 1;
+          outcome.subagentThreadIds.push(childThread.id);
+          clonedSummaryLines.push(`- ${redactSecrets(childThread.title)} (${childThread.id})`);
+        }
+
+        if (clonedSummaryLines.length > 0) {
+          const at = parsed.updatedAt ?? Date.now();
+          repos.threadEvents.appendImported(
+            rootThread.id,
+            IMPORT_ACTOR,
+            {
+              type: "assistant_message",
+              text: `Cloned ${clonedSummaryLines.length} subagent thread${clonedSummaryLines.length === 1 ? "" : "s"} from ${item.source}:\n${clonedSummaryLines.join("\n")}`,
+            },
+            at,
+          );
         }
       }
-      outcome.imported += 1;
-      outcome.threadIds.push(thread.id);
     } catch (e) {
       outcome.failed += 1;
       outcome.failures.push({

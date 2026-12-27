@@ -60,6 +60,9 @@ export const threads = sqliteTable("threads", {
   autoResumeAt: integer("auto_resume_at"),
   autoResumeCancelled: integer("auto_resume_cancelled").notNull().default(0),
   workspaceMode: text("workspace_mode").notNull().default("shared"),
+  parentThreadId: text("parent_thread_id"),
+  forkSourceJson: text("fork_source_json"),
+  importKey: text("import_key"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });

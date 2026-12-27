@@ -28,5 +28,9 @@ export const SessionImportInputSchema = z.object({
     .max(500),
   projectId: z.string().nullable().optional(),
   profileId: z.string().nullable().optional(),
+  /** Recursively clone descendant subagent/child threads (default true). */
+  includeSubagents: z.boolean().optional().default(true),
+  /** Fork mode: leave harnessSessionId null so next user turn starts a live session with handoff summary (default true). */
+  forkMode: z.boolean().optional().default(true),
 });
 export type SessionImportInput = z.infer<typeof SessionImportInputSchema>;

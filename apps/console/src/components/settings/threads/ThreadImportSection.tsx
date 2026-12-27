@@ -5,6 +5,7 @@ import {
   Download,
   Eye,
   Folder,
+  GitBranch,
   MessageSquare,
   RefreshCw,
   Search,
@@ -20,6 +21,7 @@ import {
   formatImportSummary,
   formatRelativeTime,
   formatSessionTime,
+  formatSubagentBadge,
   groupSessions,
   hasTruncatedSource,
   matchProjectForSessions,
@@ -87,6 +89,8 @@ export function ThreadImportSection({ onDataChanged }: { onDataChanged?: () => v
   const [targetProjectId, setTargetProjectId] = useState<string>("");
   const [projectTouched, setProjectTouched] = useState(false);
   const [targetProfileId, setTargetProfileId] = useState<string>("");
+  const [includeSubagents, setIncludeSubagents] = useState(true);
+  const [forkMode, setForkMode] = useState(true);
   const [importing, setImporting] = useState(false);
   const [result, setResult] = useState<SessionImportResponse | null>(null);
 
@@ -199,6 +203,8 @@ export function ThreadImportSection({ onDataChanged }: { onDataChanged?: () => v
         items: selectedItems,
         projectId: targetProjectId || null,
         profileId: targetProfileId || null,
+        includeSubagents,
+        forkMode,
       });
       setResult(res);
       setChecked(new Set());
@@ -210,7 +216,7 @@ export function ThreadImportSection({ onDataChanged }: { onDataChanged?: () => v
     } finally {
       setImporting(false);
     }
-  }, [selectedItems, targetProjectId, targetProfileId, runScan, onDataChanged]);
+  }, [selectedItems, targetProjectId, targetProfileId, includeSubagents, forkMode, runScan, onDataChanged]);
 
   const visibleUnimportedKeys = useMemo(() => selectUnimportedKeys(visible), [visible]);
   const truncated = hasTruncatedSource(scan);
@@ -465,6 +471,12 @@ export function ThreadImportSection({ onDataChanged }: { onDataChanged?: () => v
                         >
                           <div className="flex items-center gap-1.5">
                             <span className="truncate text-xs font-medium text-[var(--foreground)]">{row.title}</span>
+                            {formatSubagentBadge(row.subagentCount) ? (
+                              <Badge variant="accent">
+                                <GitBranch className="h-3 w-3" aria-hidden="true" />
+                                {formatSubagentBadge(row.subagentCount)}
+                              </Badge>
+                            ) : null}
                             {row.alreadyImported ? (
                               <Badge variant="outline">
                                 <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
@@ -557,8 +569,28 @@ export function ThreadImportSection({ onDataChanged }: { onDataChanged?: () => v
             </div>
             <Button onClick={() => void runImport()} disabled={importing || selectedItems.length === 0}>
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              {importing ? "Importing…" : `Import selected (${selectedItems.length})`}
+              {importing ? "Importing…" : `${forkMode ? "Fork" : "Import"} selected (${selectedItems.length})`}
             </Button>
+            <div className="flex w-full flex-wrap items-center gap-4 border-t border-[var(--border-hairline)] pt-2 text-xs text-[var(--muted-foreground)]">
+              <label className="inline-flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={includeSubagents}
+                  onChange={(e) => setIncludeSubagents(e.target.checked)}
+                  className="accent-[var(--primary)]"
+                />
+                <span>Include subagents</span>
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={forkMode}
+                  onChange={(e) => setForkMode(e.target.checked)}
+                  className="accent-[var(--primary)]"
+                />
+                <span>Fork (continue chatting)</span>
+              </label>
+            </div>
           </div>
         </>
       ) : null}
@@ -645,6 +677,29 @@ export function ThreadImportSection({ onDataChanged }: { onDataChanged?: () => v
                   </dd>
                 </div>
               </dl>
+
+              {previewData && previewData.children && previewData.children.length > 0 ? (
+                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-2.5">
+                  <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-[var(--foreground)]">
+                    <GitBranch className="h-3.5 w-3.5 text-[var(--muted-foreground)]" aria-hidden="true" />
+                    <span>Subagent tree ({previewData.children.length})</span>
+                  </div>
+                  <ul className="space-y-1 text-xs">
+                    {previewData.children.map((child) => (
+                      <li
+                        key={child.id}
+                        className="flex items-center justify-between gap-2 text-[var(--muted-foreground)]"
+                        style={{ paddingLeft: `${Math.min(child.depth - 1, 4) * 14}px` }}
+                      >
+                        <span className="truncate">{child.title || child.id}</span>
+                        <span className="shrink-0 font-mono text-[11px] text-[var(--subtle-foreground)]">
+                          {child.model || child.status || `d${child.depth}`}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
 
               {previewLoading ? (
                 <div className="rounded-lg border border-[var(--border-hairline)] px-3 py-6 text-center text-xs text-[var(--muted-foreground)]">

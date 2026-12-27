@@ -5,6 +5,7 @@ import {
   Archive,
   ArchiveRestore,
   Check,
+  ChevronDown,
   ChevronRight,
   CirclePlus,
   FolderPlus,
@@ -22,6 +23,7 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_SIDEBAR_FILTERS,
+  buildThreadTree,
   groupActivity,
   groupThreadsForSidebar,
   isRunning,
@@ -325,6 +327,7 @@ export function Sidebar({
   const [projectlessCollapsed, setProjectlessCollapsed] = useState(false);
   const [snoozedCollapsed, setSnoozedCollapsed] = useState(true);
   const [settledCollapsed, setSettledCollapsed] = useState(true);
+  const [expandedParents, setExpandedParents] = useState<Set<string>>(() => new Set());
   const [filters, setFilters] = useState<SidebarFilters>(DEFAULT_SIDEBAR_FILTERS);
   // Search + status filter strip (blueprint §4.3): orthogonal to the lifecycle
   // filter popover above; the empty-search state clears both.
@@ -356,6 +359,15 @@ export function Sidebar({
     });
   };
 
+  const toggleParent = (id: string) => {
+    setExpandedParents((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const renderThreadRow = (t: ThreadRecord) => (
     <ThreadRow
       key={t.id}
@@ -372,6 +384,41 @@ export function Sidebar({
       {...(onSettleThread ? { onSettleThread } : {})}
     />
   );
+
+  const renderThreadTreeList = (list: readonly ThreadRecord[]) => {
+    const { roots, childrenByParent } = buildThreadTree(list);
+    const renderNode = (node: ThreadRecord, depth: number, visited: Set<string>): ReactNode => {
+      if (visited.has(node.id)) return null;
+      visited.add(node.id);
+      const kids = childrenByParent.get(node.id) ?? [];
+      const expanded = expandedParents.has(node.id);
+      return (
+        <div key={node.id} style={depth > 0 ? { paddingLeft: `${Math.min(depth, 3) * 14}px` } : undefined}>
+          <div className="flex items-center gap-0.5">
+            {kids.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => toggleParent(node.id)}
+                aria-expanded={expanded}
+                aria-label={`${expanded ? "Collapse" : "Expand"} ${kids.length} subagent thread${kids.length === 1 ? "" : "s"}`}
+                className="inline-flex h-5 w-4 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--subtle-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+              >
+                {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+              </button>
+            ) : null}
+            <div className="min-w-0 flex-1">{renderThreadRow(node)}</div>
+          </div>
+          {kids.length > 0 && expanded ? (
+            <div className="mt-0.5 space-y-0.5 border-l border-[var(--border-hairline)] pl-1">
+              {kids.map((child) => renderNode(child, depth + 1, visited))}
+            </div>
+          ) : null}
+        </div>
+      );
+    };
+    const visited = new Set<string>();
+    return roots.map((r) => renderNode(r, 0, visited));
+  };
 
   if (collapsed) {
     return (
@@ -500,7 +547,7 @@ export function Sidebar({
               activity={groupActivity(grouped.pinned)}
             />
             {pinnedCollapsed ? null : (
-              <div className="mt-0.5 space-y-0.5">{grouped.pinned.map(renderThreadRow)}</div>
+              <div className="mt-0.5 space-y-0.5">{renderThreadTreeList(grouped.pinned)}</div>
             )}
           </div>
         ) : null}
@@ -525,7 +572,7 @@ export function Sidebar({
               }
             />
             {projectlessCollapsed ? null : (
-              <div className="mt-0.5 space-y-0.5">{grouped.general.map(renderThreadRow)}</div>
+              <div className="mt-0.5 space-y-0.5">{renderThreadTreeList(grouped.general)}</div>
             )}
           </div>
         ) : null}
@@ -567,7 +614,7 @@ export function Sidebar({
                 }
               />
               {isCollapsed || projectThreads.length === 0 ? null : (
-                <div className="mt-0.5 space-y-0.5">{projectThreads.map(renderThreadRow)}</div>
+                <div className="mt-0.5 space-y-0.5">{renderThreadTreeList(projectThreads)}</div>
               )}
             </div>
           );

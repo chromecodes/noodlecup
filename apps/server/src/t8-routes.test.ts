@@ -192,6 +192,7 @@ describe("Phase T8 admin DB routes", () => {
         "009",
         "010",
         "011",
+        "012",
       ]);
       expect(status.json.tableCounts).toMatchObject({ audit_events: 0, waitlist_signups: 0 });
 

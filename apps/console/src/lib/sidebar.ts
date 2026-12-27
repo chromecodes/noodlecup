@@ -155,3 +155,30 @@ export function toggleLifecycleFilter(
   if (filters[key] && !filters[other]) return filters; // would hide everything
   return { ...filters, [key]: !filters[key] };
 }
+
+export interface ThreadTreeView {
+  roots: ThreadRecord[];
+  childrenByParent: Map<string, ThreadRecord[]>;
+}
+
+/**
+ * Nest child/subagent threads beneath their `parentThreadId` within a single
+ * sidebar group while keeping deterministic ordering. Orphaned children
+ * (whose parent is absent from this group) remain visible as roots.
+ */
+export function buildThreadTree(threads: readonly ThreadRecord[]): ThreadTreeView {
+  const idSet = new Set(threads.map((t) => t.id));
+  const roots: ThreadRecord[] = [];
+  const childrenByParent = new Map<string, ThreadRecord[]>();
+  for (const t of threads) {
+    const pid = t.parentThreadId ?? null;
+    if (pid && pid !== t.id && idSet.has(pid)) {
+      const list = childrenByParent.get(pid) ?? [];
+      list.push(t);
+      childrenByParent.set(pid, list);
+    } else {
+      roots.push(t);
+    }
+  }
+  return { roots, childrenByParent };
+}
