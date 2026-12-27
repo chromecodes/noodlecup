@@ -193,18 +193,32 @@ export class AntigravityBridge implements HarnessBridge {
         const groups: any[] = Array.isArray(parsed?.command?.data?.groups)
           ? parsed.command.data.groups
           : [];
-        const rawBuckets: any[] = [];
+        const rawBuckets: Array<{ bucket: any; groupName?: string }> = [];
         for (const group of groups) {
-          if (Array.isArray(group?.buckets)) rawBuckets.push(...group.buckets);
+          const groupName = typeof group?.name === "string" && group.name.trim() ? group.name.trim() : undefined;
+          if (Array.isArray(group?.buckets)) {
+            for (const bucket of group.buckets) {
+              rawBuckets.push({ bucket, ...(groupName ? { groupName } : {}) });
+            }
+          }
         }
+        const readBucketLabel = (b: any): string | undefined => {
+          if (typeof b?.name === "string" && b.name.trim()) return b.name.trim();
+          if (typeof b?.label === "string" && b.label.trim()) return b.label.trim();
+          return undefined;
+        };
+        const readBucketWindow = (b: any): string | undefined =>
+          typeof b?.window === "string" && b.window.trim() ? b.window.trim() : undefined;
         const seenKeys = new Set<string>();
-        const dedupedBuckets = rawBuckets.filter((b: any) => {
+        const dedupedBuckets = rawBuckets.filter(({ bucket: b, groupName }) => {
           if (!b || typeof b.remaining_fraction !== "number" || !Number.isFinite(b.remaining_fraction)) {
             return false;
           }
           const key = [
+            groupName ? groupName.toLowerCase() : "",
             typeof b.id === "string" ? b.id.trim().toLowerCase() : "",
-            typeof b.label === "string" ? b.label.trim().toLowerCase() : "",
+            (readBucketWindow(b) ?? "").toLowerCase(),
+            (readBucketLabel(b) ?? "").toLowerCase(),
             b.reset_time ? String(b.reset_time).trim() : "",
             Math.round(Math.min(1, Math.max(0, b.remaining_fraction)) * 10000),
           ].join("|");
@@ -214,18 +228,27 @@ export class AntigravityBridge implements HarnessBridge {
         });
         const toUsedPct = (fraction: number) =>
           Math.round((1 - Math.min(1, Math.max(0, fraction))) * 1000) / 10;
-        const windows = dedupedBuckets.map((b: any, index: number) => ({
-          id: typeof b.id === "string" && b.id.trim() ? b.id.trim() : `window-${index}`,
-          ...(typeof b.label === "string" && b.label.trim() ? { label: b.label.trim() } : {}),
-          usedPct: toUsedPct(b.remaining_fraction),
-          ...(b.reset_time ? { resetsAt: String(b.reset_time) } : {}),
-          ...(b.description ? { summary: String(b.description) } : {}),
-        }));
-        const isWeeklyBucket = (b: any) =>
-          /(?:^|[^a-z0-9])(week|weekly|7d|7[-_ ]?day)(?:$|[^a-z0-9])/i.test(
-            [b?.id, b?.label, b?.description].filter((v) => typeof v === "string").join(" "),
+        const windows = dedupedBuckets.map(({ bucket: b, groupName }, index: number) => {
+          const label = readBucketLabel(b);
+          const windowName = readBucketWindow(b);
+          return {
+            id: typeof b.id === "string" && b.id.trim() ? b.id.trim() : `window-${index}`,
+            ...(label ? { label } : {}),
+            ...(windowName ? { window: windowName } : {}),
+            ...(groupName ? { group: groupName } : {}),
+            usedPct: toUsedPct(b.remaining_fraction),
+            ...(b.reset_time ? { resetsAt: String(b.reset_time) } : {}),
+            ...(b.description ? { summary: String(b.description) } : {}),
+          };
+        });
+        const isWeeklyBucket = ({ bucket: b }: { bucket: any }) => {
+          const explicit = readBucketWindow(b)?.toLowerCase();
+          if (explicit) return explicit === "weekly" || explicit === "week";
+          return /(?:^|[^a-z0-9])(week|weekly|7d|7[-_ ]?day)(?:$|[^a-z0-9])/i.test(
+            [b?.id, readBucketLabel(b), b?.description].filter((v) => typeof v === "string").join(" "),
           );
-        const weekly = dedupedBuckets.find(isWeeklyBucket) ?? dedupedBuckets[0];
+        };
+        const weekly = dedupedBuckets.find(isWeeklyBucket)?.bucket ?? dedupedBuckets[0]?.bucket;
         if (weekly) {
           quota = {
             usedPct: toUsedPct(weekly.remaining_fraction),

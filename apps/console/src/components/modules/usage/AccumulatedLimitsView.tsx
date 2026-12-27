@@ -204,19 +204,15 @@ export function AccumulatedLimitsView({
         </span>
       </div>
 
-      <WindowDropdownCard
-        summary={result.weekly}
-        emptyNote="No weekly limit reported by connected harnesses."
-        defaultOpen={result.weekly.reportingCount > 0}
-        hideSensitive={hideSensitive}
-      />
-
-      <WindowDropdownCard
-        summary={result.session}
-        emptyNote="No 5h session limit reported (typically available on Pro & Ultra plans)."
-        defaultOpen={result.session.reportingCount > 0}
-        hideSensitive={hideSensitive}
-      />
+      {result.windows.map((summary) => (
+        <WindowDropdownCard
+          key={summary.windowKey}
+          summary={summary}
+          emptyNote="Not reported by connected accounts."
+          defaultOpen={summary.reportingCount > 0}
+          hideSensitive={hideSensitive}
+        />
+      ))}
 
       {result.otherEntries.length > 0 ? (
         <Collapsible

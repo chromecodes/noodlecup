@@ -47,6 +47,8 @@ type UsageTabId = "tokens" | "cost" | "limits";
 type LimitsSubTabId = "accumulated" | "accounts";
 type SummaryState = "loading" | "ready" | "missing" | "error";
 
+const LIMITS_DISCOVER_COOLDOWN_MS = 5 * 60_000;
+
 function ChartCard({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
   return (
     <div className="flex h-full flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)] p-3">
@@ -111,13 +113,47 @@ export function UsageView({
   const [contexts, setContexts] = useState<Record<string, ThreadContext>>(() => ({ ...seededContexts }));
   const [contextsLoading, setContextsLoading] = useState(false);
   const [browserUsage, setBrowserUsage] = useState<BrowserUsageSummary | null>(null);
+  const [discoveringLimits, setDiscoveringLimits] = useState(false);
+  const profilesRef = useRef(profiles);
+  profilesRef.current = profiles;
+  const refreshAllRef = useRef(refreshAll);
+  refreshAllRef.current = refreshAll;
+  const lastDiscoveredRef = useRef<Map<string, number>>(new Map());
+  const discoverLimitsInFlightRef = useRef(false);
+
+  const discoverLimitsProfiles = useCallback(async (force: boolean) => {
+    if (discoverLimitsInFlightRef.current) return;
+    const now = Date.now();
+    const targets = profilesRef.current.filter((p) => {
+      if (p.status !== "ready") return false;
+      if (force) return true;
+      const lastAttempt = lastDiscoveredRef.current.get(p.id) ?? 0;
+      if (now - lastAttempt < LIMITS_DISCOVER_COOLDOWN_MS) return false;
+      const quota = parseQuota(p);
+      const missingWindows = !quota?.windows || quota.windows.length === 0;
+      const stale = now - p.updatedAt > LIMITS_DISCOVER_COOLDOWN_MS;
+      return missingWindows || stale;
+    });
+    if (targets.length === 0) return;
+    discoverLimitsInFlightRef.current = true;
+    for (const p of targets) lastDiscoveredRef.current.set(p.id, now);
+    setDiscoveringLimits(true);
+    try {
+      await Promise.allSettled(targets.map((p) => api.discover(p.id)));
+      await refreshAllRef.current?.();
+    } finally {
+      discoverLimitsInFlightRef.current = false;
+      setDiscoveringLimits(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (tab !== "limits") return;
     setNowMs(Date.now());
+    void discoverLimitsProfiles(false);
     const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
     return () => window.clearInterval(id);
-  }, [tab]);
+  }, [tab, discoverLimitsProfiles]);
 
   const toggleHideSensitive = () => {
     setHideSensitive((prev) => {
@@ -233,11 +269,21 @@ export function UsageView({
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await Promise.allSettled([loadSummary(true), loadContexts(), Promise.resolve(loadBrowserUsage()), Promise.resolve(refreshAll?.())]);
+      const tasks: Promise<unknown>[] = [
+        loadSummary(true),
+        loadContexts(),
+        Promise.resolve(loadBrowserUsage()),
+      ];
+      if (tab === "limits") {
+        tasks.push(discoverLimitsProfiles(true));
+      } else {
+        tasks.push(Promise.resolve(refreshAll?.()));
+      }
+      await Promise.allSettled(tasks);
     } finally {
       setRefreshing(false);
     }
-  }, [loadSummary, loadContexts, loadBrowserUsage, refreshAll]);
+  }, [tab, loadSummary, loadContexts, loadBrowserUsage, discoverLimitsProfiles, refreshAll]);
 
   // ---- derived usage data ----
   const metric: UsageMetric = tab === "cost" ? "cost" : "tokens";
@@ -579,16 +625,23 @@ export function UsageView({
                   </button>
                 ))}
               </div>
-              <Button
-                variant="secondary"
-                size="xs"
-                aria-pressed={hideSensitive}
-                onClick={toggleHideSensitive}
-                title={hideSensitive ? "Show emails and account details" : "Hide emails and account details"}
-              >
-                {hideSensitive ? <EyeOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Eye className="h-3.5 w-3.5" aria-hidden="true" />}
-                <span>{hideSensitive ? "Show details" : "Hide details"}</span>
-              </Button>
+              <div className="flex items-center gap-2.5">
+                {discoveringLimits ? (
+                  <span className="text-[11px] text-[var(--subtle-foreground)]" role="status">
+                    Refreshing provider limits…
+                  </span>
+                ) : null}
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  aria-pressed={hideSensitive}
+                  onClick={toggleHideSensitive}
+                  title={hideSensitive ? "Show emails and account details" : "Hide emails and account details"}
+                >
+                  {hideSensitive ? <EyeOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+                  <span>{hideSensitive ? "Show details" : "Hide details"}</span>
+                </Button>
+              </div>
             </div>
 
             {limitsSubTab === "accumulated" ? (

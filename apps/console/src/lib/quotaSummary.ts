@@ -21,6 +21,8 @@ export interface QuotaAccountEntry {
   planLabel: string | null;
   windowKind: QuotaWindowKind;
   windowId: string;
+  window: string | null;
+  group: string | null;
   windowLabel: string | null;
   usedPct: number;
   leftPct: number;
@@ -32,7 +34,8 @@ export interface QuotaAccountEntry {
 }
 
 export interface AccumulatedWindowSummary {
-  kind: "session" | "weekly";
+  kind: QuotaWindowKind;
+  windowKey: string;
   title: string;
   reportingCount: number;
   leftPct: number | null;
@@ -55,6 +58,11 @@ export interface AccumulatedWindowSummary {
 export interface AccumulatedLimitsResult {
   session: AccumulatedWindowSummary;
   weekly: AccumulatedWindowSummary;
+  /** Additional provider-named windows (e.g. `"monthly"`), each with its own summary. */
+  otherWindows: AccumulatedWindowSummary[];
+  /** Ordered list of all window summaries: weekly, 5h session, then provider-named windows. */
+  windows: AccumulatedWindowSummary[];
+  /** Legacy entries lacking both explicit `window` and recognizable weekly/session metadata. */
   otherEntries: QuotaAccountEntry[];
   accounts: QuotaAccountEntry[];
   reportingProfileCount: number;
@@ -118,15 +126,55 @@ export function quotaToneTextClass(tone: QuotaTone): string {
   }
 }
 
+export function normalizeWindowKey(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().toLowerCase();
+  return cleaned || null;
+}
+
 export function classifyQuotaWindow(meta: {
+  window?: string | null;
   id?: string | null;
   label?: string | null;
   summary?: string | null;
 }): QuotaWindowKind {
+  const explicit = normalizeWindowKey(meta.window);
+  if (explicit) {
+    if (explicit === "5h" || explicit === "session") return "session";
+    if (explicit === "weekly" || explicit === "week") return "weekly";
+    return "other";
+  }
   const haystack = [meta.id, meta.label, meta.summary].filter(Boolean).join(" ");
   if (SESSION_RE.test(haystack)) return "session";
   if (WEEKLY_RE.test(haystack)) return "weekly";
   return "other";
+}
+
+function windowGroupKey(entry: QuotaAccountEntry): string {
+  const explicit = normalizeWindowKey(entry.window);
+  if (explicit) {
+    if (explicit === "week") return "weekly";
+    if (explicit === "session") return "5h";
+    return explicit;
+  }
+  if (entry.windowKind === "weekly") return "weekly";
+  if (entry.windowKind === "session") return "5h";
+  return "other";
+}
+
+function formatWindowTitle(windowKey: string, entries: readonly QuotaAccountEntry[]): string {
+  if (windowKey === "weekly") return "Weekly";
+  if (windowKey === "5h") return "5h Session";
+  if (windowKey === "session") return "Session";
+  const firstLabel = entries.find((e) => e.windowLabel)?.windowLabel?.trim();
+  if (firstLabel && entries.every((e) => !e.windowLabel || e.windowLabel.trim() === firstLabel)) {
+    return firstLabel;
+  }
+  return windowKey
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
 }
 
 export function parseResetMs(resetsAt: string | null | undefined): number | null {
@@ -175,7 +223,8 @@ function sortWindowEntries(entries: readonly QuotaAccountEntry[]): QuotaAccountE
 }
 
 function summarizeWindowBucket(
-  kind: "session" | "weekly",
+  kind: QuotaWindowKind,
+  windowKey: string,
   title: string,
   entries: readonly QuotaAccountEntry[],
   nowMs: number,
@@ -183,6 +232,7 @@ function summarizeWindowBucket(
   if (entries.length === 0) {
     return {
       kind,
+      windowKey,
       title,
       reportingCount: 0,
       leftPct: null,
@@ -226,6 +276,7 @@ function summarizeWindowBucket(
 
   return {
     kind,
+    windowKey,
     title,
     reportingCount: sorted.length,
     leftPct,
@@ -256,8 +307,10 @@ function entryFromWindow(
     status: profile.status,
     accountLabel: profile.accountLabel ?? null,
     planLabel: profile.planLabel ?? null,
-    windowKind: classifyQuotaWindow({ id: w.id, label: w.label, summary: w.summary }),
+    windowKind: classifyQuotaWindow({ window: w.window, id: w.id, label: w.label, summary: w.summary }),
     windowId: w.id,
+    window: w.window ?? null,
+    group: w.group ?? null,
     windowLabel: w.label ?? null,
     usedPct,
     leftPct: round1(clampPct(100 - usedPct)),
@@ -309,14 +362,32 @@ export function computeAccumulatedLimits(
     }
   }
 
-  const sessionEntries = accounts.filter((a) => a.windowKind === "session");
-  const weeklyEntries = accounts.filter((a) => a.windowKind === "weekly");
-  const otherEntries = sortWindowEntries(accounts.filter((a) => a.windowKind === "other"));
+  const grouped = new Map<string, QuotaAccountEntry[]>();
+  const otherEntries: QuotaAccountEntry[] = [];
+  for (const entry of accounts) {
+    const key = windowGroupKey(entry);
+    if (key === "other") {
+      otherEntries.push(entry);
+      continue;
+    }
+    const list = grouped.get(key) ?? [];
+    list.push(entry);
+    grouped.set(key, list);
+  }
+
+  const weekly = summarizeWindowBucket("weekly", "weekly", "Weekly", grouped.get("weekly") ?? [], nowMs);
+  const session = summarizeWindowBucket("session", "5h", "5h Session", grouped.get("5h") ?? [], nowMs);
+  const otherWindows = [...grouped.entries()]
+    .filter(([key]) => key !== "weekly" && key !== "5h")
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, entries]) => summarizeWindowBucket("other", key, formatWindowTitle(key, entries), entries, nowMs));
 
   return {
-    session: summarizeWindowBucket("session", "Session (5h)", sessionEntries, nowMs),
-    weekly: summarizeWindowBucket("weekly", "Weekly", weeklyEntries, nowMs),
-    otherEntries,
+    session,
+    weekly,
+    otherWindows,
+    windows: [weekly, session, ...otherWindows],
+    otherEntries: sortWindowEntries(otherEntries),
     accounts: sortWindowEntries(accounts),
     reportingProfileCount: reportingIds.size,
     totalProfileCount: profiles.length,

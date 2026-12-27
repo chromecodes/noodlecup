@@ -915,7 +915,7 @@ if [ "$1" = "models" ]; then
 fi
 if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
   if [ "$FAKE_AGY_MODE" = "usable" ]; then
-    printf '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.8,"description":"ok","reset_time":"2026-12-22T00:00:00Z"},{"id":"gemini-weekly","remaining_fraction":0.8,"description":"ok","reset_time":"2026-12-22T00:00:00Z"}]},{"buckets":[{"id":"session-5h","label":"5-hour session","remaining_fraction":0.91,"description":"5h session limit","reset_time":"2026-12-22T04:00:00Z"}]}]}}}'
+    printf '{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"You have used some of your weekly limit, it will fully refresh in 1 day, 17 hours.","window":"weekly","remaining_fraction":0.45931681990623474,"reset_time":"2026-12-29T11:04:17Z"},{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"You have used some of your weekly limit, it will fully refresh in 1 day, 17 hours.","window":"weekly","remaining_fraction":0.45931681990623474,"reset_time":"2026-12-29T11:04:17Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","description":"You have used some of your 5-hour limit, it will fully refresh in 3 hours, 39 minutes.","window":"5h","remaining_fraction":0.7829369306564331,"reset_time":"2026-12-27T20:47:23Z"}]}]}}}'
     exit 0
   fi
   echo "Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue." >&2
@@ -950,11 +950,28 @@ exit 1
       expect(usable.authenticated).toBe(true);
       expect(usable.error).toBeUndefined();
       expect(usable.models.map((m) => m.id)).toEqual(["model-a", "model-b"]);
-      expect(usable.quota?.usedPct).toBe(20);
+      expect(usable.quota?.usedPct).toBe(54.1);
+      expect(usable.quota?.resetsAt).toBe("2026-12-29T11:04:17Z");
       expect(usable.quota?.windows).toHaveLength(2);
-      expect(usable.quota?.windows?.map((w) => [w.id, w.usedPct])).toEqual([
-        ["gemini-weekly", 20],
-        ["session-5h", 9],
+      expect(usable.quota?.windows).toEqual([
+        {
+          id: "gemini-weekly",
+          label: "Weekly Limit Remaining",
+          window: "weekly",
+          group: "Gemini Models",
+          usedPct: 54.1,
+          resetsAt: "2026-12-29T11:04:17Z",
+          summary: "You have used some of your weekly limit, it will fully refresh in 1 day, 17 hours.",
+        },
+        {
+          id: "gemini-5h",
+          label: "Five Hour Limit Remaining",
+          window: "5h",
+          group: "Gemini Models",
+          usedPct: 21.7,
+          resetsAt: "2026-12-27T20:47:23Z",
+          summary: "You have used some of your 5-hour limit, it will fully refresh in 3 hours, 39 minutes.",
+        },
       ]);
     } finally {
       if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;

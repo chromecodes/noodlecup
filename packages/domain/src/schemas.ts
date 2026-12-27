@@ -32,6 +32,8 @@ export type ProjectRecord = z.infer<typeof ProjectSchema>;
 export const QuotaWindowSchema = z.object({
   id: z.string(),
   label: z.string().optional(),
+  window: z.string().optional(),
+  group: z.string().optional(),
   usedPct: z.number(),
   resetsAt: z.string().optional(),
   summary: z.string().optional(),
