@@ -1,0 +1,338 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ListChecks, Pin, StickyNote, X } from "lucide-react";
+import type { ChecklistItem, NoteRecord } from "@noodlecup/domain";
+import { api } from "../../../api.js";
+import {
+  checklistItemsToBody,
+  createDebouncedRunner,
+  newChecklistItemId,
+  noteTintVar,
+  serializeNoteMeta,
+  type DebouncedRunner,
+  type NoteColor,
+} from "../../../lib/notes.js";
+import { cn } from "../../../lib/cn.js";
+import { ChecklistEditor } from "./ChecklistEditor.js";
+import { NoteColorPalette } from "./NoteColorPalette.js";
+import { NoteLabelPicker } from "./NoteLabelPicker.js";
+import { noteTintStyle } from "./NoteCard.js";
+
+/**
+ * Google-Keep-style quick-capture composer (blueprint §5): a collapsed
+ * "Take a note…" bar that expands on click/focus into a tinted floating
+ * card (title + textarea OR interactive checklist) with a bottom action
+ * bar (color, labels, pin, text↔checklist convert, close).
+ *
+ * Autosave contract: every change restarts a 700 ms debounce; collapsing
+ * (Escape, outside click, or the Close button) flushes it first, so a
+ * non-empty draft is always created/patched before it disappears — typed
+ * text is never lost. Empty drafts are discarded silently.
+ */
+
+const AUTOSAVE_DELAY_MS = 700;
+/** Portaled Base UI overlays (popovers/menus/dialogs) never count as "outside". */
+const OVERLAY_SELECTOR = '[role="dialog"], [role="menu"], [role="listbox"], [role="tooltip"]';
+
+export type ComposerMode = "text" | "checklist";
+
+interface ComposerPayload {
+  title: string | null;
+  body: string;
+  kind: "text" | "checklist";
+  checklistItems: ChecklistItem[];
+  tags: string[];
+  pinned: boolean;
+}
+
+export function QuickCaptureComposer({
+  expanded,
+  mode,
+  onModeChange,
+  onExpand,
+  onCollapse,
+  onError,
+  onNoteSaved,
+  labelSuggestions,
+}: {
+  expanded: boolean;
+  mode: ComposerMode;
+  onModeChange: (mode: ComposerMode) => void;
+  /** Request expansion in a concrete mode (avoids stale-mode races). */
+  onExpand: (mode: ComposerMode) => void;
+  onCollapse: () => void;
+  onError: (message: string) => void;
+  /** Applies/refreshes the note list after a successful create/patch. */
+  onNoteSaved: (note: NoteRecord) => void;
+  labelSuggestions: ReadonlyArray<{ label: string; count: number }>;
+}) {
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [items, setItems] = useState<ChecklistItem[]>([]);
+  const [color, setColor] = useState<NoteColor>("default");
+  const [tags, setTags] = useState<string[]>([]);
+  const [pinned, setPinned] = useState(false);
+
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const noteIdRef = useRef<string | null>(null);
+  const lastPayloadJsonRef = useRef<string>("");
+  /** Bumped on every collapse; in-flight saves from a previous draft are
+   *  discarded for ref writes so a re-expanded composer starts clean. */
+  const generationRef = useRef(0);
+  const stateRef = useRef({ title, body, items, color, tags, pinned, mode });
+  stateRef.current = { title, body, items, color, tags, pinned, mode };
+  const onNoteSavedRef = useRef(onNoteSaved);
+  onNoteSavedRef.current = onNoteSaved;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const onCollapseRef = useRef(onCollapse);
+  onCollapseRef.current = onCollapse;
+
+  const buildPayload = useCallback((): ComposerPayload | null => {
+    const s = stateRef.current;
+    const trimmedTitle = title.trim();
+    const hasText = s.mode === "text" ? body.trim().length > 0 : items.some((i) => i.text.trim().length > 0);
+    if (trimmedTitle.length === 0 && !hasText) return null; // nothing worth saving
+    if (s.mode === "checklist") {
+      return {
+        title: trimmedTitle.length > 0 ? trimmedTitle : null,
+        // Color frontmatter still lives in `body` (checklist notes keep it too).
+        body: serializeNoteMeta({ color: s.color }, ""),
+        kind: "checklist",
+        checklistItems: items.map((i) => ({ ...i })),
+        tags: [...s.tags],
+        pinned: s.pinned,
+      };
+    }
+    return {
+      title: trimmedTitle.length > 0 ? trimmedTitle : null,
+      body: serializeNoteMeta({ color: s.color }, body),
+      kind: "text",
+      checklistItems: [],
+      tags: [...s.tags],
+      pinned: s.pinned,
+    };
+  }, [body, items, title]);
+
+  const persist = useCallback(async () => {
+    const payload = buildPayload();
+    if (payload === null) return; // empty draft: nothing to save
+    const json = JSON.stringify(payload);
+    if (json === lastPayloadJsonRef.current) return; // no-op
+    lastPayloadJsonRef.current = json;
+    const generation = generationRef.current;
+    try {
+      if (noteIdRef.current === null) {
+        const created = await api.createNote(payload);
+        if (generationRef.current === generation) noteIdRef.current = created.id;
+        onNoteSavedRef.current(created);
+      } else {
+        const updated = await api.patchNote(noteIdRef.current, payload);
+        onNoteSavedRef.current(updated);
+      }
+    } catch (e) {
+      // Keep the draft + lastPayloadJson cleared so the next change retries.
+      if (generationRef.current === generation) lastPayloadJsonRef.current = "";
+      onErrorRef.current(e instanceof Error ? e.message : String(e));
+    }
+  }, [buildPayload]);
+
+  const runnerRef = useRef<DebouncedRunner | null>(null);
+  if (runnerRef.current === null) {
+    runnerRef.current = createDebouncedRunner(AUTOSAVE_DELAY_MS, () => void persist());
+  }
+
+  const trigger = (): void => runnerRef.current?.trigger();
+
+  /** Flush pending autosave, reset to a fresh empty composer, collapse. */
+  const collapse = useCallback(() => {
+    runnerRef.current?.flush();
+    generationRef.current += 1;
+    setTitle("");
+    setBody("");
+    setItems([]);
+    setColor("default");
+    setTags([]);
+    setPinned(false);
+    noteIdRef.current = null;
+    lastPayloadJsonRef.current = "";
+    onCollapseRef.current();
+  }, []);
+
+  // Expand lifecycle: seed a first checklist item / focus the title.
+  useEffect(() => {
+    if (!expanded) return;
+    if (mode === "checklist" && items.length === 0) {
+      setItems([{ id: newChecklistItemId(), text: "", done: false }]);
+    }
+    const raf = requestAnimationFrame(() => titleRef.current?.focus());
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded]);
+
+  // Escape collapses (saves); outside pointerdown collapses — portaled
+  // overlays (color/label popovers, menus) are ignored via role markers.
+  useEffect(() => {
+    if (!expanded) return;
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== "Escape") return;
+      // A portaled popover/menu/dialog is open: let Base UI close that first.
+      if (document.querySelector(OVERLAY_SELECTOR)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      collapse();
+    };
+    const onPointerDown = (e: PointerEvent): void => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (wrapperRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest(OVERLAY_SELECTOR)) return;
+      collapse();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [expanded, collapse]);
+
+  if (!expanded) {
+    return (
+      <div className="mb-4 flex items-center gap-2 rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-3 py-2 shadow-sm">
+        <button
+          type="button"
+          onClick={() => onExpand("text")}
+          onFocus={() => onExpand(mode)}
+          className="min-w-0 flex-1 cursor-pointer text-left text-[13px] text-[var(--subtle-foreground)] transition outline-none hover:text-[var(--foreground)]"
+        >
+          Take a note…
+        </button>
+        <button
+          type="button"
+          onClick={() => onExpand("checklist")}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+          title="New checklist note"
+        >
+          <ListChecks className="h-3.5 w-3.5" aria-hidden />
+          New checklist
+        </button>
+        <button
+          type="button"
+          onClick={() => onExpand("text")}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+          title="New text note"
+        >
+          <StickyNote className="h-3.5 w-3.5" aria-hidden />
+          New note
+        </button>
+      </div>
+    );
+  }
+
+  const iconBtn =
+    "inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--subtle-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]";
+
+  return (
+    <div
+      ref={wrapperRef}
+      style={noteTintStyle(color)}
+      className="mb-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-raised)] p-3 shadow-md"
+      data-notes-composer=""
+    >
+      <input
+        ref={titleRef}
+        value={title}
+        onChange={(e) => {
+          setTitle(e.target.value);
+          trigger();
+        }}
+        placeholder="Title"
+        aria-label="Note title"
+        className="w-full border-0 bg-transparent text-sm font-semibold text-[var(--foreground)] shadow-none outline-none ring-0 placeholder:text-[var(--subtle-foreground)] focus:ring-0"
+      />
+      <div className="mt-1.5">
+        {mode === "checklist" ? (
+          <ChecklistEditor
+            items={items}
+            autoFocus
+            onChange={(next) => {
+              setItems(next);
+              trigger();
+            }}
+          />
+        ) : (
+          <textarea
+            value={body}
+            onChange={(e) => {
+              setBody(e.target.value);
+              trigger();
+            }}
+            placeholder="Take a note…"
+            aria-label="Note body"
+            spellCheck={false}
+            rows={3}
+            className="max-h-64 min-h-16 w-full resize-none border-0 bg-transparent text-[13px] leading-relaxed text-[var(--foreground)] shadow-none outline-none ring-0 placeholder:text-[var(--subtle-foreground)] focus:ring-0"
+          />
+        )}
+      </div>
+      {/* Bottom action bar (Keep-style). */}
+      <div className="mt-2 flex items-center gap-0.5 border-t border-[var(--border-hairline)] pt-2">
+        <NoteColorPalette
+          color={color}
+          onChange={(next) => {
+            setColor(next);
+            trigger();
+          }}
+        />
+        <NoteLabelPicker labels={tags} suggestions={labelSuggestions} onChange={(next) => { setTags(next); trigger(); }} />
+        <button
+          type="button"
+          className={cn(iconBtn, pinned && "text-[var(--foreground)]")}
+          aria-label={pinned ? "Unpin note" : "Pin note"}
+          title={pinned ? "Unpin note" : "Pin note"}
+          aria-pressed={pinned}
+          onClick={() => {
+            setPinned((p) => !p);
+            trigger();
+          }}
+        >
+          <Pin className="h-3.5 w-3.5" aria-hidden />
+        </button>
+        <button
+          type="button"
+          className={iconBtn}
+          aria-label={mode === "checklist" ? "Convert to text note" : "Convert to checklist"}
+          title={mode === "checklist" ? "Convert to text note" : "Convert to checklist"}
+          onClick={() => {
+            if (mode === "checklist") {
+              // Checklist → text: task lines become body markdown (lossless).
+              setBody(checklistItemsToBody(items));
+              setItems([]);
+              onModeChange("text");
+            } else {
+              onModeChange("checklist");
+            }
+            trigger();
+          }}
+        >
+          <ListChecks className="h-3.5 w-3.5" aria-hidden />
+        </button>
+        <span
+          className="ml-1 hidden h-4 w-4 rounded-full sm:block"
+          style={{ backgroundColor: noteTintVar(color) }}
+          aria-hidden
+        />
+        <button
+          type="button"
+          className={cn(iconBtn, "ml-auto")}
+          aria-label="Save and close"
+          title="Save and close (Esc)"
+          onClick={collapse}
+        >
+          <X className="h-4 w-4" aria-hidden />
+        </button>
+      </div>
+    </div>
+  );
+}

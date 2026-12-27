@@ -4,6 +4,22 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Google-Keep-style note tints (docs/notes-google-keep-ui-blueprint.md §4).
+   Translucent washes that sit UNDER --foreground text on --surface-raised
+   cards, so contrast holds in both light and dark themes with zero
+   per-theme overrides. Derived from the semantic status tokens where one
+   fits; the remainder are OKLCH literals (never hex). */
+:root {
+  --note-tint-default: transparent;
+  --note-tint-coral: color-mix(in oklch, var(--destructive) 11%, transparent);
+  --note-tint-sunrise: color-mix(in oklch, var(--warning) 13%, transparent);
+  --note-tint-sand: color-mix(in oklch, oklch(0.82 0.15 92) 18%, transparent);
+  --note-tint-mint: color-mix(in oklch, oklch(0.8 0.12 172) 18%, transparent);
+  --note-tint-sage: color-mix(in oklch, var(--success) 12%, transparent);
+  --note-tint-storm: color-mix(in oklch, var(--primary) 13%, transparent);
+  --note-tint-dusk: color-mix(in oklch, oklch(0.66 0.16 302) 16%, transparent);
+}
+
 html, body, #root { height: 100%; }
 
 /* Frameless Electron window chrome: shell top bars drag the window
