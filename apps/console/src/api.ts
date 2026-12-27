@@ -284,9 +284,11 @@ export const api = {
    * (Usage module T3-popup blueprint). `tzOffsetMin` is minutes east of UTC
    * (JS `-getTimezoneOffset()`); degrades to `null` on older servers.
    */
-  usageSummary: (range: UsageRange, tzOffsetMin?: number) => {
+  usageSummary: (range: UsageRange, tzOffsetMin?: number, opts?: { source?: "all" | "noodlecup" | "local"; refresh?: boolean }) => {
     const params = new URLSearchParams({ range });
     if (tzOffsetMin !== undefined && Number.isFinite(tzOffsetMin)) params.set("tzOffsetMin", String(Math.round(tzOffsetMin)));
+    if (opts?.source) params.set("source", opts.source);
+    if (opts?.refresh) params.set("refresh", "1");
     return optionalReq<UsageSummary>("GET", `/api/usage/summary?${params.toString()}`);
   },
   events: (threadId: string, afterSeq = 0) => req<ThreadEventRecord[]>("GET", `/api/threads/${threadId}/events?afterSeq=${afterSeq}`),

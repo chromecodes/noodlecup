@@ -192,6 +192,24 @@ export type ThreadStats = z.infer<typeof ThreadStatsSchema>;
 export const UsageRangeSchema = z.enum(["24h", "1d", "3d", "7d", "30d"]);
 export type UsageRange = z.infer<typeof UsageRangeSchema>;
 
+/** Source filter for `GET /api/usage/summary`. */
+export const UsageSourceFilterSchema = z.enum(["all", "noodlecup", "local"]);
+export type UsageSourceFilter = z.infer<typeof UsageSourceFilterSchema>;
+
+/** Provenance tag for usage breakdown rows. */
+export const UsageOriginSchema = z.enum(["noodlecup", "local"]);
+export type UsageOrigin = z.infer<typeof UsageOriginSchema>;
+
+/** Lightweight local-scan counts attached to UsageSummary (never message bodies). */
+export const UsageLocalScanInfoSchema = z.object({
+  piSessions: z.number().int().nonnegative(),
+  opencodeSessions: z.number().int().nonnegative(),
+  antigravitySessions: z.number().int().nonnegative(),
+  dedupedImported: z.number().int().nonnegative(),
+  error: z.string().nullable(),
+});
+export type UsageLocalScanInfo = z.infer<typeof UsageLocalScanInfoSchema>;
+
 /** Honest overall totals over real persisted `usage` events in a window. */
 export const UsageOverallTotalsSchema = z.object({
   inputTokens: z.number().nullable(),
@@ -258,6 +276,7 @@ export const UsageProviderRowSchema = z.object({
   costUsd: z.number().nullable(),
   eventCount: z.number().int().nonnegative(),
   threadCount: z.number().int().nonnegative(),
+  origin: UsageOriginSchema.optional(),
 });
 export type UsageProviderRow = z.infer<typeof UsageProviderRowSchema>;
 
@@ -287,6 +306,7 @@ export const UsageThreadRowSchema = z.object({
   costUsd: z.number().nullable(),
   eventCount: z.number().int().nonnegative(),
   lastEventAt: z.number(),
+  origin: UsageOriginSchema.optional(),
 });
 export type UsageThreadRow = z.infer<typeof UsageThreadRowSchema>;
 
@@ -304,6 +324,8 @@ export const UsageSummarySchema = z.object({
   byProvider: z.array(UsageProviderRowSchema),
   byModel: z.array(UsageModelRowSchema),
   byThread: z.array(UsageThreadRowSchema),
+  source: UsageSourceFilterSchema.optional(),
+  localScan: UsageLocalScanInfoSchema.optional(),
 });
 export type UsageSummary = z.infer<typeof UsageSummarySchema>;
 

@@ -88,7 +88,7 @@ import type {
 } from "@noodlecup/domain";
 import type { SqliteDb } from "./client.js";
 import { dbLocationPath } from "./maintenance.js";
-import { buildBucketTemplates, localDateKey, localDayLabel, localHour, localWeekday } from "./usage-window.js";
+import { DAY_MS, buildBucketTemplates, localDateKey, localDayLabel, localDayStartMs, localHour, localWeekday } from "./usage-window.js";
 
 const now = () => Date.now();
 const uid = () => randomUUID();
@@ -416,6 +416,13 @@ export class ThreadsRepository {
     const r = this.db.prepare(`SELECT * FROM threads WHERE harness_session_id=? LIMIT 1`).get(harnessSessionId) as any;
     return r ? toThread(r) : null;
   }
+  /** All `import:<source>:<id>` keys currently stored on Noodlecup threads. */
+  listImportedSessionKeys(): Set<string> {
+    const rows = this.db
+      .prepare(`SELECT harness_session_id FROM threads WHERE harness_session_id LIKE 'import:%'`)
+      .all() as Array<{ harness_session_id: string }>;
+    return new Set(rows.map((r) => r.harness_session_id));
+  }
   /**
    * Import an external historical session (docs/session-import-blueprint.md §2):
    * real source timestamps, `harnessSessionId` dedupe key, and
@@ -697,9 +704,29 @@ export class ThreadEventsRepository {
       eventCount: b.eventCount,
     }));
 
-    // ---- day×hour heatmap (rows = calendar days present in the window) ----
+    // ---- day×hour heatmap (padded to all calendar days in the window, capped at 30) ----
     const rowIndex = new Map<string, number>();
     const heatmapRows: UsageHeatmapRow[] = [];
+    const pushHeatmapDay = (utcMs: number): void => {
+      const dateKey = localDateKey(utcMs, tzOffsetMin);
+      if (rowIndex.has(dateKey) || heatmapRows.length >= 30) return;
+      rowIndex.set(dateKey, heatmapRows.length);
+      heatmapRows.push({
+        dayIndex: heatmapRows.length,
+        dateKey,
+        label: localDayLabel(utcMs, tzOffsetMin),
+        weekday: localWeekday(utcMs, tzOffsetMin),
+      });
+    };
+    const startDayMs = localDayStartMs(opts.sinceMs, tzOffsetMin);
+    const endDayMs = localDayStartMs(opts.untilMs, tzOffsetMin);
+    if (opts.range === "3d" || opts.range === "7d" || opts.range === "30d") {
+      for (const tpl of templates) pushHeatmapDay(tpl.startMs);
+    } else {
+      for (let d = startDayMs; d <= endDayMs && heatmapRows.length < 30; d += DAY_MS) {
+        pushHeatmapDay(d);
+      }
+    }
     const cellMap = new Map<string, UsageHeatmapCell>();
     for (const e of events) {
       const dateKey = localDateKey(e.createdAt, tzOffsetMin);

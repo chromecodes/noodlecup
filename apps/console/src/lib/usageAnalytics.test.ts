@@ -2,15 +2,19 @@ import { describe, expect, it } from "vitest";
 import type { UsageSummary } from "@noodlecup/domain";
 import {
   USAGE_RANGE_METAS,
+  USAGE_SOURCE_METAS,
   averageOf,
   countReportingCost,
   filterBreakdownRows,
+  formatCostTooltip,
   formatEstimatedTokens,
   formatNullableCost,
   formatNullableTokens,
   hasUsageData,
   heatmapIntensityTier,
   heatmapMaxValue,
+  isLocalUsageThread,
+  probeRangeTargets,
   sharePercent,
   sortBreakdownRows,
   usageRangeMeta,
@@ -180,5 +184,31 @@ describe("hasUsageData (empty-window detection)", () => {
     expect(hasUsageData(summaryWith(3))).toBe(true);
     expect(hasUsageData(null)).toBe(false);
     expect(hasUsageData(undefined)).toBe(false);
+  });
+});
+
+describe("source metadata, probe targets, local row detection & cost tooltip", () => {
+  it("defines all three source toggles with tooltips", () => {
+    expect(USAGE_SOURCE_METAS.map((m) => m.id)).toEqual(["all", "noodlecup", "local"]);
+    for (const meta of USAGE_SOURCE_METAS) expect(meta.tooltip.length).toBeGreaterThan(10);
+  });
+
+  it("probeRangeTargets includes 24h, 7d, 30d excluding the current range", () => {
+    expect(probeRangeTargets("1d")).toEqual(["24h", "7d", "30d"]);
+    expect(probeRangeTargets("7d")).toEqual(["24h", "30d"]);
+    expect(probeRangeTargets("24h")).toEqual(["7d", "30d"]);
+  });
+
+  it("detects unimported local usage rows by origin or id prefix", () => {
+    expect(isLocalUsageThread({ origin: "local", threadId: "abc" })).toBe(true);
+    expect(isLocalUsageThread({ origin: undefined, threadId: "local:pi:123" })).toBe(true);
+    expect(isLocalUsageThread({ origin: "noodlecup", threadId: "thr-1" })).toBe(false);
+  });
+
+  it("distinguishes reported $0.00 from unreported null in cost tooltips", () => {
+    expect(formatCostTooltip(null)).toBe("— (not reported)");
+    expect(formatCostTooltip(undefined)).toBe("— (not reported)");
+    expect(formatCostTooltip(0)).toBe("$0.00 (reported zero)");
+    expect(formatCostTooltip(0.123)).toBe("$0.12");
   });
 });

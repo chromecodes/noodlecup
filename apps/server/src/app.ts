@@ -89,6 +89,7 @@ import {
   TestRunKindSchema,
   UpdateBrowserRecipeSchema,
   UsageRangeSchema,
+  UsageSourceFilterSchema,
   VaultArchiveInputSchema,
   VaultRestoreInputSchema,
   VaultSourceSchema,
@@ -114,6 +115,7 @@ import { installHttpGuards, SlidingWindowRateLimiter } from "./security/http-gua
 import { safeErrorResponse } from "./security/redact.js";
 import { auditLog } from "./security/audit.js";
 import { importSessions, scanLocalSessions } from "./runtime/session-import/importer.js";
+import { mergeUsageSummaries, scanLocalUsage } from "./runtime/session-import/usage-scan.js";
 import { SessionImportInputSchema, SessionImportScanQuerySchema } from "./runtime/session-import/schema.js";
 import {
   McpOauthStateStore,
@@ -1788,13 +1790,17 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     return stats;
   });
 
-  // ---- Usage module analytics (T3-popup blueprint): honest windowed
-  // aggregation over real persisted `usage` events. All SQL stays in
-  // packages/db; this route only validates the query and delegates.
+  // ---- Usage module analytics (T3-popup blueprint + local usage visibility):
+  // honest windowed aggregation over real persisted `usage` events AND
+  // read-only local harness sessions (Pi, OpenCode, Antigravity). All SQL
+  // stays strictly in packages/db; imported keys are deduplicated.
   app.get("/api/usage/summary", async (req, reply) => {
-    const q = req.query as { range?: string; tzOffsetMin?: string };
+    const q = req.query as { range?: string; tzOffsetMin?: string; source?: string; refresh?: string };
     const rangeParsed = UsageRangeSchema.safeParse(q.range);
     if (!rangeParsed.success) return reply.code(400).send(bad(400, "invalid range"));
+    const sourceRaw = q.source === undefined || q.source === "" ? "all" : q.source;
+    const sourceParsed = UsageSourceFilterSchema.safeParse(sourceRaw);
+    if (!sourceParsed.success) return reply.code(400).send(bad(400, "invalid source"));
     // Minutes EAST of UTC (JS `-getTimezoneOffset()` convention); default is
     // the server's own local offset so "1d" means the server's today.
     let tzOffsetMin = -new Date().getTimezoneOffset();
@@ -1807,11 +1813,25 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     }
     const nowMs = Date.now();
     const window = computeUsageWindow(rangeParsed.data, nowMs, tzOffsetMin);
-    return repos.threadEvents.summarizeUsage({
+    const noodlecup = repos.threadEvents.summarizeUsage({
       sinceMs: window.sinceMs,
       untilMs: window.untilMs,
       range: rangeParsed.data,
       tzOffsetMin,
+    });
+    if (sourceParsed.data === "noodlecup") {
+      return mergeUsageSummaries(noodlecup, [], {
+        source: "noodlecup",
+        importedKeys: new Set(),
+      });
+    }
+    const refresh = q.refresh === "1" || q.refresh === "true";
+    const localScan = scanLocalUsage({ refresh, nowMs });
+    const importedKeys = repos.threads.listImportedSessionKeys();
+    return mergeUsageSummaries(noodlecup, localScan.sessions, {
+      source: sourceParsed.data,
+      importedKeys,
+      localInfo: localScan.info,
     });
   });
 

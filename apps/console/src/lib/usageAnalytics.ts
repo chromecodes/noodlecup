@@ -1,4 +1,4 @@
-import type { UsageHeatmapCell, UsageProviderRow, UsageRange, UsageSummary } from "@noodlecup/domain";
+import type { UsageHeatmapCell, UsageProviderRow, UsageRange, UsageSourceFilter, UsageSummary, UsageThreadRow } from "@noodlecup/domain";
 import { formatCostUsd, formatTokens } from "./format.js";
 
 /**
@@ -26,6 +26,36 @@ export const USAGE_RANGE_METAS: readonly UsageRangeMeta[] = [
 
 export function usageRangeMeta(id: UsageRange): UsageRangeMeta {
   return USAGE_RANGE_METAS.find((m) => m.id === id) ?? USAGE_RANGE_METAS[0]!;
+}
+
+export interface UsageSourceMeta {
+  id: UsageSourceFilter;
+  label: string;
+  tooltip: string;
+}
+
+/** Source filter segmented-control metadata (All · Noodlecup · Local). */
+export const USAGE_SOURCE_METAS: readonly UsageSourceMeta[] = [
+  { id: "all", label: "All", tooltip: "Noodlecup sessions plus read-only local harness history (deduplicated)" },
+  { id: "noodlecup", label: "Noodlecup", tooltip: "Only events persisted in Noodlecup SQLite" },
+  { id: "local", label: "Local", tooltip: "Only local Pi, OpenCode, and Antigravity sessions on disk" },
+];
+
+/** Ranges checked by the empty-window probe so users can jump straight to data. */
+export function probeRangeTargets(current: UsageRange): UsageRange[] {
+  return (["24h", "7d", "30d"] as UsageRange[]).filter((r) => r !== current);
+}
+
+/** True when a breakdown thread row came from an unimported local session. */
+export function isLocalUsageThread(row: Pick<UsageThreadRow, "origin" | "threadId">): boolean {
+  return row.origin === "local" || row.threadId.startsWith("local:");
+}
+
+/** Honest cost tooltip label distinguishing reported $0.00 from unreported null. */
+export function formatCostTooltip(costUsd: number | null | undefined): string {
+  if (costUsd === null || costUsd === undefined || !Number.isFinite(costUsd)) return "— (not reported)";
+  if (costUsd === 0) return "$0.00 (reported zero)";
+  return formatCostUsd(costUsd);
 }
 
 /** True when a loaded summary carries at least one real usage event. */
