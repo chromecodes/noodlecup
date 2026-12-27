@@ -16,7 +16,8 @@
     "@noodlecup/domain": "workspace:*",
     "@noodlecup/plugin-sdk": "workspace:*",
     "fastify": "^5.12.10",
-    "ws": "^8.23.4"
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

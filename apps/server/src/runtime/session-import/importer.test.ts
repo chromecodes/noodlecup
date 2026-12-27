@@ -1,0 +1,176 @@
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createRepositories, openDb, writeSyntheticOpencodeDb, type Repositories } from "@noodlecup/db";
+import { importSessions, scanLocalSessions } from "./importer.js";
+import type { SessionImportRoots } from "./types.js";
+
+/**
+ * End-to-end importer test on fully synthetic fixtures (zero private data):
+ * fake Pi JSONL root, fake Antigravity brain root, and a synthetic
+ * OpenCode-shaped SQLite DB. Covers scan, import, idempotent re-import,
+ * lastReadAt semantics, secret redaction, and unknown-id rejection.
+ */
+
+let home: string;
+let repos: Repositories;
+let roots: SessionImportRoots;
+let profileId: string;
+const SYNTHETIC_TOKEN = "sk-ant-synthetic0000000000";
+
+beforeAll(() => {
+  home = mkdtempSync(join(tmpdir(), "nc-import-"));
+  const db = openDb(join(home, "noodlecup.db"));
+  repos = createRepositories(db);
+  const profile = repos.profiles.create({ harnessId: "pi", name: "Test", authMethod: "api_key" });
+  profileId = profile.id;
+
+  // Pi fixture root
+  const piDir = join(home, "pi-sessions", "--home-demo--");
+  mkdirSync(piDir, { recursive: true });
+  writeFileSync(
+    join(piDir, "2026-01-01T00-00-00-000Z_sess-pi-1.jsonl"),
+    [
+      JSON.stringify({ type: "session", version: 3, id: "sess-pi-1", timestamp: "2026-01-01T00:00:00.000Z", cwd: "/home/demo" }),
+      JSON.stringify({ type: "message", id: "m1", timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: [{ type: "text", text: `use token ${SYNTHETIC_TOKEN} carefully` }], timestamp: "2026-01-01T00:00:01.000Z" } }),
+      JSON.stringify({ type: "message", id: "m2", timestamp: "2026-01-01T00:00:02.000Z", message: { role: "assistant", content: [{ type: "text", text: "done" }], model: "acme/large", usage: { input: 10, output: 5, totalTokens: 15, cost: { total: 0.001 } }, timestamp: "2026-01-01T00:00:02.000Z" } }),
+    ].join("\n"),
+  );
+
+  // Antigravity fixture root
+  const agyBrain = join(home, "agy-brain");
+  const agySession = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  mkdirSync(join(agyBrain, agySession, ".system_generated", "logs"), { recursive: true });
+  writeFileSync(
+    join(agyBrain, agySession, ".system_generated", "logs", "transcript.jsonl"),
+    JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-02-01T00:00:00Z", content: "<USER_REQUEST>\nhello antigravity\n</USER_REQUEST>" }),
+  );
+
+  // OpenCode fixture DB (synthetic builder lives in packages/db — SQL boundary)
+  const ocPath = join(home, "opencode.db");
+  writeSyntheticOpencodeDb(ocPath, { sessionId: "ses_x", title: "Imported task", directory: "/tmp/x", model: "m", userText: "run it", createdAt: 5000, updatedAt: 6000 });
+
+  roots = {
+    piSessionsDir: join(home, "pi-sessions"),
+    opencodeDbPath: ocPath,
+    antigravityBrainDirs: [agyBrain],
+  };
+});
+
+afterAll(() => {
+  rmSync(home, { recursive: true, force: true });
+});
+
+describe("scanLocalSessions", () => {
+  it("discovers all three synthetic sources with honest availability", () => {
+    const scan = scanLocalSessions({ repos, roots });
+    expect(scan.sources.pi.available).toBe(true);
+    expect(scan.sources.pi.sessionCount).toBe(1);
+    expect(scan.sources.opencode.available).toBe(true);
+    expect(scan.sources.opencode.sessionCount).toBe(1);
+    expect(scan.sources.antigravity.available).toBe(true);
+    expect(scan.sources.antigravity.sessionCount).toBe(1);
+    expect(scan.sessions).toHaveLength(3);
+    expect(scan.sessions.every((s) => s.alreadyImported === false)).toBe(true);
+    const pi = scan.sessions.find((s) => s.source === "pi")!;
+    expect(pi.id).toBe("sess-pi-1");
+    expect(pi.title).toContain(SYNTHETIC_TOKEN.slice(0, 6)); // scan previews are not redacted…
+  });
+
+  it("missing roots are honest empty statuses, never throws", () => {
+    const scan = scanLocalSessions({ repos, roots: { piSessionsDir: join(home, "nope"), opencodeDbPath: join(home, "nope.db"), antigravityBrainDirs: [join(home, "nope2")] } });
+    expect(scan.sources.pi).toEqual({ available: false, root: null, sessionCount: 0, error: null });
+    expect(scan.sources.opencode.available).toBe(false);
+    expect(scan.sources.antigravity.available).toBe(false);
+    expect(scan.sessions).toEqual([]);
+  });
+
+  it("marks already-imported sessions", () => {
+    const first = importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-1" }], profileId });
+    expect(first.imported).toBe(1);
+    const scan = scanLocalSessions({ repos, roots, source: "pi" });
+    expect(scan.sessions[0]!.alreadyImported).toBe(true);
+  });
+});
+
+describe("importSessions", () => {
+  it("imports a session into threads + thread_events with real timestamps", () => {
+    const result = importSessions({ repos, roots, items: [{ source: "antigravity", id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" }], profileId });
+    expect(result.imported).toBe(1);
+    expect(result.failed).toBe(0);
+    const thread = repos.threads.get(result.threadIds[0]!)!;
+    expect(thread).not.toBeNull();
+    expect(thread.title).toBe("hello antigravity");
+    expect(thread.harnessSessionId).toBe("import:antigravity:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    expect(thread.createdAt).toBe(Date.parse("2026-02-01T00:00:00Z"));
+    expect(thread.updatedAt).toBe(thread.createdAt);
+    // Imported history must not raise unread badges.
+    expect(thread.lastReadAt).toBe(thread.updatedAt);
+    const events = repos.threadEvents.listByThread(thread.id);
+    expect(events.map((e) => e.type)).toEqual(["user_message"]);
+    expect(events[0]!.createdAt).toBe(Date.parse("2026-02-01T00:00:00Z"));
+  });
+
+  it("is idempotent: re-importing skips without duplicates", () => {
+    const items = [{ source: "pi" as const, id: "sess-pi-1" }];
+    const again = importSessions({ repos, roots, items, profileId });
+    expect(again.imported).toBe(0);
+    expect(again.skippedAlreadyImported).toBe(1);
+    const threads = repos.threads.list().filter((t) => t.harnessSessionId === "import:pi:sess-pi-1");
+    expect(threads).toHaveLength(1);
+  });
+
+  it("redacts secret-shaped tokens in imported text", () => {
+    const result = importSessions({ repos, roots, items: [{ source: "opencode", id: "ses_x" }], profileId });
+    expect(result.imported).toBe(1);
+    const events = repos.threadEvents.listByThread(result.threadIds[0]!);
+    const allText = events.map((e) => e.payloadJson).join("\n");
+    expect(allText).not.toContain(SYNTHETIC_TOKEN);
+    // (opencode fixture has no sk- token; the pi import below proves redaction)
+  });
+
+  it("redacts credential-shaped content from Pi messages", () => {
+    // Fresh session id to avoid the dedupe skip from earlier tests.
+    const piDir = join(home, "pi-sessions", "--home-demo--");
+    writeFileSync(
+      join(piDir, "2026-01-02T00-00-00-000Z_sess-pi-2.jsonl"),
+      JSON.stringify({ type: "session", version: 3, id: "sess-pi-2", timestamp: "2026-01-02T00:00:00.000Z", cwd: "/home/demo" }) + "\n" +
+      JSON.stringify({ type: "message", id: "m1", timestamp: "2026-01-02T00:00:01.000Z", message: { role: "user", content: [{ type: "text", text: `key is ${SYNTHETIC_TOKEN} ok` }], timestamp: "2026-01-02T00:00:01.000Z" } }),
+    );
+    const result = importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-2" }], profileId });
+    expect(result.imported).toBe(1);
+    const events = repos.threadEvents.listByThread(result.threadIds[0]!);
+    const allText = events.map((e) => e.payloadJson).join("\n");
+    expect(allText).not.toContain(SYNTHETIC_TOKEN);
+    expect(allText).toContain("[REDACTED]");
+  });
+
+  it("rejects unknown session ids honestly", () => {
+    const result = importSessions({ repos, roots, items: [{ source: "pi", id: "does-not-exist" }, { source: "opencode", id: "../../etc/passwd" }], profileId });
+    expect(result.imported).toBe(0);
+    expect(result.failed).toBe(2);
+    expect(result.failures.every((f) => f.reason === "unknown session id")).toBe(true);
+  });
+
+  it("emits usage events only when the source had real numbers", () => {
+    const piDir = join(home, "pi-sessions", "--home-demo--");
+    writeFileSync(
+      join(piDir, "2026-01-03T00-00-00-000Z_sess-pi-3.jsonl"),
+      [
+        JSON.stringify({ type: "session", version: 3, id: "sess-pi-3", timestamp: "2026-01-03T00:00:00.000Z", cwd: "/home/demo" }),
+        JSON.stringify({ type: "message", id: "m1", timestamp: "2026-01-03T00:00:01.000Z", message: { role: "user", content: [{ type: "text", text: "hi" }], timestamp: "2026-01-03T00:00:01.000Z" } }),
+        JSON.stringify({ type: "message", id: "m2", timestamp: "2026-01-03T00:00:02.000Z", message: { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: "2026-01-03T00:00:02.000Z" } }), // no usage at all
+      ].join("\n"),
+    );
+    const result = importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-3" }], profileId });
+    const events = repos.threadEvents.listByThread(result.threadIds[0]!);
+    expect(events.some((e) => e.type === "usage")).toBe(false);
+  });
+
+  it("fails all items when the profile does not exist", () => {
+    const result = importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-1" }], profileId: "no-such-profile" });
+    expect(result.failed).toBe(1);
+    expect(result.failures[0]!.reason).toBe("profile not found");
+  });
+});

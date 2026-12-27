@@ -1,0 +1,25 @@
+import { z } from "zod";
+import { IMPORT_SOURCES } from "./types.js";
+
+/** Query validation for `GET /api/sessions/import/scan`. */
+export const SessionImportScanQuerySchema = z.object({
+  source: z.enum(["all", ...IMPORT_SOURCES]).optional().default("all"),
+  limit: z.coerce.number().int().min(1).max(2000).optional().default(200),
+});
+export type SessionImportScanQuery = z.infer<typeof SessionImportScanQuerySchema>;
+
+/** Body validation for `POST /api/sessions/import`. */
+export const SessionImportInputSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        source: z.enum(IMPORT_SOURCES),
+        id: z.string().min(1).max(512),
+      }),
+    )
+    .min(1)
+    .max(500),
+  projectId: z.string().nullable().optional(),
+  profileId: z.string().nullable().optional(),
+});
+export type SessionImportInput = z.infer<typeof SessionImportInputSchema>;
