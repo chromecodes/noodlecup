@@ -853,6 +853,8 @@ export type BrowserWsMessage =
 export interface ParsedQuotaWindow {
   id: string;
   label?: string;
+  window?: string;
+  group?: string;
   usedPct: number;
   resetsAt?: string;
   summary?: string;
@@ -888,6 +890,8 @@ export function parseQuota(p: ProfileRecord): ParsedQuota | null {
           .map((w) => ({
             id: String(w.id),
             ...(typeof w.label === "string" && w.label ? { label: w.label } : {}),
+            ...(typeof w.window === "string" && w.window ? { window: w.window } : {}),
+            ...(typeof w.group === "string" && w.group ? { group: w.group } : {}),
             usedPct: w.usedPct as number,
             ...(typeof w.resetsAt === "string" && w.resetsAt ? { resetsAt: w.resetsAt } : {}),
             ...(typeof w.summary === "string" && w.summary ? { summary: w.summary } : {}),

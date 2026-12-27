@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProfileRecord } from "@noodlecup/domain";
+import { parseQuota } from "../api.js";
 import {
   classifyQuotaWindow,
   computeAccumulatedLimits,
@@ -51,6 +52,66 @@ describe("classifyQuotaWindow", () => {
     expect(classifyQuotaWindow({ id: "daily_cap", summary: "Daily request quota" })).toBe("other");
     expect(classifyQuotaWindow({ id: "default", summary: "Resets in 1 day" })).toBe("other");
     expect(classifyQuotaWindow({ id: "default", summary: "Quota remaining" })).toBe("other");
+  });
+
+  it("uses explicit provider window field first with zero reliance on summary text", () => {
+    expect(
+      classifyQuotaWindow({
+        window: "weekly",
+        id: "arbitrary-a",
+        summary: "Contradictory 5-hour session text",
+      }),
+    ).toBe("weekly");
+    expect(
+      classifyQuotaWindow({
+        window: "5h",
+        id: "arbitrary-b",
+        summary: "Contradictory weekly text",
+      }),
+    ).toBe("session");
+    expect(
+      classifyQuotaWindow({
+        window: "monthly",
+        id: "arbitrary-c",
+        summary: "Resets weekly or 5h",
+      }),
+    ).toBe("other");
+  });
+});
+
+describe("parseQuota", () => {
+  it("preserves window, group, label, resetsAt, and summary verbatim", () => {
+    const parsed = parseQuota(
+      profile({
+        quotaSnapshotJson: JSON.stringify({
+          usedPct: 54.1,
+          resetsAt: "2026-12-29T11:04:17Z",
+          summary: "Weekly summary",
+          windows: [
+            {
+              id: "gemini-5h",
+              label: "Five Hour Limit Remaining",
+              window: "5h",
+              group: "Gemini Models",
+              usedPct: 21.7,
+              resetsAt: "2026-12-27T20:47:23Z",
+              summary: "5h summary",
+            },
+          ],
+        }),
+      }),
+    );
+    expect(parsed?.windows).toEqual([
+      {
+        id: "gemini-5h",
+        label: "Five Hour Limit Remaining",
+        window: "5h",
+        group: "Gemini Models",
+        usedPct: 21.7,
+        resetsAt: "2026-12-27T20:47:23Z",
+        summary: "5h summary",
+      },
+    ]);
   });
 });
 
@@ -200,6 +261,117 @@ describe("computeAccumulatedLimits", () => {
     expect(res.weekly.refreshLine).toBe("↻ +49% in 3d");
     expect(res.otherEntries).toHaveLength(1);
     expect(res.otherEntries[0]?.windowId).toBe("bonus");
+  });
+
+  it("groups live Gravity782 (weekly + 5h) and GravityUae (weekly) accurately via provider window fields", () => {
+    const liveNow = Date.parse("2026-12-27T17:08:00Z");
+    const res = computeAccumulatedLimits(
+      [
+        profile({
+          id: "g1",
+          name: "Gravity782",
+          quotaSnapshotJson: JSON.stringify({
+            usedPct: 54.1,
+            resetsAt: "2026-12-29T11:04:17Z",
+            summary: "Weekly summary",
+            windows: [
+              {
+                id: "gemini-weekly",
+                label: "Weekly Limit Remaining",
+                window: "weekly",
+                group: "Gemini Models",
+                usedPct: 54.1,
+                resetsAt: "2026-12-29T11:04:17Z",
+                summary: "Weekly limit",
+              },
+              {
+                id: "gemini-5h",
+                label: "Five Hour Limit Remaining",
+                window: "5h",
+                group: "Gemini Models",
+                usedPct: 21.7,
+                resetsAt: "2026-12-27T20:47:23Z",
+                summary: "5-hour limit",
+              },
+            ],
+          }),
+        }),
+        profile({
+          id: "g2",
+          name: "GravityUae",
+          quotaSnapshotJson: JSON.stringify({
+            usedPct: 99.8,
+            resetsAt: "2026-12-27T20:12:49Z",
+            summary: "Weekly summary",
+            windows: [
+              {
+                id: "gemini-weekly",
+                label: "Weekly Limit Remaining",
+                window: "weekly",
+                group: "Gemini Models",
+                usedPct: 99.8,
+                resetsAt: "2026-12-27T20:12:49Z",
+                summary: "Weekly limit",
+              },
+            ],
+          }),
+        }),
+      ],
+      liveNow,
+    );
+
+    // Weekly: Gravity782 45.9% left (blue) + GravityUae 0.2% left (red) -> 23% left (yellow)
+    expect(res.weekly.reportingCount).toBe(2);
+    expect(res.weekly.leftPct).toBe(23);
+    expect(quotaRemainingTone(res.weekly.leftPct)).toBe("yellow");
+    expect(res.weekly.sumLeftPct).toBe(46.1);
+    expect(res.weekly.capacityPct).toBe(200);
+    expect(res.weekly.refreshLine).toBe("↻ +50% in 3h 4m");
+    expect(res.weekly.entries.map((e) => [e.profileName, e.leftPct, quotaRemainingTone(e.leftPct), e.window, e.group])).toEqual([
+      ["GravityUae", 0.2, "red", "weekly", "Gemini Models"],
+      ["Gravity782", 45.9, "blue", "weekly", "Gemini Models"],
+    ]);
+
+    // 5h Session: Gravity782 78.3% left -> 78% left (blue), +22% in 3h 39m
+    expect(res.session.reportingCount).toBe(1);
+    expect(res.session.leftPct).toBe(78);
+    expect(quotaRemainingTone(res.session.leftPct)).toBe("blue");
+    expect(res.session.refreshLine).toBe("↻ +22% in 3h 39m");
+    expect(res.session.entries[0]?.window).toBe("5h");
+    expect(res.session.entries[0]?.group).toBe("Gemini Models");
+  });
+
+  it("renders arbitrary unknown provider window strings as their own dropdown group", () => {
+    const res = computeAccumulatedLimits(
+      [
+        profile({
+          id: "m1",
+          name: "CustomAcct",
+          quotaSnapshotJson: JSON.stringify({
+            usedPct: 35,
+            windows: [
+              {
+                id: "cap-monthly",
+                label: "Monthly Cap",
+                window: "monthly",
+                group: "Pro Models",
+                usedPct: 35,
+                resetsAt: "2026-12-30T16:28:49Z",
+              },
+            ],
+          }),
+        }),
+      ],
+      now,
+    );
+    expect(res.weekly.reportingCount).toBe(0);
+    expect(res.session.reportingCount).toBe(0);
+    expect(res.otherEntries).toEqual([]);
+    expect(res.otherWindows).toHaveLength(1);
+    expect(res.otherWindows[0]?.windowKey).toBe("monthly");
+    expect(res.otherWindows[0]?.title).toBe("Monthly Cap");
+    expect(res.otherWindows[0]?.leftPct).toBe(65);
+    expect(res.windows.map((w) => w.windowKey)).toEqual(["weekly", "5h", "monthly"]);
   });
 
   it("returns empty/null summaries when no profile has valid quota data", () => {

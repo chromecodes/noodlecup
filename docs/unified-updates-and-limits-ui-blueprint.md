@@ -120,3 +120,33 @@ Scope: `packages/domain`, `packages/bridges`, `apps/server`, `apps/console`
 - **`apps/console/src/components/modules/usage/UsageKpiStrip.tsx` & `UsageView.tsx`:**
   - Support optional `valueClassName` on `UsageKpi`.
   - Switch the Limits KPI from `"Highest quota used"` to `"Lowest quota left"` colored with `quotaRemainingTone`.
+
+## 7. Addendum — Explicit Provider Quota Fields & Stale Snapshot Refresh
+
+### Root Causes
+1. **Dropped explicit provider fields:** `agy usage --json` emits structured `bucket.window` (`"weekly"`, `"5h"`), `bucket.name` (`"Weekly Limit Remaining"`, `"Five Hour Limit Remaining"`), and `group.name` (`"Gemini Models"`). `AntigravityBridge.discover()` previously dropped `bucket.window` and `group.name` and read non-existent `bucket.label` instead of `bucket.name ?? bucket.label`.
+2. **Regex-only window grouping & plan assumptions:** `classifyQuotaWindow` relied solely on regexes because `window` was missing, and `AccumulatedLimitsView` hardcoded plan-tier copy (`"typically available on Pro & Ultra plans"`).
+3. **Stale DB snapshots on Limits open/refresh:** Existing persisted `quota_snapshot_json` rows captured before `windows` existed never refreshed when entering or refreshing `Usage → Limits`.
+
+### Design (Zero DB Migrations)
+- **`packages/domain/src/schemas.ts`:**
+  - Extend `QuotaWindowSchema` with optional `window?: string` and `group?: string`.
+- **`packages/bridges/src/antigravity/index.ts`:**
+  - Capture `group.name` alongside each bucket from all `groups[]`.
+  - Preserve `bucket.window` as `window`, `bucket.name ?? bucket.label` as `label`, and `group.name` as `group`.
+  - Include `window` and normalized `label`/`name` in the deduplication key.
+  - Prefer explicit `bucket.window` matching `"weekly"` when selecting the backwards-compatible top-level summary bucket, falling back to regex only when `window` is absent.
+- **`apps/console/src/api.ts`:**
+  - Extend `ParsedQuotaWindow` and `parseQuota()` to preserve `window`, `group`, `label`, `resetsAt`, and `summary` verbatim.
+- **`apps/console/src/lib/quotaSummary.ts`:**
+  - Add `window` and `group` on `QuotaAccountEntry` and `windowKey` on `AccumulatedWindowSummary`.
+  - `classifyQuotaWindow()` checks explicit `meta.window` first (zero regex guessing when provided) and falls back to regex only for legacy snapshots lacking `window`.
+  - Group entries dynamically by normalized provider `window` key (`weekly`, `5h`, or any other provider window such as `monthly`), exposing both backwards-compatible `session`/`weekly` and ordered `windows` + `otherWindows`.
+  - Preserve exact 3-tier remaining color rule (`quotaRemainingTone`: 100–40% blue, <40% to >10% yellow, ≤10% red).
+- **`apps/console/src/components/modules/usage/AccumulatedLimitsView.tsx`:**
+  - Render `Collapsible` dropdown cards from `result.windows` (honestly supporting arbitrary provider windows like `"monthly"`), remove hardcoded plan-tier assumptions (`"Not reported by connected accounts."`), and preserve privacy masking.
+- **`apps/console/src/components/modules/UsageView.tsx`:**
+  - Add a guarded `discoverLimitsProfiles(force)` helper calling `api.discover(profile.id)` via `Promise.allSettled` for `ready` profiles, then `refreshAll?.()`.
+  - Auto-discover once per profile per 5-minute cooldown when entering `Limits` if a profile lacks `quota.windows` or `Date.now() - profile.updatedAt > 5 * 60_000`.
+  - Explicit **Refresh** click while on `Limits` always re-discovers ready profiles.
+  - Show a subtle `"Refreshing provider limits…"` hint while discovery is in flight.
