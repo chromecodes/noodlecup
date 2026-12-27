@@ -11,6 +11,7 @@ Multi-harness agentic orchestration console (9-workspace pnpm monorepo). Read th
 5. **Honest metrics & secrets:** Never fabricate token counts, costs, IDs, or test results (`null` stays `null`; estimates prefixed `~`). Credentials live only in `SecretStore` (keychain → AES-256-GCM fallback). Zero keys in code, logs, or docs. Zero AGPL-3.0 code copied from external tools.
 6. **Git safety & held branches:** Always `spawn("git", args, { cwd })` (no shell interpolation, no `--force`/`reset --hard`). **HOLD OFF** on merging or pushing `mobile` (`c2cf985`) or `e4d1c47` (`thr_gtm3474ty8`) unless explicitly instructed.
 7. **Worktree hygiene:** Max 1–2 concurrent agents per provider; parallel blueprints must have **zero file overlap**. Use highest supported reasoning effort.
+8. **Data-driven, zero hardcoding:** Never hardcode provider fields, categories, labels, plans, or UI sections/functions when structured data exists from the provider, server, or registry. Read and pass real structured fields end-to-end (e.g. `window`, `name`, `group`), render components and groupings dynamically from live data, and inspect live schemas before designing parsers or fallbacks.
 
 ## Doc Priority & Progressive Loading (Read ONLY What You Need)
 
