@@ -17,8 +17,11 @@ import { NewThreadView, type NewThreadDraft } from "./components/NewThreadView.j
 import { RightPanel, UniversalSubActions, type RightPanelDeps } from "./components/RightPanel.js";
 import type { FileOpenRequest } from "./components/panel/FilesTab.js";
 import { FourColumnShell } from "./components/shell/FourColumnShell.js";
+import { BlockErrorBoundary } from "./components/markdown/BlockErrorBoundary.js";
 import { Sidebar } from "./components/Sidebar.js";
+import { ThreadSubagentsPanel } from "./components/ThreadSubagentsPanel.js";
 import { Timeline } from "./components/Timeline.js";
+import type { ThreadSubagentsResponse } from "./lib/subagents.js";
 import { WorkspaceTopBar } from "./components/WorkspaceTopBar.js";
 import { Button } from "./components/ui/button.js";
 import { formatMessageWithAttachments, type DraftAttachment } from "./lib/attachments.js";
@@ -98,6 +101,27 @@ export function App() {
   // Canonical 4-column shell layout, persisted per module (`noodlecup:shell-layout`).
   const [shellPrefs, setShellPrefs] = useState<ShellLayoutPrefs>(() => readShellLayoutPrefs());
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => readRailPrefs(builtinModules));
+  const [threadSubagents, setThreadSubagents] = useState<ThreadSubagentsResponse>({ parent: null, subagents: [] });
+
+  useEffect(() => {
+    const id = ws.activeThreadId;
+    if (!id) {
+      setThreadSubagents({ parent: null, subagents: [] });
+      return;
+    }
+    let cancelled = false;
+    void api
+      .threadSubagents(id)
+      .then((res) => {
+        if (!cancelled) setThreadSubagents(res);
+      })
+      .catch(() => {
+        if (!cancelled) setThreadSubagents({ parent: null, subagents: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ws.activeThreadId, ws.threads.length]);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   /** Explicitly chosen module; `null` means "resolve from startup prefs". */
   const [selectedModuleId, setSelectedModuleId] = useState<string | null>(null);
@@ -989,31 +1013,42 @@ export function App() {
     if (composingNew || !ws.activeThread) return renderStartPage();
     return (
       <>
-        <Timeline
+        <BlockErrorBoundary
           key={ws.activeThreadId ?? "__none__"}
-          threadId={ws.activeThreadId}
-          initialLastReadAt={openLastReadAtRef.current.threadId === ws.activeThreadId ? openLastReadAtRef.current.value : null}
-          items={ws.timeline}
-          recordsLength={ws.recordsLength}
-          isRunning={ws.isRunning}
-          onPermission={async (reqId, decision) => {
-            if (ws.activeThreadId) await api.permission(ws.activeThreadId, reqId, decision);
-          }}
-          onPermissionAll={async (decision) => {
-            if (ws.activeThreadId) await api.permissionAll(ws.activeThreadId, decision);
-          }}
-          onForkThread={(upToSeq) => {
-            if (ws.activeThreadId) void ws.forkThread(ws.activeThreadId, upToSeq);
-          }}
-          onAskAI={(prompt) => handleComposerChange(prompt)}
-          onEditUserMessage={handleEditUserMessage}
-          onRetry={() => void handleRetryTurn()}
-          openSearchRequest={searchRequestToken}
-          threadTitle={ws.activeThread.title}
-          projectRootPath={ws.activeProject?.rootPath ?? null}
-          onOpenFileInPanel={handleOpenFileInPanel}
-          onOpenFileReference={handleOpenFileReference}
-        />
+          label="Could not render this thread timeline. Try switching threads or refreshing."
+        >
+          <ThreadSubagentsPanel
+            parent={threadSubagents.parent}
+            subagents={threadSubagents.subagents}
+            onOpenThread={handleSelectThread}
+          />
+          <Timeline
+            key={ws.activeThreadId ?? "__none__"}
+            threadId={ws.activeThreadId}
+            initialLastReadAt={openLastReadAtRef.current.threadId === ws.activeThreadId ? openLastReadAtRef.current.value : null}
+            items={ws.timeline}
+            recordsLength={ws.recordsLength}
+            isRunning={ws.isRunning}
+            onPermission={async (reqId, decision) => {
+              if (ws.activeThreadId) await api.permission(ws.activeThreadId, reqId, decision);
+            }}
+            onPermissionAll={async (decision) => {
+              if (ws.activeThreadId) await api.permissionAll(ws.activeThreadId, decision);
+            }}
+            onForkThread={(upToSeq) => {
+              if (ws.activeThreadId) void ws.forkThread(ws.activeThreadId, upToSeq);
+            }}
+            onAskAI={(prompt) => handleComposerChange(prompt)}
+            onEditUserMessage={handleEditUserMessage}
+            onRetry={() => void handleRetryTurn()}
+            openSearchRequest={searchRequestToken}
+            threadTitle={ws.activeThread.title}
+            projectRootPath={ws.activeProject?.rootPath ?? null}
+            onOpenFileInPanel={handleOpenFileInPanel}
+            onOpenFileReference={handleOpenFileReference}
+            onOpenThread={handleSelectThread}
+          />
+        </BlockErrorBoundary>
         <MessageQueueBar
           items={queue}
           onRemove={(id) => setQueue((cur) => dequeue(cur, id))}

@@ -57,3 +57,46 @@ Scope: `packages/domain`, `packages/db`, `apps/server`, `apps/console`
 2. Parser & importer tests in `apps/server/src/runtime/session-import/` (event mapping, secret redaction, parent→child linking, idempotent re-import, handoff-seeded fork continuation on next turn!).
 3. Console tests in `apps/console/src/lib/sessionImport.test.ts` (dynamic sources, subagent badge, fork options).
 4. `pnpm -r build`, `pnpm -r typecheck`, `pnpm test`, static hex/select/confirm/SQL audit, live pack.
+
+## 6. Addendum — Crash Fix, Batched Imports, Partial-Import Backfill & Subagents UI
+
+### 6.1 Root Causes (Verified Live Crash at `22:00:56`)
+1. **Unbatched per-event SQLite transactions:** `importer.ts` called `repos.threadEvents.appendImported(...)` once per normalized event outside a batch transaction. Importing `thr_py3i8kdrkf` (2,517 parent events + 85,464 raw child events across 9 subagents) executed thousands of individual `BEGIN IMMEDIATE`/`COMMIT` cycles synchronously on the Fastify event loop, spiking Electron scope memory to `638.9M` and crashing before any child thread, parent summary event, or `audit_events` row was written.
+2. **Unbounded external event reads & huge tool outputs:** `readBbThreadEvents` / `readT3ThreadTurnItems` loaded every raw row and full JSON blob into JS arrays simultaneously alongside parsed output, with no per-output size cap or streaming iteration.
+3. **No resume/backfill path for partial imports:** When a root thread already carried `import_key = 'import:bb:<id>'` with 0 imported children, re-importing hit `skippedAlreadyImported` and never backfilled missing descendant subagents.
+4. **Visibility & large-thread renderer safety:**
+   - `Timeline.tsx` rendered all display items in the DOM at once with no windowing/pagination.
+   - `ThreadImportSection.tsx` did not offer a one-click jump/open button for the imported parent thread (or auto-expand its project group in the sidebar).
+   - No `BlockErrorBoundary` isolated the thread workspace from a malformed imported event.
+   - No in-thread Subagents UI existed beyond collapsed sidebar nesting.
+
+### 6.2 Design & Architecture
+
+#### A. Transactional Batched Event Insertion & Low-Memory External Readers (`packages/db`)
+- **`threadEvents.appendImportedBatch(threadId, actorId, events, options?)`**: Inserts all normalized events for one thread inside a **single `BEGIN IMMEDIATE` / `COMMIT` transaction** with one prepared statement and a single `MAX(seq)` lookup. Bumps `threads.updated_at` once via `MAX(updated_at, maxCreatedAt)`. Zero WAL thrashing, atomic per thread, ~100× faster.
+- **`threads.listSubagentsWithCounts(threadId)`**: Single non-N+1 query returning `{ parent: SubagentThreadSummary | null, subagents: SubagentThreadSummary[] }` where each row includes `id`, `parentThreadId`, `title`, `status`, `model`, `profileId`, `harnessId`, `updatedAt`, `eventCount`, `forkSourceJson`, and `depth` (cycle-guarded BFS across descendant rows).
+- **Capped tool outputs & iterative/chunked `bb` and `t3` reads (`external-session-reader.ts`)**:
+  - Export `MAX_IMPORTED_TOOL_OUTPUT_CHARS = 16_384` and `truncateWithMarker(text, max)` which appends an honest `… [truncated N chars]` marker (never silently truncates).
+  - Read `bb` events and `t3` turn items using `stmt.iterate()` / bounded output extraction (dropping oversized raw JSON immediately rather than retaining full raw rows alongside parsed events).
+
+#### B. Resumable, Non-Blocking Importer (`apps/server`)
+- **`importSessions(...)`** becomes `async` (`Promise<ImportOutcome>`):
+  - Persists each thread's events in one `appendImportedBatch()` call.
+  - Yields to the Node event loop (`await new Promise<void>((r) => setImmediate(r))`) between child threads so HTTP/WS/Electron stay responsive.
+  - **Partial-import backfill:** When `includeSubagents` is true and the root thread is *already imported*, does **not** blindly skip! Resolves child IDs from the source, backfills any missing subagent threads linked to `existingRoot.id` (or their mapped parent), and appends the parent→child summary event if not already present.
+  - Records honest `backfilledSubagents` count in `ImportOutcome` and writes an `audit_events` row (`session.import`) with counts only.
+  - Emits clickable thread links (`[title](noodlecup-thread://<id>)`) in parent summary events.
+  - If any tool output or history was capped during import, records an honest note on the imported thread/output.
+- **New endpoint:** `GET /api/threads/:id/subagents` returning `{ parent, subagents }` via `repos.threads.listSubagentsWithCounts(id)`.
+- **`GET /api/threads/:id/events`:** Accepts optional `limit` query param (default preserved for compatibility; safely capped) so large threads can load cleanly without hiding imported history.
+
+#### C. Large-Thread Safety & First-Class Subagents UI (`apps/console`)
+- **Pure helpers:**
+  - `apps/console/src/lib/subagents.ts` (+ `subagents.test.ts`): tree/ordered list building, status counts (`running` / `idle` / `error`), safe `forkSourceLabel`.
+  - `apps/console/src/lib/timelineWindow.ts` (+ `timelineWindow.test.ts`): default window size (`200`), `sliceTimelineWindow(items, visibleCount)` returning `{ visible, remainingCount }`.
+- **`Timeline.tsx`:** Windowed rendering (latest 200 display items by default) with a **`Show earlier events (N remaining)`** button at the top. Auto-expands window if search jumps to an earlier hit. Clickable `noodlecup-thread://<id>` links (and legacy `- Title (<uuid>)` cloned-subagent summary lines) navigate directly to the child thread.
+- **`ThreadSubagentsPanel.tsx`:** Reusable, token-clean 3-tone OKLCH zinc component rendered right above the timeline:
+  - When viewing a **parent thread with subagents**: compact collapsible **Subagents** header bar with total count, status counts/dots, and expandable cards (title, `ProviderIcon`, model, status badge, event count, one-click **Open**).
+  - When viewing a **subagent thread**: clean **Back to parent: `<parent title>`** breadcrumb bar.
+- **`App.tsx`:** Wraps the thread workspace (`ThreadSubagentsPanel` + `Timeline`) in `BlockErrorBoundary` keyed by `activeThreadId`. Passes `onOpenThread` into `SettingsView` → `ThreadsSection` → `ThreadImportSection`.
+- **`ThreadImportSection.tsx` & `Sidebar.tsx`:** Shows `"Importing root + N subagents…"`, honest `backfilledSubagents` count in summary, and a one-click **`Open imported thread`** button that navigates to the parent thread and expands its project group in the sidebar.

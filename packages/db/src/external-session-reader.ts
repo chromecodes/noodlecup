@@ -645,36 +645,132 @@ export function readBbThreadChildrenTree(dbPath: string, rootThreadId: string): 
   }
 }
 
+/** Maximum chars kept per imported tool output / huge text blob (honest marker appended). */
+export const MAX_IMPORTED_TOOL_OUTPUT_CHARS = 16_384;
+
+/** Maximum raw SQLite JSON string length parsed per event before capping. */
+const MAX_RAW_EVENT_JSON_CHARS = 65_536;
+
+/** Truncate oversized text with an explicit marker (never silently drop content). */
+export function truncateWithMarker(text: string, maxChars: number = MAX_IMPORTED_TOOL_OUTPUT_CHARS): {
+  text: string;
+  truncated: boolean;
+} {
+  if (text.length <= maxChars) return { text, truncated: false };
+  const omitted = text.length - maxChars;
+  return {
+    text: `${text.slice(0, maxChars)}\n… [truncated ${omitted.toLocaleString()} chars]`,
+    truncated: true,
+  };
+}
+
+/**
+ * Compact an oversized `bb` event JSON blob immediately while reading so we
+ * never retain megabytes of raw tool output in JS memory across 30k+ events.
+ */
+function compactBbEventData(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  if (raw.length <= MAX_RAW_EVENT_JSON_CHARS) return raw;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed && typeof parsed === "object" && parsed.item && typeof parsed.item === "object") {
+      const item = parsed.item as Record<string, unknown>;
+      if (typeof item.aggregatedOutput === "string") {
+        item.aggregatedOutput = truncateWithMarker(item.aggregatedOutput, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text;
+      }
+      if (typeof item.result === "string") {
+        item.result = truncateWithMarker(item.result, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text;
+      } else if (item.result !== undefined) {
+        const str = JSON.stringify(item.result);
+        item.result = truncateWithMarker(str, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text;
+      }
+      if (typeof item.text === "string" && item.text.length > MAX_RAW_EVENT_JSON_CHARS) {
+        item.text = truncateWithMarker(item.text, MAX_RAW_EVENT_JSON_CHARS).text;
+      }
+      return JSON.stringify(parsed);
+    }
+  } catch {
+    /* fall through to plain cap */
+  }
+  return truncateWithMarker(raw, MAX_RAW_EVENT_JSON_CHARS).text;
+}
+
+/**
+ * Compact an oversized T3 turn-item JSON blob immediately while reading.
+ */
+function compactT3PayloadJson(raw: unknown): string {
+  if (typeof raw !== "string") return "{}";
+  if (raw.length <= MAX_RAW_EVENT_JSON_CHARS) return raw;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed && typeof parsed === "object") {
+      if (typeof parsed.output === "string") {
+        parsed.output = truncateWithMarker(parsed.output, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text;
+      } else if (parsed.output !== undefined) {
+        const str = JSON.stringify(parsed.output);
+        parsed.output = truncateWithMarker(str, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text;
+      }
+      if (typeof parsed.text === "string" && parsed.text.length > MAX_RAW_EVENT_JSON_CHARS) {
+        parsed.text = truncateWithMarker(parsed.text, MAX_RAW_EVENT_JSON_CHARS).text;
+      }
+      return JSON.stringify(parsed);
+    }
+  } catch {
+    /* fall through to plain cap */
+  }
+  return truncateWithMarker(raw, MAX_RAW_EVENT_JSON_CHARS).text;
+}
+
 /** Read conversation-relevant events for one `bb` thread in sequence order. */
 export function readBbThreadEvents(dbPath: string, threadId: string): ExternalBbEventRow[] {
-  if (!dbPath || !threadId || !existsSync(dbPath)) return [];
+  const out: ExternalBbEventRow[] = [];
+  iterateBbThreadEvents(dbPath, threadId, (ev) => {
+    out.push(ev);
+  });
+  return out;
+}
+
+/**
+ * Iterate conversation-relevant `bb` events row-by-row with a prepared
+ * statement, compacting oversized tool outputs immediately so peak memory stays
+ * tiny even on 30,000+ event subagent threads.
+ */
+export function iterateBbThreadEvents(
+  dbPath: string,
+  threadId: string,
+  onEvent: (row: ExternalBbEventRow) => void,
+): number {
+  if (!dbPath || !threadId || !existsSync(dbPath)) return 0;
   let db: DatabaseSync | null = null;
+  let count = 0;
   try {
     db = openReadOnly(dbPath);
     const tables = tableNames(db);
-    if (!tables.has("events")) return [];
-    if (!hasAllColumns(db, "events", ["id", "thread_id", "sequence", "type", "item_id", "item_kind", "data", "created_at"])) return [];
-    const rows = db
-      .prepare(
-        `SELECT id, thread_id, sequence, type, item_id, item_kind, data, created_at
-         FROM events
-         WHERE thread_id = ?
-           AND type IN ('client/turn/requested', 'item/completed', 'turn/completed', 'provider/error')
-         ORDER BY sequence ASC`,
-      )
-      .all(threadId) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: String(r.id),
-      threadId: String(r.thread_id),
-      sequence: Number(r.sequence ?? 0),
-      type: String(r.type ?? ""),
-      itemId: typeof r.item_id === "string" ? r.item_id : null,
-      itemKind: typeof r.item_kind === "string" ? r.item_kind : null,
-      data: typeof r.data === "string" ? r.data : null,
-      createdAt: parseExternalTimestampMs(r.created_at),
-    }));
+    if (!tables.has("events")) return 0;
+    if (!hasAllColumns(db, "events", ["id", "thread_id", "sequence", "type", "item_id", "item_kind", "data", "created_at"])) return 0;
+    const stmt = db.prepare(
+      `SELECT id, thread_id, sequence, type, item_id, item_kind, data, created_at
+       FROM events
+       WHERE thread_id = ?
+         AND type IN ('client/turn/requested', 'item/completed', 'turn/completed', 'provider/error')
+       ORDER BY sequence ASC`,
+    );
+    for (const r of stmt.iterate(threadId) as Iterable<Record<string, unknown>>) {
+      count += 1;
+      onEvent({
+        id: String(r.id),
+        threadId: String(r.thread_id),
+        sequence: Number(r.sequence ?? 0),
+        type: String(r.type ?? ""),
+        itemId: typeof r.item_id === "string" ? r.item_id : null,
+        itemKind: typeof r.item_kind === "string" ? r.item_kind : null,
+        data: compactBbEventData(r.data),
+        createdAt: parseExternalTimestampMs(r.created_at),
+      });
+    }
+    return count;
   } catch {
-    return [];
+    return count;
   } finally {
     try {
       db?.close();
@@ -960,7 +1056,7 @@ export function readT3ThreadMessages(dbPath: string, threadId: string): External
   }
 }
 
-/** Read turn items for one T3 Code thread in ordinal order. */
+/** Read turn items for one T3 Code thread in ordinal order (compacting huge outputs). */
 export function readT3ThreadTurnItems(dbPath: string, threadId: string): ExternalT3TurnItemRow[] {
   if (!dbPath || !threadId || !existsSync(dbPath)) return [];
   let db: DatabaseSync | null = null;
@@ -973,27 +1069,29 @@ export function readT3ThreadTurnItems(dbPath: string, threadId: string): Externa
     const hasStatus = hasAllColumns(db, "orchestration_v2_projection_turn_items", ["status"]);
     const hasStarted = hasAllColumns(db, "orchestration_v2_projection_turn_items", ["started_at"]);
     const hasCompleted = hasAllColumns(db, "orchestration_v2_projection_turn_items", ["completed_at"]);
-    const rows = db
-      .prepare(
-        `SELECT rowid AS rid, thread_id, ${hasRunId ? "run_id" : "NULL AS run_id"}, ordinal,
-                ${hasStatus ? "status" : "NULL AS status"}, payload_json,
-                ${hasStarted ? "started_at" : "NULL AS started_at"},
-                ${hasCompleted ? "completed_at" : "NULL AS completed_at"}
-         FROM orchestration_v2_projection_turn_items
-         WHERE thread_id = ?
-         ORDER BY ordinal ASC, rowid ASC`,
-      )
-      .all(threadId) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: `item_${String(r.rid)}`,
-      threadId: String(r.thread_id),
-      runId: typeof r.run_id === "string" ? r.run_id : null,
-      ordinal: Number(r.ordinal ?? 0),
-      status: typeof r.status === "string" ? r.status : null,
-      payloadJson: typeof r.payload_json === "string" ? r.payload_json : "{}",
-      startedAt: parseExternalTimestampMs(r.started_at),
-      completedAt: parseExternalTimestampMs(r.completed_at),
-    }));
+    const stmt = db.prepare(
+      `SELECT rowid AS rid, thread_id, ${hasRunId ? "run_id" : "NULL AS run_id"}, ordinal,
+              ${hasStatus ? "status" : "NULL AS status"}, payload_json,
+              ${hasStarted ? "started_at" : "NULL AS started_at"},
+              ${hasCompleted ? "completed_at" : "NULL AS completed_at"}
+       FROM orchestration_v2_projection_turn_items
+       WHERE thread_id = ?
+       ORDER BY ordinal ASC, rowid ASC`,
+    );
+    const out: ExternalT3TurnItemRow[] = [];
+    for (const r of stmt.iterate(threadId) as Iterable<Record<string, unknown>>) {
+      out.push({
+        id: `item_${String(r.rid)}`,
+        threadId: String(r.thread_id),
+        runId: typeof r.run_id === "string" ? r.run_id : null,
+        ordinal: Number(r.ordinal ?? 0),
+        status: typeof r.status === "string" ? r.status : null,
+        payloadJson: compactT3PayloadJson(r.payload_json),
+        startedAt: parseExternalTimestampMs(r.started_at),
+        completedAt: parseExternalTimestampMs(r.completed_at),
+      });
+    }
+    return out;
   } catch {
     return [];
   } finally {
@@ -1076,6 +1174,62 @@ export function writeSyntheticT3Db(dbPath: string, opts: { withCycle?: boolean }
     const insI = db.prepare(`INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?)`);
     insI.run("t3_root", "r1", 1, "completed", "2026-12-20T10:00:30.000Z", "2026-12-20T10:00:40.000Z", JSON.stringify({ type: "reasoning", text: "Checking live schema" }));
     insI.run("t3_root", "r1", 2, "completed", "2026-12-20T10:00:45.000Z", "2026-12-20T10:00:50.000Z", JSON.stringify({ type: "dynamic_tool", toolName: "read_file", output: "ok" }));
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Write a large synthetic `bb` SQLite fixture for stress & memory tests ONLY.
+ * Creates one root thread with `rootEventCount` events (including oversized tool
+ * output) plus `childCount` subagent threads with `childEventCount` events each.
+ */
+export function writeSyntheticLargeBbDb(
+  dbPath: string,
+  opts: { rootEventCount?: number; childCount?: number; childEventCount?: number; oversizedOutputChars?: number } = {},
+): void {
+  const rootEventCount = opts.rootEventCount ?? 10_000;
+  const childCount = opts.childCount ?? 9;
+  const childEventCount = opts.childEventCount ?? 200;
+  const oversizedOutputChars = opts.oversizedOutputChars ?? 40_000;
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, created_at INTEGER, updated_at INTEGER, deleted_at INTEGER, git_remote_url TEXT);
+      CREATE TABLE project_sources (id TEXT PRIMARY KEY, project_id TEXT, type TEXT, host_id TEXT, path TEXT, is_default INTEGER, created_at INTEGER, updated_at INTEGER);
+      CREATE TABLE threads (id TEXT PRIMARY KEY, project_id TEXT, provider_id TEXT, model_override TEXT, title TEXT, status TEXT, parent_thread_id TEXT, created_at INTEGER, updated_at INTEGER, deleted_at INTEGER);
+      CREATE TABLE events (id TEXT PRIMARY KEY, thread_id TEXT, turn_id TEXT, sequence INTEGER, type TEXT, item_id TEXT, item_kind TEXT, data TEXT, created_at INTEGER);
+    `);
+    db.exec("BEGIN IMMEDIATE");
+    db.prepare(`INSERT INTO projects VALUES (?,?,?,?,?,?)`).run("proj_big", "Big", 1000, 2000, null, null);
+    db.prepare(`INSERT INTO project_sources VALUES (?,?,?,?,?,?,?,?)`).run("ps_big", "proj_big", "local", "h1", "/work/big", 1, 1000, 2000);
+    const insT = db.prepare(`INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?,?)`);
+    const insE = db.prepare(`INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?)`);
+    insT.run("bb_big_root", "proj_big", "claude", "claude-sonnet-4", "Large root thread", "idle", null, 1000, 9000, null);
+    const hugeOutput = "X".repeat(oversizedOutputChars);
+    for (let i = 1; i <= rootEventCount; i++) {
+      if (i === 1) {
+        insE.run(`er_${i}`, "bb_big_root", "t1", i, "client/turn/requested", null, null, JSON.stringify({ input: [{ type: "text", text: "Run big task" }] }), 1000 + i);
+      } else if (i === 2) {
+        insE.run(`er_${i}`, "bb_big_root", "t1", i, "item/completed", `c_${i}`, "commandExecution", JSON.stringify({ item: { type: "commandExecution", id: `c_${i}`, command: "dump", aggregatedOutput: hugeOutput, exitCode: 0 } }), 1000 + i);
+      } else if (i % 2 === 0) {
+        insE.run(`er_${i}`, "bb_big_root", "t1", i, "item/completed", `c_${i}`, "commandExecution", JSON.stringify({ item: { type: "commandExecution", id: `c_${i}`, command: `step ${i}`, aggregatedOutput: "ok", exitCode: 0 } }), 1000 + i);
+      } else {
+        insE.run(`er_${i}`, "bb_big_root", "t1", i, "item/completed", `a_${i}`, "agentMessage", JSON.stringify({ item: { type: "agentMessage", id: `a_${i}`, text: `msg ${i}` } }), 1000 + i);
+      }
+    }
+    for (let c = 1; c <= childCount; c++) {
+      const cid = `bb_big_child_${c}`;
+      insT.run(cid, "proj_big", "claude", "claude-haiku-4", `Subagent ${c}`, "idle", "bb_big_root", 2000 + c, 8000 + c, null);
+      for (let i = 1; i <= childEventCount; i++) {
+        if (i === 1) {
+          insE.run(`ec_${c}_${i}`, cid, `tc_${c}`, i, "client/turn/requested", null, null, JSON.stringify({ input: [{ type: "text", text: `Child ${c} start` }] }), 2000 + i);
+        } else {
+          insE.run(`ec_${c}_${i}`, cid, `tc_${c}`, i, "item/completed", `ac_${c}_${i}`, "agentMessage", JSON.stringify({ item: { type: "agentMessage", id: `ac_${c}_${i}`, text: `child ${c} msg ${i}` } }), 2000 + i);
+        }
+      }
+    }
+    db.exec("COMMIT");
   } finally {
     db.close();
   }

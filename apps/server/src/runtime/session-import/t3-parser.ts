@@ -1,9 +1,11 @@
 import {
+  MAX_IMPORTED_TOOL_OUTPUT_CHARS,
   readT3ThreadChildrenTree,
   readT3ThreadMessages,
   readT3ThreadMeta,
   readT3ThreadTurnItems,
   scanT3Threads,
+  truncateWithMarker,
   type ExternalChildRef,
   type ExternalT3MessageRow,
   type ExternalT3ThreadMeta,
@@ -43,12 +45,14 @@ function parseTurnItem(item: ExternalT3TurnItemRow): { thinking?: string; tool?:
   }
   if (type === "dynamic_tool") {
     const name = typeof payload.toolName === "string" && payload.toolName ? payload.toolName : "tool";
-    const output =
+    const rawOutput =
       typeof payload.output === "string"
         ? payload.output
         : payload.output !== undefined
-          ? JSON.stringify(payload.output).slice(0, 1000)
+          ? JSON.stringify(payload.output)
           : undefined;
+    const output =
+      rawOutput !== undefined ? truncateWithMarker(rawOutput, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text : undefined;
     const isError = item.status === "failed" || item.status === "error";
     return {
       tool: { id, name, ...(output !== undefined ? { output } : {}), ...(isError ? { isError: true } : {}) },
@@ -56,7 +60,10 @@ function parseTurnItem(item: ExternalT3TurnItemRow): { thinking?: string; tool?:
   }
   if (type === "command_execution") {
     const input = typeof payload.input === "string" ? payload.input : "command";
-    const output = typeof payload.output === "string" ? payload.output : undefined;
+    const output =
+      typeof payload.output === "string"
+        ? truncateWithMarker(payload.output, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text
+        : undefined;
     const isError = typeof payload.exitCode === "number" && payload.exitCode !== 0;
     return {
       tool: {

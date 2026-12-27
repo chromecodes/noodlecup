@@ -4,6 +4,13 @@ import { groupTimelineForDisplay, type DisplayTimelineItem, type TimelineItem } 
 import { resolveThreadScrollTarget } from "../lib/threadScrollTarget.js";
 import { analyzeLoop, type LoopAnalysis } from "../lib/loopAnalysis.js";
 import { linkifyFileReferences } from "../lib/fileLinks.js";
+import { linkifyThreadReferences } from "../lib/subagents.js";
+import {
+  DEFAULT_TIMELINE_WINDOW,
+  TIMELINE_WINDOW_STEP,
+  expandWindowForIndex,
+  sliceTimelineWindow,
+} from "../lib/timelineWindow.js";
 import { nextHitIndex, prevHitIndex, searchTimeline } from "../lib/timelineSearch.js";
 import { cn } from "../lib/cn.js";
 import { useSmoothStream } from "../state/useSmoothStream.js";
@@ -60,6 +67,7 @@ function AssistantMessage({
   projectRootPath,
   onOpenFileInPanel,
   onOpenFileReference,
+  onOpenThread,
 }: {
   item: Extract<TimelineItem, { kind: "assistant" }>;
   onAdvance: () => void;
@@ -72,11 +80,14 @@ function AssistantMessage({
   onOpenFileInPanel?: OpenFileInPanelHandler;
   /** Phase T9 D1: clickable `file:line` references open in an IDE. */
   onOpenFileReference?: OpenInAppHandler;
+  /** Clickable `noodlecup-thread://<id>` links navigate directly to subagent threads. */
+  onOpenThread?: (threadId: string) => void;
 }) {
   const { displayed, animating } = useSmoothStream(item.text, item.streaming);
   const renderedText =
     displayed || (item.streaming ? "…" : "");
-  const markdownText = onOpenFileReference || onOpenFileInPanel ? linkifyFileReferences(renderedText) : renderedText;
+  const withThreadLinks = onOpenThread ? linkifyThreadReferences(renderedText) : renderedText;
+  const markdownText = onOpenFileReference || onOpenFileInPanel ? linkifyFileReferences(withThreadLinks) : withThreadLinks;
 
   // Follow the reveal as it prints; the callback only pins scroll while the
   // user is near the bottom, so reading earlier output is never hijacked.
@@ -93,6 +104,7 @@ function AssistantMessage({
           projectRootPath={projectRootPath}
           {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
           {...(onOpenFileReference ? { onOpenFileReference } : {})}
+          {...(onOpenThread ? { onOpenThread } : {})}
         />
       </div>
       {item.streaming || animating ? (
@@ -245,6 +257,7 @@ export function Timeline({
   projectRootPath,
   onOpenFileInPanel,
   onOpenFileReference,
+  onOpenThread,
 }: {
   threadId?: string | null;
   /** Thread's `lastReadAt` captured on open BEFORE `markThreadRead` advances it. `null` = already read. */
@@ -273,9 +286,20 @@ export function Timeline({
   onOpenFileInPanel?: OpenFileInPanelHandler;
   /** Phase T9 D1: opens clickable `file:line` references in an IDE. */
   onOpenFileReference?: OpenInAppHandler;
+  /** Opens clicked `noodlecup-thread://<id>` links directly in the workspace. */
+  onOpenThread?: (threadId: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const displayItems = useMemo(() => groupTimelineForDisplay(items), [items]);
+  const [windowSize, setWindowSize] = useState(DEFAULT_TIMELINE_WINDOW);
+  useEffect(() => {
+    setWindowSize(DEFAULT_TIMELINE_WINDOW);
+  }, [threadId]);
+  const windowed = useMemo(
+    () => sliceTimelineWindow(displayItems, windowSize),
+    [displayItems, windowSize],
+  );
+  const visibleItems = windowed.visible;
   const lastItem = displayItems[displayItems.length - 1];
   const showWaitingLoader =
     isRunning &&
@@ -418,9 +442,14 @@ export function Timeline({
     if (!searchOpen || searchActive < 0) return;
     const hit = searchTimeline(searchTargetsRef.current, searchQuery)[searchActive];
     if (!hit) return;
+    const hitIdx = displayItems.findIndex((d) => d.key === hit.itemKey);
+    if (hitIdx >= 0 && displayItems.length - hitIdx > windowSize) {
+      setWindowSize((cur) => expandWindowForIndex(displayItems.length, cur, hitIdx));
+      return;
+    }
     const el = scrollRef.current?.querySelector(`[data-item-key="${CSS.escape(hit.itemKey)}"]`);
     el?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [searchOpen, searchActive, searchQuery]);
+  }, [searchOpen, searchActive, searchQuery, displayItems, windowSize]);
 
   const activeHitKey = searchActive >= 0 && searchActive < searchHits.length ? searchHits[searchActive]!.itemKey : null;
 
@@ -462,7 +491,18 @@ export function Timeline({
                 No messages yet. Send the first prompt below.
               </div>
             ) : null}
-            {displayItems.map((item, idx) => {
+            {windowed.hiddenCount > 0 ? (
+              <div className="flex justify-center pb-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setWindowSize((cur) => cur + TIMELINE_WINDOW_STEP)}
+                >
+                  Show earlier events ({windowed.hiddenCount.toLocaleString()} remaining)
+                </Button>
+              </div>
+            ) : null}
+            {visibleItems.map((item, idx) => {
               const highlighted = activeHitKey !== null && activeHitKey === item.key;
               return (
                 <div
@@ -473,7 +513,7 @@ export function Timeline({
                   {(() => {
                     switch (item.kind) {
                       case "process_loop": {
-                        const next = displayItems[idx + 1];
+                        const next = visibleItems[idx + 1];
                         return (
                           <ProcessLoopBlock
                             item={item}
@@ -509,7 +549,7 @@ export function Timeline({
                           </div>
                         );
                       case "assistant": {
-                        const prev = displayItems[idx - 1];
+                        const prev = visibleItems[idx - 1];
                         const prevLoop = prev?.kind === "process_loop" ? prev : undefined;
                         return (
                           <AssistantMessage
@@ -523,6 +563,7 @@ export function Timeline({
                             projectRootPath={projectRootPath}
                             {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
                             {...(onOpenFileReference ? { onOpenFileReference } : {})}
+                            {...(onOpenThread ? { onOpenThread } : {})}
                           />
                         );
                       }

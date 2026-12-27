@@ -1,8 +1,10 @@
 import {
+  MAX_IMPORTED_TOOL_OUTPUT_CHARS,
+  iterateBbThreadEvents,
   readBbThreadChildrenTree,
-  readBbThreadEvents,
   readBbThreadMeta,
   scanBbThreads,
+  truncateWithMarker,
   type ExternalBbEventRow,
   type ExternalBbThreadMeta,
   type ExternalChildRef,
@@ -51,7 +53,10 @@ function parseToolFromBbItem(itemKind: string, item: Record<string, unknown>, fa
   const id = typeof item.id === "string" && item.id ? item.id : fallbackId;
   if (itemKind === "commandExecution") {
     const cmd = typeof item.command === "string" ? item.command : "shell";
-    const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : undefined;
+    const output =
+      typeof item.aggregatedOutput === "string"
+        ? truncateWithMarker(item.aggregatedOutput, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text
+        : undefined;
     const isError = typeof item.exitCode === "number" && item.exitCode !== 0;
     return {
       id,
@@ -62,12 +67,14 @@ function parseToolFromBbItem(itemKind: string, item: Record<string, unknown>, fa
   }
   if (itemKind === "toolCall") {
     const toolName = typeof item.tool === "string" && item.tool ? item.tool : "tool";
-    const resultStr =
+    const rawResult =
       typeof item.result === "string"
         ? item.result
         : item.result !== undefined
-          ? JSON.stringify(item.result).slice(0, 1000)
+          ? JSON.stringify(item.result)
           : undefined;
+    const resultStr =
+      rawResult !== undefined ? truncateWithMarker(rawResult, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text : undefined;
     const isError = item.status === "error" || item.status === "failed";
     return {
       id,
@@ -90,11 +97,12 @@ function parseToolFromBbItem(itemKind: string, item: Record<string, unknown>, fa
   return { id, name: itemKind };
 }
 
-/** Pure normalizer: convert ordered `bb` event rows into `ImportedMessage[]`. */
-export function parseBbEvents(events: readonly ExternalBbEventRow[]): ImportedMessage[] {
+/** Incremental normalizer: stream ordered `bb` events into `ImportedMessage[]` without retaining raw JSON arrays. */
+export function createBbEventAccumulator() {
   const messages: ImportedMessage[] = [];
   let pendingThinking: string[] = [];
   let pendingTools: ImportedToolCall[] = [];
+  let lastCreatedAt: number | null = null;
 
   const flushAssistant = (text: string, createdAt: number | null): void => {
     const thinking = pendingThinking.join("\n").trim();
@@ -112,10 +120,10 @@ export function parseBbEvents(events: readonly ExternalBbEventRow[]): ImportedMe
     });
   };
 
-  for (const ev of events) {
+  const push = (ev: ExternalBbEventRow): void => {
+    lastCreatedAt = ev.createdAt;
     const data = safeJson(ev.data);
     if (ev.type === "client/turn/requested") {
-      // Flush any trailing assistant thinking/tool calls before the next user turn.
       if (pendingThinking.length > 0 || pendingTools.length > 0) {
         flushAssistant("", ev.createdAt);
       }
@@ -133,7 +141,7 @@ export function parseBbEvents(events: readonly ExternalBbEventRow[]): ImportedMe
       if (text) {
         messages.push({ role: "user", text, createdAt: ev.createdAt, usage: null });
       }
-      continue;
+      return;
     }
 
     if (ev.type === "item/completed") {
@@ -159,7 +167,7 @@ export function parseBbEvents(events: readonly ExternalBbEventRow[]): ImportedMe
       ) {
         pendingTools.push(parseToolFromBbItem(kind, item, ev.itemId ?? ev.id));
       }
-      continue;
+      return;
     }
 
     if (ev.type === "turn/completed") {
@@ -167,14 +175,23 @@ export function parseBbEvents(events: readonly ExternalBbEventRow[]): ImportedMe
         flushAssistant("", ev.createdAt);
       }
     }
-  }
+  };
 
-  if (pendingThinking.length > 0 || pendingTools.length > 0) {
-    const last = events[events.length - 1];
-    flushAssistant("", last?.createdAt ?? null);
-  }
+  const finish = (): ImportedMessage[] => {
+    if (pendingThinking.length > 0 || pendingTools.length > 0) {
+      flushAssistant("", lastCreatedAt);
+    }
+    return messages;
+  };
 
-  return messages;
+  return { push, finish };
+}
+
+/** Pure normalizer: convert ordered `bb` event rows into `ImportedMessage[]`. */
+export function parseBbEvents(events: readonly ExternalBbEventRow[]): ImportedMessage[] {
+  const acc = createBbEventAccumulator();
+  for (const ev of events) acc.push(ev);
+  return acc.finish();
 }
 
 export function scanBb(dbPath: string, limit = 200): ExternalBbThreadMeta[] {
@@ -188,7 +205,8 @@ export function loadBbChildren(dbPath: string, rootThreadId: string): ExternalCh
 export function loadBbSession(dbPath: string, threadId: string): ParsedExternalSession | null {
   const meta = readBbThreadMeta(dbPath, threadId);
   if (!meta) return null;
-  const events = readBbThreadEvents(dbPath, threadId);
+  const acc = createBbEventAccumulator();
+  iterateBbThreadEvents(dbPath, threadId, (ev) => acc.push(ev));
   return {
     id: meta.id,
     title: meta.title,
@@ -196,6 +214,6 @@ export function loadBbSession(dbPath: string, threadId: string): ParsedExternalS
     model: meta.model,
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
-    messages: parseBbEvents(events),
+    messages: acc.finish(),
   };
 }

@@ -404,6 +404,36 @@ export class ProfilesRepository {
   }
 }
 
+export interface SubagentThreadSummary {
+  id: string;
+  parentThreadId: string | null;
+  title: string;
+  status: string;
+  model: string | null;
+  profileId: string;
+  harnessId: string | null;
+  updatedAt: number;
+  eventCount: number;
+  forkSourceJson: string | null;
+  depth: number;
+}
+
+function toSubagentSummary(r: any): SubagentThreadSummary {
+  return {
+    id: String(r.id),
+    parentThreadId: r.parent_thread_id ?? null,
+    title: String(r.title ?? ""),
+    status: String(r.status ?? "idle"),
+    model: r.model ?? null,
+    profileId: String(r.profile_id),
+    harnessId: r.harness_id ?? null,
+    updatedAt: Number(r.updated_at ?? 0),
+    eventCount: Number(r.event_count ?? 0),
+    forkSourceJson: r.fork_source_json ?? null,
+    depth: Number(r.depth ?? 0),
+  };
+}
+
 export class ThreadsRepository {
   constructor(private db: SqliteDb) {}
   create(input: CreateThreadInput): ThreadRecord {
@@ -436,6 +466,63 @@ export class ThreadsRepository {
   /** List direct child/subagent threads for a given parent thread ID. */
   listChildren(parentThreadId: string): ThreadRecord[] {
     return (this.db.prepare(`SELECT * FROM threads WHERE parent_thread_id=? ORDER BY created_at ASC, id ASC`).all(parentThreadId) as any[]).map(toThread);
+  }
+  /**
+   * Fetch parent summary (if this thread is a subagent) and all descendant
+   * subagent threads with honest `eventCount` and `harnessId` in minimal SQL
+   * queries (recursive CTE, zero N+1, cycle-guarded).
+   */
+  listSubagentsWithCounts(threadId: string): { parent: SubagentThreadSummary | null; subagents: SubagentThreadSummary[] } {
+    const current = this.db.prepare(`SELECT id, parent_thread_id FROM threads WHERE id=? LIMIT 1`).get(threadId) as
+      | { id: string; parent_thread_id: string | null }
+      | undefined;
+    if (!current) return { parent: null, subagents: [] };
+
+    let parent: SubagentThreadSummary | null = null;
+    if (current.parent_thread_id && current.parent_thread_id !== current.id) {
+      const parentRow = this.db
+        .prepare(
+          `SELECT t.id, t.parent_thread_id, t.title, t.status, t.model, t.profile_id,
+                  p.harness_id, t.updated_at, t.fork_source_json, 0 AS depth,
+                  (SELECT COUNT(*) FROM thread_events e WHERE e.thread_id = t.id) AS event_count
+           FROM threads t
+           LEFT JOIN profiles p ON p.id = t.profile_id
+           WHERE t.id = ?
+           LIMIT 1`,
+        )
+        .get(current.parent_thread_id) as any;
+      if (parentRow) parent = toSubagentSummary(parentRow);
+    }
+
+    const rows = this.db
+      .prepare(
+        `WITH RECURSIVE tree(id, depth) AS (
+           SELECT id, 0 FROM threads WHERE id = ?
+           UNION ALL
+           SELECT t.id, tree.depth + 1 FROM threads t
+           JOIN tree ON t.parent_thread_id = tree.id
+           WHERE tree.depth < 16 AND t.id != tree.id
+         )
+         SELECT t.id, t.parent_thread_id, t.title, t.status, t.model, t.profile_id,
+                p.harness_id, t.updated_at, t.fork_source_json, tree.depth,
+                (SELECT COUNT(*) FROM thread_events e WHERE e.thread_id = t.id) AS event_count
+         FROM tree
+         JOIN threads t ON t.id = tree.id
+         LEFT JOIN profiles p ON p.id = t.profile_id
+         WHERE tree.depth > 0
+         ORDER BY tree.depth ASC, t.created_at ASC, t.id ASC`,
+      )
+      .all(threadId) as any[];
+
+    const seen = new Set<string>([threadId]);
+    const subagents: SubagentThreadSummary[] = [];
+    for (const r of rows) {
+      const id = String(r.id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      subagents.push(toSubagentSummary(r));
+    }
+    return { parent, subagents };
   }
   /** All `import:<source>:<id>` keys currently stored on Noodlecup threads. */
   listImportedSessionKeys(): Set<string> {
@@ -617,6 +704,52 @@ export class ThreadEventsRepository {
       this.db.exec("COMMIT");
       return rec;
     } catch (e) { this.db.exec("ROLLBACK"); throw e; }
+  }
+  /**
+   * Batch import path (docs/bb-and-t3-fork-import-blueprint.md §6.2):
+   * Inserts all normalized events for one thread inside a single atomic
+   * `BEGIN IMMEDIATE` / `COMMIT` transaction with one prepared statement and
+   * one `MAX(seq)` lookup. Bumps `threads.updated_at` once via `MAX` guard.
+   */
+  appendImportedBatch(
+    threadId: string,
+    actorId: string,
+    events: ReadonlyArray<{ event: NormalizedEvent; createdAt: number }>,
+  ): { inserted: number; firstSeq: number; lastSeq: number } {
+    if (events.length === 0) return { inserted: 0, firstSeq: 0, lastSeq: 0 };
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db.prepare(`SELECT COALESCE(MAX(seq),0) AS m FROM thread_events WHERE thread_id=?`).get(threadId) as any;
+      const startSeq = Number(row.m) + 1;
+      const stmt = this.db.prepare(
+        `INSERT INTO thread_events (id,thread_id,seq,actor_id,type,payload_json,created_at) VALUES (?,?,?,?,?,?,?)`,
+      );
+      let seq = startSeq;
+      let maxCreatedAt = events[0]!.createdAt;
+      for (const item of events) {
+        if (item.createdAt > maxCreatedAt) maxCreatedAt = item.createdAt;
+        stmt.run(uid(), threadId, seq, actorId, item.event.type, JSON.stringify(item.event), item.createdAt);
+        seq += 1;
+      }
+      this.db.prepare(`UPDATE threads SET updated_at=MAX(updated_at, ?) WHERE id=?`).run(maxCreatedAt, threadId);
+      this.db.exec("COMMIT");
+      return { inserted: events.length, firstSeq: startSeq, lastSeq: seq - 1 };
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+  /** Fast SQL-side check for whether a thread already has an event containing `needle`. */
+  hasEventContaining(threadId: string, needle: string): boolean {
+    const row = this.db
+      .prepare(`SELECT 1 AS found FROM thread_events WHERE thread_id=? AND instr(payload_json, ?) > 0 LIMIT 1`)
+      .get(threadId, needle) as { found?: number } | undefined;
+    return Boolean(row?.found);
+  }
+  /** Count persisted events for a thread without loading payloads. */
+  countByThread(threadId: string): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS c FROM thread_events WHERE thread_id=?`).get(threadId) as { c?: number } | undefined;
+    return Number(row?.c ?? 0);
   }
   listAfterSeq(threadId: string, afterSeq = 0, limit = 1000): ThreadEventRecord[] {
     return (this.db.prepare(`SELECT * FROM thread_events WHERE thread_id=? AND seq>? ORDER BY seq ASC LIMIT ?`).all(threadId, afterSeq, limit) as any[]).map(toEvent);

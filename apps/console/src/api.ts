@@ -588,6 +588,36 @@ export const api = {
   /** Server-rendered thread export (Markdown or JSON); raw text, never JSON-parsed. */
   exportThread: (threadId: string, format: "md" | "json") =>
     optionalText(`/api/threads/${encodeURIComponent(threadId)}/export?format=${format}`),
+  /** Parent breadcrumb + descendant subagent threads with honest event counts. */
+  threadSubagents: (threadId: string) =>
+    req<{
+      parent: {
+        id: string;
+        parentThreadId: string | null;
+        title: string;
+        status: string;
+        model: string | null;
+        profileId: string;
+        harnessId: string | null;
+        updatedAt: number;
+        eventCount: number;
+        forkSourceJson: string | null;
+        depth: number;
+      } | null;
+      subagents: Array<{
+        id: string;
+        parentThreadId: string | null;
+        title: string;
+        status: string;
+        model: string | null;
+        profileId: string;
+        harnessId: string | null;
+        updatedAt: number;
+        eventCount: number;
+        forkSourceJson: string | null;
+        depth: number;
+      }>;
+    }>("GET", `/api/threads/${encodeURIComponent(threadId)}/subagents`),
 
   /** Old Session Importer: read-only scan of local Pi/OpenCode/Antigravity/BB/T3 Code sessions. */
   scanSessionImports: (source: "all" | SessionImportSource = "all", limit = 200) =>

@@ -135,6 +135,7 @@ export interface ImportItemInput {
 export interface ImportOutcome {
   imported: number;
   skippedAlreadyImported: number;
+  backfilledSubagents: number;
   failed: number;
   threadIds: string[];
   subagentThreadIds: string[];

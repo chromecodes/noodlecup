@@ -368,6 +368,42 @@ export function Sidebar({
     });
   };
 
+  // Auto-expand the project group and parent chain when an active thread is
+  // selected (e.g. clicking "Open imported thread" or navigating subagents).
+  useEffect(() => {
+    if (!activeThreadId) return;
+    const byId = new Map(threads.map((t) => [t.id, t]));
+    const active = byId.get(activeThreadId);
+    if (!active) return;
+
+    if (active.projectId && collapsedProjects.has(active.projectId)) {
+      setCollapsedProjects((cur) => {
+        if (!active.projectId || !cur.has(active.projectId)) return cur;
+        const next = new Set(cur);
+        next.delete(active.projectId);
+        writeCollapsedProjectsPref([...next]);
+        return next;
+      });
+    }
+
+    const parentsToExpand: string[] = [];
+    const seen = new Set<string>([active.id]);
+    let cursor = active.parentThreadId ?? null;
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      parentsToExpand.push(cursor);
+      cursor = byId.get(cursor)?.parentThreadId ?? null;
+    }
+    if (parentsToExpand.length > 0) {
+      setExpandedParents((cur) => {
+        if (parentsToExpand.every((id) => cur.has(id))) return cur;
+        const next = new Set(cur);
+        for (const id of parentsToExpand) next.add(id);
+        return next;
+      });
+    }
+  }, [activeThreadId, threads, collapsedProjects]);
+
   const renderThreadRow = (t: ThreadRecord) => (
     <ThreadRow
       key={t.id}

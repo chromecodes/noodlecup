@@ -19,6 +19,7 @@ import {
 } from "../FileReferenceLink.js";
 import { cn } from "../../lib/cn.js";
 import { FILE_LINK_SCHEME, fileBasename, parseFileLinkHref, parseFileUri } from "../../lib/fileLinks.js";
+import { THREAD_LINK_SCHEME, parseThreadLinkHref } from "../../lib/subagents.js";
 import { decorateProseText } from "../../lib/markdownDecorators.js";
 
 export interface MarkdownRendererProps {
@@ -30,6 +31,8 @@ export interface MarkdownRendererProps {
   onOpenFileInPanel?: OpenFileInPanelHandler;
   /** Fallback IDE launcher for references outside the project root (or when panel handler is absent). */
   onOpenFileReference?: OpenInAppHandler;
+  /** Opens `noodlecup-thread://<id>` links inside the active workspace. */
+  onOpenThread?: (threadId: string) => void;
 }
 
 /** Decorate only direct string children inside prose elements (never touches code/links/math). */
@@ -147,10 +150,12 @@ function MarkdownContent({
   projectRootPath,
   onOpenFileInPanel,
   onOpenFileReference,
+  onOpenThread,
 }: ContentProps & {
   projectRootPath?: string | null;
   onOpenFileInPanel?: OpenFileInPanelHandler;
   onOpenFileReference?: OpenInAppHandler;
+  onOpenThread?: (threadId: string) => void;
 }) {
   const components = useMemo<Components>(() => ({
         pre: ({ children }) => {
@@ -205,6 +210,21 @@ function MarkdownContent({
         th: ({ children }) => <th>{decorateChildren(children)}</th>,
         blockquote: ({ children }) => <blockquote>{children}</blockquote>,
         a: ({ href, children }) => {
+          // `noodlecup-thread://` links open cloned subagent or parent threads directly.
+          if (href !== undefined && href.startsWith(`${THREAD_LINK_SCHEME}://`)) {
+            const targetThreadId = parseThreadLinkHref(href);
+            if (targetThreadId && onOpenThread) {
+              return (
+                <button
+                  type="button"
+                  onClick={() => onOpenThread(targetThreadId)}
+                  className="inline cursor-pointer font-medium text-[var(--primary)] underline decoration-[var(--border)] underline-offset-2 transition hover:decoration-[var(--primary)]"
+                >
+                  {children}
+                </button>
+              );
+            }
+          }
           // `noodlecup-file://` links from linkifyFileReferences open in Files tab (or IDE menu).
           if (href !== undefined && href.startsWith(`${FILE_LINK_SCHEME}://`)) {
             const ref = parseFileLinkHref(href);
@@ -268,7 +288,7 @@ function MarkdownContent({
           }
           return <input type={type} checked={checked} disabled={disabled} />;
         },
-      }), [deferFence, deferMath, streaming, projectRootPath, onOpenFileInPanel, onOpenFileReference]);
+      }), [deferFence, deferMath, streaming, projectRootPath, onOpenFileInPanel, onOpenFileReference, onOpenThread]);
 
   return (
     <ReactMarkdown
@@ -287,6 +307,7 @@ export function MarkdownRenderer({
   projectRootPath,
   onOpenFileInPanel,
   onOpenFileReference,
+  onOpenThread,
 }: MarkdownRendererProps) {
   const fenceCount = (text.match(/```/g) ?? []).length;
   const deferFence = streaming && fenceCount % 2 === 1;
@@ -304,6 +325,7 @@ export function MarkdownRenderer({
       projectRootPath={projectRootPath}
       {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
       {...(onOpenFileReference ? { onOpenFileReference } : {})}
+      {...(onOpenThread ? { onOpenThread } : {})}
     />
   );
 }

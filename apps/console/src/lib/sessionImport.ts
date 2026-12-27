@@ -78,6 +78,7 @@ export interface SessionImportFailure {
 export interface SessionImportResponse {
   imported: number;
   skippedAlreadyImported: number;
+  backfilledSubagents?: number;
   failed: number;
   threadIds: string[];
   subagentThreadIds?: string[];
@@ -301,9 +302,14 @@ export function hasTruncatedSource(scan: SessionScanResponse | null): boolean {
   return Object.values(scan.sources).some((s) => s.truncated === true);
 }
 
-/** Result summary line: `Imported X · Skipped Y · Failed Z`. */
+/** Result summary line: `Imported X · Skipped Y · Backfilled Z · Failed W`. */
 export function formatImportSummary(result: SessionImportResponse): string {
-  return `Imported ${result.imported} · Skipped ${result.skippedAlreadyImported} · Failed ${result.failed}`;
+  const parts = [`Imported ${result.imported}`, `Skipped ${result.skippedAlreadyImported}`];
+  if (result.backfilledSubagents && result.backfilledSubagents > 0) {
+    parts.push(`Backfilled ${result.backfilledSubagents}`);
+  }
+  parts.push(`Failed ${result.failed}`);
+  return parts.join(" · ");
 }
 
 /** Format one per-item failure for honest display. */

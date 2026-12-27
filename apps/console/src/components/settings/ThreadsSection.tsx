@@ -37,6 +37,7 @@ export interface ThreadsSectionProps {
   profiles: ProfileRecord[];
   discoveries?: Record<string, ProfileDiscovery>;
   onDataChanged?: () => void | Promise<void>;
+  onOpenThread?: (threadId: string) => void;
   threadSettings?: ServerThreadSettings;
   onUpdateThreadSettings?: (next: ServerThreadSettings) => void | Promise<unknown>;
 }
@@ -50,6 +51,7 @@ export function ThreadsSection({
   profiles,
   discoveries,
   onDataChanged,
+  onOpenThread,
   threadSettings: controlledSettings,
   onUpdateThreadSettings,
 }: ThreadsSectionProps) {
@@ -551,7 +553,7 @@ export function ThreadsSection({
       </Card>
 
       {/* 7. Redesigned local thread/session importer */}
-      <ThreadImportSection onDataChanged={onDataChanged} />
+      <ThreadImportSection onDataChanged={onDataChanged} {...(onOpenThread ? { onOpenThread } : {})} />
     </div>
   );
 }

@@ -64,8 +64,16 @@ export function defaultSessionImportRoots(): SessionImportRoots {
   };
 }
 
+function findExistingThread(repos: Repositories, key: string) {
+  return repos.threads.findByImportKey(key) ?? repos.threads.findByHarnessSessionId(key);
+}
+
 function isAlreadyImported(repos: Repositories, key: string): boolean {
-  return repos.threads.findByImportKey(key) !== null || repos.threads.findByHarnessSessionId(key) !== null;
+  return findExistingThread(repos, key) !== null;
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise<void>((resolve) => setImmediate(resolve));
 }
 
 function statusFor(
@@ -402,10 +410,18 @@ function messagesToEvents(msg: ImportedMessage): NormalizedEvent[] {
 }
 
 /**
- * Import selected sessions idempotently. Unknown `(source, id)` pairs fail
- * honestly; already-imported keys are skipped without creating duplicates.
+ * Import selected sessions idempotently, atomically per thread, and
+ * non-blockingly across subagent trees.
+ *
+ * - Events for each thread are inserted in one SQLite transaction via
+ *   `appendImportedBatch()` (zero per-event transaction thrashing).
+ * - Yields to the Node event loop between child threads so HTTP/WS/Electron
+ *   stay responsive on massive trees.
+ * - Partial-import repair: when `includeSubagents` is true and a root thread
+ *   already exists, missing descendant subagent threads are still backfilled
+ *   without duplicating the root.
  */
-export function importSessions(input: {
+export async function importSessions(input: {
   repos: Repositories;
   items: ImportItemInput[];
   projectId?: string | null;
@@ -413,7 +429,7 @@ export function importSessions(input: {
   includeSubagents?: boolean;
   forkMode?: boolean;
   roots?: SessionImportRoots;
-}): ImportOutcome {
+}): Promise<ImportOutcome> {
   const roots = input.roots ?? defaultSessionImportRoots();
   const includeSubagents = input.includeSubagents ?? true;
   const forkMode = input.forkMode ?? true;
@@ -421,6 +437,7 @@ export function importSessions(input: {
   const outcome: ImportOutcome = {
     imported: 0,
     skippedAlreadyImported: 0,
+    backfilledSubagents: 0,
     failed: 0,
     threadIds: [],
     subagentThreadIds: [],
@@ -460,6 +477,7 @@ export function importSessions(input: {
     parsed: ParsedExternalSession;
     parentThreadId: string | null;
     childCount: number;
+    targetProjectId?: string | null;
   }) => {
     const key = importKey(opts.source, opts.externalId);
     const now = Date.now();
@@ -483,7 +501,7 @@ export function importSessions(input: {
       parentThreadId: opts.parentThreadId,
       forkSourceJson,
       profileId: profileId!,
-      projectId,
+      projectId: opts.targetProjectId !== undefined ? opts.targetProjectId : projectId,
       model: opts.parsed.model,
       createdAt,
       updatedAt,
@@ -492,22 +510,109 @@ export function importSessions(input: {
       // Legacy archive mode: non-resumable `import:` marker in thread_sessions.
       repos.threadSessions.upsert({ threadId: thread.id, profileId: profileId!, harnessSessionId: key });
     }
+    const batch: Array<{ event: NormalizedEvent; createdAt: number }> = [];
     let seqFallback = updatedAt;
     for (const msg of opts.parsed.messages) {
       const at = msg.createdAt ?? seqFallback;
       seqFallback = at;
       for (const event of messagesToEvents(msg)) {
-        repos.threadEvents.appendImported(thread.id, IMPORT_ACTOR, event, at);
+        batch.push({ event, createdAt: at });
       }
     }
+    if (batch.length > 0) {
+      repos.threadEvents.appendImportedBatch(thread.id, IMPORT_ACTOR, batch);
+    }
     return thread;
+  };
+
+  const importChildrenForRoot = async (opts: {
+    source: ImportSource;
+    externalRootId: string;
+    rootThreadId: string;
+    rootUpdatedAt: number;
+    rootProjectId: string | null;
+    isBackfill: boolean;
+  }): Promise<void> => {
+    const children = loadChildrenForSource(opts.source, opts.externalRootId, roots);
+    if (children.length === 0) return;
+
+    const importedIdByExternal = new Map<string, string>([[opts.externalRootId, opts.rootThreadId]]);
+    const visited = new Set<string>([opts.externalRootId]);
+    const clonedSummaryLines: string[] = [];
+
+    for (const child of children) {
+      if (visited.has(child.id)) continue;
+      visited.add(child.id);
+      const childKey = importKey(opts.source, child.id);
+      const existingChild = findExistingThread(repos, childKey);
+      if (existingChild) {
+        importedIdByExternal.set(child.id, existingChild.id);
+        outcome.skippedAlreadyImported += 1;
+        continue;
+      }
+
+      // Yield before each child so HTTP/WS/Electron stay responsive on huge trees.
+      await yieldToEventLoop();
+
+      const childParsed = loadParsed(opts.source, { source: opts.source, id: child.id }, roots);
+      if (!childParsed) continue;
+      const mappedParentId = importedIdByExternal.get(child.parentId) ?? opts.rootThreadId;
+      const childThread = persistParsedThread({
+        source: opts.source,
+        externalId: child.id,
+        parsed: childParsed,
+        parentThreadId: mappedParentId,
+        childCount: 0,
+        targetProjectId: opts.rootProjectId,
+      });
+      importedIdByExternal.set(child.id, childThread.id);
+      outcome.imported += 1;
+      if (opts.isBackfill) outcome.backfilledSubagents += 1;
+      outcome.subagentThreadIds.push(childThread.id);
+      const safeTitle = redactSecrets(childThread.title).replace(/[\[\]]/g, "");
+      clonedSummaryLines.push(`- [${safeTitle}](noodlecup-thread://${childThread.id})`);
+    }
+
+    if (clonedSummaryLines.length > 0) {
+      const hasExistingSummary =
+        !opts.isBackfill
+          ? false
+          : repos.threadEvents.hasEventContaining(opts.rootThreadId, "noodlecup-thread://") &&
+            clonedSummaryLines.every((line) => {
+              const idMatch = line.match(/noodlecup-thread:\/\/([^\)]+)\)/);
+              return idMatch ? repos.threadEvents.hasEventContaining(opts.rootThreadId, idMatch[1]!) : false;
+            });
+      if (!hasExistingSummary) {
+        const prefix = opts.isBackfill ? "Backfilled" : "Cloned";
+        repos.threadEvents.appendImportedBatch(opts.rootThreadId, IMPORT_ACTOR, [
+          {
+            createdAt: opts.rootUpdatedAt,
+            event: {
+              type: "assistant_message",
+              text: `${prefix} ${clonedSummaryLines.length} subagent thread${clonedSummaryLines.length === 1 ? "" : "s"} from ${opts.source}:\n${clonedSummaryLines.join("\n")}`,
+            },
+          },
+        ]);
+      }
+    }
   };
 
   for (const item of input.items) {
     const key = importKey(item.source, item.id);
     try {
-      if (isAlreadyImported(repos, key)) {
+      const existingRoot = findExistingThread(repos, key);
+      if (existingRoot) {
         outcome.skippedAlreadyImported += 1;
+        if (includeSubagents && (item.source === "bb" || item.source === "t3")) {
+          await importChildrenForRoot({
+            source: item.source,
+            externalRootId: item.id,
+            rootThreadId: existingRoot.id,
+            rootUpdatedAt: existingRoot.updatedAt,
+            rootProjectId: existingRoot.projectId,
+            isBackfill: true,
+          });
+        }
         continue;
       }
       const parsed = loadParsed(item.source, item, roots);
@@ -516,63 +621,29 @@ export function importSessions(input: {
         outcome.failures.push({ source: item.source, id: item.id, reason: "unknown session id" });
         continue;
       }
-      const children =
+      const childCount =
         includeSubagents && (item.source === "bb" || item.source === "t3")
-          ? loadChildrenForSource(item.source, item.id, roots)
-          : [];
+          ? loadChildrenForSource(item.source, item.id, roots).length
+          : 0;
       const rootThread = persistParsedThread({
         source: item.source,
         externalId: item.id,
         parsed,
         parentThreadId: null,
-        childCount: children.length,
+        childCount,
       });
       outcome.imported += 1;
       outcome.threadIds.push(rootThread.id);
 
-      if (children.length > 0) {
-        const importedIdByExternal = new Map<string, string>([[item.id, rootThread.id]]);
-        const visited = new Set<string>([item.id]);
-        const clonedSummaryLines: string[] = [];
-
-        for (const child of children) {
-          if (visited.has(child.id)) continue;
-          visited.add(child.id);
-          const childKey = importKey(item.source, child.id);
-          const existingChild = repos.threads.findByImportKey(childKey) ?? repos.threads.findByHarnessSessionId(childKey);
-          if (existingChild) {
-            importedIdByExternal.set(child.id, existingChild.id);
-            outcome.skippedAlreadyImported += 1;
-            continue;
-          }
-          const childParsed = loadParsed(item.source, { source: item.source, id: child.id }, roots);
-          if (!childParsed) continue;
-          const mappedParentId = importedIdByExternal.get(child.parentId) ?? rootThread.id;
-          const childThread = persistParsedThread({
-            source: item.source,
-            externalId: child.id,
-            parsed: childParsed,
-            parentThreadId: mappedParentId,
-            childCount: 0,
-          });
-          importedIdByExternal.set(child.id, childThread.id);
-          outcome.imported += 1;
-          outcome.subagentThreadIds.push(childThread.id);
-          clonedSummaryLines.push(`- ${redactSecrets(childThread.title)} (${childThread.id})`);
-        }
-
-        if (clonedSummaryLines.length > 0) {
-          const at = parsed.updatedAt ?? Date.now();
-          repos.threadEvents.appendImported(
-            rootThread.id,
-            IMPORT_ACTOR,
-            {
-              type: "assistant_message",
-              text: `Cloned ${clonedSummaryLines.length} subagent thread${clonedSummaryLines.length === 1 ? "" : "s"} from ${item.source}:\n${clonedSummaryLines.join("\n")}`,
-            },
-            at,
-          );
-        }
+      if (includeSubagents && (item.source === "bb" || item.source === "t3") && childCount > 0) {
+        await importChildrenForRoot({
+          source: item.source,
+          externalRootId: item.id,
+          rootThreadId: rootThread.id,
+          rootUpdatedAt: parsed.updatedAt ?? Date.now(),
+          rootProjectId: rootThread.projectId,
+          isBackfill: false,
+        });
       }
     } catch (e) {
       outcome.failed += 1;

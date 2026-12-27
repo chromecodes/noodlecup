@@ -6,6 +6,7 @@ import {
   createRepositories,
   openDb,
   writeSyntheticBbDb,
+  writeSyntheticLargeBbDb,
   writeSyntheticOpencodeDb,
   writeSyntheticT3Db,
   type Repositories,
@@ -123,8 +124,8 @@ describe("scanLocalSessions", () => {
     expect(scan.sessions).toEqual([]);
   });
 
-  it("marks already-imported sessions", () => {
-    const first = importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-1" }], profileId });
+  it("marks already-imported sessions", async () => {
+    const first = await importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-1" }], profileId });
     expect(first.imported).toBe(1);
     const scan = scanLocalSessions({ repos, roots, source: "pi" });
     expect(scan.sessions[0]!.alreadyImported).toBe(true);
@@ -132,8 +133,8 @@ describe("scanLocalSessions", () => {
 });
 
 describe("importSessions", () => {
-  it("imports a session into threads + thread_events with real timestamps and fork-mode defaults", () => {
-    const result = importSessions({ repos, roots, items: [{ source: "antigravity", id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" }], profileId });
+  it("imports a session into threads + thread_events with real timestamps and fork-mode defaults", async () => {
+    const result = await importSessions({ repos, roots, items: [{ source: "antigravity", id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" }], profileId });
     expect(result.imported).toBe(1);
     expect(result.failed).toBe(0);
     const thread = repos.threads.get(result.threadIds[0]!)!;
@@ -151,17 +152,17 @@ describe("importSessions", () => {
     expect(events[0]!.createdAt).toBe(Date.parse("2026-02-01T00:00:00Z"));
   });
 
-  it("is idempotent: re-importing skips without duplicates", () => {
+  it("is idempotent: re-importing skips without duplicates", async () => {
     const items = [{ source: "pi" as const, id: "sess-pi-1" }];
-    const again = importSessions({ repos, roots, items, profileId });
+    const again = await importSessions({ repos, roots, items, profileId });
     expect(again.imported).toBe(0);
     expect(again.skippedAlreadyImported).toBe(1);
     const threads = repos.threads.list().filter((t) => t.importKey === "import:pi:sess-pi-1");
     expect(threads).toHaveLength(1);
   });
 
-  it("redacts secret-shaped tokens in imported text", () => {
-    const result = importSessions({ repos, roots, items: [{ source: "opencode", id: "ses_x" }], profileId });
+  it("redacts secret-shaped tokens in imported text", async () => {
+    const result = await importSessions({ repos, roots, items: [{ source: "opencode", id: "ses_x" }], profileId });
     expect(result.imported).toBe(1);
     const events = repos.threadEvents.listByThread(result.threadIds[0]!);
     const allText = events.map((e) => e.payloadJson).join("\n");
@@ -169,7 +170,7 @@ describe("importSessions", () => {
     // (opencode fixture has no sk- token; the pi import below proves redaction)
   });
 
-  it("redacts credential-shaped content from Pi messages", () => {
+  it("redacts credential-shaped content from Pi messages", async () => {
     // Fresh session id to avoid the dedupe skip from earlier tests.
     const piDir = join(home, "pi-sessions", "--home-demo--");
     writeFileSync(
@@ -177,7 +178,7 @@ describe("importSessions", () => {
       JSON.stringify({ type: "session", version: 3, id: "sess-pi-2", timestamp: "2026-01-02T00:00:00.000Z", cwd: "/home/demo" }) + "\n" +
       JSON.stringify({ type: "message", id: "m1", timestamp: "2026-01-02T00:00:01.000Z", message: { role: "user", content: [{ type: "text", text: `key is ${SYNTHETIC_TOKEN} ok` }], timestamp: "2026-01-02T00:00:01.000Z" } }),
     );
-    const result = importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-2" }], profileId });
+    const result = await importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-2" }], profileId });
     expect(result.imported).toBe(1);
     const events = repos.threadEvents.listByThread(result.threadIds[0]!);
     const allText = events.map((e) => e.payloadJson).join("\n");
@@ -185,14 +186,14 @@ describe("importSessions", () => {
     expect(allText).toContain("[REDACTED]");
   });
 
-  it("rejects unknown session ids honestly", () => {
-    const result = importSessions({ repos, roots, items: [{ source: "pi", id: "does-not-exist" }, { source: "opencode", id: "../../etc/passwd" }], profileId });
+  it("rejects unknown session ids honestly", async () => {
+    const result = await importSessions({ repos, roots, items: [{ source: "pi", id: "does-not-exist" }, { source: "opencode", id: "../../etc/passwd" }], profileId });
     expect(result.imported).toBe(0);
     expect(result.failed).toBe(2);
     expect(result.failures.every((f) => f.reason === "unknown session id")).toBe(true);
   });
 
-  it("emits usage events only when the source had real numbers", () => {
+  it("emits usage events only when the source had real numbers", async () => {
     const piDir = join(home, "pi-sessions", "--home-demo--");
     writeFileSync(
       join(piDir, "2026-01-03T00-00-00-000Z_sess-pi-3.jsonl"),
@@ -202,13 +203,13 @@ describe("importSessions", () => {
         JSON.stringify({ type: "message", id: "m2", timestamp: "2026-01-03T00:00:02.000Z", message: { role: "assistant", content: [{ type: "text", text: "hello" }], timestamp: "2026-01-03T00:00:02.000Z" } }), // no usage at all
       ].join("\n"),
     );
-    const result = importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-3" }], profileId });
+    const result = await importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-3" }], profileId });
     const events = repos.threadEvents.listByThread(result.threadIds[0]!);
     expect(events.some((e) => e.type === "usage")).toBe(false);
   });
 
-  it("fails all items when the profile does not exist", () => {
-    const result = importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-1" }], profileId: "no-such-profile" });
+  it("fails all items when the profile does not exist", async () => {
+    const result = await importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-1" }], profileId: "no-such-profile" });
     expect(result.failed).toBe(1);
     expect(result.failures[0]!.reason).toBe("profile not found");
   });
@@ -230,7 +231,7 @@ describe("importSessions", () => {
     expect(scan.sources.pi.sessionCount).toBe(1);
   });
 
-  it("recursively clones bb thread tree in fork mode with handoff readiness and secret redaction", () => {
+  it("recursively clones bb thread tree in fork mode with handoff readiness and secret redaction", async () => {
     const preview = previewLocalSession({ repos, roots, source: "bb", id: "bb_root" });
     expect(preview).not.toBeNull();
     expect(preview!.children.map((c) => [c.id, c.depth])).toEqual([
@@ -239,7 +240,7 @@ describe("importSessions", () => {
     ]);
     expect(preview!.messages.map((m) => m.text).join("\n")).not.toContain("sk-secret1234567890");
 
-    const res = importSessions({
+    const res = await importSessions({
       repos,
       roots,
       items: [{ source: "bb", id: "bb_root" }],
@@ -268,19 +269,21 @@ describe("importSessions", () => {
     expect(allText).not.toContain("sk-secret1234567890");
     expect(allText).toContain("[REDACTED]");
     expect(allText).toContain("Cloned 2 subagent threads from bb");
+    expect(allText).toContain(`noodlecup-thread://${children[0]!.id}`);
 
     // Handoff readiness: next user turn sees prior assistant turns under actorId !== profileId
     const handoff = buildHandoffPrompt(events);
     expect(handoff).toContain("Feature X is ready!");
     expect(events.some((e) => e.type === "assistant_message" && e.actorId !== profileId)).toBe(true);
 
-    // Idempotent re-import skips cleanly
-    const again = importSessions({ repos, roots, items: [{ source: "bb", id: "bb_root" }], profileId });
+    // Idempotent re-import skips root AND already-imported children cleanly
+    const again = await importSessions({ repos, roots, items: [{ source: "bb", id: "bb_root" }], profileId });
     expect(again.imported).toBe(0);
-    expect(again.skippedAlreadyImported).toBe(1);
+    expect(again.backfilledSubagents).toBe(0);
+    expect(again.skippedAlreadyImported).toBe(3);
   });
 
-  it("recursively clones T3 Code thread tree in fork mode with handoff readiness and secret redaction", () => {
+  it("recursively clones T3 Code thread tree in fork mode with handoff readiness and secret redaction", async () => {
     const preview = previewLocalSession({ repos, roots, source: "t3", id: "t3_root" });
     expect(preview).not.toBeNull();
     expect(preview!.children.map((c) => [c.id, c.depth])).toEqual([
@@ -288,7 +291,7 @@ describe("importSessions", () => {
       ["t3_grand", 2],
     ]);
 
-    const res = importSessions({
+    const res = await importSessions({
       repos,
       roots,
       items: [{ source: "t3", id: "t3_root" }],
@@ -316,5 +319,81 @@ describe("importSessions", () => {
     const handoff = buildHandoffPrompt(events);
     expect(handoff).toContain("delegating schema audit");
     expect(events.some((e) => e.type === "assistant_message" && e.actorId !== profileId)).toBe(true);
+  });
+
+  it("backfills missing subagents when root already exists from a partial import", async () => {
+    const db2 = openDb(join(home, "backfill.db"));
+    const repos2 = createRepositories(db2);
+    const p2 = repos2.profiles.create({ harnessId: "mock", name: "Backfill", authMethod: "api_key" });
+
+    // Simulate a crashed partial import: root exists with 0 children.
+    const existingRoot = repos2.threads.createImported({
+      title: "Build feature X",
+      harnessSessionId: null,
+      importKey: "import:bb:bb_root",
+      profileId: p2.id,
+      createdAt: 1000,
+      updatedAt: 5000,
+    });
+    expect(repos2.threads.listChildren(existingRoot.id)).toHaveLength(0);
+
+    const res = await importSessions({
+      repos: repos2,
+      roots,
+      items: [{ source: "bb", id: "bb_root" }],
+      profileId: p2.id,
+      includeSubagents: true,
+      forkMode: true,
+    });
+    expect(res.skippedAlreadyImported).toBe(1);
+    expect(res.backfilledSubagents).toBe(2);
+    expect(res.imported).toBe(2);
+    expect(res.threadIds).toHaveLength(0);
+    expect(res.subagentThreadIds).toHaveLength(2);
+    expect(repos2.threads.list().filter((t) => t.importKey === "import:bb:bb_root")).toHaveLength(1);
+    expect(repos2.threads.listChildren(existingRoot.id)).toHaveLength(1);
+    expect(repos2.threadEvents.hasEventContaining(existingRoot.id, "Backfilled 2 subagent threads from bb")).toBe(true);
+    db2.close();
+  });
+
+  it("imports a 10,000+ event parent + 9-child bb tree quickly and yields to the event loop", async () => {
+    const bigBbPath = join(home, "bb-large.db");
+    writeSyntheticLargeBbDb(bigBbPath, {
+      rootEventCount: 10_000,
+      childCount: 9,
+      childEventCount: 200,
+      oversizedOutputChars: 50_000,
+    });
+    const dbBig = openDb(join(home, "big-target.db"));
+    const reposBig = createRepositories(dbBig);
+    const pBig = reposBig.profiles.create({ harnessId: "mock", name: "Stress", authMethod: "api_key" });
+
+    let timerTicks = 0;
+    const interval = setInterval(() => {
+      timerTicks += 1;
+    }, 0);
+    const started = Date.now();
+    const res = await importSessions({
+      repos: reposBig,
+      roots: { ...roots, bbDbPath: bigBbPath },
+      items: [{ source: "bb", id: "bb_big_root" }],
+      profileId: pBig.id,
+      includeSubagents: true,
+      forkMode: true,
+    });
+    const elapsedMs = Date.now() - started;
+    clearInterval(interval);
+
+    expect(res.imported).toBe(10);
+    expect(res.subagentThreadIds).toHaveLength(9);
+    expect(res.failed).toBe(0);
+    expect(timerTicks).toBeGreaterThan(0);
+    expect(elapsedMs).toBeLessThan(30_000);
+
+    const rootId = res.threadIds[0]!;
+    expect(reposBig.threadEvents.countByThread(rootId)).toBeGreaterThan(10_000);
+    const subagents = reposBig.threads.listSubagentsWithCounts(rootId);
+    expect(subagents.subagents).toHaveLength(9);
+    dbBig.close();
   });
 });

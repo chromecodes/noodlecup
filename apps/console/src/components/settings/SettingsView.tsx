@@ -97,6 +97,7 @@ function renderSettingsSection(props: SettingsSectionContentProps): ReactNode {
           onDataChanged={props.onChanged}
           threadSettings={props.threadSettings}
           onUpdateThreadSettings={props.onUpdateThreadSettings}
+          {...(props.openThread ? { onOpenThread: props.openThread } : {})}
         />
       );
     case "profile":

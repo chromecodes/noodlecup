@@ -1589,7 +1589,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const p = parse(SessionImportInputSchema, req.body ?? {});
     if (!p.success) return reply.code(400).send(bad(400, "invalid import payload"));
     const body = p.data!;
-    const result = importSessions({
+    const result = await importSessions({
       repos,
       items: body.items,
       projectId: body.projectId ?? null,
@@ -1602,6 +1602,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       requested: body.items.length,
       imported: result.imported,
       skippedAlreadyImported: result.skippedAlreadyImported,
+      backfilledSubagents: result.backfilledSubagents,
       failed: result.failed,
       subagents: result.subagentThreadIds.length,
       forkMode: body.forkMode,
@@ -1609,6 +1610,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     return {
       imported: result.imported,
       skippedAlreadyImported: result.skippedAlreadyImported,
+      backfilledSubagents: result.backfilledSubagents,
       failed: result.failed,
       threadIds: result.threadIds,
       subagentThreadIds: result.subagentThreadIds,
@@ -2033,11 +2035,18 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     });
   });
 
+  app.get("/api/threads/:id/subagents", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    return repos.threads.listSubagentsWithCounts(id);
+  });
   app.get("/api/threads/:id/events", async (req, reply) => {
     const { id } = req.params as { id: string };
-    const q = req.query as { afterSeq?: string };
+    const q = req.query as { afterSeq?: string; limit?: string };
     if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
-    return repos.threadEvents.listAfterSeq(id, Number(q.afterSeq ?? 0) || 0);
+    const parsedLimit = Number(q.limit);
+    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(Math.floor(parsedLimit), 20_000) : 1000;
+    return repos.threadEvents.listAfterSeq(id, Number(q.afterSeq ?? 0) || 0, limit);
   });
   app.post("/api/threads/:id/messages", async (req, reply) => {
     const { id } = req.params as { id: string };

@@ -74,7 +74,13 @@ const GROUP_OPTIONS: readonly { value: SessionImportGroupBy; label: string }[] =
  * controls, offers a redacted preview dialog, auto-matches target project by cwd,
  * and displays exact per-item import failures honestly.
  */
-export function ThreadImportSection({ onDataChanged }: { onDataChanged?: () => void | Promise<void> }) {
+export function ThreadImportSection({
+  onDataChanged,
+  onOpenThread,
+}: {
+  onDataChanged?: () => void | Promise<void>;
+  onOpenThread?: (threadId: string) => void;
+}) {
   const [scan, setScan] = useState<SessionScanResponse | null>(null);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -152,6 +158,10 @@ export function ThreadImportSection({ onDataChanged }: { onDataChanged?: () => v
   const selectedItems = useMemo(
     () => (scan ? checkedKeysToItems(scan.sessions, checked) : []),
     [scan, checked],
+  );
+  const selectedSubagentTotal = useMemo(
+    () => (includeSubagents ? selectedRows.reduce((sum, row) => sum + (row.subagentCount ?? 0), 0) : 0),
+    [selectedRows, includeSubagents],
   );
 
   // Auto-match target project when selected rows unambiguously share a cwd matching a project rootPath.
@@ -569,7 +579,11 @@ export function ThreadImportSection({ onDataChanged }: { onDataChanged?: () => v
             </div>
             <Button onClick={() => void runImport()} disabled={importing || selectedItems.length === 0}>
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
-              {importing ? "Importing…" : `${forkMode ? "Fork" : "Import"} selected (${selectedItems.length})`}
+              {importing
+                ? selectedSubagentTotal > 0
+                  ? `Importing ${selectedItems.length} + ${selectedSubagentTotal} subagents…`
+                  : "Importing…"
+                : `${forkMode ? "Fork" : "Import"} selected (${selectedItems.length})`}
             </Button>
             <div className="flex w-full flex-wrap items-center gap-4 border-t border-[var(--border-hairline)] pt-2 text-xs text-[var(--muted-foreground)]">
               <label className="inline-flex cursor-pointer items-center gap-1.5">
@@ -600,11 +614,18 @@ export function ThreadImportSection({ onDataChanged }: { onDataChanged?: () => v
         <Alert variant={result.failed > 0 ? "warning" : "info"} className="mt-3 flex-col items-stretch">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-[var(--foreground)]">{formatImportSummary(result)}</span>
-            {result.threadIds.length > 0 && onDataChanged ? (
-              <Button variant="ghost" size="sm" onClick={() => void onDataChanged()}>
-                Refresh threads
-              </Button>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {result.threadIds.length > 0 && onOpenThread ? (
+                <Button variant="default" size="sm" onClick={() => onOpenThread(result.threadIds[0]!)}>
+                  Open imported thread
+                </Button>
+              ) : null}
+              {result.threadIds.length > 0 && onDataChanged ? (
+                <Button variant="ghost" size="sm" onClick={() => void onDataChanged()}>
+                  Refresh threads
+                </Button>
+              ) : null}
+            </div>
           </div>
           {result.failures && result.failures.length > 0 ? (
             <ul className="mt-1.5 space-y-1 border-t border-[var(--border-hairline)] pt-1.5 font-mono text-[11px]">

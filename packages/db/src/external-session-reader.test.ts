@@ -5,13 +5,17 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
+  MAX_IMPORTED_TOOL_OUTPUT_CHARS,
+  iterateBbThreadEvents,
   scanOpencodeSessions,
   readOpencodeSessionMessages,
   scanBbThreads,
   readBbThreadMeta,
   readBbThreadChildrenTree,
   readBbThreadEvents,
+  truncateWithMarker,
   writeSyntheticBbDb,
+  writeSyntheticLargeBbDb,
   scanT3Threads,
   readT3ThreadMeta,
   readT3ThreadChildrenTree,
@@ -374,5 +378,81 @@ describe("bb & t3 read-only readers + MIGRATION_012", () => {
       }),
     ).toThrow();
     db.close();
+  });
+
+  it("appendImportedBatch inserts atomically with monotonic seq and listSubagentsWithCounts avoids N+1", () => {
+    const db = openDb(":memory:");
+    const repos = createRepositories(db);
+    const profile = repos.profiles.create({ name: "P", harnessId: "mock", authMethod: "api_key" });
+    const root = repos.threads.createImported({
+      title: "Root",
+      harnessSessionId: null,
+      importKey: "import:bb:batch-root",
+      profileId: profile.id,
+      createdAt: 1000,
+      updatedAt: 1000,
+    });
+    const child = repos.threads.createImported({
+      title: "Child",
+      harnessSessionId: null,
+      importKey: "import:bb:batch-child",
+      parentThreadId: root.id,
+      profileId: profile.id,
+      createdAt: 1200,
+      updatedAt: 1200,
+    });
+    const grand = repos.threads.createImported({
+      title: "Grandchild",
+      harnessSessionId: null,
+      importKey: "import:bb:batch-grand",
+      parentThreadId: child.id,
+      profileId: profile.id,
+      createdAt: 1300,
+      updatedAt: 1300,
+    });
+
+    const batch = Array.from({ length: 1_500 }, (_, i) => ({
+      createdAt: 2000 + i,
+      event: { type: "assistant_message" as const, text: `msg ${i}` },
+    }));
+    const res = repos.threadEvents.appendImportedBatch(root.id, "local-user", batch);
+    expect(res).toEqual({ inserted: 1_500, firstSeq: 1, lastSeq: 1_500 });
+    expect(repos.threadEvents.countByThread(root.id)).toBe(1_500);
+    expect(repos.threadEvents.hasEventContaining(root.id, "msg 1499")).toBe(true);
+    expect(repos.threadEvents.hasEventContaining(root.id, "does-not-exist")).toBe(false);
+
+    repos.threadEvents.appendImportedBatch(child.id, "local-user", [
+      { createdAt: 3000, event: { type: "user_message", text: "child msg" } },
+    ]);
+
+    const tree = repos.threads.listSubagentsWithCounts(root.id);
+    expect(tree.parent).toBeNull();
+    expect(tree.subagents.map((s) => [s.id, s.depth, s.eventCount, s.harnessId])).toEqual([
+      [child.id, 1, 1, "mock"],
+      [grand.id, 2, 0, "mock"],
+    ]);
+
+    const childView = repos.threads.listSubagentsWithCounts(child.id);
+    expect(childView.parent?.id).toBe(root.id);
+    expect(childView.parent?.eventCount).toBe(1_500);
+    expect(childView.subagents.map((s) => s.id)).toEqual([grand.id]);
+    db.close();
+  });
+
+  it("caps oversized bb tool outputs with honest marker via iterateBbThreadEvents", () => {
+    const bigDb = join(tmp, "bb-big-cap.db");
+    writeSyntheticLargeBbDb(bigDb, { rootEventCount: 50, childCount: 1, childEventCount: 5, oversizedOutputChars: 80_000 });
+    let seenCount = 0;
+    let sawTruncatedMarker = false;
+    const total = iterateBbThreadEvents(bigDb, "bb_big_root", (ev) => {
+      seenCount += 1;
+      if (ev.data && ev.data.includes("[truncated ")) sawTruncatedMarker = true;
+    });
+    expect(total).toBe(50);
+    expect(seenCount).toBe(50);
+    expect(sawTruncatedMarker).toBe(true);
+    const t = truncateWithMarker("a".repeat(MAX_IMPORTED_TOOL_OUTPUT_CHARS + 25), MAX_IMPORTED_TOOL_OUTPUT_CHARS);
+    expect(t.truncated).toBe(true);
+    expect(t.text).toContain("[truncated 25 chars]");
   });
 });
