@@ -71,6 +71,7 @@ import type {
   ThreadEventRecord,
   ThreadMcpOverrideRecord,
   ThreadRecord,
+  ThreadSettings,
   UsageBucket,
   UsageHeatmapCell,
   UsageHeatmapRow,
@@ -86,6 +87,7 @@ import type {
   WaitlistSignupRecord,
   WorkspaceMode,
 } from "@noodlecup/domain";
+import { ThreadSettingsSchema, defaultThreadSettings } from "@noodlecup/domain";
 import type { SqliteDb } from "./client.js";
 import { dbLocationPath } from "./maintenance.js";
 import { DAY_MS, buildBucketTemplates, localDateKey, localDayLabel, localDayStartMs, localHour, localWeekday } from "./usage-window.js";
@@ -116,6 +118,11 @@ function toThread(r: any): ThreadRecord {
     permissionMode: r.permission_mode, status: r.status, lastError: r.last_error ?? null,
     pinnedAt: r.pinned_at ?? null, archivedAt: r.archived_at ?? null,
     lastReadAt: r.last_read_at ?? 0, notificationLevel: r.notification_level ?? "inherit",
+    snoozedUntil: r.snoozed_until ?? null,
+    settledAt: r.settled_at ?? null,
+    autoResumeAt: r.auto_resume_at ?? null,
+    autoResumeCancelled: Number(r.auto_resume_cancelled ?? 0) !== 0,
+    workspaceMode: (r.workspace_mode === "worktree" ? "worktree" : "shared") as WorkspaceMode,
     createdAt: r.created_at, updatedAt: r.updated_at,
   };
 }
@@ -405,10 +412,12 @@ export class ThreadsRepository {
       permissionMode: input.permissionMode ?? "prompt", status: "idle", lastError: null,
       // Freshly created threads count as read; legacy rows default to 0 (unread).
       pinnedAt: null, archivedAt: null, lastReadAt: ts, notificationLevel: "inherit",
+      snoozedUntil: null, settledAt: null, autoResumeAt: null, autoResumeCancelled: false,
+      workspaceMode: input.workspaceMode ?? "shared",
       createdAt: ts, updatedAt: ts,
     };
-    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.pinnedAt ?? null, rec.archivedAt ?? null, rec.lastReadAt ?? 0, rec.notificationLevel ?? "inherit", rec.createdAt, rec.updatedAt);
+    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,snoozed_until,settled_at,auto_resume_at,auto_resume_cancelled,workspace_mode,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.pinnedAt ?? null, rec.archivedAt ?? null, rec.lastReadAt ?? 0, rec.notificationLevel ?? "inherit", rec.snoozedUntil ?? null, rec.settledAt ?? null, rec.autoResumeAt ?? null, rec.autoResumeCancelled ? 1 : 0, rec.workspaceMode ?? "shared", rec.createdAt, rec.updatedAt);
     return rec;
   }
   /** Dedupe lookup for the Old Session Importer (`import:<source>:<id>` keys). */
@@ -442,10 +451,12 @@ export class ThreadsRepository {
       title: input.title, harnessSessionId: input.harnessSessionId, model: input.model ?? null, effort: null,
       branchName: null, permissionMode: "prompt", status: "idle", lastError: null,
       pinnedAt: null, archivedAt: null, lastReadAt: input.updatedAt, notificationLevel: "inherit",
+      snoozedUntil: null, settledAt: null, autoResumeAt: null, autoResumeCancelled: false,
+      workspaceMode: "shared",
       createdAt: input.createdAt, updatedAt: input.updatedAt,
     };
-    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.pinnedAt ?? null, rec.archivedAt ?? null, rec.lastReadAt ?? 0, rec.notificationLevel ?? "inherit", rec.createdAt, rec.updatedAt);
+    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,snoozed_until,settled_at,auto_resume_at,auto_resume_cancelled,workspace_mode,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.pinnedAt ?? null, rec.archivedAt ?? null, rec.lastReadAt ?? 0, rec.notificationLevel ?? "inherit", rec.snoozedUntil ?? null, rec.settledAt ?? null, rec.autoResumeAt ?? null, rec.autoResumeCancelled ? 1 : 0, rec.workspaceMode ?? "shared", rec.createdAt, rec.updatedAt);
     return rec;
   }
   /** `undefined` → all threads, `null` → projectless only, id → that project's threads. Pinned first. */
@@ -479,9 +490,28 @@ export class ThreadsRepository {
       const rawRead = clean.lastReadAt === null ? 0 : clean.lastReadAt;
       next.lastReadAt = rawRead > 0 ? Math.max(rawRead, next.updatedAt) : 0;
     }
-    this.db.prepare(`UPDATE threads SET title=?,profile_id=?,model=?,effort=?,branch_name=?,permission_mode=?,status=?,harness_session_id=?,last_error=?,pinned_at=?,archived_at=?,last_read_at=?,notification_level=?,updated_at=? WHERE id=?`)
-      .run(next.title, next.profileId, next.model ?? null, next.effort ?? null, next.branchName ?? null, next.permissionMode, next.status, next.harnessSessionId ?? null, next.lastError ?? null, next.pinnedAt ?? null, next.archivedAt ?? null, next.lastReadAt ?? 0, next.notificationLevel ?? "inherit", next.updatedAt, id);
+    this.db.prepare(`UPDATE threads SET title=?,profile_id=?,model=?,effort=?,branch_name=?,permission_mode=?,status=?,harness_session_id=?,last_error=?,pinned_at=?,archived_at=?,last_read_at=?,notification_level=?,snoozed_until=?,settled_at=?,auto_resume_at=?,auto_resume_cancelled=?,workspace_mode=?,updated_at=? WHERE id=?`)
+      .run(next.title, next.profileId, next.model ?? null, next.effort ?? null, next.branchName ?? null, next.permissionMode, next.status, next.harnessSessionId ?? null, next.lastError ?? null, next.pinnedAt ?? null, next.archivedAt ?? null, next.lastReadAt ?? 0, next.notificationLevel ?? "inherit", next.snoozedUntil ?? null, next.settledAt ?? null, next.autoResumeAt ?? null, next.autoResumeCancelled ? 1 : 0, next.workspaceMode ?? "shared", next.updatedAt, id);
     return this.get(id);
+  }
+  /** Clear `settled_at` and `snoozed_until` on new real activity without bumping `updated_at`. */
+  clearSettledAndSnooze(id: string): void {
+    this.db.prepare(`UPDATE threads SET settled_at=NULL, snoozed_until=NULL WHERE id=? AND (settled_at IS NOT NULL OR snoozed_until IS NOT NULL)`).run(id);
+  }
+  /** Timed snoozes due to wake (`snoozed_until > 0` excludes the `-1` indefinite sentinel). */
+  listSnoozedDue(nowMs: number): ThreadRecord[] {
+    return (this.db.prepare(`SELECT * FROM threads WHERE snoozed_until IS NOT NULL AND snoozed_until > 0 AND snoozed_until <= ? ORDER BY snoozed_until ASC`).all(nowMs) as any[]).map(toThread);
+  }
+  /** Scheduled auto-resumes that are due and have not been cancelled by the user. */
+  listAutoResumeDue(nowMs: number): ThreadRecord[] {
+    return (this.db.prepare(`SELECT * FROM threads WHERE auto_resume_at IS NOT NULL AND auto_resume_at <= ? AND auto_resume_cancelled = 0 ORDER BY auto_resume_at ASC`).all(nowMs) as any[]).map(toThread);
+  }
+  /** Idle, unsettled threads older than `cutoffMs`, optionally excluding threads with an active/open PR watch. */
+  listInactiveForAutoSettle(cutoffMs: number, excludeWithPr: boolean): ThreadRecord[] {
+    const sql = excludeWithPr
+      ? `SELECT * FROM threads WHERE settled_at IS NULL AND status != 'running' AND updated_at <= ? AND id NOT IN (SELECT thread_id FROM pr_watches WHERE status = 'watching' OR last_pr_state = 'OPEN') ORDER BY updated_at ASC`
+      : `SELECT * FROM threads WHERE settled_at IS NULL AND status != 'running' AND updated_at <= ? ORDER BY updated_at ASC`;
+    return (this.db.prepare(sql).all(cutoffMs) as any[]).map(toThread);
   }
   /**
    * Fork a thread at `upToSeq`: one atomic transaction creates a new thread
@@ -535,6 +565,10 @@ export class ThreadEventsRepository {
       this.db.prepare(`INSERT INTO thread_events (id,thread_id,seq,actor_id,type,payload_json,created_at) VALUES (?,?,?,?,?,?,?)`)
         .run(rec.id, rec.threadId, rec.seq, rec.actorId, rec.type, rec.payloadJson, rec.createdAt);
       this.db.prepare(`UPDATE threads SET updated_at=MAX(updated_at, ?) WHERE id=?`).run(ts, threadId);
+      // Real activity (user turn or running turn start) auto-clears settled/snoozed state.
+      if (event.type === "user_message" || (event.type === "status" && event.status === "running")) {
+        this.db.prepare(`UPDATE threads SET settled_at=NULL, snoozed_until=NULL WHERE id=? AND (settled_at IS NOT NULL OR snoozed_until IS NOT NULL)`).run(threadId);
+      }
       this.db.exec("COMMIT");
       return rec;
     } catch (e) { this.db.exec("ROLLBACK"); throw e; }
@@ -3569,12 +3603,41 @@ export class TestRunsRepository {
   }
 }
 
+export class ThreadSettingsRepository {
+  private static readonly SINGLETON_ID = "default";
+  constructor(private db: SqliteDb) {}
+  get(): ThreadSettings {
+    const row = this.db
+      .prepare(`SELECT config_json FROM thread_settings WHERE id=?`)
+      .get(ThreadSettingsRepository.SINGLETON_ID) as { config_json: string } | undefined;
+    if (!row) return defaultThreadSettings();
+    try {
+      const parsed = ThreadSettingsSchema.safeParse(JSON.parse(row.config_json));
+      return parsed.success ? parsed.data : defaultThreadSettings();
+    } catch {
+      return defaultThreadSettings();
+    }
+  }
+  put(next: ThreadSettings): ThreadSettings {
+    const validated = ThreadSettingsSchema.parse(next);
+    const ts = now();
+    this.db
+      .prepare(
+        `INSERT INTO thread_settings (id, config_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json, updated_at=excluded.updated_at`,
+      )
+      .run(ThreadSettingsRepository.SINGLETON_ID, JSON.stringify(validated), ts);
+    return validated;
+  }
+}
+
 export interface Repositories {
   projects: ProjectsRepository;
   profiles: ProfilesRepository;
   threads: ThreadsRepository;
   threadEvents: ThreadEventsRepository;
   threadSessions: ThreadSessionsRepository;
+  threadSettings: ThreadSettingsRepository;
   browserRecipes: BrowserRecipesRepository;
   notes: NotesRepository;
   tickets: TicketsRepository;
@@ -3616,6 +3679,7 @@ export function createRepositories(db: SqliteDb): Repositories {
     threads: new ThreadsRepository(db),
     threadEvents: new ThreadEventsRepository(db),
     threadSessions: new ThreadSessionsRepository(db),
+    threadSettings: new ThreadSettingsRepository(db),
     browserRecipes: new BrowserRecipesRepository(db),
     notes: new NotesRepository(db),
     tickets: new TicketsRepository(db),

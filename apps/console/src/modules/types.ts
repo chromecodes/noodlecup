@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
+import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadRecord, ThreadSettings } from "@noodlecup/domain";
 import type { HarnessInfo, ThreadContext } from "../api.js";
 import type { ThemeMode } from "../lib/prefs.js";
 import type { SettingsSectionId } from "../components/settings/sections.js";
@@ -48,6 +48,9 @@ export interface ModuleContext {
   renderChat?: () => ReactNode;
   /** Insert text into the active Chat composer (e.g. Notes "send to chat"). */
   insertComposerText?: (text: string) => void;
+  /** Server-synced Settings → Threads state. */
+  threadSettings?: ThreadSettings;
+  onUpdateThreadSettings?: (next: ThreadSettings) => void | Promise<unknown>;
   /** True when a Chat thread is active (send-to-chat targets the composer). */
   hasActiveThread?: boolean;
   // Settings seams: Settings is a regular `settings` module inside the

@@ -55,6 +55,11 @@ export const threads = sqliteTable("threads", {
   archivedAt: integer("archived_at"),
   lastReadAt: integer("last_read_at"),
   notificationLevel: text("notification_level").notNull().default("inherit"),
+  snoozedUntil: integer("snoozed_until"),
+  settledAt: integer("settled_at"),
+  autoResumeAt: integer("auto_resume_at"),
+  autoResumeCancelled: integer("auto_resume_cancelled").notNull().default(0),
+  workspaceMode: text("workspace_mode").notNull().default("shared"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
@@ -573,3 +578,11 @@ export const testRuns = sqliteTable(
     index("idx_test_runs_kind").on(t.kind, t.createdAt),
   ],
 );
+
+// ---- Settings → Threads (singleton row `id = 'default'`) ----
+
+export const threadSettings = sqliteTable("thread_settings", {
+  id: text("id").primaryKey(),
+  configJson: text("config_json").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});

@@ -1,8 +1,84 @@
-import type { ThreadEventRecord } from "@noodlecup/domain";
+import type { HarnessBridge, ProfileRecord, ThreadEventRecord, ThreadSettings } from "@noodlecup/domain";
+import { homedir } from "node:os";
+import { parseModelPreference } from "./thread-lifecycle.js";
 
 export const TITLE_FALLBACK = "New Thread";
 const MAX_TITLE_CHARS = 60;
 const MAX_TITLE_WORDS = 7;
+
+export interface TextGenerationTarget {
+  profile: ProfileRecord;
+  model: string | undefined;
+}
+
+/**
+ * Resolve the profile + model configured in `settings.textGenerationModel`,
+ * falling back honestly to the provided fallback profile (or null if none).
+ */
+export function resolveTextGenerationTarget(
+  settings: Pick<ThreadSettings, "textGenerationModel">,
+  profiles: readonly ProfileRecord[],
+  fallbackProfileId?: string | null,
+): TextGenerationTarget | null {
+  const parsed = parseModelPreference(settings.textGenerationModel);
+  if (parsed) {
+    const profile = profiles.find((p) => p.id === parsed.profileId);
+    if (profile && profile.status !== "needs_auth" && profile.status !== "error") {
+      return { profile, model: parsed.modelId };
+    }
+  }
+  if (fallbackProfileId) {
+    const fb = profiles.find((p) => p.id === fallbackProfileId);
+    if (fb && fb.status !== "needs_auth" && fb.status !== "error") {
+      return { profile: fb, model: fb.defaultModel ?? undefined };
+    }
+  }
+  return null;
+}
+
+/**
+ * Run a single-shot prompt through the configured text-generation target
+ * (skipping mock bridges and swallowing errors so callers fall back cleanly).
+ */
+export async function runTextGeneration(opts: {
+  settings: Pick<ThreadSettings, "textGenerationModel">;
+  profiles: readonly ProfileRecord[];
+  bridges: Record<string, HarnessBridge | undefined>;
+  resolveSecrets: (profileId: string) => Record<string, string>;
+  fallbackProfileId?: string | null;
+  prompt: string;
+  maxChars?: number;
+}): Promise<string | null> {
+  const target = resolveTextGenerationTarget(opts.settings, opts.profiles, opts.fallbackProfileId);
+  if (!target) return null;
+  const bridge = opts.bridges[target.profile.harnessId];
+  if (!bridge || target.profile.harnessId === "mock") return null;
+  try {
+    const session = await bridge.openSession({
+      profile: target.profile,
+      resolvedSecrets: opts.resolveSecrets(target.profile.id),
+      cwd: homedir(),
+      ...(target.model ? { model: target.model } : {}),
+      permissionMode: "prompt",
+    });
+    let collected = "";
+    const unsub = session.onEvent((ev) => {
+      if (ev.type === "assistant_delta") collected += ev.text;
+      else if (ev.type === "assistant_message" && !collected) collected = ev.text;
+    });
+    try {
+      await session.sendMessage(opts.prompt);
+    } finally {
+      unsub();
+      await session.close().catch(() => {});
+    }
+    const cleaned = collected.trim().replace(/^["']|["']$/g, "").split("\n")[0]?.trim() ?? "";
+    const limit = opts.maxChars ?? 240;
+    return cleaned.length > 0 && cleaned.length <= limit ? cleaned : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Strip markdown fences/code, links, URLs, and syntax noise from raw text. */
 function cleanMessageText(raw: string): string {

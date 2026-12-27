@@ -427,3 +427,60 @@ export function workspaceModeLabel(mode: WorkspaceMode): string {
       return "Worktree (isolated branch checkout)";
   }
 }
+
+/**
+ * Pure client-side preview of the destination path for cloning a git repo
+ * (mirrors server `resolveCloneDestination`). Returns `null` when the URL is
+ * invalid or unsafe.
+ */
+export function computeClonePreviewPath(
+  rawUrl: string,
+  baseDir: string,
+  cloneIntoHostFolders: boolean,
+): string | null {
+  const url = rawUrl.trim();
+  if (!url || /[\0-\x1f\x7f\s]/.test(url) || url.startsWith("-")) return null;
+  // Reject traversal markers BEFORE URL normalization collapses `..` segments.
+  if (/(?:^|\/|\\)\.\.(?:\/|\\|$)|%2e%2e/i.test(url)) return null;
+  let host = "";
+  let rawPath = "";
+  const scpMatch = /^([a-zA-Z0-9._-]+@)?([a-zA-Z0-9.-]+):([^\s:]+)$/.exec(url);
+  if (scpMatch && !url.includes("://")) {
+    host = scpMatch[2]!;
+    rawPath = scpMatch[3]!;
+  } else {
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "ssh:") return null;
+      host = parsed.hostname;
+      rawPath = parsed.pathname;
+    } catch {
+      return null;
+    }
+  }
+  const cleanHost = host.toLowerCase();
+  if (!cleanHost || cleanHost === "." || cleanHost === ".." || !/^[a-zA-Z0-9.-]+$/.test(cleanHost)) return null;
+  const parts = rawPath.replace(/^\/+/, "").replace(/\/+$/, "").split("/");
+  if (parts.length === 0 || !parts[0]) return null;
+  const last = parts[parts.length - 1]!;
+  const segs = [...parts.slice(0, -1), last.endsWith(".git") ? last.slice(0, -4) : last];
+  for (const s of segs) {
+    if (!s || s === "." || s === ".." || !/^[a-zA-Z0-9._-]+$/.test(s)) return null;
+  }
+  const base = (baseDir.trim() || "~").replace(/\/+$/, "");
+  const tail = cloneIntoHostFolders ? [cleanHost, ...segs] : [segs[segs.length - 1]!];
+  return `${base}/${tail.join("/")}`;
+}
+
+/** True when pressing `Tab` in the composer should accept the next-prompt ghost suggestion. */
+export function shouldAcceptNextPromptOnTab(opts: {
+  key: string;
+  value: string;
+  suggestion: string | null | undefined;
+  paletteOpen: boolean;
+}): boolean {
+  if (opts.key !== "Tab") return false;
+  if (opts.paletteOpen) return false;
+  if (opts.value.length > 0) return false;
+  return typeof opts.suggestion === "string" && opts.suggestion.trim().length > 0;
+}

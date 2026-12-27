@@ -5,6 +5,7 @@ import {
   buildLiveModelOptions,
   clampInactiveDays,
   clampSnoozeHours,
+  computeClonePreviewPath,
   defaultThreadSettings,
   formatSnoozeMenuSummary,
   nextSnoozeRuleId,
@@ -13,6 +14,7 @@ import {
   parseModelPreference,
   readThreadSettings,
   resolveSnoozeOptions,
+  shouldAcceptNextPromptOnTab,
   writeThreadSettings,
   type SnoozeRule,
 } from "./threadSettings.js";
@@ -174,5 +176,29 @@ describe("live model option helpers", () => {
     expect(options[0]?.value).toBe("prof-1::claude-sonnet");
     expect(parseModelPreference(options[1]!.value)).toEqual({ profileId: "prof-1", modelId: "gpt-test" });
     expect(parseModelPreference("")).toBeNull();
+  });
+
+  it("computes safe clone preview paths and Tab suggestion acceptance", () => {
+    expect(computeClonePreviewPath("https://github.com/acme/demo.git", "/tmp/work", true)).toBe(
+      "/tmp/work/github.com/acme/demo",
+    );
+    expect(computeClonePreviewPath("git@github.com:acme/demo.git", "/tmp/work/", false)).toBe(
+      "/tmp/work/demo",
+    );
+    expect(computeClonePreviewPath("file:///etc/passwd", "/tmp/work", true)).toBeNull();
+    expect(computeClonePreviewPath("https://github.com/../etc/passwd", "/tmp/work", true)).toBeNull();
+
+    expect(
+      shouldAcceptNextPromptOnTab({ key: "Tab", value: "", suggestion: "Run the tests", paletteOpen: false }),
+    ).toBe(true);
+    expect(
+      shouldAcceptNextPromptOnTab({ key: "Tab", value: "typing", suggestion: "Run the tests", paletteOpen: false }),
+    ).toBe(false);
+    expect(
+      shouldAcceptNextPromptOnTab({ key: "Tab", value: "", suggestion: "Run the tests", paletteOpen: true }),
+    ).toBe(false);
+    expect(
+      shouldAcceptNextPromptOnTab({ key: "Enter", value: "", suggestion: "Run the tests", paletteOpen: false }),
+    ).toBe(false);
   });
 });

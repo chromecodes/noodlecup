@@ -79,7 +79,7 @@ import {
   type ShellLayoutPrefs,
 } from "./lib/shellLayoutPrefs.js";
 import { builtinModules, getModule } from "./modules/registry.js";
-import { parseModelPreference, readThreadSettings } from "./lib/threadSettings.js";
+import { parseModelPreference } from "./lib/threadSettings.js";
 import type { ModuleContext } from "./modules/types.js";
 import { useWorkspace } from "./state/useWorkspace.js";
 
@@ -591,7 +591,7 @@ export function App() {
 
   /** Opens the fresh start page (optionally pre-selected to a project). */
   const startNewThread = (projectId?: string | null) => {
-    const threadDefaults = readThreadSettings();
+    const threadDefaults = ws.threadSettings;
     const modelPref = parseModelPreference(threadDefaults.defaultModel);
     const preferredProfile = modelPref
       ? ws.profiles.find((p) => p.id === modelPref.profileId)
@@ -1022,6 +1022,20 @@ export function App() {
           onEdit={(id, text) => setQueue((cur) => editQueueItem(cur, id, text))}
           onClear={() => setQueue([])}
         />
+        {ws.activeThread.autoResumeAt && !ws.activeThread.autoResumeCancelled ? (
+          <div className="mx-3 mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs text-[var(--muted-foreground)]">
+            <span>
+              Auto-resume scheduled for {new Date(ws.activeThread.autoResumeAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+            </span>
+            <button
+              type="button"
+              onClick={() => void ws.cancelAutoResume(ws.activeThread!.id)}
+              className="cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium text-[var(--foreground)] transition hover:bg-[var(--state-hover)]"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : null}
         <Composer
           value={composer}
           onChange={handleComposerChange}
@@ -1052,6 +1066,7 @@ export function App() {
           projectId={ws.activeThread.projectId}
           onRunCommand={(command) => void handleComposerCommand(command)}
           focusToken={focusToken}
+          suggestNextPrompt={ws.threadSettings.suggestNextPrompt}
         />
         <ComposerStatusBar
           thread={ws.activeThread}
@@ -1111,6 +1126,8 @@ export function App() {
       composerDirtyRef.current = true;
       setComposer((cur) => (cur.trim().length > 0 ? `${cur}\n\n${text}` : text));
     },
+    threadSettings: ws.threadSettings,
+    onUpdateThreadSettings: ws.updateThreadSettings,
     hasActiveThread: ws.activeThreadId !== null,
     harnesses: ws.harnesses,
     secretBackend: ws.secretBackend,
@@ -1228,6 +1245,9 @@ export function App() {
       onDeleteThread={handleDeleteThread}
       onRegenerateTitle={(id) => void ws.regenerateThreadTitle(id)}
       onExportThread={(thread, format) => void exportThread(thread, format)}
+      snoozeOptions={ws.threadSettings.snoozeOptions}
+      onSnoozeThread={(id, until) => void ws.snoozeThread(id, until)}
+      onSettleThread={(id, settled) => void ws.settleThread(id, settled)}
       theme={theme}
       onToggleTheme={toggleTheme}
       hideFooter
@@ -1381,7 +1401,9 @@ export function App() {
         open={browseOpen}
         onClose={() => setBrowseOpen(false)}
         title="Add Project"
-        initialPath={readThreadSettings().projectStartDir || undefined}
+        initialPath={ws.threadSettings.projectStartDir || undefined}
+        cloneIntoHostFolders={ws.threadSettings.cloneIntoHostFolders}
+        onCloned={ws.refreshAll}
         onPick={(folderPath, projectName) => handleCreateProject(projectName, folderPath)}
       />
       <ManageProjectsDialog

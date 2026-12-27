@@ -224,3 +224,20 @@ describe("toggleLifecycleFilter", () => {
     expect(filters).toEqual(snapshot);
   });
 });
+
+describe("groupThreadsForSidebar — snoozed & settled", () => {
+  it("routes snoozed and settled threads to dedicated buckets without duplicating in active groups", () => {
+    const now = 1_000_000;
+    const threads = [
+      thread("active", { projectId: "p1" }),
+      thread("snoozed-timed", { projectId: "p1", snoozedUntil: now + 60_000 }),
+      thread("snoozed-indef", { projectId: null, snoozedUntil: -1 }),
+      thread("snoozed-expired", { projectId: "p1", snoozedUntil: now - 1000 }),
+      thread("settled", { projectId: "p1", settledAt: now - 5000 }),
+    ];
+    const grouped = groupThreadsForSidebar(threads, DEFAULT_SIDEBAR_FILTERS, now);
+    expect(new Set(ids(grouped.snoozed))).toEqual(new Set(["snoozed-timed", "snoozed-indef"]));
+    expect(ids(grouped.settled)).toEqual(["settled"]);
+    expect(new Set(ids(grouped.byProject.get("p1") ?? []))).toEqual(new Set(["active", "snoozed-expired"]));
+  });
+});

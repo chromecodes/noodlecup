@@ -83,6 +83,8 @@ export function SettingsWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
           openThread={ctx.openThread}
           activeProjectId={ctx.threads.find((t) => t.id === ctx.activeThreadId)?.projectId ?? null}
           {...(ctx.insertComposerText ? { insertComposerText: ctx.insertComposerText } : {})}
+          {...(ctx.threadSettings ? { threadSettings: ctx.threadSettings } : {})}
+          {...(ctx.onUpdateThreadSettings ? { onUpdateThreadSettings: ctx.onUpdateThreadSettings } : {})}
         />
       </div>
     </div>

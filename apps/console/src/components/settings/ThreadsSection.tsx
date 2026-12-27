@@ -1,13 +1,16 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   PermissionModeSchema,
   WorkspaceModeSchema,
+  defaultThreadSettings,
   type PermissionMode,
   type ProfileDiscovery,
   type ProfileRecord,
+  type ThreadSettings as ServerThreadSettings,
   type WorkspaceMode,
 } from "@noodlecup/domain";
 import { Plus, Trash2 } from "lucide-react";
+import { api } from "../../api.js";
 import {
   SNOOZE_RULE_KIND_OPTIONS,
   SNOOZE_WEEKDAYS,
@@ -17,13 +20,10 @@ import {
   formatSnoozeMenuSummary,
   nextSnoozeRuleId,
   permissionModeLabel,
-  readThreadSettings,
   resolveSnoozeOptions,
   workspaceModeLabel,
-  writeThreadSettings,
   type SnoozeRule,
   type SnoozeRuleKind,
-  type ThreadSettings,
 } from "../../lib/threadSettings.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
@@ -37,23 +37,53 @@ export interface ThreadsSectionProps {
   profiles: ProfileRecord[];
   discoveries?: Record<string, ProfileDiscovery>;
   onDataChanged?: () => void | Promise<void>;
+  threadSettings?: ServerThreadSettings;
+  onUpdateThreadSettings?: (next: ServerThreadSettings) => void | Promise<unknown>;
 }
 
 /**
- * Settings → Threads: project/thread defaults, editable snooze menu rules
- * with live scheduling & duplicate/past validation, usage-limit & auto-settle
- * preferences, text generation defaults, and the redesigned local session
- * importer.
+ * Settings → Threads: server-persisted project/thread defaults, editable snooze
+ * menu rules with live scheduling & duplicate/past validation, usage-limit &
+ * auto-settle policies, text generation defaults, and the local session importer.
  */
-export function ThreadsSection({ profiles, discoveries, onDataChanged }: ThreadsSectionProps) {
-  const [settings, setSettings] = useState<ThreadSettings>(() => readThreadSettings());
+export function ThreadsSection({
+  profiles,
+  discoveries,
+  onDataChanged,
+  threadSettings: controlledSettings,
+  onUpdateThreadSettings,
+}: ThreadsSectionProps) {
+  const [localSettings, setLocalSettings] = useState<ServerThreadSettings>(() => controlledSettings ?? defaultThreadSettings());
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const settings = controlledSettings ?? localSettings;
 
-  const update = (patch: Partial<ThreadSettings>) => {
-    setSettings((prev) => {
-      const next: ThreadSettings = { ...prev, ...patch };
-      writeThreadSettings(next);
-      return next;
-    });
+  useEffect(() => {
+    if (controlledSettings) {
+      setLocalSettings(controlledSettings);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .threadSettings()
+      .then((s) => {
+        if (!cancelled) setLocalSettings(s);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [controlledSettings]);
+
+  const update = (patch: Partial<ServerThreadSettings>) => {
+    const next: ServerThreadSettings = { ...settings, ...patch };
+    setLocalSettings(next);
+    setSaveState("saving");
+    const persist = onUpdateThreadSettings
+      ? Promise.resolve(onUpdateThreadSettings(next))
+      : api.updateThreadSettings(next);
+    void persist
+      .then(() => setSaveState("saved"))
+      .catch(() => setSaveState("error"));
   };
 
   const liveModels = useMemo(() => buildLiveModelOptions(profiles, discoveries), [profiles, discoveries]);
@@ -136,10 +166,16 @@ export function ThreadsSection({ profiles, discoveries, onDataChanged }: Threads
           <div>
             <h2 className="text-sm font-medium text-[var(--foreground)]">New projects</h2>
             <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              Starting folder and clone layout used when adding repositories.
+              Starting folder and clone layout used when adding or cloning repositories.
             </p>
           </div>
-          <Badge variant="success">Start dir active</Badge>
+          {saveState === "saving" ? (
+            <Badge variant="muted">Saving…</Badge>
+          ) : saveState === "error" ? (
+            <Badge variant="warning">Save failed</Badge>
+          ) : saveState === "saved" ? (
+            <Badge variant="success">Synced</Badge>
+          ) : null}
         </div>
 
         <div className="mt-4 space-y-3 divide-y divide-[var(--border-hairline)]">
@@ -148,7 +184,7 @@ export function ThreadsSection({ profiles, discoveries, onDataChanged }: Threads
               Add project starts in
             </label>
             <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              Initial path when the Add Project folder browser opens. Leave empty to use <code className="font-mono">~/</code>.
+              Initial path for the Add Project browser and repository clones. Leave empty to use <code className="font-mono">~/</code>.
             </p>
             <Input
               id="project-start-dir"
@@ -161,8 +197,7 @@ export function ThreadsSection({ profiles, discoveries, onDataChanged }: Threads
 
           <SettingsSwitchRow
             label="Clone into host folders"
-            description="Clone repositories into github.com/owner/repo under the folder above (like ghq)."
-            note="Saved preference — applied once the repository clone flow lands."
+            description="Clone repositories into <base>/<host>/<owner>/<repo> under the folder above (like ghq)."
             checked={settings.cloneIntoHostFolders}
             onChange={(cloneIntoHostFolders) => update({ cloneIntoHostFolders })}
           />
@@ -175,10 +210,9 @@ export function ThreadsSection({ profiles, discoveries, onDataChanged }: Threads
           <div>
             <h2 className="text-sm font-medium text-[var(--foreground)]">New threads</h2>
             <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              Defaults pre-selected when opening a new thread. Projects can override the model.
+              Defaults applied automatically whenever a new thread is created.
             </p>
           </div>
-          <Badge variant="success">Model &amp; permissions active</Badge>
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -228,7 +262,7 @@ export function ThreadsSection({ profiles, discoveries, onDataChanged }: Threads
               </SelectContent>
             </Select>
             <p className="mt-1 text-[11px] text-[var(--subtle-foreground)]">
-              Used when the default provider is out of usage (saved preference).
+              Automatically switches and retries once when a turn hits a rate or usage limit.
             </p>
           </div>
 
@@ -276,7 +310,7 @@ export function ThreadsSection({ profiles, discoveries, onDataChanged }: Threads
               </SelectContent>
             </Select>
             <p className="mt-1 text-[11px] text-[var(--subtle-foreground)]">
-              From <code className="font-mono">WorkspaceModeSchema</code> (saved preference).
+              Default workspace mode applied to new threads.
             </p>
           </div>
         </div>
@@ -399,14 +433,11 @@ export function ThreadsSection({ profiles, discoveries, onDataChanged }: Threads
 
       {/* 4. Usage limits */}
       <Card className="p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-medium text-[var(--foreground)]">Usage limits</h2>
-            <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              How threads react when a provider hits rate or usage limits.
-            </p>
-          </div>
-          <Badge variant="outline">Saved preference</Badge>
+        <div>
+          <h2 className="text-sm font-medium text-[var(--foreground)]">Usage limits</h2>
+          <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+            How threads react when a provider hits rate or usage limits.
+          </p>
         </div>
 
         <div className="mt-2 divide-y divide-[var(--border-hairline)]">
@@ -427,14 +458,11 @@ export function ThreadsSection({ profiles, discoveries, onDataChanged }: Threads
 
       {/* 5. Auto-settle */}
       <Card className="p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-medium text-[var(--foreground)]">Auto-settle</h2>
-            <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              Automatically settle merged or inactive sidebar threads. New activity un-settles them.
-            </p>
-          </div>
-          <Badge variant="outline">Saved preference</Badge>
+        <div>
+          <h2 className="text-sm font-medium text-[var(--foreground)]">Auto-settle</h2>
+          <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+            Automatically settle merged or inactive sidebar threads. New activity un-settles them.
+          </p>
         </div>
 
         <div className="mt-2 divide-y divide-[var(--border-hairline)]">
@@ -480,14 +508,11 @@ export function ThreadsSection({ profiles, discoveries, onDataChanged }: Threads
 
       {/* 6. Text generation */}
       <Card className="p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-medium text-[var(--foreground)]">Text generation</h2>
-            <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              Models and suggestions used for thread titles and next-prompt predictions.
-            </p>
-          </div>
-          <Badge variant="outline">Saved preference</Badge>
+        <div>
+          <h2 className="text-sm font-medium text-[var(--foreground)]">Text generation</h2>
+          <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+            Model and suggestions used for thread titles and next-prompt predictions.
+          </p>
         </div>
 
         <div className="mt-3 space-y-3 divide-y divide-[var(--border-hairline)]">
@@ -517,8 +542,8 @@ export function ThreadsSection({ profiles, discoveries, onDataChanged }: Threads
 
           <SettingsSwitchRow
             label="Suggest next prompt"
-            description="Show a predicted next message in an empty composer after a turn, for providers that support it."
-            note="Press Tab on web/desktop to accept. Uses an extra cached request per turn; restart active sessions for changes to apply."
+            description="Show a predicted next message in an empty composer after an idle turn completes."
+            note="Press Tab to accept the inline suggestion into the composer."
             checked={settings.suggestNextPrompt}
             onChange={(suggestNextPrompt) => update({ suggestNextPrompt })}
           />

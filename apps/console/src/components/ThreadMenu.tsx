@@ -7,7 +7,9 @@ import {
   BellOff,
   BellRing,
   Check,
+  CheckCircle2,
   CircleDollarSign,
+  Clock,
   FileDown,
   FileJson,
   Mail,
@@ -19,11 +21,21 @@ import {
   RotateCcw,
   Trash2,
 } from "lucide-react";
-import type { NotificationLevel, PatchThreadInput, ThreadRecord, ThreadStats } from "@noodlecup/domain";
+import type {
+  NotificationLevel,
+  PatchThreadInput,
+  SnoozeRule,
+  SnoozeThreadInput,
+  ThreadRecord,
+  ThreadStats,
+} from "@noodlecup/domain";
 import { api } from "../api.js";
 import { cn } from "../lib/cn.js";
 import { formatCostUsd, formatTokens } from "../lib/format.js";
-import { isUnread as isThreadUnread } from "../lib/sidebar.js";
+import { isSettled as isThreadSettled, isSnoozed as isThreadSnoozed, isUnread as isThreadUnread } from "../lib/sidebar.js";
+import { resolveSnoozeOptions } from "../lib/threadSettings.js";
+import { Button } from "./ui/button.js";
+import { Dialog, DialogContent, DialogDescription } from "./ui/dialog.js";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "./ui/menu.js";
 
 const NOTIFICATION_LEVELS: Array<{ value: NotificationLevel; label: string; icon: typeof Bell }> = [
@@ -47,6 +59,9 @@ export function ThreadMenu({
   onRegenerate,
   onDelete,
   onExport,
+  snoozeOptions,
+  onSnooze,
+  onSettle,
 }: {
   thread: ThreadRecord;
   open: boolean;
@@ -57,8 +72,12 @@ export function ThreadMenu({
   onDelete: () => void;
   /** Thread export (blueprint §4.4.6): server render with client-side fallback. */
   onExport?: (format: "md" | "json") => void;
+  snoozeOptions?: readonly SnoozeRule[];
+  onSnooze?: (until: SnoozeThreadInput["until"]) => void;
+  onSettle?: (settled: boolean) => void;
 }) {
   const [stats, setStats] = useState<ThreadStats | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   // Lazy stats fetch while the menu is open (never fabricates — nulls stay null).
   useEffect(() => {
@@ -74,7 +93,12 @@ export function ThreadMenu({
   const isPinned = thread.pinnedAt != null;
   const isArchived = thread.archivedAt != null;
   const isUnread = isThreadUnread(thread);
+  const isSnoozed = isThreadSnoozed(thread);
+  const isSettled = isThreadSettled(thread);
   const notificationLevel: NotificationLevel = thread.notificationLevel ?? "inherit";
+  const resolvedSnooze = snoozeOptions
+    ? resolveSnoozeOptions(snoozeOptions).filter((o) => o.triggerAt !== null && o.warning === null)
+    : [];
 
   const inputTokens = stats?.inputTokens ?? null;
   const outputTokens = stats?.outputTokens ?? null;
@@ -86,12 +110,11 @@ export function ThreadMenu({
       : `${formatCostUsd(costUsd)} · ${formatTokens(totalTokens)} tok`;
 
   const handleDelete = () => {
-    if (window.confirm(`Delete thread "${thread.title}"? This permanently removes its message history.`)) {
-      onDelete();
-    }
+    setConfirmDeleteOpen(true);
   };
 
   return (
+    <>
     <Menu open={open} onOpenChange={onOpenChange}>
       <MenuTrigger
         data-thread-menu-trigger
@@ -121,6 +144,39 @@ export function ThreadMenu({
         </MenuItem>
 
         <MenuSeparator />
+
+        {onSnooze ? (
+          <>
+            <div className="px-2.5 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">
+              Snooze
+            </div>
+            {resolvedSnooze.map((opt) => (
+              <MenuItem key={opt.rule.id} onClick={() => onSnooze(opt.triggerAt!)}>
+                <Clock className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                <span className="flex-1">{opt.label}</span>
+                <span className="text-[10px] text-[var(--subtle-foreground)]">{opt.timeHint}</span>
+              </MenuItem>
+            ))}
+            <MenuItem onClick={() => onSnooze("indefinitely")}>
+              <Clock className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Indefinitely</span>
+            </MenuItem>
+            {isSnoozed ? (
+              <MenuItem onClick={() => onSnooze(null)}>
+                <RotateCcw className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                <span>Unsnooze</span>
+              </MenuItem>
+            ) : null}
+            <MenuSeparator />
+          </>
+        ) : null}
+
+        {onSettle ? (
+          <MenuItem onClick={() => onSettle(!isSettled)}>
+            <CheckCircle2 className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            <span>{isSettled ? "Unsettle" : "Settle"}</span>
+          </MenuItem>
+        ) : null}
 
         <div className="px-2.5 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">
           Notification
@@ -187,5 +243,30 @@ export function ThreadMenu({
         </MenuItem>
       </MenuContent>
     </Menu>
+
+    <Dialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>
+      <DialogContent title="Delete thread" className="max-w-md" onClose={() => setConfirmDeleteOpen(false)}>
+        <DialogDescription>
+          Delete &ldquo;{thread.title}&rdquo;? This permanently removes its message history.
+        </DialogDescription>
+        <div className="mt-4 flex justify-end gap-2">
+          <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmDeleteOpen(false)}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            onClick={() => {
+              setConfirmDeleteOpen(false);
+              onDelete();
+            }}
+          >
+            Delete
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+    </>
   );
 }

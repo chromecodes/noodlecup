@@ -74,6 +74,7 @@ import type {
   BrowserTabInfo,
   BrowserTakeoverEvent,
   BrowserUsageSummary,
+  CloneProjectInput,
   CreateBrowserRecipeInput,
   CreateMemoryInput,
   CreateNoteInput,
@@ -99,8 +100,10 @@ import type {
   ProjectMemoryRecord,
   ProjectRecord,
   SkillRecord,
+  SnoozeThreadInput,
   ThreadEventRecord,
   ThreadRecord,
+  ThreadSettings,
   ThreadStats,
   UpdateBrowserRecipeInput,
   UsageRange,
@@ -252,6 +255,9 @@ export const api = {
   health: () => req<{ ok: boolean; secretBackend: string }>("GET", "/api/health"),
   projects: () => req<ProjectRecord[]>("GET", "/api/projects"),
   createProject: (b: CreateProjectInput) => req<ProjectRecord>("POST", "/api/projects", b),
+  cloneProject: (b: CloneProjectInput) => req<ProjectRecord>("POST", "/api/projects/clone", b),
+  threadSettings: () => req<ThreadSettings>("GET", "/api/settings/threads"),
+  updateThreadSettings: (b: ThreadSettings) => req<ThreadSettings>("PUT", "/api/settings/threads", b),
   patchProject: (id: string, b: PatchProjectInput) => req<ProjectRecord>("PATCH", `/api/projects/${id}`, b),
   deleteProject: (id: string) => req<void>("DELETE", `/api/projects/${id}`),
   projectGit: (id: string) => req<ProjectGitInfo>("GET", `/api/projects/${id}/git`),
@@ -289,6 +295,14 @@ export const api = {
   /** `projectId: null` (or omitted) creates a projectless thread; `branchName` is optional. */
   createThread: (b: CreateThreadInput) => req<ThreadRecord>("POST", "/api/threads", b),
   patchThread: (id: string, b: PatchThreadInput) => req<ThreadRecord>("PATCH", `/api/threads/${id}`, b),
+  snoozeThread: (id: string, until: SnoozeThreadInput["until"]) =>
+    req<ThreadRecord>("POST", `/api/threads/${id}/snooze`, { until }),
+  settleThread: (id: string, settled: boolean) =>
+    req<ThreadRecord>("POST", `/api/threads/${id}/settle`, { settled }),
+  cancelAutoResume: (id: string) =>
+    req<ThreadRecord>("POST", `/api/threads/${id}/auto-resume/cancel`, {}),
+  suggestNextPrompt: (id: string) =>
+    req<{ suggestion: string | null }>("POST", `/api/threads/${id}/suggest-next-prompt`, {}),
   deleteThread: (id: string) => req<void>("DELETE", `/api/threads/${id}`),
   regenerateThreadTitle: (id: string) => req<ThreadRecord>("POST", `/api/threads/${id}/regenerate-title`, {}),
   forkThread: (threadId: string, upToSeq: number, title?: string) =>

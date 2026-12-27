@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, ChevronRight, Eye, EyeOff, Folder, FolderPlus, Home, Search } from "lucide-react";
+import { ArrowUp, ChevronRight, Eye, EyeOff, Folder, FolderPlus, GitBranch, Home, Search } from "lucide-react";
 import type { FsEntry, FsListResponse } from "@noodlecup/domain";
 import { ApiError, api } from "../api.js";
 import { cn } from "../lib/cn.js";
+import { computeClonePreviewPath } from "../lib/threadSettings.js";
 import { Badge } from "./ui/badge.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogDescription } from "./ui/dialog.js";
@@ -19,15 +20,34 @@ const chipClass =
  * Server-backed device folder browser. Browsing is directories-only; the footer
  * confirms the chosen absolute path and (unless `pickOnly`) a project name.
  */
-export function FolderBrowserDialog({ open, onClose, title = "Browse Folders", initialPath, pickOnly = false, onPick }: {
+export function FolderBrowserDialog({
+  open,
+  onClose,
+  title = "Browse Folders",
+  initialPath,
+  pickOnly = false,
+  cloneIntoHostFolders = false,
+  onCloned,
+  onPick,
+}: {
   open: boolean;
   onClose: () => void;
   title?: string;
   initialPath?: string;
   /** Pick a folder for an existing project: hides the project name field. */
   pickOnly?: boolean;
+  /** Mirrors Settings → Threads `cloneIntoHostFolders` for live destination preview. */
+  cloneIntoHostFolders?: boolean;
+  /** Fired after a repository clone successfully creates a project. */
+  onCloned?: () => Promise<void> | void;
   onPick: (folderPath: string, projectName: string) => Promise<void> | void;
 }) {
+  const [mode, setMode] = useState<"browse" | "clone">("browse");
+  const [cloneUrl, setCloneUrl] = useState("");
+  const [cloneBaseDir, setCloneBaseDir] = useState(initialPath ?? "");
+  const [cloneName, setCloneName] = useState("");
+  const [cloning, setCloning] = useState(false);
+  const [cloneError, setCloneError] = useState<string | null>(null);
   const [listing, setListing] = useState<FsListResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<{ status: number; message: string } | null>(null);
@@ -61,11 +81,38 @@ export function FolderBrowserDialog({ open, onClose, title = "Browse Folders", i
   // Reset to a clean state whenever the dialog opens.
   useEffect(() => {
     if (!open) return;
+    setMode("browse");
+    setCloneUrl(""); setCloneBaseDir(initialPath ?? ""); setCloneName("");
+    setCloning(false); setCloneError(null);
     setFilter(""); setNameTouched(false); setProjectName(""); setNewFolder("");
     setMkdirError(null); setSubmitError(null);
     setShowHidden(false);
     void load(initialPath, false);
   }, [open, initialPath, load]);
+
+  const clonePreview = useMemo(
+    () => computeClonePreviewPath(cloneUrl, cloneBaseDir || initialPath || "~", cloneIntoHostFolders),
+    [cloneUrl, cloneBaseDir, initialPath, cloneIntoHostFolders],
+  );
+
+  const handleClone = async () => {
+    if (!cloneUrl.trim() || cloning) return;
+    setCloning(true);
+    setCloneError(null);
+    try {
+      await api.cloneProject({
+        url: cloneUrl.trim(),
+        ...(cloneBaseDir.trim() ? { baseDir: cloneBaseDir.trim() } : {}),
+        ...(cloneName.trim() ? { name: cloneName.trim() } : {}),
+      });
+      await onCloned?.();
+      onClose();
+    } catch (e) {
+      setCloneError(errMessage(e, "Failed to clone repository"));
+    } finally {
+      setCloning(false);
+    }
+  };
 
   const navigate = (p: string) => void load(p, showHidden);
 
@@ -127,7 +174,105 @@ export function FolderBrowserDialog({ open, onClose, title = "Browse Folders", i
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent title={title} onClose={onClose} className="max-w-lg">
-        <DialogDescription className="mb-3">{pickOnly ? "Pick the new folder for this project." : "Browse your device and pick the project folder."}</DialogDescription>
+        <DialogDescription className="mb-3">
+          {pickOnly
+            ? "Pick the new folder for this project."
+            : mode === "clone"
+              ? "Clone a Git repository (HTTPS or SSH) into your workspace."
+              : "Browse your device and pick the project folder."}
+        </DialogDescription>
+
+        {!pickOnly ? (
+          <div className="mb-3 flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-1">
+            <button
+              type="button"
+              onClick={() => setMode("browse")}
+              className={cn(
+                "flex-1 cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition",
+                mode === "browse"
+                  ? "bg-[var(--surface-selected)] text-[var(--foreground)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+              )}
+            >
+              Local folder
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode("clone")}
+              className={cn(
+                "inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition",
+                mode === "clone"
+                  ? "bg-[var(--surface-selected)] text-[var(--foreground)]"
+                  : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+              )}
+            >
+              <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+              Clone repository
+            </button>
+          </div>
+        ) : null}
+
+        {!pickOnly && mode === "clone" ? (
+          <div className="space-y-3">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--muted-foreground)]" htmlFor="clone-repo-url">
+                Repository URL
+              </label>
+              <Input
+                id="clone-repo-url"
+                value={cloneUrl}
+                onChange={(e) => setCloneUrl(e.target.value)}
+                placeholder="https://github.com/owner/repo.git"
+                className="h-8 w-full font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--muted-foreground)]" htmlFor="clone-base-dir">
+                Base directory
+              </label>
+              <Input
+                id="clone-base-dir"
+                value={cloneBaseDir}
+                onChange={(e) => setCloneBaseDir(e.target.value)}
+                placeholder="~/"
+                className="h-8 w-full font-mono text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--muted-foreground)]" htmlFor="clone-project-name">
+                Project name (optional)
+              </label>
+              <Input
+                id="clone-project-name"
+                value={cloneName}
+                onChange={(e) => setCloneName(e.target.value)}
+                placeholder="Defaults to repository name"
+                className="h-8 w-full text-sm"
+              />
+            </div>
+            <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-2.5 py-2 text-[11px]">
+              <span className="text-[var(--muted-foreground)]">
+                Destination{cloneIntoHostFolders ? " (ghq host folder layout)" : ""}:{" "}
+              </span>
+              <code className="font-mono text-[var(--foreground)]">
+                {clonePreview ?? "Enter a valid https:// or ssh:// git URL"}
+              </code>
+            </div>
+            {cloneError ? <div className="text-xs text-[var(--destructive-text)]">{cloneError}</div> : null}
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+              <Button
+                variant="default"
+                size="sm"
+                disabled={!clonePreview || cloning}
+                onClick={() => void handleClone()}
+              >
+                {cloning ? "Cloning…" : "Clone & Add Project"}
+              </Button>
+            </div>
+          </div>
+        ) : (
+        <>
 
         <div className="flex flex-wrap items-center gap-1.5">
           {listing?.quickRoots.map((root) => (
@@ -192,6 +337,8 @@ export function FolderBrowserDialog({ open, onClose, title = "Browse Folders", i
             </Button>
           </div>
         </div>
+        </>
+        )}
       </DialogContent>
     </Dialog>
   );

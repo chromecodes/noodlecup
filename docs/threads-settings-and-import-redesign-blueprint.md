@@ -1,121 +1,141 @@
-# Blueprint: Settings → Threads & Redesigned Session/Thread Import
+# Blueprint: Settings → Threads & Full End-to-End Runtime
 
 ## Goal
 
-Add a dedicated **Settings → Threads** section (`ThreadsSection.tsx`) organizing thread/project/snooze/usage-limit/auto-settle/text-generation preferences in one validated client store, and move + completely redesign the local Session/Thread Importer into that section with auto-scan, dynamic source health, smart filtering/sorting/grouping, read-only redacted preview, truncation honesty, and per-item failure reporting.
+Replace the `localStorage`-only `Settings → Threads` implementation from `03c90c3` with a complete, server-backed, runtime-enforced feature across `@noodlecup/domain`, `@noodlecup/db`, `@noodlecup/server`, and `@noodlecup/console`. Every toggle, dropdown, snooze rule, auto-settle rule, usage-limit policy, clone option, fallback model, text generation model, and next-prompt suggestion genuinely works at runtime with zero stub badges.
 
 ## Constraints & Repo Rules
 
-1. **Zero SQL outside `packages/db/`** and zero new DB migrations — all client preferences persist through one validated `localStorage` module (`apps/console/src/lib/threadSettings.ts`).
-2. **Strict 3-tone OKLCH zinc** — zero hardcoded hex/rgb/hsl colors, zero native `<select>` (reuse `apps/console/src/components/ui/select.tsx`), monochrome `lucide-react` icons, official `ProviderIcon` logos.
-3. **Data-driven, zero hardcoding (Rule #8)**:
-   - Model dropdowns are populated dynamically from live `profiles` + `discoveries` (`ProfileDiscovery.models`).
-   - Permission modes come directly from `PermissionModeSchema.options` (`"prompt" | "auto"`).
-   - Workspace modes come directly from `WorkspaceModeSchema.options` (`"shared" | "worktree"`).
-   - Import source health bars and filter pills are derived dynamically from `scan.sources` keys returned by the server.
-4. **Honest runtime status**: Every preference card clearly distinguishes **actively wired defaults** (`Add project starts in`, new-thread `Model`, new-thread `Permissions`) from **saved preferences** awaiting server/runtime hooks (`Clone into host folders`, `Fallback model`, `Workspace`, `Usage limits`, `Auto-settle`, `Text generation`).
-5. **Read-only & secret-safe importer**:
-   - External stores remain strictly read-only.
-   - New preview endpoint (`GET /api/sessions/import/preview?source=...&id=...`) re-resolves `{ source, id }` inside allowlisted roots with explicit `resolve()` path containment checks, caps returned snippet size, and runs every text surface through `redactSecrets`.
-   - Zero message bodies or secrets in audit logs or error messages.
+1. **Zero SQL outside `packages/db/`**: Executable DDL lives strictly in `MIGRATION_011_SQL` (`packages/db/src/migrations.ts`) + idempotent `ensureThreadColumns` (`packages/db/src/client.ts`), mirrored in Drizzle `packages/db/src/schema.ts`, and accessed via typed repositories in `packages/db/src/repositories.ts`.
+2. **Never rewrite prior migrations**: `MIGRATION_001_SQL..010_SQL` remain untouched; `MIGRATION_011_SQL` is append-only and idempotent.
+3. **UI tokens & primitives**: Strict 3-tone OKLCH zinc (`950 / 900 / 850` + soft white), zero hardcoded hex/rgb/hsl, zero native `<select>`, zero `window.confirm`.
+4. **Data-driven, zero hardcoding (Rule #8)**: Model lists come from live `profiles` + `discoveries`; permission & workspace modes come from `PermissionModeSchema` / `WorkspaceModeSchema`; import source health/filters come from `scan.sources`.
+5. **Honest metrics & security**:
+   - Git clones use `spawn("git", ["clone", "--", url, destPath], { cwd })` (no shell interpolation).
+   - Git clone URL validation permits only `https://`, `ssh://`, and SCP-style `git@host:owner/repo(.git)` URLs; strictly rejects `..`, control chars, invalid hosts, and path traversal outside the resolved base directory.
+   - `suggestNextPrompt` returns `{ suggestion: null }` honestly whenever disabled, busy, missing context, or provider fails — never fabricated.
+   - Never leak secrets, raw tokens, or account emails.
 
 ## Architecture
 
-### 1. Pure Client Settings Module (`apps/console/src/lib/threadSettings.ts`)
+### 1. Domain Schemas (`packages/domain/src/schemas.ts`)
 
-Storage key: `noodlecup:thread-settings` (JSON, versioned, corrupt-storage safe with fallback to defaults).
-
-Schema / shape:
-- **New projects**:
-  - `projectStartDir: string` (default `""`; empty means `"~/"`)
+- `SnoozeRuleKindSchema`: `z.enum(["after_hours", "today_at", "tomorrow_at", "weekday_at"])`
+- `SnoozeRuleSchema`: `{ id, kind, hours (1–168), time ("HH:MM"), weekday (0–6) }`
+- `ThreadSettingsSchema`:
+  - `projectStartDir: string` (default `""`)
   - `cloneIntoHostFolders: boolean` (default `false`)
-- **New threads**:
-  - `defaultModel: string` (default `""`; encoded as `""` for auto/profile default, or `"<profileId>::<modelId>"` when picked from live discovered models)
-  - `fallbackModel: string` (default `""`; `""` = None)
-  - `defaultPermissionMode: PermissionMode` (default `"prompt"`, validated against `PermissionModeSchema`)
-  - `defaultWorkspaceMode: WorkspaceMode` (default `"shared"`, validated against `WorkspaceModeSchema`)
-- **Snooze**:
-  - `snoozeOptions: SnoozeRule[]` (default: 1h, 3h, tomorrow 09:00):
-    - `{ id, kind: "after_hours", hours: number }` (clamped integer 1–168)
-    - `{ id, kind: "today_at", time: "HH:MM" }`
-    - `{ id, kind: "tomorrow_at", time: "HH:MM" }`
-    - `{ id, kind: "weekday_at", weekday: 0..6, time: "HH:MM" }`
-  - Pure scheduler & validator (`resolveSnoozeOptions(rules, now)`):
-    - Computes exact `triggerAt` timestamp (or `null` when `"today_at"` has already passed).
-    - Formats concise labels (`"In 1 hour"`, `"In 3 hours"`, `"Tomorrow"`, `"Mon 09:00"`, `"22:18"`).
-    - Sorts options soonest-first (past-today items sort last for inspection).
-    - Flags duplicate resolved timestamps (minute granularity) with `"Same time as an option above"`.
-    - Flags past `"today_at"` entries with `"Passed for today"`.
-    - Builds summary line: `"Menu now: <active labels> · Indefinitely"`.
-- **Usage limits**:
+  - `defaultModel: string` (default `""`, encoded `"<profileId>::<modelId>"` or `""`)
+  - `fallbackModel: string` (default `""`, encoded `"<profileId>::<modelId>"` or `""`)
+  - `defaultPermissionMode: PermissionModeSchema` (default `"prompt"`)
+  - `defaultWorkspaceMode: WorkspaceModeSchema` (default `"shared"`)
+  - `snoozeOptions: z.array(SnoozeRuleSchema).min(1)` (default 1h, 3h, tomorrow 09:00)
   - `resumeAfterUsageLimits: boolean` (default `false`)
   - `snoozeUntilLimitsReset: boolean` (default `false`)
-- **Auto-settle**:
   - `autoSettleMerged: boolean` (default `true`)
   - `autoSettleInactive: boolean` (default `false`)
-  - `autoSettleInactiveDays: number` (default `7`, clamped integer 1–365)
+  - `autoSettleInactiveDays: number` (int 1–365, default `7`)
   - `keepThreadsWithPr: boolean` (default `true`)
-- **Text generation**:
-  - `textGenerationModel: string` (default `""`; `""` = Auto / default)
+  - `textGenerationModel: string` (default `""`)
   - `suggestNextPrompt: boolean` (default `false`)
+- `DEFAULT_THREAD_SETTINGS` exported helper constant / function.
+- `ThreadSchema` / `PatchThreadSchema` / `CreateThreadSchema` additive optional fields:
+  - `snoozedUntil: z.number().nullable().optional()` (`-1` sentinel = indefinitely snoozed; positive epoch ms = timed snooze; `null` = not snoozed)
+  - `settledAt: z.number().nullable().optional()`
+  - `autoResumeAt: z.number().nullable().optional()`
+  - `autoResumeCancelled: z.boolean().optional()`
+  - `workspaceMode: WorkspaceModeSchema.optional()`
+- Request schemas:
+  - `SnoozeThreadInputSchema`: `{ until: z.union([z.number().int().positive(), z.literal("indefinitely"), z.null()]) }`
+  - `SettleThreadInputSchema`: `{ settled: z.boolean() }`
+  - `CloneProjectInputSchema`: `{ url: z.string().min(1).max(2048), baseDir?: z.string().max(2048), name?: z.string().max(200) }`
 
-Colocated unit tests in `apps/console/src/lib/threadSettings.test.ts`.
+### 2. Database (`packages/db/`)
 
-### 2. Server Session Importer Enhancements (`apps/server/src/runtime/session-import/*` + `apps/server/src/app.ts`)
+- `MIGRATION_011_SQL` in `packages/db/src/migrations.ts`:
+  - `CREATE TABLE IF NOT EXISTS thread_settings (id TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at INTEGER NOT NULL);`
+- `THREADS_ADDED_COLUMNS` in `packages/db/src/client.ts`:
+  - `snoozed_until INTEGER`
+  - `settled_at INTEGER`
+  - `auto_resume_at INTEGER`
+  - `auto_resume_cancelled INTEGER NOT NULL DEFAULT 0`
+  - `workspace_mode TEXT NOT NULL DEFAULT 'shared'`
+- `MIGRATION_VERSIONS` appends `"011"`.
+- Drizzle schema in `packages/db/src/schema.ts`:
+  - `threadSettings` table
+  - Matching additive columns on `threads`
+- Repositories in `packages/db/src/repositories.ts`:
+  - `ThreadSettingsRepository`: `get(): ThreadSettings`, `put(next: ThreadSettings): ThreadSettings` (singleton row `id = 'default'`).
+  - `ThreadsRepository`:
+    - `toThread` maps `snoozedUntil`, `settledAt`, `autoResumeAt`, `autoResumeCancelled`, `workspaceMode`.
+    - `patch`: bookkeeping fields (`snoozedUntil`, `settledAt`, `autoResumeAt`, `autoResumeCancelled`, `workspaceMode`) MUST NOT bump `updatedAt`.
+    - `listSnoozedDue(nowMs: number): ThreadRecord[]` (where `snoozed_until IS NOT NULL AND snoozed_until > 0 AND snoozed_until <= ?`).
+    - `listAutoResumeDue(nowMs: number): ThreadRecord[]` (where `auto_resume_at IS NOT NULL AND auto_resume_at <= ? AND auto_resume_cancelled = 0`).
+    - `listInactiveForAutoSettle(cutoffMs: number, excludeWithPr: boolean): ThreadRecord[]` (where `settled_at IS NULL AND status != 'running' AND updated_at <= ?`, optionally excluding thread IDs present in `pr_watches` with open/watching state).
+    - `clearSettledAndSnooze(id: string): void` (clears `settled_at` and `snoozed_until` when real user/turn activity occurs).
+  - `ThreadEventsRepository.append`: on real `user_message` or turn activity, auto-clears `settled_at` and `snoozed_until` on the thread.
 
-- `types.ts`:
-  - Add `truncated?: boolean` on `SourceScanStatus` (set `true` when discovery finds more than `limit`).
-  - Add `SessionPreviewResult` type for read-only redacted preview metadata + snippet messages.
-- `schema.ts`:
-  - Add `SessionImportPreviewQuerySchema` (`{ source: z.enum(IMPORT_SOURCES), id: z.string().min(1).max(512) }`).
-- `importer.ts`:
-  - Add explicit `resolve()` root containment check for Antigravity transcript paths (matching Pi).
-  - Detect `truncated: true` honestly by requesting `limit + 1` per source and slicing to `limit`.
-  - Add `previewLocalSession({ source, id, roots, maxMessages, maxChars })`:
-    - Re-resolves `{ source, id }` inside allowlisted roots.
-    - Returns metadata (`id`, `source`, `title`, `subtitle`, `model`, `createdAt`, `updatedAt`, `messageCount`, `alreadyImported`) + capped, `redactSecrets`-scrubbed message snippets (user/assistant role, redacted text snippet, timestamp, tool count).
-- `app.ts`:
-  - Include `failures: result.failures` in `POST /api/sessions/import` response (fixes swallowed per-item errors!).
-  - Add `GET /api/sessions/import/preview` returning `400` on invalid query, `404` when session id is not found inside allowlisted roots, `200` with redacted preview.
-- Tests in `apps/server/src/runtime/session-import/importer.test.ts`:
-  - Redaction in preview snippets.
-  - Path-traversal / unknown-id rejection (`null` return).
-  - `truncated: true` detection when `limit` is smaller than available sessions.
+### 3. Server API & Runtime (`apps/server/`)
 
-### 3. Console Session Import Helpers & Redesigned UI
+#### HTTP Endpoints (`apps/server/src/app.ts`)
+- `GET /api/settings/threads` → returns persisted `ThreadSettings`.
+- `PUT /api/settings/threads` → validates with `ThreadSettingsSchema`, persists via `repos.threadSettings.put`, returns saved settings, broadcasts WS `settings_threads` update.
+- `POST /api/projects/clone` → validates `CloneProjectInputSchema` + safe git URL parser (`apps/server/src/runtime/git-clone.ts`), computes destination path (`<baseDir>/<host>/<owner>/<repo>` when `cloneIntoHostFolders` is enabled, or `<baseDir>/<repo>` otherwise), rejects path traversal / existing target conflicts, spawns `git clone -- <url> <dest>`, creates and returns the `ProjectRecord`.
+- `POST /api/threads/:id/snooze` → `{ until: number | "indefinitely" | null }` (`"indefinitely"` stores `-1`, `null` clears), broadcasts `thread_updated`.
+- `POST /api/threads/:id/settle` → `{ settled: boolean }`, sets `settledAt = now` or `null`, broadcasts `thread_updated`.
+- `POST /api/threads/:id/auto-resume/cancel` → sets `autoResumeAt: null, autoResumeCancelled: true`, broadcasts `thread_updated`.
+- `POST /api/threads/:id/suggest-next-prompt` → checks `settings.suggestNextPrompt`, thread idle, recent turn context; uses `textGenerationModel` (or thread's active profile) via a clean lightweight helper returning `{ suggestion: string | null }` (honest `null` on disabled/busy/error).
+- `POST /api/threads` → applies server `thread_settings` defaults (`defaultModel`, `defaultPermissionMode`, `defaultWorkspaceMode`) whenever omitted by caller.
 
-- `apps/console/src/lib/sessionImport.ts` (+ expanded `sessionImport.test.ts`):
-  - Update response types (`truncated?`, `failures?`, `SessionPreviewResponse`).
-  - Add dynamic `sourceKeysFromScan(scan)` and `sourceLabel(source)` helpers.
-  - Expand filtering with `status: "unimported" | "all" | "imported"`.
-  - Add `sortSessions(rows, sort)` (`"newest" | "oldest" | "most_messages"`).
-  - Add `groupSessions(rows, groupBy)` (`"none" | "folder" | "date"`) with `folderBasename(cwd)` helper.
-  - Add `matchProjectForSessions(selectedRows, projects)` to auto-suggest a target project when unambiguous.
-  - Add `formatImportSummary(result)` + `formatFailureReason(failure)` helpers.
-  - Add `formatSourceHealth(status)` including truncation warning (`"200+ (truncated)"`).
-- Reusable switch row component:
-  - `apps/console/src/components/settings/SettingsSwitchRow.tsx` (accessible `role="switch"` row used across `ThreadsSection` cards — zero duplicated switch markup).
-- `apps/console/src/components/settings/threads/ThreadImportSection.tsx`:
-  - Auto-scans on mount with explicit Refresh button.
-  - Dynamic source health bar from `scan.sources`.
-  - Source filter pills (dynamic from `scan.sources`), status filter (`Unimported` default / `All` / `Imported`), search input, sort `Select`, group `Select`.
-  - Clean grouped list with checkboxes, title, `ProviderIcon` + source badge, model, message count, folder basename, relative/formatted time, `Imported` badge, and click-to-preview button opening a read-only `Dialog` with metadata + redacted transcript snippets.
-  - Bulk action bar: `Select all visible`, `Clear`, selected count, target Project `Select` (auto-matching by cwd when unambiguous), target Profile `Select`, `Import selected (N)` button, progress state, and rich post-import summary with exact per-item failure list + one-click refresh into threads.
-- Remove `<SessionImportCard />` from `GeneralSection.tsx` and delete superseded `apps/console/src/components/settings/SessionImportCard.tsx`.
+#### Runtime Helpers & Workers (`apps/server/src/runtime/`)
+- `git-clone.ts`: pure `parseGitCloneUrl(url)` and `resolveCloneDestination({ url, baseDir, cloneIntoHostFolders })` + `cloneRepository(...)` using `spawn("git", ["clone", "--", url, destPath])`.
+- `thread-lifecycle.ts`: cohesive, unit-testable `ThreadLifecycleWorker` with injectable `now` & deps:
+  - `sweepSnoozed(nowMs)`: clears due timed snoozes (`snoozedUntil > 0 && snoozedUntil <= nowMs`), broadcasts thread update.
+  - `sweepAutoResume(nowMs)`: if `settings.resumeAfterUsageLimits`, clears `autoResumeAt` and calls `sessionManager.sendMessage(threadId, "Continue where you left off after the usage limit reset.")` (or records an honest system/error event if the profile is still unavailable).
+  - `sweepAutoSettle(nowMs)`: if `settings.autoSettleInactive`, settles idle threads with `updatedAt <= nowMs - days * 86_400_000`, respecting `settings.keepThreadsWithPr`.
+  - `onPrStateChange({ threadId, prState })`: settles linked thread when `prState === "CLOSED"`, or when `prState === "MERGED"` and `settings.autoSettleMerged` is enabled.
+  - Started in `app.ts` (skipped under `NODE_ENV=test` unless forced) and stopped cleanly on server close.
+- `session-manager.ts`:
+  - Rate-limit / quota-exhausted detection helper (`isRateLimitError(message)`).
+  - On turn error matching rate-limit/quota:
+    - If `settings.fallbackModel` parses to a valid `{ profileId, modelId }` distinct from the current `(profileId, model)`, persist an honest system event, switch the thread's profile/model, and retry the failed turn once.
+    - Else parse the active profile's real `quotaSnapshotJson` for a future `resetsAt` timestamp (checking top-level and window entries); if present:
+      - If `settings.snoozeUntilLimitsReset`: set `snoozedUntil = resetMs`.
+      - If `settings.resumeAfterUsageLimits`: set `autoResumeAt = resetMs, autoResumeCancelled: false`.
+      - Emit a system event reporting the scheduled reset timestamp.
+- `title-gen.ts`:
+  - Export `resolveTextGenerationTarget(settings, profiles)` to parse `settings.textGenerationModel` cleanly for title generation / next-prompt suggestion, falling back honestly when unset or unavailable.
+- `pr-watcher.ts`:
+  - Invoke optional `onPrStateChange` callback when a PR snapshot transitions to `MERGED` or `CLOSED`.
 
-### 4. Settings → Threads Registration & Safe Wiring
+### 4. Console UI (`apps/console/src/`)
 
-- Register `"threads"` in `apps/console/src/components/settings/sections.ts` (placed right after `"general"`).
-- Render `<ThreadsSection />` in `apps/console/src/components/settings/SettingsView.tsx` passing `profiles`, `discoveries`, `onDataChanged`, and `openThread`.
-- Export `ThreadsSection` from `apps/console/src/components/settings/index.ts`.
-- Wire the clean, low-risk defaults in `apps/console/src/App.tsx`:
-  - `startNewThread`: apply `defaultPermissionMode` and `defaultModel` (if set and matching a live profile/model or explicit value) when initializing `NewThreadDraft`.
-  - `FolderBrowserDialog` ("Add Project"): pass `initialPath={readThreadSettings().projectStartDir.trim() || undefined}`.
+- `api.ts`: typed client methods for `getThreadSettings`, `putThreadSettings`, `cloneProject`, `snoozeThread`, `settleThread`, `cancelAutoResume`, `suggestNextPrompt`.
+- `lib/threadSettings.ts`:
+  - Share domain types / defaults cleanly; add `computeClonePreviewPath(url, baseDir, cloneIntoHostFolders)` pure helper and `acceptSuggestionOnTab` helper.
+  - Keep `resolveSnoozeOptions`, `formatSnoozeMenuSummary`, `buildLiveModelOptions`, `parseModelPreference`.
+- `components/settings/SettingsSwitchRow.tsx`: reusable accessible switch row (no stub/pending notes).
+- `components/settings/ThreadsSection.tsx`:
+  - Loads from and saves directly to `GET /api/settings/threads` and `PUT /api/settings/threads` (propagating changes through workspace state callback).
+  - **Zero** `"runtime hooks pending"` or `"saved preference"` stub badges — every control is live and wired end-to-end.
+  - Retains the live Snooze rules editor (`after_hours`, `today_at`, `tomorrow_at`, `weekday_at`, duplicate/past warnings, `"Menu now: ..."` summary) and `ThreadImportSection`.
+- `components/ThreadMenu.tsx`:
+  - Real **Snooze** submenu populated dynamically from `settings.snoozeOptions` (`resolveSnoozeOptions` + `Indefinitely` + `Unsnooze` when snoozed) calling `POST /api/threads/:id/snooze`.
+  - Real **Settle / Unsettle** action calling `POST /api/threads/:id/settle`.
+- `components/Sidebar.tsx` + `lib/sidebar.ts`:
+  - Collapsible **Snoozed** and **Settled** sections (or filter pills) so snoozed/settled threads stay accessible without cluttering active threads.
+- Thread header/timeline (`App.tsx` / active thread header):
+  - Displays an honest **`Auto-resume scheduled · Cancel`** pill when `thread.autoResumeAt` is set (and not cancelled), wired to `POST /api/threads/:id/auto-resume/cancel`.
+- `components/FolderBrowserDialog.tsx`:
+  - Real **Clone repository** tab calling `POST /api/projects/clone`, pre-filled with `settings.projectStartDir` and showing the computed ghq target path when `cloneIntoHostFolders` is enabled.
+- `components/Composer.tsx`:
+  - When `settings.suggestNextPrompt` is enabled and the composer is empty on an idle thread with history, calls `POST /api/threads/:id/suggest-next-prompt` and renders the returned suggestion as ghost inline text; pressing **`Tab`** accepts it directly into the input.
 
 ## Verification Plan
 
-1. Unit tests: `threadSettings.test.ts`, expanded `sessionImport.test.ts`, expanded `importer.test.ts`.
-2. Build & typecheck: `pnpm -r build && pnpm -r typecheck`.
-3. Tests: `pnpm vitest run apps/console apps/server`.
-4. Static audit grep over all touched/created files: zero hex/rgb/hsl colors, zero native `<select>`, zero `window.confirm`, zero SQL outside `packages/db/`.
-5. Clean commit on worktree branch.
+1. `packages/db`: tests for `MIGRATION_011_SQL` idempotency, `ThreadSettingsRepository`, bookkeeping patches preserving `updatedAt`, and auto-clearing `settledAt`/`snoozedUntil` on new activity.
+2. `apps/server`: tests for `GET/PUT /api/settings/threads`, `POST /api/projects/clone` (URL validation, ghq path calculation, traversal rejection), `POST /api/threads/:id/{snooze,settle,auto-resume/cancel,suggest-next-prompt}`, `thread-lifecycle.ts` (snooze expiry, auto-resume + cancel, inactive auto-settle respecting `keepThreadsWithPr`, PR merge/close settle), and `SessionManager` fallback model + quota-limit snooze/auto-resume.
+3. `apps/console`: updated `threadSettings.test.ts` and `sidebar.test.ts` covering Snooze menu options, settled/snoozed grouping, clone path preview, and `Tab` next-prompt acceptance.
+4. Full suite: `pnpm -r build && pnpm -r typecheck && pnpm test`.
+5. Static audit: zero hardcoded hex/rgb/hsl, zero native `<select>`, zero `window.confirm`, zero SQL outside `packages/db/`, zero `"runtime hooks pending"` or stub badges.
+6. Clean commit on worktree branch.

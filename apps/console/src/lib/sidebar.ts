@@ -23,6 +23,20 @@ export interface GroupedThreads {
   general: ThreadRecord[];
   /** Unpinned threads keyed by `projectId`. */
   byProject: Map<string, ThreadRecord[]>;
+  /** Threads currently snoozed (`snoozedUntil === -1` or `snoozedUntil > now`). */
+  snoozed: ThreadRecord[];
+  /** Threads marked settled (`settledAt != null`) and not snoozed. */
+  settled: ThreadRecord[];
+}
+
+export function isSnoozed(thread: Pick<ThreadRecord, "snoozedUntil">, nowMs: number = Date.now()): boolean {
+  if (thread.snoozedUntil === undefined || thread.snoozedUntil === null) return false;
+  if (thread.snoozedUntil === -1) return true;
+  return thread.snoozedUntil > nowMs;
+}
+
+export function isSettled(thread: Pick<ThreadRecord, "settledAt">): boolean {
+  return thread.settledAt !== undefined && thread.settledAt !== null;
 }
 
 /** Aggregated activity for a (possibly collapsed) group header. */
@@ -70,6 +84,7 @@ export function sortSidebarGroup(threads: readonly ThreadRecord[]): ThreadRecord
 export function groupThreadsForSidebar(
   threads: readonly ThreadRecord[],
   filters: SidebarFilters,
+  nowMs: number = Date.now(),
 ): GroupedThreads {
   const visible = threads.filter((t) =>
     t.archivedAt != null ? filters.showArchived : filters.showActive,
@@ -78,8 +93,18 @@ export function groupThreadsForSidebar(
   const pinned: ThreadRecord[] = [];
   const general: ThreadRecord[] = [];
   const byProject = new Map<string, ThreadRecord[]>();
+  const snoozed: ThreadRecord[] = [];
+  const settled: ThreadRecord[] = [];
 
   for (const t of visible) {
+    if (isSnoozed(t, nowMs)) {
+      snoozed.push(t);
+      continue;
+    }
+    if (isSettled(t)) {
+      settled.push(t);
+      continue;
+    }
     if (t.pinnedAt != null) {
       pinned.push(t);
       continue;
@@ -97,6 +122,8 @@ export function groupThreadsForSidebar(
     pinned: sortSidebarGroup(pinned),
     general: sortSidebarGroup(general),
     byProject: new Map(Array.from(byProject, ([id, list]) => [id, sortSidebarGroup(list)])),
+    snoozed: sortSidebarGroup(snoozed),
+    settled: sortSidebarGroup(settled),
   };
 }
 

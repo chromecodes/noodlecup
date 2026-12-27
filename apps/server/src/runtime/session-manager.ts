@@ -18,6 +18,7 @@ import {
 } from "./context-estimate.js";
 import { buildHandoffPrompt, type HandoffOptions } from "./handoff.js";
 import type { McpGateway } from "./mcp-gateway.js";
+import { extractFutureQuotaResetMs, isRateLimitError, parseModelPreference } from "./thread-lifecycle.js";
 
 export type PersistedListener = (record: ThreadEventRecord) => void;
 
@@ -97,6 +98,8 @@ export class SessionManager {
       beforeTurn?: (threadId: string, cwd: string) => void | Promise<void>;
       /** Post-turn hook (e.g. diff-guard check, checkpoints, queue drain). */
       afterTurn?: (threadId: string, cwd: string) => void | Promise<void>;
+      /** Fired when session manager mutates thread lifecycle fields (snooze/autoResume/fallback). */
+      onThreadUpdated?: (thread: ThreadRecord) => void;
     } = {},
   ) {
     const idleMs = opts.idleMs ?? 10 * 60_000;
@@ -394,6 +397,76 @@ export class SessionManager {
     return this.repos.threads.get(threadId)?.status === "running";
   }
 
+  private emitThreadUpdated(thread: ThreadRecord | null): void {
+    if (!thread) return;
+    try { this.opts.onThreadUpdated?.(thread); } catch { /* listener isolation */ }
+  }
+
+  private handleRateLimitFailure(
+    threadId: string,
+    message: string,
+    originalText: string,
+    alreadyFallback: boolean,
+  ): "retry_fallback" | "handled" | "none" {
+    if (!isRateLimitError(message)) return "none";
+    const settings = this.repos.threadSettings.get();
+    const thread = this.repos.threads.get(threadId);
+    if (!thread) return "none";
+
+    // 1. Try fallback model once when configured and distinct from current (profileId, model).
+    if (!alreadyFallback && settings.fallbackModel) {
+      const fb = parseModelPreference(settings.fallbackModel);
+      if (fb) {
+        const fbProfile = this.repos.profiles.get(fb.profileId);
+        const currentModel = thread.model ?? this.repos.profiles.get(thread.profileId)?.defaultModel ?? null;
+        const isDistinct = fb.profileId !== thread.profileId || fb.modelId !== currentModel;
+        if (fbProfile && isDistinct && fbProfile.status !== "needs_auth" && fbProfile.status !== "error") {
+          const switched = this.repos.threads.patch(threadId, {
+            profileId: fb.profileId,
+            model: fb.modelId,
+            lastError: null,
+          });
+          this.emitThreadUpdated(switched);
+          const ev = this.repos.threadEvents.append(threadId, "system", {
+            type: "status",
+            status: "running",
+            detail: `Rate limit hit — switched to fallback model ${fbProfile.name} · ${fb.modelId} and retrying.`,
+          } as unknown as NormalizedEvent);
+          this.onPersisted(ev);
+          void originalText;
+          return "retry_fallback";
+        }
+      }
+    }
+
+    // 2. Schedule snooze / auto-resume using the active profile's real quota reset timestamp.
+    const profile = this.repos.profiles.get(thread.profileId);
+    const resetMs = extractFutureQuotaResetMs(profile?.quotaSnapshotJson, Date.now());
+    if (resetMs !== null && (settings.snoozeUntilLimitsReset || settings.resumeAfterUsageLimits)) {
+      const patch: Parameters<Repositories["threads"]["patch"]>[1] = {};
+      const parts: string[] = [];
+      if (settings.snoozeUntilLimitsReset) {
+        patch.snoozedUntil = resetMs;
+        parts.push("snoozed");
+      }
+      if (settings.resumeAfterUsageLimits) {
+        patch.autoResumeAt = resetMs;
+        patch.autoResumeCancelled = false;
+        parts.push("auto-resume scheduled");
+      }
+      const updated = this.repos.threads.patch(threadId, patch);
+      this.emitThreadUpdated(updated);
+      const ev = this.repos.threadEvents.append(threadId, "system", {
+        type: "status",
+        status: "idle",
+        detail: `Usage limit reached — ${parts.join(" & ")} for ${new Date(resetMs).toISOString()}.`,
+      } as unknown as NormalizedEvent);
+      this.onPersisted(ev);
+      return "handled";
+    }
+    return "none";
+  }
+
   /**
    * Records the user turn, then runs the harness turn in the background.
    * Optional pre-resolved attachments + context suffix are appended only to
@@ -402,12 +475,14 @@ export class SessionManager {
   async sendMessage(
     threadId: string,
     text: string,
-    opts: { attachments?: MessageAttachment[]; attachmentContext?: string } = {},
+    opts: { attachments?: MessageAttachment[]; attachmentContext?: string; _isFallbackRetry?: boolean } = {},
   ): Promise<void> {
     const thread = this.repos.threads.get(threadId);
     if (!thread) throw new Error(`thread not found: ${threadId}`);
-    const rec = this.repos.threadEvents.append(threadId, "user", { type: "user_message", text });
-    this.onPersisted(rec);
+    if (!opts._isFallbackRetry) {
+      const rec = this.repos.threadEvents.append(threadId, "user", { type: "user_message", text });
+      this.onPersisted(rec);
+    }
     this.repos.threads.patch(threadId, { status: "running" });
     let live: LiveSession;
     try {
@@ -420,6 +495,11 @@ export class SessionManager {
       const errRec = this.repos.threadEvents.append(threadId, thread.profileId, { type: "error", message: msg });
       this.onPersisted(errRec);
       this.repos.threads.patch(threadId, { status: "error", lastError: msg });
+      const rlAction = this.handleRateLimitFailure(threadId, msg, text, Boolean(opts._isFallbackRetry));
+      if (rlAction === "retry_fallback") {
+        await this.sendMessage(threadId, text, { ...opts, _isFallbackRetry: true });
+        return;
+      }
       throw e;
     }
     const cwd = this.cwdFor(thread);
@@ -443,6 +523,7 @@ export class SessionManager {
     const attachments = opts.attachments ?? [];
     let turn: Promise<void> | null = null;
     turn = (async () => {
+      let shouldRetryFallback = false;
       try {
         if (attachments.length > 0 && live.session.sendMessageWithAttachments) {
           await live.session.sendMessageWithAttachments(payload, attachments);
@@ -450,7 +531,10 @@ export class SessionManager {
           await live.session.sendMessage(payload);
         }
       } catch (e) {
-        this.handleEvent(threadId, live, { type: "error", message: e instanceof Error ? e.message : String(e) });
+        const msg = e instanceof Error ? e.message : String(e);
+        this.handleEvent(threadId, live, { type: "error", message: msg });
+        const rlAction = this.handleRateLimitFailure(threadId, msg, text, Boolean(opts._isFallbackRetry));
+        if (rlAction === "retry_fallback") shouldRetryFallback = true;
       } finally {
         this.flushBuffers(threadId, live);
         live.running = false;
@@ -460,11 +544,16 @@ export class SessionManager {
           this.repos.threads.patch(threadId, { status: "idle" });
         }
         try {
-          await this.opts.afterTurn?.(threadId, cwd);
+          if (!shouldRetryFallback) await this.opts.afterTurn?.(threadId, cwd);
         } catch {
           /* post-turn hooks are best-effort */
         }
         if (live.currentTurn === turn) live.currentTurn = null;
+      }
+      if (shouldRetryFallback) {
+        try {
+          await this.sendMessage(threadId, text, { ...opts, _isFallbackRetry: true });
+        } catch { /* error already persisted */ }
       }
     })();
     live.currentTurn = turn;

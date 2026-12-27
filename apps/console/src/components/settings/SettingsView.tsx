@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import type { ProfileDiscovery, ProfileRecord } from "@noodlecup/domain";
+import type { ProfileDiscovery, ProfileRecord, ThreadSettings } from "@noodlecup/domain";
 import { ArrowLeft } from "lucide-react";
 import type { HarnessInfo } from "../../api.js";
 import { cn } from "../../lib/cn.js";
@@ -71,6 +71,9 @@ export interface SettingsSectionContentProps {
   activeProjectId?: string | null;
   /** Phase T9: insert a guided prompt into the chat composer (plugin scaffold). */
   insertComposerText?: (text: string) => void;
+  /** Server-synced Settings → Threads state. */
+  threadSettings?: ThreadSettings;
+  onUpdateThreadSettings?: (next: ThreadSettings) => void | Promise<unknown>;
 }
 
 /** Renders exactly one settings section inside an error boundary (never blanks the whole app). */
@@ -92,6 +95,8 @@ function renderSettingsSection(props: SettingsSectionContentProps): ReactNode {
           profiles={props.profiles}
           discoveries={props.discoveries}
           onDataChanged={props.onChanged}
+          threadSettings={props.threadSettings}
+          onUpdateThreadSettings={props.onUpdateThreadSettings}
         />
       );
     case "profile":

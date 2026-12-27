@@ -13,6 +13,12 @@ export type ThreadStatus = z.infer<typeof ThreadStatusSchema>;
 export const NotificationLevelSchema = z.enum(["inherit", "all", "input-only", "muted"]);
 export type NotificationLevel = z.infer<typeof NotificationLevelSchema>;
 
+export const WorkspaceModeSchema = z.enum(["shared", "worktree"]);
+export type WorkspaceMode = z.infer<typeof WorkspaceModeSchema>;
+
+/** Sentinel value stored in `threads.snoozed_until` for indefinite snooze. */
+export const SNOOZE_INDEFINITELY = -1;
+
 export const ProfileStatusSchema = z.enum(["ready", "needs_auth", "rate_limited", "error"]);
 export type ProfileStatus = z.infer<typeof ProfileStatusSchema>;
 
@@ -90,6 +96,16 @@ export const ThreadSchema = z.object({
   lastReadAt: z.number().nullable().optional(),
   /** Defaults to `"inherit"`; `null` normalizes back to `"inherit"`. */
   notificationLevel: NotificationLevelSchema.nullable().optional(),
+  /** Unix ms when snooze expires, `-1` for indefinite snooze, or `null`/absent when active. */
+  snoozedUntil: z.number().nullable().optional(),
+  /** Unix ms when settled; `null`/absent means unsettled. */
+  settledAt: z.number().nullable().optional(),
+  /** Unix ms when auto-resume should fire after a usage-limit reset. */
+  autoResumeAt: z.number().nullable().optional(),
+  /** True when the user explicitly cancelled scheduled auto-resume. */
+  autoResumeCancelled: z.boolean().optional(),
+  /** Default workspace mode for the thread (`shared` or `worktree`). */
+  workspaceMode: WorkspaceModeSchema.optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
 });
@@ -415,6 +431,7 @@ export const CreateThreadSchema = z.object({
   effort: z.string().optional(),
   branchName: z.string().nullable().optional(),
   permissionMode: PermissionModeSchema.optional(),
+  workspaceMode: WorkspaceModeSchema.optional(),
   actorId: z.string().optional(),
 });
 export type CreateThreadInput = z.infer<typeof CreateThreadSchema>;
@@ -426,6 +443,7 @@ export const PatchThreadSchema = z.object({
   effort: z.string().nullable().optional(),
   branchName: z.string().nullable().optional(),
   permissionMode: PermissionModeSchema.optional(),
+  workspaceMode: WorkspaceModeSchema.optional(),
   status: ThreadStatusSchema.optional(),
   harnessSessionId: z.string().nullable().optional(),
   lastError: z.string().nullable().optional(),
@@ -433,6 +451,10 @@ export const PatchThreadSchema = z.object({
   archivedAt: z.number().nullable().optional(),
   lastReadAt: z.number().nullable().optional(),
   notificationLevel: NotificationLevelSchema.nullable().optional(),
+  snoozedUntil: z.number().nullable().optional(),
+  settledAt: z.number().nullable().optional(),
+  autoResumeAt: z.number().nullable().optional(),
+  autoResumeCancelled: z.boolean().optional(),
 });
 export type PatchThreadInput = z.infer<typeof PatchThreadSchema>;
 
@@ -860,9 +882,6 @@ export type VaultRestoreInput = z.infer<typeof VaultRestoreInputSchema>;
 
 export const TicketStatusSchema = z.enum(["open", "in_progress", "verifying", "blocked", "done", "failed"]);
 export type TicketStatus = z.infer<typeof TicketStatusSchema>;
-
-export const WorkspaceModeSchema = z.enum(["shared", "worktree"]);
-export type WorkspaceMode = z.infer<typeof WorkspaceModeSchema>;
 
 export const TicketRecordSchema = z.object({
   id: z.string(),
@@ -2045,3 +2064,83 @@ export const RunTestKindInputSchema = z.object({
   timeoutMs: z.number().int().min(500).max(300_000).optional(),
 });
 export type RunTestKindInput = z.infer<typeof RunTestKindInputSchema>;
+
+// ---- Settings → Threads (server-persisted, runtime-enforced) ----
+
+export const SnoozeRuleKindSchema = z.enum(["after_hours", "today_at", "tomorrow_at", "weekday_at"]);
+export type SnoozeRuleKind = z.infer<typeof SnoozeRuleKindSchema>;
+
+export const SnoozeRuleSchema = z.object({
+  id: z.string().trim().min(1).max(128),
+  kind: SnoozeRuleKindSchema,
+  hours: z.number().int().min(1).max(168),
+  time: z.string().regex(/^\d{2}:\d{2}$/, "time must be HH:MM"),
+  weekday: z.number().int().min(0).max(6),
+});
+export type SnoozeRule = z.infer<typeof SnoozeRuleSchema>;
+
+export const ThreadSettingsSchema = z.object({
+  version: z.literal(1).default(1),
+  projectStartDir: z.string().max(2048).default(""),
+  cloneIntoHostFolders: z.boolean().default(false),
+  defaultModel: z.string().max(512).default(""),
+  fallbackModel: z.string().max(512).default(""),
+  defaultPermissionMode: PermissionModeSchema.default("prompt"),
+  defaultWorkspaceMode: WorkspaceModeSchema.default("shared"),
+  snoozeOptions: z.array(SnoozeRuleSchema).min(1).max(24),
+  resumeAfterUsageLimits: z.boolean().default(false),
+  snoozeUntilLimitsReset: z.boolean().default(false),
+  autoSettleMerged: z.boolean().default(true),
+  autoSettleInactive: z.boolean().default(false),
+  autoSettleInactiveDays: z.number().int().min(1).max(365).default(7),
+  keepThreadsWithPr: z.boolean().default(true),
+  textGenerationModel: z.string().max(512).default(""),
+  suggestNextPrompt: z.boolean().default(false),
+});
+export type ThreadSettings = z.infer<typeof ThreadSettingsSchema>;
+
+export function defaultSnoozeOptions(): SnoozeRule[] {
+  return [
+    { id: "snooze-1h", kind: "after_hours", hours: 1, time: "09:00", weekday: 1 },
+    { id: "snooze-3h", kind: "after_hours", hours: 3, time: "09:00", weekday: 1 },
+    { id: "snooze-tomorrow", kind: "tomorrow_at", hours: 1, time: "09:00", weekday: 1 },
+  ];
+}
+
+export function defaultThreadSettings(): ThreadSettings {
+  return {
+    version: 1,
+    projectStartDir: "",
+    cloneIntoHostFolders: false,
+    defaultModel: "",
+    fallbackModel: "",
+    defaultPermissionMode: "prompt",
+    defaultWorkspaceMode: "shared",
+    snoozeOptions: defaultSnoozeOptions(),
+    resumeAfterUsageLimits: false,
+    snoozeUntilLimitsReset: false,
+    autoSettleMerged: true,
+    autoSettleInactive: false,
+    autoSettleInactiveDays: 7,
+    keepThreadsWithPr: true,
+    textGenerationModel: "",
+    suggestNextPrompt: false,
+  };
+}
+
+export const SnoozeThreadInputSchema = z.object({
+  until: z.union([z.number().int().positive(), z.literal("indefinitely"), z.null()]),
+});
+export type SnoozeThreadInput = z.infer<typeof SnoozeThreadInputSchema>;
+
+export const SettleThreadInputSchema = z.object({
+  settled: z.boolean(),
+});
+export type SettleThreadInput = z.infer<typeof SettleThreadInputSchema>;
+
+export const CloneProjectInputSchema = z.object({
+  url: z.string().trim().min(1).max(2048),
+  baseDir: z.string().trim().max(2048).optional(),
+  name: z.string().trim().max(200).optional(),
+});
+export type CloneProjectInput = z.infer<typeof CloneProjectInputSchema>;

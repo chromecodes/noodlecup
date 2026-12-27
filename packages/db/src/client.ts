@@ -13,6 +13,7 @@ import {
   MIGRATION_008_SQL,
   MIGRATION_009_SQL,
   MIGRATION_010_SQL,
+  MIGRATION_011_SQL,
 } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
@@ -29,6 +30,7 @@ export const MIGRATION_VERSIONS = [
   "008",
   "009",
   "010",
+  "011",
 ] as const;
 
 /**
@@ -59,6 +61,11 @@ export const THREADS_ADDED_COLUMNS: ReadonlyArray<{ name: string; ddl: string }>
   { name: "archived_at", ddl: "INTEGER" },
   { name: "last_read_at", ddl: "INTEGER" },
   { name: "notification_level", ddl: "TEXT NOT NULL DEFAULT 'inherit'" },
+  { name: "snoozed_until", ddl: "INTEGER" },
+  { name: "settled_at", ddl: "INTEGER" },
+  { name: "auto_resume_at", ddl: "INTEGER" },
+  { name: "auto_resume_cancelled", ddl: "INTEGER NOT NULL DEFAULT 0" },
+  { name: "workspace_mode", ddl: "TEXT NOT NULL DEFAULT 'shared'" },
 ];
 
 /** Add a column only when `PRAGMA table_info` reports it missing (idempotent). */
@@ -195,6 +202,7 @@ export function migrate(db: SqliteDb): void {
   db.exec(MIGRATION_008_SQL);
   db.exec(MIGRATION_009_SQL);
   db.exec(MIGRATION_010_SQL);
+  db.exec(MIGRATION_011_SQL);
   ensureMcpServerColumns(db);
   if (threadsProjectIdIsNotNull(db)) {
     rebuildThreadsTable(db);

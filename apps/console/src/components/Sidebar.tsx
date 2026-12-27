@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { PatchThreadInput, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
+import type { PatchThreadInput, ProfileRecord, ProjectRecord, SnoozeRule, SnoozeThreadInput, ThreadRecord } from "@noodlecup/domain";
 import { Popover } from "@base-ui/react/popover";
 import {
   Archive,
@@ -52,6 +52,9 @@ function ThreadRow({
   onDeleteThread,
   onRegenerateTitle,
   onExportThread,
+  snoozeOptions,
+  onSnoozeThread,
+  onSettleThread,
 }: {
   thread: ThreadRecord;
   profile: ProfileRecord | undefined;
@@ -61,6 +64,9 @@ function ThreadRow({
   onDeleteThread: (id: string) => void;
   onRegenerateTitle: (id: string) => void;
   onExportThread?: (thread: ThreadRecord, format: "md" | "json") => void;
+  snoozeOptions?: readonly SnoozeRule[];
+  onSnoozeThread?: (id: string, until: SnoozeThreadInput["until"]) => void;
+  onSettleThread?: (id: string, settled: boolean) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -181,6 +187,9 @@ function ThreadRow({
         onRegenerate={() => onRegenerateTitle(thread.id)}
         onDelete={() => onDeleteThread(thread.id)}
         {...(onExportThread ? { onExport: (format: "md" | "json") => onExportThread(thread, format) } : {})}
+        {...(snoozeOptions ? { snoozeOptions } : {})}
+        {...(onSnoozeThread ? { onSnooze: (until: SnoozeThreadInput["until"]) => onSnoozeThread(thread.id, until) } : {})}
+        {...(onSettleThread ? { onSettle: (settled: boolean) => onSettleThread(thread.id, settled) } : {})}
       />
     </div>
   );
@@ -275,6 +284,9 @@ export function Sidebar({
   onDeleteThread,
   onRegenerateTitle,
   onExportThread,
+  snoozeOptions,
+  onSnoozeThread,
+  onSettleThread,
   theme,
   onToggleTheme,
   hideFooter = false,
@@ -298,6 +310,9 @@ export function Sidebar({
   onRegenerateTitle: (id: string) => void;
   /** Thread export (Markdown/JSON) from each row's `⋯` menu. */
   onExportThread?: (thread: ThreadRecord, format: "md" | "json") => void;
+  snoozeOptions?: readonly SnoozeRule[];
+  onSnoozeThread?: (id: string, until: SnoozeThreadInput["until"]) => void;
+  onSettleThread?: (id: string, settled: boolean) => void;
   theme: ThemeMode;
   onToggleTheme: () => void;
   /** When true, Providers + theme toggle are omitted (they live on the activity rail instead). */
@@ -308,6 +323,8 @@ export function Sidebar({
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set(readCollapsedProjectsPref()));
   const [pinnedCollapsed, setPinnedCollapsed] = useState(false);
   const [projectlessCollapsed, setProjectlessCollapsed] = useState(false);
+  const [snoozedCollapsed, setSnoozedCollapsed] = useState(true);
+  const [settledCollapsed, setSettledCollapsed] = useState(true);
   const [filters, setFilters] = useState<SidebarFilters>(DEFAULT_SIDEBAR_FILTERS);
   // Search + status filter strip (blueprint §4.3): orthogonal to the lifecycle
   // filter popover above; the empty-search state clears both.
@@ -325,6 +342,8 @@ export function Sidebar({
     filtering &&
     grouped.pinned.length === 0 &&
     grouped.general.length === 0 &&
+    grouped.snoozed.length === 0 &&
+    grouped.settled.length === 0 &&
     Array.from(grouped.byProject.values()).every((list) => list.length === 0);
 
   const toggleProject = (id: string) => {
@@ -348,6 +367,9 @@ export function Sidebar({
       onDeleteThread={onDeleteThread}
       onRegenerateTitle={onRegenerateTitle}
       {...(onExportThread ? { onExportThread } : {})}
+      {...(snoozeOptions ? { snoozeOptions } : {})}
+      {...(onSnoozeThread ? { onSnoozeThread } : {})}
+      {...(onSettleThread ? { onSettleThread } : {})}
     />
   );
 
@@ -550,6 +572,34 @@ export function Sidebar({
             </div>
           );
         })}
+
+        {grouped.snoozed.length > 0 ? (
+          <div className="mb-3">
+            <SectionLabel
+              label={`Snoozed (${grouped.snoozed.length})`}
+              collapsed={snoozedCollapsed}
+              onToggle={() => setSnoozedCollapsed((v) => !v)}
+              activity={groupActivity(grouped.snoozed)}
+            />
+            {snoozedCollapsed ? null : (
+              <div className="mt-0.5 space-y-0.5">{grouped.snoozed.map(renderThreadRow)}</div>
+            )}
+          </div>
+        ) : null}
+
+        {grouped.settled.length > 0 ? (
+          <div className="mb-3">
+            <SectionLabel
+              label={`Settled (${grouped.settled.length})`}
+              collapsed={settledCollapsed}
+              onToggle={() => setSettledCollapsed((v) => !v)}
+              activity={groupActivity(grouped.settled)}
+            />
+            {settledCollapsed ? null : (
+              <div className="mt-0.5 space-y-0.5">{grouped.settled.map(renderThreadRow)}</div>
+            )}
+          </div>
+        ) : null}
 
         {noMatches ? (
           <div className="px-2 py-6 text-center">

@@ -563,3 +563,18 @@ CREATE TABLE IF NOT EXISTS test_runs (
 CREATE INDEX IF NOT EXISTS idx_test_runs_project ON test_runs(project_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_test_runs_kind ON test_runs(kind, created_at DESC);
 `;
+
+/**
+ * Settings → Threads persistence (singleton row `id = 'default'`).
+ * Thread lifecycle columns (`snoozed_until`, `settled_at`, `auto_resume_at`,
+ * `auto_resume_cancelled`, `workspace_mode`) are added idempotently via
+ * `ensureThreadColumns` in `client.ts`.
+ * Append-only: MIGRATION_001_SQL..010_SQL are never rewritten.
+ */
+export const MIGRATION_011_SQL = `
+CREATE TABLE IF NOT EXISTS thread_settings (
+  id TEXT PRIMARY KEY,
+  config_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`;

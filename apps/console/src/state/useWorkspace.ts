@@ -4,9 +4,12 @@ import type {
   ProfileDiscovery,
   ProfileRecord,
   ProjectRecord,
+  SnoozeThreadInput,
   ThreadEventRecord,
   ThreadRecord,
+  ThreadSettings,
 } from "@noodlecup/domain";
+import { defaultThreadSettings } from "@noodlecup/domain";
 import { api, wsUrl, type HarnessInfo, type ThreadContext } from "../api.js";
 import { foldTimeline } from "../lib/timeline.js";
 import {
@@ -33,6 +36,7 @@ export function useWorkspace() {
   const [discoverLoading, setDiscoverLoading] = useState<Set<string>>(() => new Set());
   const [wsState, setWsState] = useState<WsState>("connecting");
   const [secretBackend, setSecretBackend] = useState("");
+  const [threadSettings, setThreadSettings] = useState<ThreadSettings>(() => defaultThreadSettings());
   const [error, setError] = useState<string | null>(null);
   const [threadContext, setThreadContext] = useState<ThreadContext | null>(null);
   /** Bumped whenever the WS broadcasts `git_diff_changed` (drives GitDiffTab refreshes). */
@@ -82,7 +86,20 @@ export function useWorkspace() {
   useEffect(() => {
     void refreshAll();
     void api.health().then((h) => setSecretBackend(h.secretBackend)).catch(() => {});
+    void api.threadSettings().then((s) => setThreadSettings(s)).catch(() => {});
   }, [refreshAll]);
+
+  const updateThreadSettings = useCallback(async (next: ThreadSettings) => {
+    setThreadSettings(next);
+    try {
+      const saved = await api.updateThreadSettings(next);
+      setThreadSettings(saved);
+      return saved;
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+      return next;
+    }
+  }, []);
 
   const refreshThreadContext = useCallback(async (threadId: string) => {
     try {
@@ -133,7 +150,18 @@ export function useWorkspace() {
             type: string;
             record?: ThreadEventRecord;
             projectId?: string;
+            thread?: ThreadRecord;
+            settings?: ThreadSettings;
           };
+          if (msg.type === "settings_threads" && msg.settings) {
+            setThreadSettings(msg.settings);
+            return;
+          }
+          if (msg.type === "thread_updated" && msg.thread) {
+            const incoming = msg.thread;
+            setThreads((cur) => cur.map((x) => (x.id === incoming.id ? incoming : x)));
+            return;
+          }
           if (msg.type === "git_diff_changed") {
             // Track A broadcasts repo changes; ignore other projects' repos.
             const pid = typeof msg.projectId === "string" ? msg.projectId : null;
@@ -331,11 +359,49 @@ export function useWorkspace() {
   const activeHarness = activeProfile ? harnesses.find((h) => h.harnessId === activeProfile.harnessId) ?? null : null;
   const activeCapabilities = threadContext?.capabilities ?? activeHarness?.capabilities ?? null;
 
+  const snoozeThread = useCallback(async (id: string, until: SnoozeThreadInput["until"]) => {
+    try {
+      const updated = await api.snoozeThread(id, until);
+      setThreads((cur) => cur.map((x) => (x.id === updated.id ? updated : x)));
+      return updated;
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }, []);
+
+  const settleThread = useCallback(async (id: string, settled: boolean) => {
+    try {
+      const updated = await api.settleThread(id, settled);
+      setThreads((cur) => cur.map((x) => (x.id === updated.id ? updated : x)));
+      return updated;
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }, []);
+
+  const cancelAutoResume = useCallback(async (id: string) => {
+    try {
+      const updated = await api.cancelAutoResume(id);
+      setThreads((cur) => cur.map((x) => (x.id === updated.id ? updated : x)));
+      return updated;
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+      return null;
+    }
+  }, []);
+
   return {
     projects,
     profiles,
     threads,
     harnesses,
+    threadSettings,
+    updateThreadSettings,
+    snoozeThread,
+    settleThread,
+    cancelAutoResume,
     activeThreadId,
     setActiveThreadId,
     activeThread,

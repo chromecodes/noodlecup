@@ -50,6 +50,7 @@ import { ModelSelector } from "./ModelSelector.js";
 import { Button } from "./ui/button.js";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "./ui/menu.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
+import { shouldAcceptNextPromptOnTab } from "../lib/threadSettings.js";
 import { cn } from "../lib/cn.js";
 
 /**
@@ -167,6 +168,7 @@ export function Composer({
   projectId = null,
   onRunCommand,
   focusToken = 0,
+  suggestNextPrompt = false,
 }: {
   value: string;
   onChange: (next: string) => void;
@@ -201,6 +203,8 @@ export function Composer({
   onRunCommand?: (command: ComposerThreadCommand) => void;
   /** Increment to focus the textarea (Edit & resend from the timeline). */
   focusToken?: number;
+  /** When enabled, fetches a predicted next prompt when idle with an empty composer (`Tab` accepts). */
+  suggestNextPrompt?: boolean;
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -330,6 +334,19 @@ export function Composer({
         return;
       }
     }
+    if (
+      shouldAcceptNextPromptOnTab({
+        key: e.key,
+        value,
+        suggestion: nextPromptSuggestion,
+        paletteOpen: Boolean(trigger && paletteItems.length > 0),
+      })
+    ) {
+      e.preventDefault();
+      onChange(nextPromptSuggestion!);
+      setNextPromptSuggestion(null);
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (!canSend) return;
@@ -367,6 +384,35 @@ export function Composer({
   // --- Attachments: file picker, drag & drop, clipboard paste (§4.2.4) ---
   const [dragOver, setDragOver] = useState(false);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
+  const [nextPromptSuggestion, setNextPromptSuggestion] = useState<string | null>(null);
+  const lastSuggestedKeyRef = useRef<string | null>(null);
+
+  // Fetch predicted next prompt when enabled, thread is idle, and composer is empty.
+  useEffect(() => {
+    if (!suggestNextPrompt || !threadId || isRunning || value.length > 0) {
+      if (isRunning) setNextPromptSuggestion(null);
+      return;
+    }
+    const key = `${threadId}:idle`;
+    if (lastSuggestedKeyRef.current === key) return;
+    lastSuggestedKeyRef.current = key;
+    let cancelled = false;
+    void api
+      .suggestNextPrompt(threadId)
+      .then((res) => {
+        if (!cancelled) setNextPromptSuggestion(res.suggestion);
+      })
+      .catch(() => {
+        if (!cancelled) setNextPromptSuggestion(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [suggestNextPrompt, threadId, isRunning, value.length]);
+
+  useEffect(() => {
+    if (isRunning) lastSuggestedKeyRef.current = null;
+  }, [isRunning]);
 
   const uploadAttachments = useCallback(
     async (list: readonly DraftAttachment[]) => {
@@ -539,9 +585,11 @@ export function Composer({
             placeholder={
               voice.listening
                 ? "Listening… speak now"
-                : isRunning && onQueue
-                  ? "Message… (Enter to queue, Shift+Enter for newline)"
-                  : "Message… (Enter to send, @ for files/threads, / for commands)"
+                : nextPromptSuggestion && !isRunning
+                  ? `${nextPromptSuggestion}  (Tab to accept)`
+                  : isRunning && onQueue
+                    ? "Message… (Enter to queue, Shift+Enter for newline)"
+                    : "Message… (Enter to send, @ for files/threads, / for commands)"
             }
             className="w-full resize-none bg-transparent px-2 py-1 text-sm text-[var(--foreground)] placeholder:text-[var(--subtle-foreground)] outline-none"
           />

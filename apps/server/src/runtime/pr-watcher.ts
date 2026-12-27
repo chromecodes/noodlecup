@@ -62,6 +62,8 @@ export interface PrWatcherOptions {
   runGh?: GhRunner;
   now?: () => number;
   onUpdate?: (watch: PrWatchRecord) => void;
+  /** Fired when a PR transitions to `MERGED` or `CLOSED`. */
+  onPrStateChange?: (watch: PrWatchRecord, prState: PrState) => void;
   /** Allow timers under NODE_ENV=test (defaults false). */
   forceInTest?: boolean;
 }
@@ -344,6 +346,7 @@ export class PrWatcher {
   private readonly gh: GhRunner;
   private readonly now: () => number;
   private readonly onUpdate: ((watch: PrWatchRecord) => void) | undefined;
+  private readonly onPrStateChange: ((watch: PrWatchRecord, prState: PrState) => void) | undefined;
   private readonly forceInTest: boolean;
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly checking = new Set<string>();
@@ -356,6 +359,7 @@ export class PrWatcher {
     this.env = opts.env;
     this.now = opts.now ?? (() => Date.now());
     this.onUpdate = opts.onUpdate;
+    this.onPrStateChange = opts.onPrStateChange;
     this.forceInTest = opts.forceInTest === true;
     this.gh =
       opts.runGh ??
@@ -510,6 +514,10 @@ export class PrWatcher {
       this.emitUpdate(updated);
 
       if (status !== "watching") this.clearTimer(id);
+
+      if (!isBaseline && (snap.prState === "MERGED" || snap.prState === "CLOSED") && watch.lastPrState !== snap.prState) {
+        try { this.onPrStateChange?.(updated, snap.prState); } catch { /* isolation */ }
+      }
 
       let woke = false;
       const reasons: PrWakeReason[] = [];

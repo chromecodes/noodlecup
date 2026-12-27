@@ -22,6 +22,7 @@ import {
   BrowserPolicySchema,
   BrowserTakeoverResumeInputSchema,
   BrowserViewportInputSchema,
+  CloneProjectInputSchema,
   CreateApiCollectionInputSchema,
   CreateApiRequestInputSchema,
   CreateAttachmentSchema,
@@ -83,10 +84,14 @@ import {
   RunTestKindInputSchema,
   SecretInputSchema,
   SendMessageSchema,
+  SettleThreadInputSchema,
+  SNOOZE_INDEFINITELY,
+  SnoozeThreadInputSchema,
   SshExecInputSchema,
   TailscaleServeInputSchema,
   TerminalInputSchema,
   TestRunKindSchema,
+  ThreadSettingsSchema,
   UpdateBrowserRecipeSchema,
   UsageRangeSchema,
   UsageSourceFilterSchema,
@@ -207,7 +212,9 @@ import {
   TERMINAL_MIN_ROWS,
   TerminalManager,
 } from "./runtime/terminal-manager.js";
-import { deriveThreadTitle } from "./runtime/title-gen.js";
+import { deriveThreadTitle, runTextGeneration } from "./runtime/title-gen.js";
+import { cloneRepository } from "./runtime/git-clone.js";
+import { ThreadLifecycleWorker, parseModelPreference } from "./runtime/thread-lifecycle.js";
 import { VaultError, VaultService } from "./runtime/vault-service.js";
 import { ArtifactError, ArtifactStore, HTML_ARTIFACT_CSP } from "./runtime/artifacts.js";
 import {
@@ -283,6 +290,8 @@ export interface BuildAppOptions {
   worktreesRoot?: string;
   /** Override home for user skill scanning (`~/.agents/skills`). */
   skillHome?: string;
+  /** Optional override git clone runner (for deterministic unit tests). */
+  gitCloneRunner?: Parameters<typeof cloneRepository>[0]["runGit"];
 }
 
 export interface BuiltApp {
@@ -304,6 +313,7 @@ export interface BuiltApp {
   conflictRadar: ConflictRadar;
   leaseWatchdog: LeaseWatchdog;
   orchestrator: OrchestratorLoop;
+  threadLifecycle: ThreadLifecycleWorker;
   close: () => Promise<void>;
 }
 
@@ -618,6 +628,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     onWorkspaceChanged: (threadId) => onWorkspaceChangedHandler(threadId),
     beforeTurn: (threadId, cwd) => beforeTurnHandler(threadId, cwd),
     afterTurn: (threadId, cwd) => afterTurnHandler(threadId, cwd),
+    onThreadUpdated: (thread) => broadcastAll({ type: "thread_updated", thread }),
+  });
+  const threadLifecycle = new ThreadLifecycleWorker({
+    repos,
+    sendMessage: (threadId, text) => sessionManager.sendMessage(threadId, text),
+    onThreadUpdated: (thread) => broadcastAll({ type: "thread_updated", thread }),
+    onEventPersisted: (event) => broadcastThread(event),
   });
   // Prime the secret cache whenever a profile is about to be used via routes.
 
@@ -652,6 +669,9 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       sendMessage: (threadId, text) => sessionManager.sendMessage(threadId, text),
     },
     onUpdate: (watch) => broadcastAll({ type: "pr_watch_updated", watch }),
+    onPrStateChange: (watch, prState) => {
+      threadLifecycle.handlePrStateChange(watch.threadId, prState);
+    },
   });
   const pluginLoader = new PluginLoader({ repos, secretStore, home });
   const pluginMarketplace = new PluginMarketplaceService({ repos, home });
@@ -1022,6 +1042,16 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     return repos.auditEvents.list(filter);
   });
 
+  // Settings → Threads (server-persisted, runtime-enforced)
+  app.get("/api/settings/threads", async () => repos.threadSettings.get());
+  app.put("/api/settings/threads", async (req, reply) => {
+    const p = parse(ThreadSettingsSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid thread settings payload"));
+    const saved = repos.threadSettings.put(p.data!);
+    broadcastAll({ type: "settings_threads", settings: saved });
+    return saved;
+  });
+
   // Projects
   app.get("/api/projects", async () => repos.projects.list());
   app.post("/api/projects", async (req, reply) => {
@@ -1031,6 +1061,32 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       const created = repos.projects.create(p.data!);
       return reply.code(201).send(created);
     } catch { return reply.code(409).send(bad(409, "project rootPath already exists")); }
+  });
+  app.post("/api/projects/clone", async (req, reply) => {
+    const p = parse(CloneProjectInputSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid clone payload"));
+    const settings = repos.threadSettings.get();
+    const baseDir = p.data!.baseDir && p.data!.baseDir.trim()
+      ? p.data!.baseDir.trim()
+      : settings.projectStartDir.trim() || "~";
+    const cloned = await cloneRepository({
+      url: p.data!.url,
+      baseDir,
+      cloneIntoHostFolders: settings.cloneIntoHostFolders,
+      ...(opts.gitCloneRunner ? { runGit: opts.gitCloneRunner } : {}),
+    });
+    if (!cloned.ok) {
+      return reply.code(cloned.status).send(bad(cloned.status, cloned.error));
+    }
+    try {
+      const created = repos.projects.create({
+        name: p.data!.name?.trim() || cloned.repoName,
+        rootPath: cloned.destPath,
+      });
+      return reply.code(201).send(created);
+    } catch {
+      return reply.code(409).send(bad(409, "project rootPath already exists"));
+    }
   });
   app.patch("/api/projects/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
@@ -1729,6 +1785,16 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const p = parse(CreateThreadSchema, req.body);
     if (!p.success) return reply.code(400).send(bad(400, "invalid thread payload"));
     const input = p.data!;
+    // Apply server-persisted Settings → Threads defaults whenever omitted by caller.
+    const threadDefaults = repos.threadSettings.get();
+    const parsedDefaultModel = parseModelPreference(threadDefaults.defaultModel);
+    const effectiveModel =
+      input.model ??
+      (parsedDefaultModel && parsedDefaultModel.profileId === input.profileId
+        ? parsedDefaultModel.modelId
+        : undefined);
+    const effectivePermissionMode = input.permissionMode ?? threadDefaults.defaultPermissionMode;
+    const effectiveWorkspaceMode = input.workspaceMode ?? threadDefaults.defaultWorkspaceMode;
     // Projectless threads (projectId null/omitted) are allowed; a provided
     // project and the profile must exist.
     if (input.projectId && !repos.projects.get(input.projectId)) {
@@ -1757,7 +1823,12 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       }
     }
     try {
-      const created = repos.threads.create(input);
+      const created = repos.threads.create({
+        ...input,
+        ...(effectiveModel !== undefined ? { model: effectiveModel } : {}),
+        permissionMode: effectivePermissionMode,
+        workspaceMode: effectiveWorkspaceMode,
+      });
       return reply.code(201).send(created);
     } catch { return reply.code(400).send(bad(400, "project or profile not found")); }
   });
@@ -1795,10 +1866,97 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
   app.post("/api/threads/:id/regenerate-title", async (req, reply) => {
     const { id } = req.params as { id: string };
-    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
-    const title = deriveThreadTitle(repos.threadEvents.listByThread(id));
-    const updated = repos.threads.patch(id, { title });
+    const thread = repos.threads.get(id);
+    if (!thread) return reply.code(404).send(bad(404, "thread not found"));
+    const settings = repos.threadSettings.get();
+    const events = repos.threadEvents.listByThread(id);
+    let title: string | null = null;
+    if (settings.textGenerationModel) {
+      const firstUser = events.find((e) => e.type === "user_message");
+      if (firstUser) {
+        let excerpt = "";
+        try {
+          excerpt = String((JSON.parse(firstUser.payloadJson) as { text?: unknown }).text ?? "").slice(0, 600);
+        } catch {
+          excerpt = "";
+        }
+        if (excerpt.trim()) {
+          title = await runTextGeneration({
+            settings,
+            profiles: repos.profiles.list(),
+            bridges,
+            resolveSecrets,
+            fallbackProfileId: thread.profileId,
+            prompt: `Generate ONE concise thread title (3-7 words, plain text, no quotes or punctuation at the end) for this request:\n\n${excerpt}`,
+            maxChars: 80,
+          });
+        }
+      }
+    }
+    const finalTitle = title ?? deriveThreadTitle(events);
+    const updated = repos.threads.patch(id, { title: finalTitle });
     return updated ? updated : reply.code(404).send(bad(404, "thread not found"));
+  });
+  app.post("/api/threads/:id/snooze", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(SnoozeThreadInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid snooze payload"));
+    const until = p.data!.until === "indefinitely" ? SNOOZE_INDEFINITELY : p.data!.until;
+    const updated = repos.threads.patch(id, { snoozedUntil: until });
+    if (!updated) return reply.code(404).send(bad(404, "thread not found"));
+    broadcastAll({ type: "thread_updated", thread: updated });
+    return updated;
+  });
+  app.post("/api/threads/:id/settle", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(SettleThreadInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid settle payload"));
+    const updated = repos.threads.patch(id, { settledAt: p.data!.settled ? Date.now() : null });
+    if (!updated) return reply.code(404).send(bad(404, "thread not found"));
+    broadcastAll({ type: "thread_updated", thread: updated });
+    return updated;
+  });
+  app.post("/api/threads/:id/auto-resume/cancel", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const updated = repos.threads.patch(id, { autoResumeAt: null, autoResumeCancelled: true });
+    if (!updated) return reply.code(404).send(bad(404, "thread not found"));
+    broadcastAll({ type: "thread_updated", thread: updated });
+    return updated;
+  });
+  app.post("/api/threads/:id/suggest-next-prompt", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const thread = repos.threads.get(id);
+    if (!thread) return reply.code(404).send(bad(404, "thread not found"));
+    const settings = repos.threadSettings.get();
+    if (!settings.suggestNextPrompt || thread.status === "running") {
+      return { suggestion: null };
+    }
+    const events = repos.threadEvents.listByThread(id, 40);
+    const hasAssistant = events.some((e) => e.type === "assistant_message" || e.type === "assistant_delta");
+    if (!hasAssistant) return { suggestion: null };
+    const recentText = events
+      .filter((e) => e.type === "user_message" || e.type === "assistant_message" || e.type === "assistant_delta")
+      .slice(-8)
+      .map((e) => {
+        try {
+          const payload = JSON.parse(e.payloadJson) as { text?: string };
+          return `${e.type === "user_message" ? "User" : "Assistant"}: ${(payload.text ?? "").slice(0, 400)}`;
+        } catch {
+          return "";
+        }
+      })
+      .filter(Boolean)
+      .join("\n");
+    const suggestion = await runTextGeneration({
+      settings,
+      profiles: repos.profiles.list(),
+      bridges,
+      resolveSecrets,
+      fallbackProfileId: thread.profileId,
+      prompt: `Based on this recent conversation, suggest ONE concise next user prompt (max 15 words, plain text, no quotes or explanation):\n\n${recentText}`,
+      maxChars: 240,
+    });
+    return { suggestion };
   });
   app.get("/api/threads/:id/stats", async (req, reply) => {
     const { id } = req.params as { id: string };
@@ -4076,6 +4234,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   const stopOrchestration = () => {
     leaseWatchdog.stop();
     prWatcher.stop();
+    threadLifecycle.stop();
     conflictRadar.cancelAll();
     for (const timer of gitDiffTimers.values()) clearTimeout(timer);
     gitDiffTimers.clear();
@@ -4114,6 +4273,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
 
   leaseWatchdog.start();
   prWatcher.start();
+  threadLifecycle.start();
   // Recover any tickets that were open/in_progress/verifying before restart
   // using SQLite state alone (blueprint §5.10). Fire-and-forget: boot never blocks.
   void orchestrator.resumePending().catch(() => undefined);
@@ -4137,6 +4297,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     conflictRadar,
     leaseWatchdog,
     orchestrator,
+    threadLifecycle,
     close,
   };
 }
