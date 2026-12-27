@@ -622,6 +622,10 @@ export class ThreadEventsRepository {
       createdAt: number;
       inputTokens: number | null;
       outputTokens: number | null;
+      /** Real reasoning/cache tokens from the payload (null when unreported). */
+      reasoningTokens: number | null;
+      cacheReadTokens: number | null;
+      cacheWriteTokens: number | null;
       costUsd: number | null;
       title: string;
       projectId: string | null;
@@ -643,6 +647,9 @@ export class ThreadEventsRepository {
         createdAt: Number(row.created_at),
         inputTokens: num(parsed?.inputTokens),
         outputTokens: num(parsed?.outputTokens),
+        reasoningTokens: num(parsed?.reasoningTokens),
+        cacheReadTokens: num(parsed?.cacheReadTokens),
+        cacheWriteTokens: num(parsed?.cacheWriteTokens),
         costUsd: num(parsed?.costUsd),
         title: row.title,
         projectId: row.project_id ?? null,
@@ -674,6 +681,10 @@ export class ThreadEventsRepository {
       inputTokens: overallInput,
       outputTokens: overallOutput,
       totalTokens: totalOf(overallInput, overallOutput),
+      // Real reasoning/cache totals — `null` when no event reported them.
+      reasoningTokens: sumOrNull((e) => e.reasoningTokens),
+      cacheReadTokens: sumOrNull((e) => e.cacheReadTokens),
+      cacheWriteTokens: sumOrNull((e) => e.cacheWriteTokens),
       costUsd: overallCost,
       eventCount: events.length,
       threadCount: new Set(events.map((e) => e.threadId)).size,

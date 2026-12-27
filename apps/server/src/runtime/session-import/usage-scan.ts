@@ -46,6 +46,14 @@ export interface LocalUsageEvent {
   at: number;
   inputTokens: number | null;
   outputTokens: number | null;
+  /**
+   * Real reasoning/cache tokens reported by the harness (Pi/OpenCode).
+   * Optional for backwards compatibility; Antigravity never reports them
+   * (honest `null`), and the scanner always sets them explicitly.
+   */
+  reasoningTokens?: number | null;
+  cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null;
   costUsd: number | null;
   model: string | null;
 }
@@ -156,12 +164,21 @@ export function scanLocalUsage(opts: {
         if (msg.role !== "assistant" || !msg.usage || msg.createdAt === null) continue;
         const inputTokens = finiteNonNeg(msg.usage.inputTokens);
         const outputTokens = finiteNonNeg(msg.usage.outputTokens);
+        const reasoningTokens = finiteNonNeg(msg.usage.reasoningTokens);
+        const cacheReadTokens = finiteNonNeg(msg.usage.cacheReadTokens);
+        const cacheWriteTokens = finiteNonNeg(msg.usage.cacheWriteTokens);
         const costUsd = finiteNonNeg(msg.usage.costUsd);
-        if (inputTokens === null && outputTokens === null && costUsd === null) continue;
+        if (
+          inputTokens === null && outputTokens === null && costUsd === null &&
+          reasoningTokens === null && cacheReadTokens === null && cacheWriteTokens === null
+        ) continue;
         events.push({
           at: msg.createdAt,
           inputTokens,
           outputTokens,
+          reasoningTokens,
+          cacheReadTokens,
+          cacheWriteTokens,
           costUsd,
           model: msg.model ?? parsed.model ?? null,
         });
@@ -194,12 +211,21 @@ export function scanLocalUsage(opts: {
           if (at === null) continue;
           const inputTokens = finiteNonNeg(msg.usage.inputTokens);
           const outputTokens = finiteNonNeg(msg.usage.outputTokens);
+          const reasoningTokens = finiteNonNeg(msg.usage.reasoningTokens);
+          const cacheReadTokens = finiteNonNeg(msg.usage.cacheReadTokens);
+          const cacheWriteTokens = finiteNonNeg(msg.usage.cacheWriteTokens);
           const costUsd = finiteNonNeg(msg.usage.costUsd);
-          if (inputTokens === null && outputTokens === null && costUsd === null) continue;
+          if (
+            inputTokens === null && outputTokens === null && costUsd === null &&
+            reasoningTokens === null && cacheReadTokens === null && cacheWriteTokens === null
+          ) continue;
           events.push({
             at,
             inputTokens,
             outputTokens,
+            reasoningTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
             costUsd,
             model: msg.model ?? meta.model ?? null,
           });
@@ -209,12 +235,22 @@ export function scanLocalUsage(opts: {
           const at = meta.updatedAt ?? meta.createdAt;
           const inputTokens = finiteNonNeg(meta.inputTokens);
           const outputTokens = finiteNonNeg(meta.outputTokens);
+          const reasoningTokens = finiteNonNeg(meta.reasoningTokens);
+          const cacheReadTokens = finiteNonNeg(meta.cacheReadTokens);
+          const cacheWriteTokens = finiteNonNeg(meta.cacheWriteTokens);
           const costUsd = finiteNonNeg(meta.costUsd);
-          if (at !== null && ((inputTokens ?? 0) > 0 || (outputTokens ?? 0) > 0 || (costUsd ?? 0) > 0)) {
+          if (
+            at !== null &&
+            ((inputTokens ?? 0) > 0 || (outputTokens ?? 0) > 0 || (costUsd ?? 0) > 0 ||
+              (reasoningTokens ?? 0) > 0 || (cacheReadTokens ?? 0) > 0 || (cacheWriteTokens ?? 0) > 0)
+          ) {
             events.push({
               at,
               inputTokens,
               outputTokens,
+              reasoningTokens,
+              cacheReadTokens,
+              cacheWriteTokens,
               costUsd: costUsd !== null && costUsd > 0 ? costUsd : null,
               model: meta.model ?? null,
             });
@@ -253,6 +289,10 @@ export function scanLocalUsage(opts: {
           at: msg.createdAt,
           inputTokens,
           outputTokens,
+          // Antigravity reports neither reasoning/cache tokens nor USD cost.
+          reasoningTokens: null,
+          cacheReadTokens: null,
+          cacheWriteTokens: null,
           costUsd: null, // Antigravity never reports USD cost → honest null.
           model: msg.model ?? parsed.model ?? null,
         });
@@ -401,6 +441,9 @@ export function mergeUsageSummaries(
   let overallInput: number | null = includeNoodlecup ? noodlecup.overall.inputTokens : null;
   let overallOutput: number | null = includeNoodlecup ? noodlecup.overall.outputTokens : null;
   let overallCost: number | null = includeNoodlecup ? noodlecup.overall.costUsd : null;
+  let overallReasoning: number | null = includeNoodlecup ? noodlecup.overall.reasoningTokens ?? null : null;
+  let overallCacheRead: number | null = includeNoodlecup ? noodlecup.overall.cacheReadTokens ?? null : null;
+  let overallCacheWrite: number | null = includeNoodlecup ? noodlecup.overall.cacheWriteTokens ?? null : null;
   let overallEvents = includeNoodlecup ? noodlecup.overall.eventCount : 0;
   let dedupedImported = 0;
 
@@ -428,6 +471,9 @@ export function mergeUsageSummaries(
       overallInput = addNullable(overallInput, e.inputTokens);
       overallOutput = addNullable(overallOutput, e.outputTokens);
       overallCost = addNullable(overallCost, e.costUsd);
+      overallReasoning = addNullable(overallReasoning, e.reasoningTokens ?? null);
+      overallCacheRead = addNullable(overallCacheRead, e.cacheReadTokens ?? null);
+      overallCacheWrite = addNullable(overallCacheWrite, e.cacheWriteTokens ?? null);
 
       // Bucket
       const bucket =
@@ -555,6 +601,9 @@ export function mergeUsageSummaries(
       inputTokens: overallInput,
       outputTokens: overallOutput,
       totalTokens: totalOf(overallInput, overallOutput),
+      reasoningTokens: overallReasoning,
+      cacheReadTokens: overallCacheRead,
+      cacheWriteTokens: overallCacheWrite,
       costUsd: overallCost,
       eventCount: overallEvents,
       threadCount: threadMap.size,

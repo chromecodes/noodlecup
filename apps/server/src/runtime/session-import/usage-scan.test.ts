@@ -55,7 +55,7 @@ describe("usage-scan (read-only local usage aggregator)", () => {
       [
         JSON.stringify({ type: "session", version: 3, id: "pi-fresh", timestamp: new Date(now - 2 * 3_600_000).toISOString(), cwd: "/home/demo/proj" }),
         JSON.stringify({ type: "message", id: "m1", timestamp: new Date(now - 2 * 3_600_000).toISOString(), message: { role: "user", content: [{ type: "text", text: SECRET_CANARY }], timestamp: new Date(now - 2 * 3_600_000).toISOString() } }),
-        JSON.stringify({ type: "message", id: "m2", timestamp: new Date(now - 3_600_000).toISOString(), message: { role: "assistant", content: [{ type: "text", text: SECRET_CANARY }], model: "acme/pi-model", usage: { input: 100, output: 50, cost: { total: 0.05 } }, timestamp: new Date(now - 3_600_000).toISOString() } }),
+        JSON.stringify({ type: "message", id: "m2", timestamp: new Date(now - 3_600_000).toISOString(), message: { role: "assistant", content: [{ type: "text", text: SECRET_CANARY }], model: "acme/pi-model", usage: { input: 100, output: 50, cacheRead: 78000, cacheWrite: 10, reasoning: 40, cost: { total: 0.05 } }, timestamp: new Date(now - 3_600_000).toISOString() } }),
       ].join("\n"),
     );
     writeFileSync(
@@ -66,7 +66,8 @@ describe("usage-scan (read-only local usage aggregator)", () => {
       ].join("\n"),
     );
 
-    // OpenCode synthetic DB (session-level totals fallback)
+    // OpenCode synthetic DB (session-level totals fallback, incl. real
+    // reasoning/cache columns verified against the on-disk OpenCode schema).
     const ocPath = join(home, "opencode.db");
     writeSyntheticOpencodeDb(ocPath, {
       sessionId: "oc-1",
@@ -79,7 +80,10 @@ describe("usage-scan (read-only local usage aggregator)", () => {
       inputTokens: 200,
       outputTokens: 100,
       costUsd: 0.02,
-    } as any);
+      reasoningTokens: 15,
+      cacheReadTokens: 900,
+      cacheWriteTokens: 5,
+    });
 
     // Antigravity fixture (cost MUST stay honest null)
     const agyBrain = join(home, "agy-brain");
@@ -120,7 +124,53 @@ describe("usage-scan (read-only local usage aggregator)", () => {
     }
     const piFresh = res.sessions.find((s) => s.source === "pi" && s.externalId === "pi-fresh")!;
     expect(piFresh.events).toHaveLength(1);
-    expect(piFresh.events[0]).toMatchObject({ inputTokens: 100, outputTokens: 50, costUsd: 0.05 });
+    expect(piFresh.events[0]).toMatchObject({
+      inputTokens: 100,
+      outputTokens: 50,
+      reasoningTokens: 40,
+      cacheReadTokens: 78000,
+      cacheWriteTokens: 10,
+      costUsd: 0.05,
+    });
+    // OpenCode session-level fallback carries real reasoning/cache totals.
+    const oc = res.sessions.find((s) => s.source === "opencode")!;
+    expect(oc.events[0]).toMatchObject({ reasoningTokens: 15, cacheReadTokens: 900, cacheWriteTokens: 5 });
+  });
+
+  it("aggregates real reasoning + cache read from Pi & OpenCode while Antigravity stays null", () => {
+    const scan = scanLocalUsage({ roots, nowMs: now });
+    const merged = mergeUsageSummaries(emptySummary(now, "7d"), scan.sessions, {
+      source: "all",
+      importedKeys: new Set(),
+      localInfo: scan.info,
+    });
+    // Pi (40/78000/10) + OpenCode session-level (15/900/5); pi-imported and
+    // Antigravity report nothing for these fields (null never becomes 0).
+    expect(merged.overall.reasoningTokens).toBe(55);
+    expect(merged.overall.cacheReadTokens).toBe(78900);
+    expect(merged.overall.cacheWriteTokens).toBe(15);
+    // Antigravity events keep honest nulls for reasoning/cache.
+    const agy = scan.sessions.find((s) => s.source === "antigravity")!;
+    for (const e of agy.events) {
+      expect(e.reasoningTokens).toBeNull();
+      expect(e.cacheReadTokens).toBeNull();
+      expect(e.cacheWriteTokens).toBeNull();
+    }
+    // A window with no reporters at all keeps null (never fabricated 0).
+    const empty = mergeUsageSummaries(
+      emptySummary(now, "7d"),
+      [{
+        source: "antigravity" as const,
+        externalId: "ag-only",
+        title: "AG only",
+        model: null,
+        updatedAt: now - 3_600_000,
+        events: [{ at: now - 3_600_000, inputTokens: 10, outputTokens: 5, costUsd: null, model: null }],
+      }],
+      { source: "all", importedKeys: new Set() },
+    );
+    expect(empty.overall.reasoningTokens).toBeNull();
+    expect(empty.overall.cacheReadTokens).toBeNull();
   });
 
   it("merges local + Noodlecup with zero double-counting of imported threads", () => {
@@ -209,6 +259,13 @@ describe("usage-scan (read-only local usage aggregator)", () => {
     expect(appOnly.source).toBe("noodlecup");
     expect(appOnly.overall.eventCount).toBe(0);
     expect(appOnly.byThread).toHaveLength(0);
+
+    // source=noodlecup passes SQLite-side reasoning/cache totals through untouched.
+    base.overall.reasoningTokens = 7;
+    base.overall.cacheReadTokens = 1234;
+    const appOnly2 = mergeUsageSummaries(base, scan.sessions, { source: "noodlecup", importedKeys });
+    expect(appOnly2.overall.reasoningTokens).toBe(7);
+    expect(appOnly2.overall.cacheReadTokens).toBe(1234);
   });
 
   it("filters events to the requested window and respects honest null cost", () => {

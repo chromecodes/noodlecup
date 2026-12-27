@@ -70,6 +70,10 @@ export const NormalizedEventSchema = z.discriminatedUnion("type", [
     type: z.literal("usage"),
     inputTokens: z.number().nonnegative().nullable().optional(),
     outputTokens: z.number().nonnegative().nullable().optional(),
+    /** Real reasoning/cache tokens when the harness reported them (else absent). */
+    reasoningTokens: z.number().nonnegative().nullable().optional(),
+    cacheReadTokens: z.number().nonnegative().nullable().optional(),
+    cacheWriteTokens: z.number().nonnegative().nullable().optional(),
     costUsd: z.number().nonnegative().nullable().optional(),
   }),
   /** Inline HTML artifact preview surfaced as a timeline card (Phase T9.1). */

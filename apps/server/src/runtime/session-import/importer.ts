@@ -231,12 +231,21 @@ function messagesToEvents(msg: ImportedMessage): NormalizedEvent[] {
     });
   }
   const usage = redacted.usage;
-  if (usage && (usage.inputTokens !== null || usage.outputTokens !== null || usage.costUsd !== null)) {
+  if (
+    usage &&
+    (usage.inputTokens !== null || usage.outputTokens !== null || usage.costUsd !== null ||
+      (usage.reasoningTokens !== null && usage.reasoningTokens !== undefined) ||
+      (usage.cacheReadTokens !== null && usage.cacheReadTokens !== undefined) ||
+      (usage.cacheWriteTokens !== null && usage.cacheWriteTokens !== undefined))
+  ) {
     // Honest usage: only fields the source actually reported are present.
     events.push({
       type: "usage",
       ...(usage.inputTokens !== null ? { inputTokens: usage.inputTokens } : {}),
       ...(usage.outputTokens !== null ? { outputTokens: usage.outputTokens } : {}),
+      ...(usage.reasoningTokens !== null && usage.reasoningTokens !== undefined ? { reasoningTokens: usage.reasoningTokens } : {}),
+      ...(usage.cacheReadTokens !== null && usage.cacheReadTokens !== undefined ? { cacheReadTokens: usage.cacheReadTokens } : {}),
+      ...(usage.cacheWriteTokens !== null && usage.cacheWriteTokens !== undefined ? { cacheWriteTokens: usage.cacheWriteTokens } : {}),
       ...(usage.costUsd !== null ? { costUsd: usage.costUsd } : {}),
     });
   }

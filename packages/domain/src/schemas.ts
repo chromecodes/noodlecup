@@ -215,6 +215,14 @@ export const UsageOverallTotalsSchema = z.object({
   inputTokens: z.number().nullable(),
   outputTokens: z.number().nullable(),
   totalTokens: z.number().nullable(),
+  /**
+   * Real reasoning/thinking + cache tokens reported by Pi & OpenCode
+   * (optional+nullable: a source that never reported them stays `null`,
+   * never 0 — docs/usage-module-wireframe-layout-blueprint.md §1/§3).
+   */
+  reasoningTokens: z.number().nullable().optional(),
+  cacheReadTokens: z.number().nullable().optional(),
+  cacheWriteTokens: z.number().nullable().optional(),
   costUsd: z.number().nullable(),
   eventCount: z.number().int().nonnegative(),
   threadCount: z.number().int().nonnegative(),

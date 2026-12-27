@@ -131,6 +131,10 @@ export function parsePiSessionFile(filePath: string): ParsedExternalSession {
         msg.usage = {
           inputTokens: typeof usage.input === "number" ? usage.input : null,
           outputTokens: typeof usage.output === "number" ? usage.output : null,
+          // Real Pi fields (verified on disk): reasoning, cacheRead, cacheWrite.
+          reasoningTokens: typeof usage.reasoning === "number" ? usage.reasoning : null,
+          cacheReadTokens: typeof usage.cacheRead === "number" ? usage.cacheRead : null,
+          cacheWriteTokens: typeof usage.cacheWrite === "number" ? usage.cacheWrite : null,
           costUsd: cost && typeof cost.total === "number" ? cost.total : null,
         };
       }
