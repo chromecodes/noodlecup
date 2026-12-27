@@ -37,7 +37,7 @@ import {
   showAgentNotification,
 } from "./lib/notifications.js";
 import { evaluateThreadTransitions, shouldMarkReadOnSelect } from "./lib/threadReadState.js";
-import { readThemePref, writeThemePref, type ThemeMode } from "./lib/prefs.js";
+import { applyThemeToElement, readThemePref, writeThemePref, type ThemeMode } from "./lib/prefs.js";
 import { readSelectedProjectPref, writeSelectedProjectPref } from "./lib/projects.js";
 import {
   addPanelTab,
@@ -247,9 +247,7 @@ export function App() {
   useEffect(() => subscribeRailPrefs((prefs) => setRailPrefs(prefs)), []);
 
   useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle("dark", theme === "dark");
-    root.classList.toggle("light", theme === "light");
+    applyThemeToElement(document.documentElement, theme);
     writeThemePref(theme);
   }, [theme]);
 
@@ -1184,6 +1182,7 @@ export function App() {
     secretBackend: ws.secretBackend,
     theme,
     onToggleTheme: toggleTheme,
+    onSetTheme: setTheme,
     settingsNotice: ws.error,
     onDismissSettingsNotice: () => ws.setError(null),
     onSettingsChanged: ws.refreshAll,

@@ -28,6 +28,7 @@ import {
   SelectValue,
   toSelectItems,
 } from "../ui/select.js";
+import { SettingsEmptyState, SettingsToolbar } from "./SettingsPrimitives.js";
 
 const MODE_OPTIONS = [
   { value: "recurring", label: "Recurring (cron)" },
@@ -260,15 +261,15 @@ export function AutomationsSection({ onOpenThread }: { onOpenThread?: (threadId:
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-[var(--muted-foreground)]">
+      <SettingsToolbar className="justify-between">
+        <p className="min-w-0 flex-1 text-xs text-[var(--muted-foreground)]">
           Scheduled prompts run by the server scheduler — recurring cron expressions or one-time runs.
         </p>
         <Button variant={adding ? "ghost" : "secondary"} size="sm" onClick={() => (adding ? setAdding(false) : startAdd())}>
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{adding ? "Cancel" : "New automation"}</span>
         </Button>
-      </div>
+      </SettingsToolbar>
 
       {error ? (
         <Alert variant="destructive" className="text-xs">
@@ -386,15 +387,17 @@ export function AutomationsSection({ onOpenThread }: { onOpenThread?: (threadId:
           <span>Loading automations…</span>
         </Card>
       ) : tasks === null ? (
-        <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-          <CalendarClock className="mx-auto mb-2 h-5 w-5" aria-hidden="true" />
-          <p>Not available on this server yet.</p>
-          <p className="mt-1">The scheduler ships with a newer Noodlecup server.</p>
-        </Card>
+        <SettingsEmptyState
+          icon={<CalendarClock />}
+          title="Not available on this server yet."
+          description="The scheduler ships with a newer Noodlecup server."
+        />
       ) : tasks.length === 0 ? (
-        <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-          No automations yet. Schedule a recurring digest, a nightly audit, or a one-time prompt.
-        </Card>
+        <SettingsEmptyState
+          icon={<CalendarClock />}
+          title="No automations yet."
+          description="Schedule a recurring digest, a nightly audit, or a one-time prompt."
+        />
       ) : (
         <div className="space-y-3">
           {tasks.map((task) => {
@@ -495,14 +498,17 @@ export function AutomationsSection({ onOpenThread }: { onOpenThread?: (threadId:
             <span>Loading PR watches…</span>
           </Card>
         ) : watches === null ? (
-          <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-            <p>Not available on this server yet.</p>
-            <p className="mt-1">The PR watcher ships with a newer Noodlecup server.</p>
-          </Card>
+          <SettingsEmptyState
+            icon={<GitPullRequest />}
+            title="Not available on this server yet."
+            description="The PR watcher ships with a newer Noodlecup server."
+          />
         ) : watches.length === 0 ? (
-          <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-            No PR watches yet — start one from the Git Diff tab of a thread.
-          </Card>
+          <SettingsEmptyState
+            icon={<GitPullRequest />}
+            title="No PR watches yet."
+            description="Start one from the Git Diff tab of a thread."
+          />
         ) : (
           <div className="space-y-3">
             {watches.map((watch) => (

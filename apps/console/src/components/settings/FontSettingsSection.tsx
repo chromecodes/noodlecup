@@ -14,8 +14,8 @@ import {
 } from "../../lib/fontPrefs.js";
 import { useFontPrefs } from "../../state/useFontPrefs.js";
 import { Button } from "../ui/button.js";
-import { Card } from "../ui/card.js";
 import { Input } from "../ui/input.js";
+import { SettingsGroup } from "./SettingsPrimitives.js";
 
 /**
  * Font management (blueprint §3): separate family / size / color controls for
@@ -227,7 +227,7 @@ function ScopePanel({
 }) {
   const limits = FONT_SIZE_LIMITS[scope];
   return (
-    <div className="rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-3.5">
+    <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-recessed)] p-3.5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="text-xs font-semibold text-[var(--foreground)]">{title}</div>
@@ -291,21 +291,18 @@ function ScopePanel({
 export function FontSettingsSection() {
   const { prefs, updateScope, resetScope, resetAll } = useFontPrefs();
   return (
-    <Card className="p-4">
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="text-sm font-medium text-[var(--foreground)]">Fonts</div>
-          <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-            Separate font family, size, and color for the app chrome and the workbench surfaces. Left on
-            “Theme default”, everything stays on the strict 3-tone zinc ink.
-          </p>
-        </div>
-        <Button size="xs" variant="outline" onClick={resetAll} className="shrink-0">
+    <SettingsGroup
+      title="Fonts"
+      description="Separate font family, size, and color for the app chrome and the workbench surfaces. Left on “Theme default”, everything stays on the theme ink."
+      divided={false}
+      actions={
+        <Button size="xs" variant="secondary" onClick={resetAll}>
           <RotateCcw className="h-3 w-3" aria-hidden="true" />
           Reset all fonts
         </Button>
-      </div>
-      <div className="mt-3 grid gap-3 lg:grid-cols-2">
+      }
+    >
+      <div className="grid gap-3 p-4 lg:grid-cols-2">
         <ScopePanel
           scope="app"
           title="App Components"
@@ -323,6 +320,6 @@ export function FontSettingsSection() {
           onReset={() => resetScope("workbench")}
         />
       </div>
-    </Card>
+    </SettingsGroup>
   );
 }

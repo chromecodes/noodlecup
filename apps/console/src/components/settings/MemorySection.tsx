@@ -15,6 +15,7 @@ import {
   SelectValue,
   toSelectItems,
 } from "../ui/select.js";
+import { SettingsEmptyState, SettingsToolbar } from "./SettingsPrimitives.js";
 
 const SCOPE_OPTIONS = [
   { value: "global", label: "Global" },
@@ -105,7 +106,7 @@ export function MemorySection() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center gap-2">
+      <SettingsToolbar className="justify-between">
         <div className="relative min-w-[200px] flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--subtle-foreground)]" />
           <Input
@@ -126,7 +127,7 @@ export function MemorySection() {
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{adding ? "Cancel" : "Add memory"}</span>
         </Button>
-      </div>
+      </SettingsToolbar>
 
       {error ? (
         <Alert variant="destructive" className="text-xs">
@@ -188,9 +189,11 @@ export function MemorySection() {
           <span>Loading memories…</span>
         </Card>
       ) : memories.length === 0 ? (
-        <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-          No saved memories yet.
-        </Card>
+        <SettingsEmptyState
+          icon={<BookOpen />}
+          title="No saved memories yet."
+          description="Add durable project or global learnings — they are secret-guarded server-side."
+        />
       ) : (
         <div className="space-y-3">
           {memories.map((m) => (

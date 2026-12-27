@@ -8,8 +8,8 @@ export const buttonVariants = cva(
     variants: {
       variant: {
         default: "bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90",
-        secondary: "border border-[var(--border)] bg-[var(--surface-raised)] text-[var(--foreground)] hover:bg-[var(--state-hover)]",
-        outline: "border border-[var(--border-hairline)] bg-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+        secondary: "border border-[var(--border-strong)] bg-[var(--surface-raised)] text-[var(--foreground)] hover:bg-[var(--state-hover)] hover:border-[var(--ring)]",
+        outline: "border border-[var(--border-strong)] bg-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:border-[var(--ring)] hover:text-[var(--foreground)]",
         ghost: "bg-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
         destructive: "border border-[var(--surface-destructive-border)] bg-[var(--surface-destructive)] text-[var(--destructive-text)] hover:opacity-85",
         destructiveSolid: "bg-[var(--destructive)] text-[var(--destructive-foreground)] hover:opacity-90",

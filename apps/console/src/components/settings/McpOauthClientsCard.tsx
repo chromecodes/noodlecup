@@ -5,7 +5,7 @@ import type { McpOauthClient } from "../../lib/phaseT9Types.js";
 import { Alert } from "../ui/alert.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
-import { Card } from "../ui/card.js";
+import { SettingsGroup } from "./SettingsPrimitives.js";
 import { Dialog, DialogContent, DialogDescription } from "../ui/dialog.js";
 
 /**
@@ -57,29 +57,26 @@ export function McpOauthClientsCard() {
   };
 
   return (
-    <Card className="p-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <Users className="h-4 w-4 shrink-0 text-[var(--muted-foreground)]" aria-hidden="true" />
-            <span className="text-sm font-medium text-[var(--foreground)]">OAuth Clients &amp; Tokens</span>
-            {loading ? null : clients === null ? (
-              <Badge variant="muted">Unavailable</Badge>
-            ) : (
-              <Badge variant={clients.some((c) => c.revokedAt === null) ? "success" : "muted"}>
-                {clients.filter((c) => c.revokedAt === null).length} active
-              </Badge>
-            )}
-          </div>
-          <p className="mt-1.5 text-[11px] text-[var(--muted-foreground)]">
-            Clients registered against the OAuth 2.0 authorization server for the exposed /mcp endpoint.
-            Access and refresh tokens are stored only as SHA-256 hashes — raw tokens never appear here.
-          </p>
-        </div>
-        <Button variant="ghost" size="icon-sm" aria-label="Refresh OAuth clients" disabled={loading} onClick={() => void load()}>
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-        </Button>
-      </div>
+    <SettingsGroup
+      title="OAuth Clients & Tokens"
+      description="Clients registered against the OAuth 2.0 authorization server for the exposed /mcp endpoint. Access and refresh tokens are stored only as SHA-256 hashes — raw tokens never appear here."
+      divided={false}
+      actions={
+        <>
+          {loading ? null : clients === null ? (
+            <Badge variant="muted">Unavailable</Badge>
+          ) : (
+            <Badge variant={clients.some((c) => c.revokedAt === null) ? "success" : "muted"}>
+              {clients.filter((c) => c.revokedAt === null).length} active
+            </Badge>
+          )}
+          <Button variant="ghost" size="icon-sm" aria-label="Refresh OAuth clients" disabled={loading} onClick={() => void load()}>
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3 p-4">
 
       {error ? (
         <Alert variant="destructive" className="mt-3 text-xs">
@@ -182,6 +179,7 @@ export function McpOauthClientsCard() {
           </div>
         </DialogContent>
       </Dialog>
-    </Card>
+      </div>
+    </SettingsGroup>
   );
 }

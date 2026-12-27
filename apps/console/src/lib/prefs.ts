@@ -1,14 +1,47 @@
-export type ThemeMode = "dark" | "light";
+export type ThemeMode = "dark" | "light" | "mono-dark" | "mono-light";
 
 const THEME_KEY = "noodlecup:theme";
 const THOUGHTS_KEY = "noodlecup:expand-thoughts";
 
+const THEME_MODES: readonly ThemeMode[] = ["dark", "light", "mono-dark", "mono-light"];
+
+/** Narrow an untrusted stored value to a valid {@link ThemeMode} (defaults to `"dark"`). */
+export function parseThemeMode(value: unknown): ThemeMode {
+  return THEME_MODES.find((mode) => mode === value) ?? "dark";
+}
+
 export function readThemePref(): ThemeMode {
   try {
-    const saved = localStorage.getItem(THEME_KEY);
-    if (saved === "light" || saved === "dark") return saved;
+    return parseThemeMode(localStorage.getItem(THEME_KEY));
   } catch { /* ignore storage errors */ }
   return "dark";
+}
+
+/**
+ * Classes applied to the theme root element (`<html>`) for each mode.
+ * Monochromatic modes keep the base dark/light surface hierarchy and add the
+ * zero-chroma `.theme-mono` palette from `theme.css`.
+ */
+export function themeRootClasses(mode: ThemeMode): string[] {
+  switch (mode) {
+    case "light":
+      return ["light"];
+    case "mono-dark":
+      return ["dark", "theme-mono"];
+    case "mono-light":
+      return ["light", "theme-mono"];
+    case "dark":
+    default:
+      return ["dark"];
+  }
+}
+
+/** Apply (or clear) the theme classes for `mode` on an element. */
+export function applyThemeToElement(el: Element, mode: ThemeMode): void {
+  const wanted = new Set(themeRootClasses(mode));
+  for (const cls of ["dark", "light", "theme-mono"]) {
+    el.classList.toggle(cls, wanted.has(cls));
+  }
 }
 
 export function writeThemePref(mode: ThemeMode): void {

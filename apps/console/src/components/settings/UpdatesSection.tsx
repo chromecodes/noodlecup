@@ -2,12 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { NOODLECUP_VERSION } from "@noodlecup/domain";
 import { ArrowUpCircle, Bell, CheckCircle2, Info, Loader2, XCircle } from "lucide-react";
 import { api, type HarnessUpdateResult, type HarnessVersionInfo } from "../../api.js";
-import { cn } from "../../lib/cn.js";
 import { readAutoUpdateCheckPref, writeAutoUpdateCheckPref } from "../../lib/prefs.js";
 import { summarizeUpdates } from "../../lib/updates.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
-import { Card } from "../ui/card.js";
+import { SettingsGroup, SettingsRow } from "./SettingsPrimitives.js";
+import { SettingsSwitchRow } from "./SettingsSwitchRow.js";
 
 /**
  * Unified Updates view:
@@ -93,22 +93,42 @@ export function UpdatesSection() {
 
   return (
     <div className="space-y-6">
-      <Card className="space-y-4 p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-medium text-[var(--foreground)]">Overall updater</span>
-              <span className="inline-flex items-center rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 py-0.5 font-mono text-[11px] text-[var(--foreground)]">
-                v{NOODLECUP_VERSION}
-              </span>
-              {summary.updatesAvailableCount > 0 ? (
-                <Badge variant="warning">
-                  <Bell className="mr-1 h-3 w-3" aria-hidden="true" />
-                  {summary.updatesAvailableCount} update {summary.updatesAvailableCount === 1 ? "notice" : "notices"}
-                </Badge>
-              ) : null}
-            </div>
-            <p className="mt-1 text-xs text-[var(--muted-foreground)]" aria-live="polite">
+      <SettingsGroup
+        title="Harness updates"
+        description="One updater for every installed harness, driven by real update notifications."
+        actions={
+          <>
+            <span className="inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--surface-recessed)] px-2 py-0.5 font-mono text-[11px] text-[var(--foreground)]">
+              v{NOODLECUP_VERSION}
+            </span>
+            <Button
+              variant="default"
+              size="sm"
+              disabled={updatingAll || (harnesses !== null && summary.updatableCount === 0)}
+              onClick={() => void handleUpdateAll()}
+            >
+              {updatingAll ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{updatingAll ? "Updating…" : "Update all"}</span>
+            </Button>
+          </>
+        }
+      >
+        <SettingsRow
+          title="Status"
+          meta={
+            summary.updatesAvailableCount > 0 ? (
+              <Badge variant="warning">
+                <Bell className="mr-1 h-3 w-3" aria-hidden="true" />
+                {summary.updatesAvailableCount} update {summary.updatesAvailableCount === 1 ? "notice" : "notices"}
+              </Badge>
+            ) : null
+          }
+          actions={
+            <span className="text-xs text-[var(--muted-foreground)]" aria-live="polite">
               {checking
                 ? "Checking harness update notifications…"
                 : !autoCheck && harnesses === null
@@ -117,96 +137,74 @@ export function UpdatesSection() {
               {!checking && lastCheckedAt
                 ? ` · Last checked ${new Date(lastCheckedAt).toLocaleTimeString()}`
                 : ""}
-            </p>
-          </div>
-          <Button
-            variant="default"
-            size="sm"
-            disabled={updatingAll || (harnesses !== null && summary.updatableCount === 0)}
-            onClick={() => void handleUpdateAll()}
-          >
-            {updatingAll ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span>{updatingAll ? "Updating…" : "Update all"}</span>
-          </Button>
-        </div>
+            </span>
+          }
+        />
 
-        <div className="flex items-center justify-between gap-3 rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-3 py-2.5">
-          <div className="min-w-0">
-            <div className="text-xs font-medium text-[var(--foreground)]">Automatic update check</div>
-            <p className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
-              Watches harness update notifications when opening Updates or returning to the app.
-            </p>
-          </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={autoCheck}
-            aria-label="Automatic update check"
-            onClick={toggleAutoCheck}
-            className={cn(
-              "relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-[var(--border)] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-              autoCheck ? "bg-[var(--primary)]" : "bg-[var(--surface-raised)]",
-            )}
-          >
-            <span
-              className={cn(
-                "pointer-events-none inline-block h-3.5 w-3.5 rounded-full bg-[var(--background)] transition-transform",
-                autoCheck ? "translate-x-4" : "translate-x-0.5",
-              )}
-            />
-          </button>
-        </div>
+        <SettingsSwitchRow
+          label="Automatic update check"
+          description="Watches harness update notifications when opening Updates or returning to the app."
+          checked={autoCheck}
+          onChange={toggleAutoCheck}
+        />
 
-        {loadError ? (
-          <div className="text-xs text-[var(--destructive-text)]">{loadError}</div>
-        ) : null}
-        {batchError ? (
-          <div className="text-xs text-[var(--destructive-text)]">{batchError}</div>
+        {loadError || batchError ? (
+          <SettingsRow
+            title="Update errors"
+            actions={
+              <span className="text-xs text-[var(--destructive-text)]">{loadError ?? batchError}</span>
+            }
+          />
         ) : null}
 
         {summary.notifiedHarnesses.length > 0 ? (
-          <div className="space-y-1.5 rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-3 py-2.5">
-            <div className="text-[11px] font-medium text-[var(--foreground)]">Harness update notifications</div>
-            {summary.notifiedHarnesses.map((h) => (
-              <div key={h.harnessId} className="text-[11px] text-[var(--muted-foreground)]">
-                <span className="font-medium text-[var(--foreground)]">{h.displayName}</span>
-                {h.version && h.latestVersion ? ` (${h.version} → ${h.latestVersion})` : ""}
-                {h.updateNotice ? `: ${h.updateNotice}` : ""}
+          <SettingsRow
+            title="Harness update notifications"
+            actions={
+              <div className="max-w-md space-y-1 text-right text-[11px] text-[var(--muted-foreground)]">
+                {summary.notifiedHarnesses.map((h) => (
+                  <div key={h.harnessId}>
+                    <span className="font-medium text-[var(--foreground)]">{h.displayName}</span>
+                    {h.version && h.latestVersion ? ` (${h.version} → ${h.latestVersion})` : ""}
+                    {h.updateNotice ? `: ${h.updateNotice}` : ""}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            }
+          />
         ) : null}
 
         {harnesses && harnesses.some((h) => h.installed) ? (
-          <div className="flex flex-wrap gap-1.5 pt-0.5">
-            {harnesses
-              .filter((h) => h.installed)
-              .map((h) => (
-                <span
-                  key={h.harnessId}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2 py-1 text-[11px] text-[var(--muted-foreground)]"
-                  title={h.canUpdate ? h.updateHint : `Manual update: ${h.updateHint}`}
-                >
-                  <span className="font-medium text-[var(--foreground)]">{h.displayName}</span>
-                  <span className="font-mono">{h.version ?? "unknown"}</span>
-                </span>
-              ))}
-          </div>
+          <SettingsRow
+            title="Installed harnesses"
+            actions={
+              <div className="flex max-w-md flex-wrap justify-end gap-1.5">
+                {harnesses
+                  .filter((h) => h.installed)
+                  .map((h) => (
+                    <span
+                      key={h.harnessId}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-recessed)] px-2 py-1 text-[11px] text-[var(--muted-foreground)]"
+                      title={h.canUpdate ? h.updateHint : `Manual update: ${h.updateHint}`}
+                    >
+                      <span className="font-medium text-[var(--foreground)]">{h.displayName}</span>
+                      <span className="font-mono">{h.version ?? "unknown"}</span>
+                    </span>
+                  ))}
+              </div>
+            }
+          />
         ) : null}
 
         {batchResults ? (
-          <div className="divide-y divide-[var(--border-hairline)] rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-recessed)]">
+          <div className="divide-y divide-[var(--border-hairline)]">
             {batchResults.length === 0 ? (
-              <div className="px-3 py-2 text-xs text-[var(--subtle-foreground)]">
+              <div className="px-4 py-3 text-xs text-[var(--subtle-foreground)]">
                 No installed harnesses support automatic updates.
               </div>
             ) : (
               batchResults.map((result) => (
-                <div key={result.harnessId} className="space-y-1 px-3 py-2 text-[11px]">
+                <div key={result.harnessId} className="space-y-1 px-4 py-3 text-[11px]">
                   <div className="flex items-center gap-1.5">
                     {result.ok ? (
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" aria-hidden="true" />
@@ -236,20 +234,15 @@ export function UpdatesSection() {
             )}
           </div>
         ) : null}
-      </Card>
+      </SettingsGroup>
 
-      <Card className="p-4">
-        <div className="flex items-start gap-2.5">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--subtle-foreground)]" aria-hidden="true" />
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-[var(--foreground)]">Noodlecup app updates</div>
-            <p className="mt-0.5 text-xs leading-relaxed text-[var(--muted-foreground)]">
-              Desktop console self-updates are not configured yet. Pull the latest changes from
-              origin/main and rebuild to update the app binary.
-            </p>
-          </div>
-        </div>
-      </Card>
+      <SettingsGroup title="Noodlecup app">
+        <SettingsRow
+          title="Desktop console self-updates"
+          description="Not configured yet. Pull the latest changes from origin/main and rebuild to update the app binary."
+          actions={<Info className="h-4 w-4 text-[var(--subtle-foreground)]" aria-hidden="true" />}
+        />
+      </SettingsGroup>
     </div>
   );
 }

@@ -5,7 +5,7 @@ export function Card({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       className={cn(
-        "rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-raised)]",
+        "rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-raised)] shadow-xs",
         className,
       )}
       {...props}

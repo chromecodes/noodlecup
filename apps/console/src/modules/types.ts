@@ -59,6 +59,8 @@ export interface ModuleContext {
   secretBackend?: string;
   theme?: ThemeMode;
   onToggleTheme?: () => void;
+  /** Set the theme mode directly (Appearance section's 4-card selector). */
+  onSetTheme?: (mode: ThemeMode) => void;
   settingsNotice?: string | null;
   onDismissSettingsNotice?: () => void;
   onSettingsChanged?: () => Promise<void>;
