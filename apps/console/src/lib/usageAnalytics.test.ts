@@ -17,6 +17,8 @@ import {
   probeRangeTargets,
   sharePercent,
   sortBreakdownRows,
+  toCostSeriesData,
+  toTokenSeriesData,
   usageRangeMeta,
 } from "./usageAnalytics.js";
 
@@ -210,5 +212,26 @@ describe("source metadata, probe targets, local row detection & cost tooltip", (
     expect(formatCostTooltip(undefined)).toBe("— (not reported)");
     expect(formatCostTooltip(0)).toBe("$0.00 (reported zero)");
     expect(formatCostTooltip(0.123)).toBe("$0.12");
+  });
+});
+
+describe("toTokenSeriesData & toCostSeriesData (AreaChart baseline)", () => {
+  const buckets = [
+    { key: "d1", label: "Dec 25", startMs: 0, endMs: 1, inputTokens: null, outputTokens: null, costUsd: null, eventCount: 0 },
+    { key: "d2", label: "Dec 26", startMs: 1, endMs: 2, inputTokens: 370228, outputTokens: 32339, costUsd: 0.42, eventCount: 17 },
+    { key: "d3", label: "Dec 27", startMs: 2, endMs: 3, inputTokens: null, outputTokens: null, costUsd: null, eventCount: 2 },
+  ];
+
+  it("maps empty buckets (eventCount=0) to 0 and keeps unreported active buckets null", () => {
+    expect(toTokenSeriesData(buckets)).toEqual([
+      { label: "Dec 25", input: 0, output: 0, eventCount: 0 },
+      { label: "Dec 26", input: 370228, output: 32339, eventCount: 17 },
+      { label: "Dec 27", input: null, output: null, eventCount: 2 },
+    ]);
+    expect(toCostSeriesData(buckets)).toEqual([
+      { label: "Dec 25", cost: 0, eventCount: 0 },
+      { label: "Dec 26", cost: 0.42, eventCount: 17 },
+      { label: "Dec 27", cost: null, eventCount: 2 },
+    ]);
   });
 });

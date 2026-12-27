@@ -59,7 +59,9 @@ Make real usage data from both Noodlecup sessions (SQLite `thread_events`) and e
 ### 5. Console UI (`apps/console/src/`)
 - `lib/usageAnalytics.ts`: add `USAGE_SOURCE_METAS`, `isLocalUsageThread(row)`, `probeRangeTargets(range)` (includes `24h`, `7d`, `30d`), and `formatCostTooltip(costUsd)`.
 - `api.ts`: pass optional `source` and `refresh` params to `GET /api/usage/summary`.
-- `UsageTrendChart.tsx`: switch `UsageTrendChart` to a crisp stacked/grouped `BarChart` (`var(--primary)` input, `var(--success)` output) so single-day / sparse buckets always render solid visible bars. Zero hardcoded hex colors.
+- `UsageTrendChart.tsx`: keep Recharts **`AreaChart`** (matching T3 Code's smooth filled area aesthetic) and make sparse/single-point windows work honestly:
+  - Use pure helpers `toTokenSeriesData(buckets)` / `toCostSeriesData(buckets)` in `lib/usageAnalytics.ts`: buckets with `eventCount === 0` plot at `0` (we genuinely know zero turns occurred — produces a crisp area peak instead of an invisible lone dot); buckets with `eventCount > 0` and `null` metric stay `null` (honest gap, never fabricated as `0`).
+  - Render subtle SVG `<linearGradient>` fills using CSS tokens (`var(--primary)`, `var(--success)`, `var(--warning)` — zero hardcoded hex) and render visible dots on active/sparse non-null points (`> 0` or `activePoints <= 2`) so isolated points stay unmistakable.
   - In `UsageCostChart`, distinguish reported `$0.00` from unreported `null` (`"—"`).
 - `UsageHeatmap.tsx`: render all padded rows (scrollable compact container for `30d` so height stays balanced) plus a `Less [][][][][] More` legend using `var(--surface-recessed)` and OKLCH `color-mix` tiers of `var(--primary)`.
 - `UsageView.tsx`:

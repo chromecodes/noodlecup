@@ -1,4 +1,4 @@
-import type { UsageHeatmapCell, UsageProviderRow, UsageRange, UsageSourceFilter, UsageSummary, UsageThreadRow } from "@noodlecup/domain";
+import type { UsageBucket, UsageHeatmapCell, UsageProviderRow, UsageRange, UsageSourceFilter, UsageSummary, UsageThreadRow } from "@noodlecup/domain";
 import { formatCostUsd, formatTokens } from "./format.js";
 
 /**
@@ -173,4 +173,42 @@ export function heatmapMetricPick(metric: UsageMetric): (c: UsageHeatmapCell) =>
   // Honest per-metric intensity: tokens heat by reported total tokens, cost
   // heat by reported USD. Unreported cells stay tier 0 (never guessed).
   return metric === "cost" ? (c) => c.costUsd : (c) => c.totalTokens;
+}
+
+export interface TokenChartPoint {
+  label: string;
+  input: number | null;
+  output: number | null;
+  eventCount: number;
+}
+
+export interface CostChartPoint {
+  label: string;
+  cost: number | null;
+  eventCount: number;
+}
+
+/**
+ * Honest AreaChart series builder for token usage.
+ * - `eventCount === 0` → `0` (we know zero turns occurred, so AreaChart draws a
+ *   clean baseline peak even for a single active day/hour).
+ * - `eventCount > 0` with `null` metric → `null` (turn happened, harness did
+ *   not report tokens — honest gap, never fabricated as zero).
+ */
+export function toTokenSeriesData(buckets: readonly UsageBucket[]): TokenChartPoint[] {
+  return buckets.map((b) => ({
+    label: b.label,
+    input: b.eventCount === 0 ? 0 : b.inputTokens,
+    output: b.eventCount === 0 ? 0 : b.outputTokens,
+    eventCount: b.eventCount,
+  }));
+}
+
+/** Honest AreaChart series builder for reported USD cost (same zero vs null rule). */
+export function toCostSeriesData(buckets: readonly UsageBucket[]): CostChartPoint[] {
+  return buckets.map((b) => ({
+    label: b.label,
+    cost: b.eventCount === 0 ? 0 : b.costUsd,
+    eventCount: b.eventCount,
+  }));
 }

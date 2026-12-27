@@ -1,6 +1,6 @@
 import type { UsageBucket } from "@noodlecup/domain";
-import { formatCostUsd, formatTokens } from "../../../lib/format.js";
-import { formatCostTooltip } from "../../../lib/usageAnalytics.js";
+import { formatTokens } from "../../../lib/format.js";
+import { formatCostTooltip, toCostSeriesData, toTokenSeriesData } from "../../../lib/usageAnalytics.js";
 import { useRechartsLib } from "./useRechartsLib.js";
 
 const compactNum = (v: unknown): string => {
@@ -18,10 +18,38 @@ function ChartPlaceholder({ label }: { label: string }) {
 }
 
 /**
- * Token Usage Trend (Tokens tab): stacked Input vs Output bars over the
- * selected timeline. Using BarChart guarantees even a single non-null bucket
- * renders clearly (unlike an AreaChart with dot={false}). Missing buckets
- * stay `null` — never fabricated as zeros. All colors are CSS tokens.
+ * Custom Recharts dot renderer that draws a crisp circle only for active
+ * non-zero data points (keeping zero baselines clean while making isolated or
+ * sparse activity unmistakably visible).
+ */
+function renderActiveDot(strokeVar: string) {
+  return (props: any) => {
+    const { cx, cy, value, index } = props;
+    if (typeof cx !== "number" || typeof cy !== "number" || typeof value !== "number" || value <= 0) {
+      return <g key={`dot-empty-${index}`} />;
+    }
+    return (
+      <circle
+        key={`dot-${index}`}
+        cx={cx}
+        cy={cy}
+        r={3.5}
+        fill="var(--popover)"
+        stroke={strokeVar}
+        strokeWidth={2}
+      />
+    );
+  };
+}
+
+/**
+ * Token Usage Trend (Tokens tab): smooth filled AreaChart for Input vs Output
+ * tokens over the selected timeline.
+ * - Buckets with `eventCount === 0` plot at `0` so even a single active day or
+ *   hour draws a crisp visible area peak instead of disappearing.
+ * - Buckets with `eventCount > 0` and unreported (`null`) tokens stay `null`
+ *   (honest gap, never fabricated as zero).
+ * All colors use OKLCH CSS tokens (zero hardcoded hex).
  */
 export function UsageTrendChart({ buckets, height = 220 }: { buckets: readonly UsageBucket[]; height?: number }) {
   const lib = useRechartsLib();
@@ -32,13 +60,23 @@ export function UsageTrendChart({ buckets, height = 220 }: { buckets: readonly U
       </div>
     );
   }
-  const { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } = lib as any;
-  const data = buckets.map((b) => ({ label: b.label, input: b.inputTokens, output: b.outputTokens }));
+  const { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } = lib as any;
+  const data = toTokenSeriesData(buckets);
 
   return (
     <div className="w-full" style={{ height }}>
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }} barCategoryGap="24%">
+        <AreaChart data={data} margin={{ top: 10, right: 12, bottom: 0, left: 0 }}>
+          <defs>
+            <linearGradient id="ncUsageInputFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--primary)" stopOpacity={0.28} />
+              <stop offset="100%" stopColor="var(--primary)" stopOpacity={0.02} />
+            </linearGradient>
+            <linearGradient id="ncUsageOutputFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--success)" stopOpacity={0.24} />
+              <stop offset="100%" stopColor="var(--success)" stopOpacity={0.02} />
+            </linearGradient>
+          </defs>
           <CartesianGrid vertical={false} stroke="var(--border-hairline)" strokeDasharray="3 6" />
           <XAxis
             dataKey="label"
@@ -56,7 +94,7 @@ export function UsageTrendChart({ buckets, height = 220 }: { buckets: readonly U
             tickFormatter={compactNum}
           />
           <Tooltip
-            cursor={{ fill: "var(--state-hover)" }}
+            cursor={{ stroke: "var(--border-hairline)", strokeDasharray: "3 3" }}
             contentStyle={{
               background: "var(--popover)",
               border: "1px solid var(--border-hairline)",
@@ -69,33 +107,40 @@ export function UsageTrendChart({ buckets, height = 220 }: { buckets: readonly U
             labelStyle={{ color: "var(--muted-foreground)", fontSize: 11 }}
             formatter={(value: unknown, name: unknown) => [formatTokens(value as number | null), String(name)]}
           />
-          <Bar
+          <Area
+            type="monotone"
             dataKey="input"
             name="Input"
-            stackId="tokens"
-            fill="var(--primary)"
-            maxBarSize={42}
-            radius={[0, 0, 0, 0]}
+            stroke="var(--primary)"
+            fill="url(#ncUsageInputFill)"
+            strokeWidth={2}
+            connectNulls={false}
+            dot={renderActiveDot("var(--primary)")}
+            activeDot={{ r: 4.5, fill: "var(--primary)", stroke: "var(--popover)", strokeWidth: 2 }}
             isAnimationActive={false}
           />
-          <Bar
+          <Area
+            type="monotone"
             dataKey="output"
             name="Output"
-            stackId="tokens"
-            fill="var(--success)"
-            maxBarSize={42}
-            radius={[4, 4, 0, 0]}
+            stroke="var(--success)"
+            fill="url(#ncUsageOutputFill)"
+            strokeWidth={2}
+            connectNulls={false}
+            dot={renderActiveDot("var(--success)")}
+            activeDot={{ r: 4.5, fill: "var(--success)", stroke: "var(--popover)", strokeWidth: 2 }}
             isAnimationActive={false}
           />
-        </BarChart>
+        </AreaChart>
       </ResponsiveContainer>
     </div>
   );
 }
 
 /**
- * Cost Trend (Cost tab): reported USD per bucket. Buckets whose harness never
- * reported cost render as honest gaps (`null`), never as $0.
+ * Cost Trend (Cost tab): smooth filled AreaChart of reported USD per bucket.
+ * Empty buckets (`eventCount === 0`) plot at `0`; active buckets whose harness
+ * never reported cost stay `null` (honest gap, never fabricated as $0).
  */
 export function UsageCostChart({ buckets, height = 220 }: { buckets: readonly UsageBucket[]; height?: number }) {
   const lib = useRechartsLib();
@@ -106,13 +151,19 @@ export function UsageCostChart({ buckets, height = 220 }: { buckets: readonly Us
       </div>
     );
   }
-  const { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } = lib as any;
-  const data = buckets.map((b) => ({ label: b.label, cost: b.costUsd }));
+  const { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } = lib as any;
+  const data = toCostSeriesData(buckets);
 
   return (
     <div className="w-full" style={{ height }}>
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }} barCategoryGap="26%">
+        <AreaChart data={data} margin={{ top: 10, right: 12, bottom: 0, left: 0 }}>
+          <defs>
+            <linearGradient id="ncUsageCostFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--warning)" stopOpacity={0.26} />
+              <stop offset="100%" stopColor="var(--warning)" stopOpacity={0.02} />
+            </linearGradient>
+          </defs>
           <CartesianGrid vertical={false} stroke="var(--border-hairline)" strokeDasharray="3 6" />
           <XAxis
             dataKey="label"
@@ -130,7 +181,7 @@ export function UsageCostChart({ buckets, height = 220 }: { buckets: readonly Us
             tickFormatter={(v: unknown) => `$${Number(v).toFixed(2)}`}
           />
           <Tooltip
-            cursor={{ fill: "var(--state-hover)" }}
+            cursor={{ stroke: "var(--border-hairline)", strokeDasharray: "3 3" }}
             contentStyle={{
               background: "var(--popover)",
               border: "1px solid var(--border-hairline)",
@@ -143,8 +194,19 @@ export function UsageCostChart({ buckets, height = 220 }: { buckets: readonly Us
             labelStyle={{ color: "var(--muted-foreground)", fontSize: 11 }}
             formatter={(value: unknown) => [formatCostTooltip(value as number | null), "Cost"]}
           />
-          <Bar dataKey="cost" name="Cost" fill="var(--warning)" radius={[4, 4, 0, 0]} maxBarSize={38} isAnimationActive={false} />
-        </BarChart>
+          <Area
+            type="monotone"
+            dataKey="cost"
+            name="Cost"
+            stroke="var(--warning)"
+            fill="url(#ncUsageCostFill)"
+            strokeWidth={2}
+            connectNulls={false}
+            dot={renderActiveDot("var(--warning)")}
+            activeDot={{ r: 4.5, fill: "var(--warning)", stroke: "var(--popover)", strokeWidth: 2 }}
+            isAnimationActive={false}
+          />
+        </AreaChart>
       </ResponsiveContainer>
     </div>
   );
