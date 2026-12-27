@@ -55,6 +55,7 @@ interface LiveSession {
   turnHadDelta: boolean;
   unsubscribe: () => void;
   unsubSessionId: (() => void) | null;
+  unsubStderr: (() => void) | null;
   /** Bounded handoff summary queued for the next sendMessage (cross-harness switch). */
   pendingHandoff: string | null;
   /** Last context_usage snapshot persisted, to throttle identical writes. */
@@ -100,6 +101,8 @@ export class SessionManager {
       afterTurn?: (threadId: string, cwd: string) => void | Promise<void>;
       /** Fired when session manager mutates thread lifecycle fields (snooze/autoResume/fallback). */
       onThreadUpdated?: (thread: ThreadRecord) => void;
+      /** Server-side-only stderr line hook (e.g. honest harness update-notice capture). */
+      onHarnessOutputLine?: (harnessId: string, line: string) => void;
     } = {},
   ) {
     const idleMs = opts.idleMs ?? 10 * 60_000;
@@ -357,7 +360,7 @@ export class SessionManager {
       session, profileId: profile.id, model: thread.model ?? profile.defaultModel ?? null, configKey, lastActivityAt: Date.now(), running: false,
       cancelled: false, errored: false,
       deltaBuffer: "", deltaTimer: null, thinkingBuffer: "", thinkingTimer: null, turnHadDelta: false,
-      unsubscribe: () => {}, unsubSessionId: null, pendingHandoff: modelSwitchHandoff, lastPersistedUsage: null,
+      unsubscribe: () => {}, unsubSessionId: null, unsubStderr: null, pendingHandoff: modelSwitchHandoff, lastPersistedUsage: null,
       currentTurn: null,
     };
     live.unsubscribe = session.onEvent((e) => this.handleEvent(threadId, live, e));
@@ -378,6 +381,12 @@ export class SessionManager {
       live.unsubSessionId = session.onSessionIdChange((id) => {
         this.repos.threadSessions.upsert({ threadId, profileId: profile.id, harnessSessionId: id });
         this.repos.threads.patch(threadId, { harnessSessionId: id });
+      });
+    }
+    if (session.onStderrLine && this.opts.onHarnessOutputLine) {
+      const cb = this.opts.onHarnessOutputLine;
+      live.unsubStderr = session.onStderrLine((line) => {
+        try { cb(profile.harnessId, line); } catch { /* listener isolation */ }
       });
     }
     if (session.sessionId) {
@@ -796,6 +805,7 @@ export class SessionManager {
     this.flushBuffers(threadId, live);
     live.unsubscribe();
     live.unsubSessionId?.();
+    live.unsubStderr?.();
     try { await live.session.close(); } catch { /* shutdown best-effort */ }
   }
 

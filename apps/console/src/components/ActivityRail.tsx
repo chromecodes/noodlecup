@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Settings, SlidersHorizontal } from "lucide-react";
 import type { NoodlecupModule, ModuleBadge } from "../modules/types.js";
 import { cn } from "../lib/cn.js";
+import { useHarnessUpdates } from "../state/useHarnessUpdates.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 // Exact Noodlecup logo (same asset the MV3 extension ships); Vite bundles it
 // from the workspace root so the rail mark never drifts from the brand icon.
@@ -62,6 +63,7 @@ export function ActivityRail({
   onCustomizeRail,
 }: ActivityRailProps) {
   const [overflowOpen, setOverflowOpen] = useState(false);
+  const { totalAvailableUpdates } = useHarnessUpdates({ watchGlobal: true });
 
   const openCustomize = () => {
     setOverflowOpen(false);
@@ -204,8 +206,16 @@ export function ActivityRail({
         <button
           type="button"
           onClick={onOpenSettings}
-          aria-label="Settings"
-          title="Settings (inside the 4-column shell)"
+          aria-label={
+            totalAvailableUpdates > 0
+              ? `Settings (${totalAvailableUpdates} ${totalAvailableUpdates === 1 ? "update" : "updates"} available)`
+              : "Settings"
+          }
+          title={
+            totalAvailableUpdates > 0
+              ? `Settings — ${totalAvailableUpdates} ${totalAvailableUpdates === 1 ? "update" : "updates"} available`
+              : "Settings (inside the 4-column shell)"
+          }
           aria-current={activeModuleId === "settings" ? "page" : undefined}
           className={cn(
             railButtonClass,
@@ -215,6 +225,12 @@ export function ActivityRail({
           )}
         >
           <Settings className="h-4 w-4" aria-hidden />
+          {showBadges && totalAvailableUpdates > 0 ? (
+            <span
+              className="pointer-events-none absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--warning)] ring-2 ring-[var(--sidebar)]"
+              aria-hidden="true"
+            />
+          ) : null}
         </button>
       </div>
     </nav>

@@ -144,3 +144,55 @@ export function binaryExists(cmd: string): boolean {
   }
   return false;
 }
+
+/**
+ * Bounded line-buffered stream emitter shared across bridge child processes.
+ * Caps partial buffers so runaway stderr never exhausts memory.
+ */
+export interface LineEmitter {
+  push(chunk: string | Buffer): void;
+  flush(): void;
+  subscribe(cb: (line: string) => void): () => void;
+}
+
+export function createLineEmitter(maxLineLength = 4096): LineEmitter {
+  const listeners = new Set<(line: string) => void>();
+  let buffer = "";
+
+  const emitLine = (raw: string) => {
+    const line = raw.trim();
+    if (!line || listeners.size === 0) return;
+    const bounded = line.length > maxLineLength ? line.slice(0, maxLineLength) : line;
+    for (const cb of listeners) {
+      try { cb(bounded); } catch { /* listener isolation */ }
+    }
+  };
+
+  return {
+    push(chunk) {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (!text) return;
+      buffer += text;
+      let idx: number;
+      while ((idx = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 1);
+        emitLine(line);
+      }
+      if (buffer.length > maxLineLength) {
+        emitLine(buffer.slice(0, maxLineLength));
+        buffer = "";
+      }
+    },
+    flush() {
+      if (!buffer) return;
+      const tail = buffer;
+      buffer = "";
+      emitLine(tail);
+    },
+    subscribe(cb) {
+      listeners.add(cb);
+      return () => { listeners.delete(cb); };
+    },
+  };
+}

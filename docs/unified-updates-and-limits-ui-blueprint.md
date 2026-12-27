@@ -150,3 +150,47 @@ Scope: `packages/domain`, `packages/bridges`, `apps/server`, `apps/console`
   - Auto-discover once per profile per 5-minute cooldown when entering `Limits` if a profile lacks `quota.windows` or `Date.now() - profile.updatedAt > 5 * 60_000`.
   - Explicit **Refresh** click while on `Limits` always re-discovers ready profiles.
   - Show a subtle `"Refreshing provider limits…"` hint while discovery is in flight.
+
+## 8. Addendum — Completing Settings → Updates Gaps (Persistent Notices, Live Capture, Global Badge, App Release Check)
+
+### Remaining Gaps Addressed
+1. **Persistent update notices (`packages/db`):** `DEFAULT_UPDATE_NOTICES` was an ephemeral in-memory `Map` lost on server restart.
+2. **Live session update-notice capture (`packages/domain`, `packages/bridges`, `apps/server`):** `recordHarnessUpdateNotice()` only ran inside `getHarnessVersions()` (`--version` output); update banners emitted on live child process `stderr` during sessions were ignored.
+3. **App-wide checks & subtle badges (`apps/console`):** Auto-checks only ran while `Settings → Updates` was mounted, with no indicator on the Settings rail gear or the `Updates` nav item.
+4. **Honest Noodlecup app update check (`apps/server`, `apps/console`):** `UpdatesSection` showed a static `"Not configured yet"` placeholder with no real check against published releases.
+
+### Design
+- **`packages/db` (`MIGRATION_013_SQL`, append-only):**
+  - Add `harness_update_notices` table (`harness_id TEXT PRIMARY KEY`, `latest_version TEXT`, `message TEXT NOT NULL`, `source TEXT NOT NULL DEFAULT 'cli'`, `detected_at INTEGER NOT NULL`, `updated_at INTEGER NOT NULL`).
+  - Add `"013"` to `MIGRATION_VERSIONS` and execute `MIGRATION_013_SQL` in `migrate()`.
+  - Add `HarnessUpdateNoticesRepository` (`list`, `get`, `upsert`, `clear`) exposed as `repos.harnessUpdateNotices`. Zero SQL outside `packages/db/`.
+- **`packages/domain/src/bridge.ts`:**
+  - Add optional `onStderrLine?(cb: (line: string) => void): () => void` seam on `HarnessSession` (backwards-compatible for all mocks/bridges).
+- **`packages/bridges/src/acp/client.ts` & `packages/bridges/src/pi/index.ts`:**
+  - Line-buffer child `stderr` chunks (capped at `4096` chars per buffered line, flushed on `\n` or process close) and notify `onStderrLine` listeners.
+  - Raw stderr is **never** emitted to the timeline, persisted verbatim, or returned to the console; only parsed update-notice metadata may be stored.
+- **`apps/server/src/runtime/harness-updater.ts`:**
+  - Add `HarnessUpdateNoticeStore` interface (`get`, `set`, `delete`, `list`) with `createMemoryNoticeStore()` (unit tests/default) and `createDbNoticeStore(repo)` (production).
+  - Add optional `source?: "cli" | "session"` on `HarnessUpdateNotice` and `updateSource?: "cli" | "session" | null` + `updateDetectedAt?: number | null` on `HarnessVersionInfo`.
+  - Redact any incidental token-like strings (`sk-*`, `ghp_*`, `Bearer ...`, etc.) inside `parseHarnessUpdateNotice()` before persisting the 240-char snippet.
+  - Wire `noticeStore` through `getHarnessVersions`, `updateHarness` (clears on success), and `updateAllHarnesses`.
+- **`apps/server/src/runtime/session-manager.ts` & `apps/server/src/app.ts`:**
+  - Add optional `onHarnessOutputLine?: (harnessId: string, line: string) => void` on `SessionManagerOptions`; subscribe to `session.onStderrLine` and unsubscribe in `live` teardown.
+  - Only scan real process `stderr` lines (never LLM/assistant text) to avoid false update notifications.
+  - Wire `createDbNoticeStore(repos.harnessUpdateNotices)` into `app.ts` for both `SessionManager` and the `/api/harnesses/*` routes.
+- **`apps/server/src/runtime/app-update-checker.ts` (+ `.test.ts`):**
+  - Pure `compareSemver(current, latest)` and `checkAppUpdate(deps)` querying GitHub Releases (`https://api.github.com/repos/chromecodes/noodlecup/releases/latest`, 5s timeout, 15m TTL cache, `?refresh=1` bypass, `NOODLECUP_RELEASE_REPO` override).
+  - Strictly honest statuses: `"up_to_date" | "update_available" | "no_releases" | "unavailable" | "disabled"`. Never fabricates availability or runs unverified remote binaries. Validates `releaseUrl` strictly as `https:`.
+  - Expose `GET /api/app/update-check?refresh=0|1`.
+- **`apps/console/src/lib/updateStore.ts` (+ `.test.ts`):**
+  - Shared cooldown-guarded store (`10m` passive TTL) + `useHarnessUpdates()` hook synced across `ActivityRail`, `SettingsNavList`, and `UpdatesSection` without modifying `App.tsx` (zero overlap with parallel icon-themes worktree).
+  - Respects `readAutoUpdateCheckPref()` and notifies subscribers when toggled.
+  - Shows subtle warning indicator on the Settings gear (`ActivityRail.tsx`, honoring `showBadges`) and count pill on the `Updates` nav item (`SettingsView.tsx`).
+- **`apps/console/src/components/settings/UpdatesSection.tsx`:**
+  - Reuse `useHarnessUpdates()`, display notification source (`CLI check` / `live session`) and timestamp honestly, and replace the static desktop app placeholder with live `GET /api/app/update-check` status + safe external release link (via existing `window.noodlecupDesktop.window.openExternal` fallback or standard `target="_blank" rel="noreferrer"`).
+
+### Verification Gates
+- `pnpm -r build && pnpm -r typecheck`
+- `pnpm vitest run` (including new tests for `MIGRATION_013_SQL` repository, `onStderrLine` buffering, secret redaction in notices, `app-update-checker`, and `updateStore`)
+- Static audits: zero hardcoded hex/rgb/hsl, zero native `<select>`, zero `window.confirm`, zero SQL outside `packages/db/`
+- `pnpm --filter @noodlecup/desktop run pack`

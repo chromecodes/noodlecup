@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { HarnessSession, NormalizedEvent, SessionLaunchOptions } from "@noodlecup/domain";
+import { createLineEmitter } from "../util.js";
 
 type JsonRpcId = number;
 
@@ -15,13 +16,21 @@ export class AcpClient {
   private notifListeners = new Set<(method: string, params: any) => void>();
   requestHandler: ((method: string, params: any) => Promise<any>) | null = null;
   readonly stderrChunks: string[] = [];
+  private stderrLines = createLineEmitter();
 
   constructor(proc: ChildProcess) {
     this.proc = proc;
     proc.stdout?.on("data", (d: Buffer) => this.onData(d));
-    proc.stderr?.on("data", (d: Buffer) => { this.stderrChunks.push(d.toString()); });
+    proc.stderr?.on("data", (d: Buffer) => {
+      const text = d.toString();
+      this.stderrChunks.push(text);
+      this.stderrLines.push(text);
+    });
     proc.on("error", (e) => this.failAll(e));
-    proc.on("close", (code) => { if (code !== 0 && code !== null) this.failAll(new Error(`ACP process exited (${code})`)); });
+    proc.on("close", (code) => {
+      this.stderrLines.flush();
+      if (code !== 0 && code !== null) this.failAll(new Error(`ACP process exited (${code})`));
+    });
   }
   static spawn(command: string, args: string[], opts: { env?: NodeJS.ProcessEnv; cwd?: string }): AcpClient {
     const proc = spawn(command, args, { env: opts.env ?? process.env, cwd: opts.cwd, stdio: ["pipe", "pipe", "pipe"] });
@@ -80,6 +89,7 @@ export class AcpClient {
   }
   notify(method: string, params: any) { this.send({ jsonrpc: "2.0", method, params }); }
   onNotification(l: (method: string, params: any) => void): () => void { this.notifListeners.add(l); return () => { this.notifListeners.delete(l); }; }
+  onStderrLine(l: (line: string) => void): () => void { return this.stderrLines.subscribe(l); }
   async close(): Promise<void> {
     try { this.proc.stdin?.end(); } catch { /* noop */ }
     try { this.proc.kill("SIGTERM"); } catch { /* noop */ }
@@ -454,6 +464,10 @@ export class AcpSession implements HarnessSession {
   onSessionIdChange(cb: (id: string) => void): () => void {
     this.idListeners.add(cb);
     return () => { this.idListeners.delete(cb); };
+  }
+
+  onStderrLine(cb: (line: string) => void): () => void {
+    return this.client.onStderrLine(cb);
   }
 
   /** Vendor `_<ns>/compaction` notifications (e.g. opencode/compaction). */

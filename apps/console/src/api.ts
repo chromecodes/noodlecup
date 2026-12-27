@@ -228,6 +228,27 @@ export interface HarnessVersionInfo {
   latestVersion?: string | null;
   updateAvailable?: boolean;
   updateNotice?: string | null;
+  updateSource?: "cli" | "session" | null;
+  updateDetectedAt?: number | null;
+}
+
+export type AppUpdateStatusKind =
+  | "up_to_date"
+  | "update_available"
+  | "no_releases"
+  | "unavailable"
+  | "disabled";
+
+export interface AppUpdateStatus {
+  status: AppUpdateStatusKind;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  releaseNotes: string | null;
+  checkedAt: number;
+  message: string;
+  cached: boolean;
 }
 
 export interface HarnessUpdateResult {
@@ -252,6 +273,8 @@ export const api = {
   updateHarness: (harnessId: string) =>
     req<HarnessUpdateResult>("POST", `/api/harnesses/${encodeURIComponent(harnessId)}/update`, {}),
   updateAllHarnesses: () => req<HarnessBatchUpdateResult>("POST", "/api/harnesses/update-all", {}),
+  appUpdateCheck: (refresh = false) =>
+    optionalReq<AppUpdateStatus>("GET", `/api/app/update-check${refresh ? "?refresh=1" : ""}`),
   health: () => req<{ ok: boolean; secretBackend: string }>("GET", "/api/health"),
   projects: () => req<ProjectRecord[]>("GET", "/api/projects"),
   createProject: (b: CreateProjectInput) => req<ProjectRecord>("POST", "/api/projects", b),

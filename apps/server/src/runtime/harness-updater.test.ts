@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { createRepositories, openDb } from "@noodlecup/db";
 import {
+  createDbNoticeStore,
   findHarnessUpdateSpec,
   getHarnessVersions,
   parseCliVersion,
   parseHarnessUpdateNotice,
+  recordHarnessUpdateNotice,
   resolveNpmPrefixFromBinary,
   resolveUpdateInvocation,
   updateAllHarnesses,
@@ -172,5 +175,47 @@ describe("parseHarnessUpdateNotice & updateAllHarnesses", () => {
     const ocAfter = after.find((h) => h.harnessId === "opencode");
     expect(ocAfter?.updateAvailable).toBe(false);
     expect(ocAfter?.latestVersion).toBeNull();
+  });
+
+  it("redacts incidental secret tokens inside captured update notices", () => {
+    const parsed = parseHarnessUpdateNotice(
+      "Update available: 1.0.0 -> 1.1.0 (token sk-proj-1234567890abcdefghijklmnop)",
+      "1.0.0",
+      999,
+    );
+    expect(parsed).not.toBeNull();
+    expect(parsed?.latestVersion).toBe("1.1.0");
+    expect(parsed?.message).not.toContain("sk-proj-1234567890abcdefghijklmnop");
+    expect(parsed?.message).toMatch(/REDACTED/i);
+  });
+
+  it("persists session-sourced notices in SQLite via createDbNoticeStore and reports source/detectedAt", async () => {
+    const db = openDb(":memory:");
+    const repos = createRepositories(db);
+    const store = createDbNoticeStore(repos.harnessUpdateNotices);
+
+    const recorded = recordHarnessUpdateNotice(
+      "pi",
+      "New version 1.12.5 available",
+      null,
+      store,
+      1700000123000,
+      "session",
+    );
+    expect(recorded?.source).toBe("session");
+
+    const versions = await getHarnessVersions({
+      noticeStore: store,
+      binaryExists: (cmd) => cmd === "pi",
+      runCommand: async () => ({ stdout: "1.12.0", stderr: "", code: 0 }),
+    });
+    const pi = versions.find((h) => h.harnessId === "pi");
+    expect(pi).toMatchObject({
+      updateAvailable: true,
+      latestVersion: "1.12.5",
+      updateSource: "session",
+      updateDetectedAt: 1700000123000,
+    });
+    db.close();
   });
 });

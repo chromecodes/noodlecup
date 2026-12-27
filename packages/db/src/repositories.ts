@@ -3961,6 +3961,95 @@ export class ThreadSettingsRepository {
   }
 }
 
+export interface StoredHarnessUpdateNotice {
+  harnessId: string;
+  latestVersion: string | null;
+  message: string;
+  source: "cli" | "session";
+  detectedAt: number;
+  updatedAt: number;
+}
+
+function toHarnessUpdateNotice(row: {
+  harness_id: string;
+  latest_version: string | null;
+  message: string;
+  source: string;
+  detected_at: number;
+  updated_at: number;
+}): StoredHarnessUpdateNotice {
+  return {
+    harnessId: row.harness_id,
+    latestVersion: row.latest_version ?? null,
+    message: row.message,
+    source: row.source === "session" ? "session" : "cli",
+    detectedAt: Number(row.detected_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+export class HarnessUpdateNoticesRepository {
+  constructor(private db: SqliteDb) {}
+  list(): StoredHarnessUpdateNotice[] {
+    const rows = this.db
+      .prepare(`SELECT harness_id, latest_version, message, source, detected_at, updated_at FROM harness_update_notices ORDER BY harness_id ASC`)
+      .all() as Array<{
+      harness_id: string;
+      latest_version: string | null;
+      message: string;
+      source: string;
+      detected_at: number;
+      updated_at: number;
+    }>;
+    return rows.map(toHarnessUpdateNotice);
+  }
+  get(harnessId: string): StoredHarnessUpdateNotice | null {
+    const row = this.db
+      .prepare(`SELECT harness_id, latest_version, message, source, detected_at, updated_at FROM harness_update_notices WHERE harness_id=?`)
+      .get(harnessId) as {
+      harness_id: string;
+      latest_version: string | null;
+      message: string;
+      source: string;
+      detected_at: number;
+      updated_at: number;
+    } | undefined;
+    return row ? toHarnessUpdateNotice(row) : null;
+  }
+  upsert(input: {
+    harnessId: string;
+    latestVersion: string | null;
+    message: string;
+    source: "cli" | "session";
+    detectedAt: number;
+  }): StoredHarnessUpdateNotice {
+    const ts = now();
+    this.db
+      .prepare(
+        `INSERT INTO harness_update_notices (harness_id, latest_version, message, source, detected_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(harness_id) DO UPDATE SET
+           latest_version=excluded.latest_version,
+           message=excluded.message,
+           source=excluded.source,
+           detected_at=excluded.detected_at,
+           updated_at=excluded.updated_at`,
+      )
+      .run(input.harnessId, input.latestVersion, input.message, input.source, input.detectedAt, ts);
+    return {
+      harnessId: input.harnessId,
+      latestVersion: input.latestVersion,
+      message: input.message,
+      source: input.source,
+      detectedAt: input.detectedAt,
+      updatedAt: ts,
+    };
+  }
+  clear(harnessId: string): void {
+    this.db.prepare(`DELETE FROM harness_update_notices WHERE harness_id=?`).run(harnessId);
+  }
+}
+
 export interface Repositories {
   projects: ProjectsRepository;
   profiles: ProfilesRepository;
@@ -3968,6 +4057,7 @@ export interface Repositories {
   threadEvents: ThreadEventsRepository;
   threadSessions: ThreadSessionsRepository;
   threadSettings: ThreadSettingsRepository;
+  harnessUpdateNotices: HarnessUpdateNoticesRepository;
   browserRecipes: BrowserRecipesRepository;
   notes: NotesRepository;
   tickets: TicketsRepository;
@@ -4010,6 +4100,7 @@ export function createRepositories(db: SqliteDb): Repositories {
     threadEvents: new ThreadEventsRepository(db),
     threadSessions: new ThreadSessionsRepository(db),
     threadSettings: new ThreadSettingsRepository(db),
+    harnessUpdateNotices: new HarnessUpdateNoticesRepository(db),
     browserRecipes: new BrowserRecipesRepository(db),
     notes: new NotesRepository(db),
     tickets: new TicketsRepository(db),

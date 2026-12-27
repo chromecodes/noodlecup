@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginFlowHandle, NormalizedEvent, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
-import { childEnv, ensureDir, runCommand, spawnLogin } from "../util.js";
+import { childEnv, createLineEmitter, ensureDir, runCommand, spawnLogin } from "../util.js";
 
 export function piDirs(profile: ProfileRecord) {
   return { agentDir: profile.credentialDir, sessionDir: join(profile.credentialDir, "sessions") };
@@ -168,6 +168,7 @@ const num = (v: any): number | null => (typeof v === "number" && Number.isFinite
 class PiSession implements HarnessSession {
   private listeners = new Set<(e: NormalizedEvent) => void>();
   private idListeners = new Set<(id: string) => void>();
+  private stderrLines = createLineEmitter();
   private buffer = "";
   private accumulated = "";
   private cancelled = false;
@@ -182,8 +183,10 @@ class PiSession implements HarnessSession {
   constructor(private proc: ChildProcess, sessionId: string | null) {
     this.sessionIdValue = sessionId;
     proc.stdout?.on("data", (d: Buffer) => this.onData(d));
-    proc.stderr?.on("data", () => { /* never surface child stderr secrets */ });
+    // Line-buffered for server-side update-notice detection only; raw stderr never surfaces.
+    proc.stderr?.on("data", (d: Buffer) => { this.stderrLines.push(d); });
     proc.on("close", (code) => {
+      this.stderrLines.flush();
       if (this.turnResolve) {
         const resolve = this.turnResolve;
         this.turnResolve = null;
@@ -214,6 +217,10 @@ class PiSession implements HarnessSession {
   onSessionIdChange(cb: (id: string) => void): () => void {
     this.idListeners.add(cb);
     return () => { this.idListeners.delete(cb); };
+  }
+
+  onStderrLine(cb: (line: string) => void): () => void {
+    return this.stderrLines.subscribe(cb);
   }
 
   /** Sends an RPC command and resolves with the `data` payload of its response. */

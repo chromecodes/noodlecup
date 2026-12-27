@@ -75,6 +75,12 @@ export interface HarnessSession {
    */
   onSessionIdChange?(cb: (id: string) => void): () => void;
   /**
+   * Optional line-buffered child stderr listener (used server-side only for
+   * honest harness update-notice detection — raw stderr must never reach the
+   * timeline or UI).
+   */
+  onStderrLine?(cb: (line: string) => void): () => void;
+  /**
    * Optional attachment-aware send seam. Bridges that support native image
    * metadata may implement this; callers fall back to inline file paths in
    * the message text when absent (so every harness can read the file).

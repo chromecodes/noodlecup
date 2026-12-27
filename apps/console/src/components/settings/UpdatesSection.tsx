@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { NOODLECUP_VERSION } from "@noodlecup/domain";
-import { ArrowUpCircle, Bell, CheckCircle2, Info, Loader2, XCircle } from "lucide-react";
-import { api, type HarnessUpdateResult, type HarnessVersionInfo } from "../../api.js";
-import { readAutoUpdateCheckPref, writeAutoUpdateCheckPref } from "../../lib/prefs.js";
-import { summarizeUpdates } from "../../lib/updates.js";
+import { ArrowUpCircle, Bell, CheckCircle2, ExternalLink, Info, Loader2, RefreshCw, XCircle } from "lucide-react";
+import { api, type HarnessUpdateResult } from "../../api.js";
+import { getDesktopBridge } from "../../lib/desktopBridge.js";
+import { useHarnessUpdates } from "../../state/useHarnessUpdates.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
 import { SettingsGroup, SettingsRow } from "./SettingsPrimitives.js";
@@ -11,64 +11,37 @@ import { SettingsSwitchRow } from "./SettingsSwitchRow.js";
 
 /**
  * Unified Updates view:
- * - Single overall updater (`POST /api/harnesses/update-all`) replacing
- *   separate manual check & per-harness update buttons.
- * - Automatic background check triggered on mount and window focus when
- *   enabled, driven strictly by real harness update notifications.
+ * - One shared cooldown-guarded update store synced with ActivityRail & SettingsNavList.
+ * - Single overall updater (`POST /api/harnesses/update-all`) driven by persisted
+ *   harness update notices captured from both CLI checks and live session stderr.
+ * - Honest Noodlecup app release check via `GET /api/app/update-check`.
  */
 export function UpdatesSection() {
-  const [autoCheck, setAutoCheck] = useState<boolean>(() => readAutoUpdateCheckPref());
-  const [harnesses, setHarnesses] = useState<HarnessVersionInfo[] | null>(null);
-  const [checking, setChecking] = useState(true);
-  const [lastCheckedAt, setLastCheckedAt] = useState<number | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const {
+    autoCheck,
+    harnesses,
+    summary,
+    checking,
+    lastCheckedAt,
+    loadError,
+    appUpdate,
+    appChecking,
+    appError,
+    refreshHarnesses,
+    refreshAppUpdate,
+    toggleAutoCheck,
+  } = useHarnessUpdates({ watchGlobal: true });
+
   const [updatingAll, setUpdatingAll] = useState(false);
   const [batchResults, setBatchResults] = useState<HarnessUpdateResult[] | null>(null);
   const [batchError, setBatchError] = useState<string | null>(null);
 
-  const runCheck = useCallback(async () => {
-    setChecking(true);
-    setLoadError(null);
-    try {
-      const res = await api.harnessVersions();
-      setHarnesses(res.ok && Array.isArray(res.data) ? res.data : null);
-      setLastCheckedAt(Date.now());
-    } catch (e) {
-      setLoadError(e instanceof Error ? e.message : String(e));
-      setHarnesses(null);
-    } finally {
-      setChecking(false);
-    }
-  }, []);
-
-  // Automatic initial check on mount when enabled (or single read so version info stays honest).
-  useEffect(() => {
-    if (!autoCheck) {
-      setChecking(false);
-      return;
-    }
-    void runCheck();
-  }, [autoCheck, runCheck]);
-
-  // Automatic re-check when returning to the app window.
+  // Trigger a passive check when opening Updates (respects autoCheck & cooldown).
   useEffect(() => {
     if (!autoCheck) return;
-    const onFocus = () => {
-      void runCheck();
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [autoCheck, runCheck]);
-
-  const toggleAutoCheck = () => {
-    setAutoCheck((prev) => {
-      const next = !prev;
-      writeAutoUpdateCheckPref(next);
-      return next;
-    });
-  };
-
-  const summary = useMemo(() => summarizeUpdates(harnesses), [harnesses]);
+    void refreshHarnesses(false);
+    void refreshAppUpdate(false);
+  }, [autoCheck, refreshAppUpdate, refreshHarnesses]);
 
   const handleUpdateAll = async () => {
     setUpdatingAll(true);
@@ -77,12 +50,21 @@ export function UpdatesSection() {
     try {
       const res = await api.updateAllHarnesses();
       setBatchResults(res.results);
-      if (autoCheck) await runCheck();
+      await refreshHarnesses(true);
     } catch (e) {
       setBatchError(e instanceof Error ? e.message : String(e));
     } finally {
       setUpdatingAll(false);
     }
+  };
+
+  const openReleaseUrl = (url: string) => {
+    const desktop = getDesktopBridge();
+    if (desktop?.window.openExternal) {
+      void desktop.window.openExternal(url);
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
   };
 
   const displayNameById = useMemo(() => {
@@ -95,7 +77,7 @@ export function UpdatesSection() {
     <div className="space-y-6">
       <SettingsGroup
         title="Harness updates"
-        description="One updater for every installed harness, driven by real update notifications."
+        description="One updater for every installed harness, driven by real CLI and live-session update notices."
         actions={
           <>
             <span className="inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--surface-recessed)] px-2 py-0.5 font-mono text-[11px] text-[var(--foreground)]">
@@ -143,7 +125,7 @@ export function UpdatesSection() {
 
         <SettingsSwitchRow
           label="Automatic update check"
-          description="Watches harness update notifications when opening Updates or returning to the app."
+          description="Watches harness update notifications app-wide and checks published releases when returning to the app."
           checked={autoCheck}
           onChange={toggleAutoCheck}
         />
@@ -161,12 +143,18 @@ export function UpdatesSection() {
           <SettingsRow
             title="Harness update notifications"
             actions={
-              <div className="max-w-md space-y-1 text-right text-[11px] text-[var(--muted-foreground)]">
+              <div className="max-w-md space-y-1.5 text-right text-[11px] text-[var(--muted-foreground)]">
                 {summary.notifiedHarnesses.map((h) => (
-                  <div key={h.harnessId}>
-                    <span className="font-medium text-[var(--foreground)]">{h.displayName}</span>
-                    {h.version && h.latestVersion ? ` (${h.version} → ${h.latestVersion})` : ""}
-                    {h.updateNotice ? `: ${h.updateNotice}` : ""}
+                  <div key={h.harnessId} className="space-y-0.5">
+                    <div>
+                      <span className="font-medium text-[var(--foreground)]">{h.displayName}</span>
+                      {h.version && h.latestVersion ? ` (${h.version} → ${h.latestVersion})` : ""}
+                      {h.updateNotice ? `: ${h.updateNotice}` : ""}
+                    </div>
+                    <div className="text-[10px] text-[var(--subtle-foreground)]">
+                      {h.updateSource === "session" ? "Detected from live session" : "Detected from CLI check"}
+                      {h.updateDetectedAt ? ` · ${new Date(h.updateDetectedAt).toLocaleString()}` : ""}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -236,12 +224,71 @@ export function UpdatesSection() {
         ) : null}
       </SettingsGroup>
 
-      <SettingsGroup title="Noodlecup app">
+      <SettingsGroup
+        title="Noodlecup app"
+        description="Checks published GitHub releases against this build without auto-executing remote binaries."
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={appChecking}
+            onClick={() => void refreshAppUpdate(true)}
+          >
+            {appChecking ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>{appChecking ? "Checking…" : "Check releases"}</span>
+          </Button>
+        }
+      >
         <SettingsRow
-          title="Desktop console self-updates"
-          description="Not configured yet. Pull the latest changes from origin/main and rebuild to update the app binary."
-          actions={<Info className="h-4 w-4 text-[var(--subtle-foreground)]" aria-hidden="true" />}
+          title={
+            appUpdate?.status === "update_available"
+              ? `Update available: v${appUpdate.latestVersion}`
+              : appUpdate?.status === "up_to_date"
+                ? `Up to date (v${appUpdate.currentVersion})`
+                : appUpdate?.status === "no_releases"
+                  ? "No published releases yet"
+                  : appUpdate?.status === "disabled"
+                    ? "Release checks disabled"
+                    : "Release status"
+          }
+          description={
+            appError ??
+            appUpdate?.message ??
+            (appChecking ? "Checking published releases…" : "Press Check releases to verify against GitHub.")
+          }
+          meta={
+            appUpdate?.status === "update_available" ? (
+              <Badge variant="warning">New release</Badge>
+            ) : appUpdate?.status === "up_to_date" ? (
+              <Badge variant="outline">Current</Badge>
+            ) : null
+          }
+          actions={
+            appUpdate?.releaseUrl ? (
+              <Button variant="secondary" size="sm" onClick={() => openReleaseUrl(appUpdate.releaseUrl!)}>
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>View releases</span>
+              </Button>
+            ) : (
+              <Info className="h-4 w-4 text-[var(--subtle-foreground)]" aria-hidden="true" />
+            )
+          }
         />
+        {appUpdate?.checkedAt ? (
+          <SettingsRow
+            title="Last checked"
+            actions={
+              <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                {new Date(appUpdate.checkedAt).toLocaleTimeString()}
+                {appUpdate.cached ? " (cached)" : ""}
+              </span>
+            }
+          />
+        ) : null}
       </SettingsGroup>
     </div>
   );

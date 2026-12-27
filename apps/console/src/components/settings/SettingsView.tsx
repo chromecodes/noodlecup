@@ -5,6 +5,7 @@ import { ArrowLeft, Search } from "lucide-react";
 import type { HarnessInfo } from "../../api.js";
 import { cn } from "../../lib/cn.js";
 import { SIDEBAR_WIDTH_CLASS } from "../../lib/layout.js";
+import { useHarnessUpdates } from "../../state/useHarnessUpdates.js";
 import type { ThemeMode } from "../../lib/prefs.js";
 import { SettingsPageHeader } from "./SettingsPrimitives.js";
 import { Button } from "../ui/button.js";
@@ -192,6 +193,7 @@ export function SettingsNavList({
   onSelect: (id: SettingsSectionId) => void;
 }) {
   const [query, setQuery] = useState("");
+  const { totalAvailableUpdates } = useHarnessUpdates({ watchGlobal: false });
   const visible = useMemo(() => filterSettingsSections(SETTINGS_SECTIONS, query), [query]);
   const grouped = useMemo(() => groupedSettingsSections(visible), [visible]);
 
@@ -247,6 +249,14 @@ export function SettingsNavList({
                       aria-hidden="true"
                     />
                     <span className="truncate">{section.label}</span>
+                    {section.id === "updates" && totalAvailableUpdates > 0 ? (
+                      <span
+                        className="ml-auto inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--warning)] px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-[var(--foreground)]"
+                        aria-label={`${totalAvailableUpdates} ${totalAvailableUpdates === 1 ? "update" : "updates"} available`}
+                      >
+                        {totalAvailableUpdates}
+                      </span>
+                    ) : null}
                   </button>
                 );
               })}

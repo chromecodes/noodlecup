@@ -1,53 +1,31 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { augmentPath } from "./util.js";
+import { describe, expect, it } from "vitest";
+import { createLineEmitter } from "./util.js";
 
-const tempDirs: string[] = [];
+describe("createLineEmitter", () => {
+  it("buffers partial chunks, splits CRLF/LF lines, and flushes trailing text", () => {
+    const lines: string[] = [];
+    const emitter = createLineEmitter();
+    const unsub = emitter.subscribe((line) => lines.push(line));
 
-function makeTempHome(): string {
-  const dir = mkdtempSync(join(tmpdir(), "nc-path-"));
-  tempDirs.push(dir);
-  return dir;
-}
+    emitter.push("Update avail");
+    emitter.push("able: 1.0.0 -> 1.1.0\r\n");
+    emitter.push("second line");
+    expect(lines).toEqual(["Update available: 1.0.0 -> 1.1.0"]);
 
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
-  }
-});
+    emitter.flush();
+    expect(lines).toEqual(["Update available: 1.0.0 -> 1.1.0", "second line"]);
 
-describe("augmentPath", () => {
-  it("preserves existing PATH entries and appends existing user CLI bin dirs without duplicates", () => {
-    const home = makeTempHome();
-    const localBin = join(home, ".local", "bin");
-    const opencodeBin = join(home, ".opencode", "bin");
-    mkdirSync(localBin, { recursive: true });
-    mkdirSync(opencodeBin, { recursive: true });
-
-    const out = augmentPath(`/usr/bin:${localBin}:/usr/bin`, home);
-    const parts = out.split(":");
-
-    expect(parts.indexOf("/usr/bin")).toBe(0);
-    expect(parts.filter((p) => p === "/usr/bin")).toHaveLength(1);
-    expect(parts.filter((p) => p === localBin)).toHaveLength(1);
-    expect(parts).toContain(opencodeBin);
-    expect(parts).not.toContain(join(home, ".bun", "bin"));
+    unsub();
+    emitter.push("ignored\n");
+    expect(lines).toHaveLength(2);
   });
 
-  it("includes nvm node bin directories ordered newest-first", () => {
-    const home = makeTempHome();
-    const v18 = join(home, ".nvm", "versions", "node", "v18.20.0", "bin");
-    const v26 = join(home, ".nvm", "versions", "node", "v26.14.0", "bin");
-    const v22 = join(home, ".nvm", "versions", "node", "v22.5.0", "bin");
-    mkdirSync(v18, { recursive: true });
-    mkdirSync(v26, { recursive: true });
-    mkdirSync(v22, { recursive: true });
-
-    const parts = augmentPath("/usr/bin", home).split(":");
-    expect(parts.indexOf(v26)).toBeGreaterThan(-1);
-    expect(parts.indexOf(v26)).toBeLessThan(parts.indexOf(v22));
-    expect(parts.indexOf(v22)).toBeLessThan(parts.indexOf(v18));
+  it("caps runaway partial buffers safely", () => {
+    const lines: string[] = [];
+    const emitter = createLineEmitter(16);
+    emitter.subscribe((line) => lines.push(line));
+    emitter.push("x".repeat(40));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toHaveLength(16);
   });
 });

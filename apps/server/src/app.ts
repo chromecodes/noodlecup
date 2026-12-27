@@ -135,7 +135,15 @@ import {
   validateOauthUrl,
 } from "./runtime/mcp-oauth.js";
 import { ConflictError, SessionManager, UnsupportedError } from "./runtime/session-manager.js";
-import { findHarnessUpdateSpec, getHarnessVersions, updateAllHarnesses, updateHarness } from "./runtime/harness-updater.js";
+import {
+  createDbNoticeStore,
+  findHarnessUpdateSpec,
+  getHarnessVersions,
+  recordHarnessUpdateNotice,
+  updateAllHarnesses,
+  updateHarness,
+} from "./runtime/harness-updater.js";
+import { checkAppUpdate } from "./runtime/app-update-checker.js";
 import { BrowserService, DEFAULT_BROWSER_SESSION, normalizeSessionKey } from "./runtime/browser-service.js";
 import {
   EXTENSION_PAIRING_TTL_SEC,
@@ -617,6 +625,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   let afterTurnHandler: (threadId: string, cwd: string) => Promise<void> | void = () => {};
   let onWorkspaceChangedHandler: (threadId: string) => void = () => {};
 
+  const harnessNoticeStore = createDbNoticeStore(repos.harnessUpdateNotices);
+
   const sessionManager = new SessionManager(repos, (harnessId) => {
     const b = bridges[harnessId];
     if (!b) throw new Error(`no bridge registered for harness: ${harnessId}`);
@@ -629,6 +639,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     beforeTurn: (threadId, cwd) => beforeTurnHandler(threadId, cwd),
     afterTurn: (threadId, cwd) => afterTurnHandler(threadId, cwd),
     onThreadUpdated: (thread) => broadcastAll({ type: "thread_updated", thread }),
+    onHarnessOutputLine: (harnessId, line) => {
+      // Only scans real child process stderr; writes to SQLite strictly on explicit update banners.
+      recordHarnessUpdateNotice(harnessId, line, null, harnessNoticeStore, Date.now(), "session");
+    },
   });
   const threadLifecycle = new ThreadLifecycleWorker({
     repos,
@@ -902,9 +916,14 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   };
 
   app.get("/api/harnesses", async () => bridgeList(bridges));
-  app.get("/api/harnesses/versions", async () => getHarnessVersions());
+  app.get("/api/harnesses/versions", async () => getHarnessVersions({ noticeStore: harnessNoticeStore }));
+  app.get("/api/app/update-check", async (req) => {
+    const query = req.query as { refresh?: string } | undefined;
+    const refresh = query?.refresh === "1" || query?.refresh === "true";
+    return checkAppUpdate({ refresh });
+  });
   app.post("/api/harnesses/update-all", async (req, reply) => {
-    const batch = await updateAllHarnesses();
+    const batch = await updateAllHarnesses({ noticeStore: harnessNoticeStore });
     auditLog(repos, req, "harness.update_all", { type: "harness", id: "all" }, batch.ok ? "ok" : "error", {
       count: batch.results.length,
       succeeded: batch.results.filter((r) => r.ok).length,
@@ -916,7 +935,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const { harnessId } = req.params as { harnessId: string };
     const spec = findHarnessUpdateSpec(harnessId);
     if (!spec) return reply.code(400).send(bad(400, `unsupported harness: ${harnessId}`));
-    const result = await updateHarness(harnessId);
+    const result = await updateHarness(harnessId, { noticeStore: harnessNoticeStore });
     auditLog(repos, req, "harness.update", { type: "harness", id: harnessId }, result.ok ? "ok" : "error", {
       previousVersion: result.previousVersion,
       newVersion: result.newVersion,

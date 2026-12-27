@@ -1,6 +1,8 @@
 import { accessSync, constants, existsSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { augmentPath, binaryExists, runCommand, type RunResult } from "@noodlecup/bridges";
+import type { HarnessUpdateNoticesRepository } from "@noodlecup/db";
+import { redactSecrets } from "../security/redact.js";
 
 export interface HarnessUpdateSpec {
   readonly harnessId: string;
@@ -60,6 +62,50 @@ export interface HarnessUpdateNotice {
   latestVersion: string | null;
   message: string;
   detectedAt: number;
+  source?: "cli" | "session";
+}
+
+export interface HarnessUpdateNoticeStore {
+  get(harnessId: string): HarnessUpdateNotice | null;
+  set(harnessId: string, notice: HarnessUpdateNotice): void;
+  delete(harnessId: string): void;
+}
+
+export function createMemoryNoticeStore(
+  backing: Map<string, HarnessUpdateNotice> = new Map(),
+): HarnessUpdateNoticeStore {
+  return {
+    get: (harnessId) => backing.get(harnessId) ?? null,
+    set: (harnessId, notice) => { backing.set(harnessId, notice); },
+    delete: (harnessId) => { backing.delete(harnessId); },
+  };
+}
+
+export function createDbNoticeStore(repo: HarnessUpdateNoticesRepository): HarnessUpdateNoticeStore {
+  return {
+    get(harnessId) {
+      const row = repo.get(harnessId);
+      if (!row) return null;
+      return {
+        latestVersion: row.latestVersion,
+        message: row.message,
+        detectedAt: row.detectedAt,
+        source: row.source,
+      };
+    },
+    set(harnessId, notice) {
+      repo.upsert({
+        harnessId,
+        latestVersion: notice.latestVersion,
+        message: redactSecrets(notice.message).slice(0, 240),
+        source: notice.source ?? "cli",
+        detectedAt: notice.detectedAt,
+      });
+    },
+    delete(harnessId) {
+      repo.clear(harnessId);
+    },
+  };
 }
 
 export interface HarnessVersionInfo {
@@ -77,6 +123,10 @@ export interface HarnessVersionInfo {
   updateAvailable?: boolean;
   /** Concise notification text emitted by the harness CLI, or null. */
   updateNotice?: string | null;
+  /** Where the active notice was captured from (`cli` check or live `session` stderr). */
+  updateSource?: "cli" | "session" | null;
+  /** Epoch ms when the active notice was detected. */
+  updateDetectedAt?: number | null;
 }
 
 export interface HarnessBatchUpdateResult {
@@ -107,10 +157,17 @@ export interface HarnessUpdaterDeps {
   ) => Promise<RunResult>;
   /** Optional injected notice map (tests); defaults to the in-process store. */
   updateNotices?: Map<string, HarnessUpdateNotice>;
+  /** Optional persistent notice store adapter (production uses SQLite via `createDbNoticeStore`). */
+  noticeStore?: HarnessUpdateNoticeStore;
   now?: () => number;
 }
 
 const DEFAULT_UPDATE_NOTICES = new Map<string, HarnessUpdateNotice>();
+
+function resolveNoticeStore(deps: Pick<HarnessUpdaterDeps, "updateNotices" | "noticeStore">): HarnessUpdateNoticeStore {
+  if (deps.noticeStore) return deps.noticeStore;
+  return createMemoryNoticeStore(deps.updateNotices ?? DEFAULT_UPDATE_NOTICES);
+}
 
 /**
  * Extract an honest update notification from real CLI stdout/stderr output.
@@ -139,30 +196,39 @@ export function parseHarnessUpdateNotice(
     if (latestVersion && currentVersion && latestVersion === currentVersion) continue;
     return {
       latestVersion,
-      message: line.slice(0, 240),
+      message: redactSecrets(line).slice(0, 240),
       detectedAt: nowMs,
     };
   }
   return null;
 }
 
+function toStore(store: Map<string, HarnessUpdateNotice> | HarnessUpdateNoticeStore): HarnessUpdateNoticeStore {
+  return store instanceof Map ? createMemoryNoticeStore(store) : store;
+}
+
 export function recordHarnessUpdateNotice(
   harnessId: string,
   rawOutput: string,
   currentVersion: string | null = null,
-  store: Map<string, HarnessUpdateNotice> = DEFAULT_UPDATE_NOTICES,
+  store: Map<string, HarnessUpdateNotice> | HarnessUpdateNoticeStore = DEFAULT_UPDATE_NOTICES,
   nowMs: number = Date.now(),
+  source: "cli" | "session" = "cli",
 ): HarnessUpdateNotice | null {
   const parsed = parseHarnessUpdateNotice(rawOutput, currentVersion, nowMs);
-  if (parsed) store.set(harnessId, parsed);
-  return parsed;
+  if (parsed) {
+    const withSource: HarnessUpdateNotice = { ...parsed, source };
+    toStore(store).set(harnessId, withSource);
+    return withSource;
+  }
+  return null;
 }
 
 export function clearHarnessUpdateNotice(
   harnessId: string,
-  store: Map<string, HarnessUpdateNotice> = DEFAULT_UPDATE_NOTICES,
+  store: Map<string, HarnessUpdateNotice> | HarnessUpdateNoticeStore = DEFAULT_UPDATE_NOTICES,
 ): void {
-  store.delete(harnessId);
+  toStore(store).delete(harnessId);
 }
 
 /** Resolve the first executable path for `cmd` across the augmented `PATH`. */
@@ -258,7 +324,7 @@ export async function getHarnessVersions(
 ): Promise<HarnessVersionInfo[]> {
   const hasBinary = deps.binaryExists ?? binaryExists;
   const exec = deps.runCommand ?? runCommand;
-  const notices = deps.updateNotices ?? DEFAULT_UPDATE_NOTICES;
+  const notices = resolveNoticeStore(deps);
   const nowMs = (deps.now ?? Date.now)();
 
   return Promise.all(
@@ -278,18 +344,20 @@ export async function getHarnessVersions(
           latestVersion: null,
           updateAvailable: false,
           updateNotice: null,
+          updateSource: null,
+          updateDetectedAt: null,
         };
       }
       try {
         const res = await exec(spec.binary, [...spec.versionArgs], { timeoutMs: 8_000 });
         const combined = `${res.stdout}\n${res.stderr}`;
         const version = res.code === 0 ? parseCliVersion(combined) : null;
-        const parsedNotice = recordHarnessUpdateNotice(spec.harnessId, combined, version, notices, nowMs);
-        const existingNotice = parsedNotice ?? notices.get(spec.harnessId) ?? null;
+        const parsedNotice = recordHarnessUpdateNotice(spec.harnessId, combined, version, notices, nowMs, "cli");
+        const existingNotice = parsedNotice ?? notices.get(spec.harnessId);
         if (existingNotice && version && existingNotice.latestVersion && existingNotice.latestVersion === version) {
           clearHarnessUpdateNotice(spec.harnessId, notices);
         }
-        const activeNotice = notices.get(spec.harnessId) ?? null;
+        const activeNotice = notices.get(spec.harnessId);
         return {
           harnessId: spec.harnessId,
           displayName: spec.displayName,
@@ -302,9 +370,11 @@ export async function getHarnessVersions(
           latestVersion: activeNotice?.latestVersion ?? null,
           updateAvailable: activeNotice !== null,
           updateNotice: activeNotice?.message ?? null,
+          updateSource: activeNotice?.source ?? null,
+          updateDetectedAt: activeNotice?.detectedAt ?? null,
         };
       } catch (e) {
-        const activeNotice = notices.get(spec.harnessId) ?? null;
+        const activeNotice = notices.get(spec.harnessId);
         return {
           harnessId: spec.harnessId,
           displayName: spec.displayName,
@@ -317,6 +387,8 @@ export async function getHarnessVersions(
           latestVersion: activeNotice?.latestVersion ?? null,
           updateAvailable: activeNotice !== null,
           updateNotice: activeNotice?.message ?? null,
+          updateSource: activeNotice?.source ?? null,
+          updateDetectedAt: activeNotice?.detectedAt ?? null,
         };
       }
     }),
@@ -403,7 +475,7 @@ export async function updateHarness(
         const after = await exec(spec.binary, [...spec.versionArgs], { timeoutMs: 8_000 });
         if (after.code === 0) newVersion = parseCliVersion(`${after.stdout}\n${after.stderr}`);
       } catch { /* keep previousVersion */ }
-      clearHarnessUpdateNotice(spec.harnessId, deps.updateNotices ?? DEFAULT_UPDATE_NOTICES);
+      clearHarnessUpdateNotice(spec.harnessId, resolveNoticeStore(deps));
     }
     return {
       ok: res.code === 0,

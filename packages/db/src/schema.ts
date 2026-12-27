@@ -589,3 +589,14 @@ export const threadSettings = sqliteTable("thread_settings", {
   configJson: text("config_json").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
+
+// ---- Persisted harness update notices (Settings → Updates) ----
+
+export const harnessUpdateNotices = sqliteTable("harness_update_notices", {
+  harnessId: text("harness_id").primaryKey(),
+  latestVersion: text("latest_version"),
+  message: text("message").notNull(),
+  source: text("source").notNull().default("cli"),
+  detectedAt: integer("detected_at").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});

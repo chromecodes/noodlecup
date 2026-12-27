@@ -1166,4 +1166,44 @@ describe("phase T4-T7 repositories and migrations", () => {
     expect(cols).not.toContain("secret");
     db.close();
   });
+
+  it("persists harness update notices across DB reopen (MIGRATION_013)", () => {
+    const db1 = openDb(dbPath);
+    const repos1 = createRepositories(db1);
+    expect(repos1.harnessUpdateNotices.list()).toEqual([]);
+
+    const saved = repos1.harnessUpdateNotices.upsert({
+      harnessId: "pi",
+      latestVersion: "1.12.0",
+      message: "Update available: 1.11.0 -> 1.12.0",
+      source: "session",
+      detectedAt: 1700000000000,
+    });
+    expect(saved.harnessId).toBe("pi");
+    expect(saved.source).toBe("session");
+
+    repos1.harnessUpdateNotices.upsert({
+      harnessId: "opencode",
+      latestVersion: "2.7.0",
+      message: "New version 2.7.0 available",
+      source: "cli",
+      detectedAt: 1700000001000,
+    });
+    db1.close();
+
+    const db2 = openDb(dbPath);
+    const repos2 = createRepositories(db2);
+    expect(repos2.harnessUpdateNotices.list().map((n) => n.harnessId)).toEqual(["opencode", "pi"]);
+    expect(repos2.harnessUpdateNotices.get("pi")).toMatchObject({
+      harnessId: "pi",
+      latestVersion: "1.12.0",
+      source: "session",
+      detectedAt: 1700000000000,
+    });
+
+    repos2.harnessUpdateNotices.clear("pi");
+    expect(repos2.harnessUpdateNotices.get("pi")).toBeNull();
+    expect(repos2.harnessUpdateNotices.list().map((n) => n.harnessId)).toEqual(["opencode"]);
+    db2.close();
+  });
 });

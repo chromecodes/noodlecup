@@ -15,6 +15,7 @@ import {
   MIGRATION_010_SQL,
   MIGRATION_011_SQL,
   MIGRATION_012_SQL,
+  MIGRATION_013_SQL,
 } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
@@ -33,6 +34,7 @@ export const MIGRATION_VERSIONS = [
   "010",
   "011",
   "012",
+  "013",
 ] as const;
 
 /**
@@ -218,6 +220,8 @@ export function migrate(db: SqliteDb): void {
   ensureThreadColumns(db);
   // Indexes over the newly ensured fork-import columns.
   db.exec(MIGRATION_012_SQL);
+  // Persistent harness update notices (Settings → Updates).
+  db.exec(MIGRATION_013_SQL);
   // Diagnostics + upgrade tracking (idempotent across reopens).
   recordMigrationVersions(db);
 }

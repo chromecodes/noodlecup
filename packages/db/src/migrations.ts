@@ -589,3 +589,19 @@ export const MIGRATION_012_SQL = `
 CREATE INDEX IF NOT EXISTS idx_threads_parent_thread ON threads(parent_thread_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_threads_import_key ON threads(import_key) WHERE import_key IS NOT NULL;
 `;
+
+/**
+ * Persistent harness update notices captured from CLI checks and live session
+ * stderr output (zero secrets — parsed update metadata only).
+ * Append-only: MIGRATION_001_SQL..012_SQL are never rewritten.
+ */
+export const MIGRATION_013_SQL = `
+CREATE TABLE IF NOT EXISTS harness_update_notices (
+  harness_id TEXT PRIMARY KEY,
+  latest_version TEXT,
+  message TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'cli',
+  detected_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`;
