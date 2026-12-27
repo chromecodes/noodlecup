@@ -44,6 +44,7 @@ Scope: `packages/domain`, `packages/db`, `apps/server`, `apps/console`
 - Extend `SessionImportSource` with `"bb"` and `"t3"` across `types.ts`, `schema.ts`, `sessionImport.ts`, and `app.ts` (`scan.sources` drives UI pills dynamically — zero hardcoding!).
 - Each discovered `bb` / `t3` root row includes real `subagentCount` (computed from the live DB) and `cwd` (from `project_sources` / `projection_projects`).
 - `POST /api/sessions/import` accepts optional `{ includeSubagents?: boolean, forkMode?: boolean }` (default `true`): returns `{ imported, skipped, failed, threadIds, subagentThreadIds, failures }`.
+- `ThreadImportSection` defaults status filter to `"all"` (showing live counts per status) and exposes a direct **`Sync subagents`** button on any already-imported row with `subagentCount > 0` (both on the row and inside the preview dialog), refreshing the workspace whenever `backfilledSubagents > 0`.
 - `GET /api/sessions/import/preview?source=bb|t3&id=...` returns redacted timeline snippet + real child subagent tree list before importing.
 - In **Settings → Threads → Import** (`ThreadImportSection.tsx`):
   - Dynamic source pills automatically include `BB` and `T3 Code`.

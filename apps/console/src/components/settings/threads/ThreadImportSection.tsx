@@ -85,13 +85,14 @@ export function ThreadImportSection({
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [sourceFilter, setSourceFilter] = useState<SessionImportSourceFilter>("all");
-  const [statusFilter, setStatusFilter] = useState<SessionImportStatusFilter>("unimported");
+  const [statusFilter, setStatusFilter] = useState<SessionImportStatusFilter>("all");
   const [sortBy, setSortBy] = useState<SessionImportSort>("newest");
   const [groupBy, setGroupBy] = useState<SessionImportGroupBy>("date");
   const [query, setQuery] = useState("");
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [projects, setProjects] = useState<Array<{ id: string; name: string; rootPath: string }>>([]);
   const [profiles, setProfiles] = useState<Array<{ id: string; name: string }>>([]);
+  const [importedThreadByKey, setImportedThreadByKey] = useState<ReadonlyMap<string, string>>(new Map());
   const [targetProjectId, setTargetProjectId] = useState<string>("");
   const [projectTouched, setProjectTouched] = useState(false);
   const [targetProfileId, setTargetProfileId] = useState<string>("");
@@ -99,6 +100,7 @@ export function ThreadImportSection({
   const [forkMode, setForkMode] = useState(true);
   const [importing, setImporting] = useState(false);
   const [result, setResult] = useState<SessionImportResponse | null>(null);
+  const [lastSyncedThreadId, setLastSyncedThreadId] = useState<string | null>(null);
 
   // Preview dialog state
   const [previewTarget, setPreviewTarget] = useState<DiscoveredSessionRow | null>(null);
@@ -110,10 +112,11 @@ export function ThreadImportSection({
     setScanning(true);
     setScanError(null);
     try {
-      const [next, projectRows, profileRows] = await Promise.all([
+      const [next, projectRows, profileRows, threadRows] = await Promise.all([
         api.scanSessionImports("all", 200),
         api.projects().catch(() => null),
         api.profiles().catch(() => null),
+        api.threads().catch(() => null),
       ]);
       setScan(next);
       setChecked(new Set());
@@ -123,6 +126,14 @@ export function ThreadImportSection({
       }
       if (profileRows) {
         setProfiles(profileRows.map((p) => ({ id: p.id, name: p.name })));
+      }
+      if (threadRows) {
+        const map = new Map<string, string>();
+        for (const t of threadRows) {
+          if (t.importKey) map.set(t.importKey, t.id);
+          if (t.harnessSessionId && t.harnessSessionId.startsWith("import:")) map.set(t.harnessSessionId, t.id);
+        }
+        setImportedThreadByKey(map);
       }
     } catch (e) {
       setScanError(e instanceof Error ? e.message : "Failed to scan local sessions");
@@ -217,16 +228,47 @@ export function ThreadImportSection({
         forkMode,
       });
       setResult(res);
+      setLastSyncedThreadId(null);
       setChecked(new Set());
       setProjectTouched(false);
       await runScan({ preserveResult: true });
-      if (res.threadIds.length > 0 && onDataChanged) await onDataChanged();
+      if ((res.threadIds.length > 0 || (res.backfilledSubagents ?? 0) > 0) && onDataChanged) await onDataChanged();
     } catch (e) {
       setScanError(e instanceof Error ? e.message : "Import failed");
     } finally {
       setImporting(false);
     }
   }, [selectedItems, targetProjectId, targetProfileId, includeSubagents, forkMode, runScan, onDataChanged]);
+
+  const syncSubagentsForRow = useCallback(async (row: DiscoveredSessionRow) => {
+    setImporting(true);
+    setScanError(null);
+    setResult(null);
+    try {
+      const res = await api.importSessions({
+        items: [{ source: row.source, id: row.id }],
+        projectId: targetProjectId || null,
+        profileId: targetProfileId || null,
+        includeSubagents: true,
+        forkMode,
+      });
+      setResult(res);
+      setLastSyncedThreadId(importedThreadByKey.get(`import:${row.source}:${row.id}`) ?? null);
+      await runScan({ preserveResult: true });
+      if ((res.threadIds.length > 0 || (res.backfilledSubagents ?? 0) > 0) && onDataChanged) await onDataChanged();
+    } catch (e) {
+      setScanError(e instanceof Error ? e.message : "Subagent sync failed");
+    } finally {
+      setImporting(false);
+    }
+  }, [targetProjectId, targetProfileId, forkMode, importedThreadByKey, runScan, onDataChanged]);
+
+  const statusCounts = useMemo(() => {
+    if (!scan) return { unimported: 0, all: 0, imported: 0 };
+    const scoped = sourceFilter === "all" ? scan.sessions : scan.sessions.filter((s) => s.source === sourceFilter);
+    const imported = scoped.filter((s) => s.alreadyImported).length;
+    return { unimported: scoped.length - imported, all: scoped.length, imported };
+  }, [scan, sourceFilter]);
 
   const visibleUnimportedKeys = useMemo(() => selectUnimportedKeys(visible), [visible]);
   const truncated = hasTruncatedSource(scan);
@@ -353,7 +395,7 @@ export function ThreadImportSection({
                       : "bg-[var(--surface-raised)] text-[var(--muted-foreground)] hover:bg-[var(--state-hover)]",
                   )}
                 >
-                  {pill.label}
+                  {pill.label} ({statusCounts[pill.value]})
                 </button>
               ))}
             </div>
@@ -513,6 +555,28 @@ export function ThreadImportSection({
                             <span className="shrink-0">{formatRelativeTime(row.updatedAt)}</span>
                           </div>
                         </button>
+                        {row.alreadyImported && onOpenThread && importedThreadByKey.get(`import:${row.source}:${row.id}`) ? (
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => onOpenThread(importedThreadByKey.get(`import:${row.source}:${row.id}`)!)}
+                            title="Open this imported thread"
+                          >
+                            Open
+                          </Button>
+                        ) : null}
+                        {row.alreadyImported && (row.subagentCount ?? 0) > 0 ? (
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            disabled={importing}
+                            onClick={() => void syncSubagentsForRow(row)}
+                            title="Backfill any missing subagent threads for this imported thread"
+                          >
+                            <GitBranch className="h-3 w-3" aria-hidden="true" />
+                            <span>{importing ? "Syncing…" : "Sync subagents"}</span>
+                          </Button>
+                        ) : null}
                         <Button
                           variant="ghost"
                           size="sm"
@@ -615,8 +679,8 @@ export function ThreadImportSection({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium text-[var(--foreground)]">{formatImportSummary(result)}</span>
             <div className="flex flex-wrap items-center gap-1.5">
-              {result.threadIds.length > 0 && onOpenThread ? (
-                <Button variant="default" size="sm" onClick={() => onOpenThread(result.threadIds[0]!)}>
+              {(result.threadIds[0] ?? lastSyncedThreadId) && onOpenThread ? (
+                <Button variant="default" size="sm" onClick={() => onOpenThread((result.threadIds[0] ?? lastSyncedThreadId)!)}>
                   Open imported thread
                 </Button>
               ) : null}
@@ -773,6 +837,20 @@ export function ThreadImportSection({
                     }}
                   >
                     Select for import
+                  </Button>
+                ) : (previewTarget.subagentCount ?? 0) > 0 ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={importing}
+                    onClick={() => {
+                      const target = previewTarget;
+                      closePreview();
+                      void syncSubagentsForRow(target);
+                    }}
+                  >
+                    <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+                    Sync subagents
                   </Button>
                 ) : null}
                 <Button variant="ghost" size="sm" onClick={closePreview}>
