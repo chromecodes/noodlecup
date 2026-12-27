@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { UsageOverallTotals, UsageProviderRow, UsageSummary } from "@noodlecup/domain";
+import type { UsageBucket, UsageOverallTotals, UsageProviderRow, UsageSummary } from "@noodlecup/domain";
 import {
   USAGE_RANGE_METAS,
   USAGE_SOURCE_METAS,
   averageOf,
   buildCostMixSegments,
+  buildProviderSeriesData,
   buildTokenMixSegments,
   computeQuickOverviewStats,
   countActiveDays,
@@ -222,7 +223,7 @@ describe("source metadata, probe targets, local row detection & cost tooltip", (
 });
 
 describe("toTokenSeriesData & toCostSeriesData (AreaChart baseline)", () => {
-  const buckets = [
+  const buckets: UsageBucket[] = [
     { key: "d1", label: "Dec 25", startMs: 0, endMs: 1, inputTokens: null, outputTokens: null, costUsd: null, eventCount: 0 },
     { key: "d2", label: "Dec 26", startMs: 1, endMs: 2, inputTokens: 370228, outputTokens: 32339, costUsd: 0.42, eventCount: 17 },
     { key: "d3", label: "Dec 27", startMs: 2, endMs: 3, inputTokens: null, outputTokens: null, costUsd: null, eventCount: 2 },
@@ -508,5 +509,42 @@ describe("computeQuickOverviewStats", () => {
     expect(byLabel.get("Active threads")).toBe("0");
     expect(byLabel.get("Turns")).toBe("0");
     expect(byLabel.get("Avg tokens / turn")).toBe("—");
+  });
+});
+
+describe("buildProviderSeriesData (multi-provider AreaChart)", () => {
+  const providers = [
+    { profileId: "local:pi", profileName: "Pi (local)", harnessId: "pi", accountLabel: null, planLabel: null, inputTokens: 100, outputTokens: 20, totalTokens: 120, costUsd: 0.4, eventCount: 2, threadCount: 1, origin: "local" as const },
+    { profileId: "local:opencode", profileName: "OpenCode (local)", harnessId: "opencode", accountLabel: null, planLabel: null, inputTokens: 200, outputTokens: 50, totalTokens: 250, costUsd: null, eventCount: 3, threadCount: 1, origin: "local" as const },
+  ];
+  const buckets: UsageBucket[] = [
+    {
+      key: "d1", label: "Dec 25", startMs: 0, endMs: 1, inputTokens: null, outputTokens: null, costUsd: null, eventCount: 0,
+      byProvider: {},
+    },
+    {
+      key: "d2", label: "Dec 26", startMs: 1, endMs: 2, inputTokens: 300, outputTokens: 70, costUsd: 0.4, eventCount: 5,
+      byProvider: {
+        "local:pi": { totalTokens: 120, costUsd: 0.4, eventCount: 2 },
+        "local:opencode": { totalTokens: 250, costUsd: null, eventCount: 3 },
+      },
+    },
+  ];
+
+  it("orders all used providers descending and preserves honest 0 vs null", () => {
+    const tok = buildProviderSeriesData(buckets, providers, "tokens");
+    expect(tok.hasPerProvider).toBe(true);
+    expect(tok.series.map((s) => s.profileId)).toEqual(["local:opencode", "local:pi"]);
+    expect(tok.data[0]).toEqual({ label: "Dec 25", "local:opencode": 0, "local:pi": 0 });
+    expect(tok.data[1]).toEqual({ label: "Dec 26", "local:opencode": 250, "local:pi": 120 });
+
+    const cost = buildProviderSeriesData(buckets, providers, "cost");
+    expect(cost.series.map((s) => s.profileId)).toEqual(["local:pi", "local:opencode"]);
+    expect(cost.data[1]).toEqual({ label: "Dec 26", "local:pi": 0.4, "local:opencode": null });
+  });
+
+  it("returns hasPerProvider=false when talking to an older server without byProvider", () => {
+    const legacy = [{ key: "d1", label: "Dec 26", startMs: 0, endMs: 1, inputTokens: 10, outputTokens: 5, costUsd: null, eventCount: 1 }];
+    expect(buildProviderSeriesData(legacy, providers, "tokens").hasPerProvider).toBe(false);
   });
 });

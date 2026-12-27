@@ -71,6 +71,7 @@ export function QuickCaptureComposer({
   const [color, setColor] = useState<NoteColor>("default");
   const [tags, setTags] = useState<string[]>([]);
   const [pinned, setPinned] = useState(false);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
 
   const wrapperRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -80,7 +81,7 @@ export function QuickCaptureComposer({
    *  discarded for ref writes so a re-expanded composer starts clean. */
   const generationRef = useRef(0);
   const stateRef = useRef({ title, body, items, color, tags, pinned, mode });
-  stateRef.current = { title, body, items, color, tags, pinned, mode };
+  stateRef.current.mode = mode;
   const onNoteSavedRef = useRef(onNoteSaved);
   onNoteSavedRef.current = onNoteSaved;
   const onErrorRef = useRef(onError);
@@ -88,10 +89,12 @@ export function QuickCaptureComposer({
   const onCollapseRef = useRef(onCollapse);
   onCollapseRef.current = onCollapse;
 
+  // Always read from `stateRef.current` so the long-lived debounced runner
+  // never captures stale initial closure values (`""` / `[]`).
   const buildPayload = useCallback((): ComposerPayload | null => {
     const s = stateRef.current;
-    const trimmedTitle = title.trim();
-    const hasText = s.mode === "text" ? body.trim().length > 0 : items.some((i) => i.text.trim().length > 0);
+    const trimmedTitle = s.title.trim();
+    const hasText = s.mode === "text" ? s.body.trim().length > 0 : s.items.some((i) => i.text.trim().length > 0);
     if (trimmedTitle.length === 0 && !hasText) return null; // nothing worth saving
     if (s.mode === "checklist") {
       return {
@@ -99,20 +102,20 @@ export function QuickCaptureComposer({
         // Color frontmatter still lives in `body` (checklist notes keep it too).
         body: serializeNoteMeta({ color: s.color }, ""),
         kind: "checklist",
-        checklistItems: items.map((i) => ({ ...i })),
+        checklistItems: s.items.map((i) => ({ ...i })),
         tags: [...s.tags],
         pinned: s.pinned,
       };
     }
     return {
       title: trimmedTitle.length > 0 ? trimmedTitle : null,
-      body: serializeNoteMeta({ color: s.color }, body),
+      body: serializeNoteMeta({ color: s.color }, s.body),
       kind: "text",
       checklistItems: [],
       tags: [...s.tags],
       pinned: s.pinned,
     };
-  }, [body, items, title]);
+  }, []);
 
   const persist = useCallback(async () => {
     const payload = buildPayload();
@@ -121,18 +124,26 @@ export function QuickCaptureComposer({
     if (json === lastPayloadJsonRef.current) return; // no-op
     lastPayloadJsonRef.current = json;
     const generation = generationRef.current;
+    if (generationRef.current === generation) setSaveState("saving");
     try {
       if (noteIdRef.current === null) {
         const created = await api.createNote(payload);
-        if (generationRef.current === generation) noteIdRef.current = created.id;
+        if (generationRef.current === generation) {
+          noteIdRef.current = created.id;
+          setSaveState("saved");
+        }
         onNoteSavedRef.current(created);
       } else {
         const updated = await api.patchNote(noteIdRef.current, payload);
+        if (generationRef.current === generation) setSaveState("saved");
         onNoteSavedRef.current(updated);
       }
     } catch (e) {
       // Keep the draft + lastPayloadJson cleared so the next change retries.
-      if (generationRef.current === generation) lastPayloadJsonRef.current = "";
+      if (generationRef.current === generation) {
+        lastPayloadJsonRef.current = "";
+        setSaveState("error");
+      }
       onErrorRef.current(e instanceof Error ? e.message : String(e));
     }
   }, [buildPayload]);
@@ -142,18 +153,26 @@ export function QuickCaptureComposer({
     runnerRef.current = createDebouncedRunner(AUTOSAVE_DELAY_MS, () => void persist());
   }
 
+  // Flush any pending edit on unmount (never drop typed text on tab/module switch).
+  useEffect(() => {
+    const runner = runnerRef.current;
+    return () => runner?.flush();
+  }, []);
+
   const trigger = (): void => runnerRef.current?.trigger();
 
   /** Flush pending autosave, reset to a fresh empty composer, collapse. */
   const collapse = useCallback(() => {
     runnerRef.current?.flush();
     generationRef.current += 1;
+    stateRef.current = { title: "", body: "", items: [], color: "default", tags: [], pinned: false, mode: stateRef.current.mode };
     setTitle("");
     setBody("");
     setItems([]);
     setColor("default");
     setTags([]);
     setPinned(false);
+    setSaveState("idle");
     noteIdRef.current = null;
     lastPayloadJsonRef.current = "";
     onCollapseRef.current();
@@ -162,13 +181,14 @@ export function QuickCaptureComposer({
   // Expand lifecycle: seed a first checklist item / focus the title.
   useEffect(() => {
     if (!expanded) return;
-    if (mode === "checklist" && items.length === 0) {
-      setItems([{ id: newChecklistItemId(), text: "", done: false }]);
+    if (mode === "checklist" && stateRef.current.items.length === 0) {
+      const seeded = [{ id: newChecklistItemId(), text: "", done: false }];
+      stateRef.current.items = seeded;
+      setItems(seeded);
     }
     const raf = requestAnimationFrame(() => titleRef.current?.focus());
     return () => cancelAnimationFrame(raf);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expanded]);
+  }, [expanded, mode]);
 
   // Escape collapses (saves); outside pointerdown collapses — portaled
   // overlays (color/label popovers, menus) are ignored via role markers.
@@ -244,7 +264,9 @@ export function QuickCaptureComposer({
         ref={titleRef}
         value={title}
         onChange={(e) => {
-          setTitle(e.target.value);
+          const next = e.target.value;
+          stateRef.current.title = next;
+          setTitle(next);
           trigger();
         }}
         placeholder="Title"
@@ -257,6 +279,7 @@ export function QuickCaptureComposer({
             items={items}
             autoFocus
             onChange={(next) => {
+              stateRef.current.items = next;
               setItems(next);
               trigger();
             }}
@@ -265,7 +288,9 @@ export function QuickCaptureComposer({
           <textarea
             value={body}
             onChange={(e) => {
-              setBody(e.target.value);
+              const next = e.target.value;
+              stateRef.current.body = next;
+              setBody(next);
               trigger();
             }}
             placeholder="Take a note…"
@@ -281,11 +306,12 @@ export function QuickCaptureComposer({
         <NoteColorPalette
           color={color}
           onChange={(next) => {
+            stateRef.current.color = next;
             setColor(next);
             trigger();
           }}
         />
-        <NoteLabelPicker labels={tags} suggestions={labelSuggestions} onChange={(next) => { setTags(next); trigger(); }} />
+        <NoteLabelPicker labels={tags} suggestions={labelSuggestions} onChange={(next) => { stateRef.current.tags = next; setTags(next); trigger(); }} />
         <button
           type="button"
           className={cn(iconBtn, pinned && "text-[var(--foreground)]")}
@@ -293,7 +319,9 @@ export function QuickCaptureComposer({
           title={pinned ? "Unpin note" : "Pin note"}
           aria-pressed={pinned}
           onClick={() => {
-            setPinned((p) => !p);
+            const next = !stateRef.current.pinned;
+            stateRef.current.pinned = next;
+            setPinned(next);
             trigger();
           }}
         >
@@ -305,12 +333,17 @@ export function QuickCaptureComposer({
           aria-label={mode === "checklist" ? "Convert to text note" : "Convert to checklist"}
           title={mode === "checklist" ? "Convert to text note" : "Convert to checklist"}
           onClick={() => {
-            if (mode === "checklist") {
+            if (stateRef.current.mode === "checklist") {
               // Checklist → text: task lines become body markdown (lossless).
-              setBody(checklistItemsToBody(items));
+              const nextBody = checklistItemsToBody(stateRef.current.items);
+              stateRef.current.body = nextBody;
+              stateRef.current.items = [];
+              stateRef.current.mode = "text";
+              setBody(nextBody);
               setItems([]);
               onModeChange("text");
             } else {
+              stateRef.current.mode = "checklist";
               onModeChange("checklist");
             }
             trigger();
@@ -323,6 +356,17 @@ export function QuickCaptureComposer({
           style={{ backgroundColor: noteTintVar(color) }}
           aria-hidden
         />
+        {saveState !== "idle" ? (
+          <span
+            className={cn(
+              "ml-2 text-[10px]",
+              saveState === "error" ? "text-[var(--destructive-text)]" : "text-[var(--subtle-foreground)]",
+            )}
+            aria-live="polite"
+          >
+            {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : "Save failed"}
+          </span>
+        ) : null}
         <button
           type="button"
           className={cn(iconBtn, "ml-auto")}

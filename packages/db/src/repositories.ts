@@ -693,7 +693,14 @@ export class ThreadEventsRepository {
 
     // ---- time-series buckets (templates always cover the window) ----
     const templates = buildBucketTemplates(opts.range, opts.sinceMs, opts.untilMs, tzOffsetMin);
-    const bucketState = templates.map((t) => ({ ...t, inputTokens: null as number | null, outputTokens: null as number | null, costUsd: null as number | null, eventCount: 0 }));
+    const bucketState = templates.map((t) => ({
+      ...t,
+      inputTokens: null as number | null,
+      outputTokens: null as number | null,
+      costUsd: null as number | null,
+      eventCount: 0,
+      byProvider: {} as Record<string, { totalTokens: number | null; costUsd: number | null; eventCount: number }>,
+    }));
     for (const e of events) {
       const bucket =
         bucketState.find((b) => e.createdAt >= b.startMs && (e.createdAt < b.endMs || (b === bucketState[bucketState.length - 1] && e.createdAt <= b.endMs))) ??
@@ -703,6 +710,11 @@ export class ThreadEventsRepository {
       if (e.inputTokens !== null) bucket.inputTokens = (bucket.inputTokens ?? 0) + e.inputTokens;
       if (e.outputTokens !== null) bucket.outputTokens = (bucket.outputTokens ?? 0) + e.outputTokens;
       if (e.costUsd !== null) bucket.costUsd = (bucket.costUsd ?? 0) + e.costUsd;
+      const slice = (bucket.byProvider[e.profileId] ??= { totalTokens: null, costUsd: null, eventCount: 0 });
+      slice.eventCount += 1;
+      const evTok = totalOf(e.inputTokens, e.outputTokens);
+      if (evTok !== null) slice.totalTokens = (slice.totalTokens ?? 0) + evTok;
+      if (e.costUsd !== null) slice.costUsd = (slice.costUsd ?? 0) + e.costUsd;
     }
     const buckets: UsageBucket[] = bucketState.map((b) => ({
       key: b.key,
@@ -713,6 +725,7 @@ export class ThreadEventsRepository {
       outputTokens: b.outputTokens,
       costUsd: b.costUsd,
       eventCount: b.eventCount,
+      byProvider: b.byProvider,
     }));
 
     // ---- day×hour heatmap (padded to all calendar days in the window, capped at 30) ----

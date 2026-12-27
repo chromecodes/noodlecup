@@ -462,13 +462,13 @@ export function UsageView({
                     totalForShare={isCost ? costShareDenominator : providerShareDenominator}
                   />
                   <ChartCard
-                    title={isCost ? "Cost trend" : "Token usage trend"}
+                    title={isCost ? "Cost by provider over time" : "Token usage by provider"}
                     note={isCost ? "reported USD only" : usageRangeMeta(range).granularity === "hour" ? "hourly" : "daily"}
                   >
                     {isCost ? (
-                      <UsageCostChart buckets={summary.buckets} height={240} />
+                      <UsageCostChart buckets={summary.buckets} providers={providerRows} height={240} />
                     ) : (
-                      <UsageTrendChart buckets={summary.buckets} height={240} />
+                      <UsageTrendChart buckets={summary.buckets} providers={providerRows} height={240} />
                     )}
                   </ChartCard>
                 </section>
@@ -477,7 +477,7 @@ export function UsageView({
                 <section aria-label="Quick overview and heatmap" className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.75fr)]">
                   <UsageQuickOverview
                     stats={quickStats}
-                    note={providerFilter ? "Trend and heatmap cover all providers — per-provider timelines are not persisted." : usageRangeMeta(range).tooltip}
+                    note={providerFilter ? "Heatmap covers all providers — per-provider heatmaps are not persisted." : usageRangeMeta(range).tooltip}
                   />
                   <ChartCard title="Activity heatmap" note="day × hour">
                     <UsageHeatmap heatmap={summary.heatmap} metric={metric} />

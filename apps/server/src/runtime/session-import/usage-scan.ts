@@ -391,7 +391,12 @@ export function mergeUsageSummaries(
 
   const templates = buildBucketTemplates(range, sinceMs, untilMs, tzOffsetMin);
   const buckets: UsageBucket[] = includeNoodlecup
-    ? noodlecup.buckets.map((b) => ({ ...b }))
+    ? noodlecup.buckets.map((b) => ({
+        ...b,
+        byProvider: b.byProvider
+          ? Object.fromEntries(Object.entries(b.byProvider).map(([k, v]) => [k, { ...v }]))
+          : {},
+      }))
     : templates.map((t) => ({
         key: t.key,
         label: t.label,
@@ -401,6 +406,7 @@ export function mergeUsageSummaries(
         outputTokens: null,
         costUsd: null,
         eventCount: 0,
+        byProvider: {},
       }));
 
   // Heatmap rows padded across the window.
@@ -484,6 +490,11 @@ export function mergeUsageSummaries(
         bucket.inputTokens = addNullable(bucket.inputTokens, e.inputTokens);
         bucket.outputTokens = addNullable(bucket.outputTokens, e.outputTokens);
         bucket.costUsd = addNullable(bucket.costUsd, e.costUsd);
+        const byProv = (bucket.byProvider ??= {});
+        const slice = (byProv[profileId] ??= { totalTokens: null, costUsd: null, eventCount: 0 });
+        slice.eventCount += 1;
+        slice.totalTokens = addNullable(slice.totalTokens, totalOf(e.inputTokens, e.outputTokens));
+        slice.costUsd = addNullable(slice.costUsd, e.costUsd);
       }
 
       // Heatmap

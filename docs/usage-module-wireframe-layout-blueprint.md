@@ -124,3 +124,12 @@ New components: `UsageHeroCard.tsx`, `UsageQuickOverview.tsx`,
 `pnpm -r build`, `pnpm -r typecheck`, `pnpm test`, console build, static
 checks (no hex in touched files, no `<select>`, no SQL outside `packages/db`),
 clean commit on the worktree branch.
+
+
+## Update: Multi-Provider Area Charts (Tokens & Cost)
+- Both **Token usage trend** and **Cost trend** `AreaChart`s plot **one smooth filled series per used provider** (replacing Input/Output on the token chart).
+- Additive optional `UsageBucketSchema.byProvider: Record<string, { totalTokens, costUsd, eventCount }>` keyed by `profileId`:
+  - `packages/db/src/repositories.ts` (`summarizeUsage()`) accumulates per-bucket `byProvider[profileId]`.
+  - `apps/server/src/runtime/session-import/usage-scan.ts` (`mergeUsageSummaries()`) clones Noodlecup `byProvider` and merges non-imported local events per provider per bucket.
+- Pure helper `buildProviderSeries(buckets, providers, metric, filterProfileId?)` in `apps/console/src/lib/usageAnalytics.ts` assigns deterministic OKLCH CSS token colors (zero hardcoded hex), keeps honest `0` baseline when a bucket/provider has `eventCount === 0`, and keeps `null` gaps when `eventCount > 0` with unreported metric.
+- Compact inline legend lists every plotted provider with its swatch color.

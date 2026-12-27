@@ -127,8 +127,9 @@ export function NoteEditorDialog({
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const archivedRef = useRef(note.archived);
-  const baselineJsonRef = useRef<string>("");
+  const baselineJsonRef = useRef<string>(JSON.stringify(draftToPayload(draft, note.archived)));
   const closedRef = useRef(false);
+  const mountedRef = useRef(true);
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
   const onUpdatedRef = useRef(onUpdated);
@@ -140,27 +141,19 @@ export function NoteEditorDialog({
     return () => clearInterval(id);
   }, []);
 
-  // Flush pending edits on unmount (note switch / parent teardown) —
-  // matches the frictionless-autosave contract: work is never dropped.
-  useEffect(() => {
-    const runner = runnerRef.current;
-    return () => runner?.flush();
-  }, []);
-
   const persist = useCallback(async () => {
-    if (closedRef.current) return;
     const payload = draftToPayload(draftRef.current, archivedRef.current);
     const json = JSON.stringify(payload);
     if (json === baselineJsonRef.current) return; // nothing changed
     baselineJsonRef.current = json;
-    setStatus("saving");
+    if (mountedRef.current) setStatus("saving");
     try {
       const updated = await api.patchNote(note.id, payload);
       onUpdatedRef.current(updated);
-      setStatus("saved");
+      if (mountedRef.current) setStatus("saved");
     } catch (e) {
       baselineJsonRef.current = ""; // allow retry on next change
-      setStatus("error");
+      if (mountedRef.current) setStatus("error");
       ctxRef.current.onError?.(e instanceof Error ? e.message : String(e));
     }
   }, [note.id]);
@@ -169,6 +162,17 @@ export function NoteEditorDialog({
   if (runnerRef.current === null) {
     runnerRef.current = createDebouncedRunner(AUTOSAVE_DELAY_MS, () => void persist());
   }
+
+  // Flush pending edits on unmount (note switch / parent teardown) — declared
+  // AFTER `runnerRef` is initialized so cleanup never captures `null`.
+  useEffect(() => {
+    mountedRef.current = true;
+    const runner = runnerRef.current;
+    return () => {
+      mountedRef.current = false;
+      runner?.flush();
+    };
+  }, []);
 
   const update = (patch: Partial<EditorDraft>): void => {
     setDraft((cur) => {
@@ -179,7 +183,7 @@ export function NoteEditorDialog({
     runnerRef.current?.trigger();
   };
 
-  /** Flush pending edits, then close (never drop work silently). */
+  /** Flush pending edits BEFORE closing (never drop work silently). */
   const close = useCallback(() => {
     if (closedRef.current) return;
     closedRef.current = true;

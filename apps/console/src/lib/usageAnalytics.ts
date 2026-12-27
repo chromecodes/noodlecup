@@ -281,7 +281,7 @@ export function buildTokenMixSegments(overall: UsageOverallTotals): MixSegment[]
   }));
 }
 
-/** Distinct, token-based colors for the provider cost-mix strip (zero hex). */
+/** Distinct, token-based colors shared by multi-provider area charts & mix strip (zero hex). */
 const COST_MIX_PALETTE: readonly string[] = [
   "var(--primary)",
   "var(--success)",
@@ -290,6 +290,73 @@ const COST_MIX_PALETTE: readonly string[] = [
   "color-mix(in oklch, var(--success) 45%, var(--muted-foreground))",
   "color-mix(in oklch, var(--warning) 45%, var(--muted-foreground))",
 ];
+
+export interface ProviderSeriesMeta {
+  profileId: string;
+  label: string;
+  color: string;
+  /** Safe SVG gradient id (no colons/spaces). */
+  gradientId: string;
+}
+
+export interface ProviderSeriesResult {
+  series: ProviderSeriesMeta[];
+  data: Array<Record<string, string | number | null>>;
+  /** True when buckets carry `byProvider` slices from the server. */
+  hasPerProvider: boolean;
+}
+
+/**
+ * Builds multi-provider AreaChart series for either `tokens` or `cost`.
+ * - Providers are ordered by total metric descending so the largest stays
+ *   visually readable; all used providers are included.
+ * - Per-bucket honesty rule: if the provider had `0` events in that bucket
+ *   (or the bucket itself was empty), value is `0` so sparse AreaCharts draw
+ *   clean peaks; if the provider had `> 0` events with `null` metric, value
+ *   stays `null` (honest gap, never fabricated as zero).
+ */
+export function buildProviderSeriesData(
+  buckets: readonly UsageBucket[],
+  providers: readonly UsageProviderRow[],
+  metric: UsageMetric,
+): ProviderSeriesResult {
+  const hasPerProvider = buckets.some((b) => b.byProvider && Object.keys(b.byProvider).length > 0);
+  if (!hasPerProvider || providers.length === 0) {
+    return { series: [], data: [], hasPerProvider: false };
+  }
+
+  const pickRowTotal = (p: UsageProviderRow): number =>
+    metric === "cost" ? (p.costUsd ?? -1) : (p.totalTokens ?? -1);
+
+  const ordered = [...providers]
+    .filter((p) => {
+      if (metric === "cost") return p.costUsd !== null || p.eventCount > 0;
+      return p.totalTokens !== null || p.eventCount > 0;
+    })
+    .sort((a, b) => pickRowTotal(b) - pickRowTotal(a));
+
+  const series: ProviderSeriesMeta[] = ordered.map((p, i) => ({
+    profileId: p.profileId,
+    label: p.profileName,
+    color: COST_MIX_PALETTE[i % COST_MIX_PALETTE.length]!,
+    gradientId: `ncUsageProv_${metric}_${i}`,
+  }));
+
+  const data = buckets.map((b) => {
+    const point: Record<string, string | number | null> = { label: b.label };
+    for (const s of series) {
+      const slice = b.byProvider?.[s.profileId];
+      if (!slice || slice.eventCount === 0) {
+        point[s.profileId] = 0;
+      } else {
+        point[s.profileId] = metric === "cost" ? slice.costUsd : slice.totalTokens;
+      }
+    }
+    return point;
+  });
+
+  return { series, data, hasPerProvider: true };
+}
 
 /**
  * Cost-mode mix strip: honest provider cost share (harnesses never report

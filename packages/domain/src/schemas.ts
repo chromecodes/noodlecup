@@ -231,6 +231,14 @@ export const UsageOverallTotalsSchema = z.object({
 export type UsageOverallTotals = z.infer<typeof UsageOverallTotalsSchema>;
 
 /** One real time-series bucket (hourly or daily) inside the window. */
+/** One provider's slice inside a time-series bucket (drives multi-provider area charts). */
+export const UsageBucketProviderSchema = z.object({
+  totalTokens: z.number().nullable(),
+  costUsd: z.number().nullable(),
+  eventCount: z.number().int().nonnegative(),
+});
+export type UsageBucketProvider = z.infer<typeof UsageBucketProviderSchema>;
+
 export const UsageBucketSchema = z.object({
   key: z.string(),
   label: z.string(),
@@ -240,6 +248,7 @@ export const UsageBucketSchema = z.object({
   outputTokens: z.number().nullable(),
   costUsd: z.number().nullable(),
   eventCount: z.number().int().nonnegative(),
+  byProvider: z.record(z.string(), UsageBucketProviderSchema).optional(),
 });
 export type UsageBucket = z.infer<typeof UsageBucketSchema>;
 
