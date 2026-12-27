@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -19,6 +19,8 @@ import {
 } from "lucide-react";
 import type { OpenInAppInput } from "@noodlecup/domain";
 import { api, ApiError, isMissingEndpoint } from "../../api.js";
+import { apiErrorMessage, isMissingRouteFailure } from "../../lib/apiErrors.js";
+import { normalizeProjectFilePath } from "../../lib/fileLinks.js";
 import type { ProjectFileContent } from "../../lib/phaseT9Types.js";
 import type { ProjectFileEntry } from "../../lib/projectFiles.js";
 import {
@@ -51,6 +53,8 @@ const OPEN_IN_APPS: Array<{ app: OpenInAppInput["app"]; label: string; icon: typ
 export interface FileOpenRequest {
   path: string;
   token: number;
+  /** Target project for links clicked in a panel tab of another project. */
+  projectId?: string | null;
 }
 
 /**
@@ -85,22 +89,43 @@ export function FilesTab({
   /** 403 from the secret-file denylist — calm banner, not an error. */
   const [secretBlocked, setSecretBlocked] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+  /** Cross-project request override, bound to the `projectId` prop it arrived under. */
+  const [projectOverride, setProjectOverride] = useState<{ forProjectId: string | null; projectId: string } | null>(null);
+  const effectiveProjectId =
+    projectOverride && projectOverride.forProjectId === projectId ? projectOverride.projectId : projectId;
+  const handledRequestRef = useRef<number | null>(null);
+  const openSeqRef = useRef(0);
+  const prevProjectIdRef = useRef(projectId);
+
+  // Caller switched the active project: drop any request override + old viewer state.
+  useEffect(() => {
+    if (prevProjectIdRef.current === projectId) return;
+    prevProjectIdRef.current = projectId;
+    openSeqRef.current += 1;
+    setProjectOverride(null);
+    setSelectedPath(null);
+    setFile(null);
+    setFileError(null);
+    setSecretBlocked(null);
+    setEntries(null);
+    setExpanded(new Set());
+  }, [projectId]);
 
   const loadTree = useCallback(() => {
-    if (!projectId) {
+    if (!effectiveProjectId) {
       setEntries(null);
       return;
     }
     setLoadingTree(true);
     void api
-      .projectFiles(projectId, "", 500)
+      .projectFiles(effectiveProjectId, "", 500)
       .then((res) => {
         const list = res.ok && res.data ? res.data : [];
         setEntries(list);
       })
       .catch(() => setEntries([]))
       .finally(() => setLoadingTree(false));
-  }, [projectId]);
+  }, [effectiveProjectId]);
 
   useEffect(() => {
     loadTree();
@@ -128,9 +153,20 @@ export function FilesTab({
   }, []);
 
   const openFile = useCallback(
-    async (path: string) => {
-      if (!projectId) return;
-      const clean = path.replace(/\\/g, "/").replace(/^\/+/, "");
+    async (path: string, targetProjectId?: string | null) => {
+      const pid = targetProjectId ?? effectiveProjectId;
+      if (!pid) return;
+      const clean = normalizeProjectFilePath(path);
+      const seq = (openSeqRef.current += 1);
+      setSecretBlocked(null);
+      setFileError(null);
+      setFile(null);
+      if (!clean) {
+        setSelectedPath(null);
+        setFileLoading(false);
+        setFileError("This file path is not safe to open inside the project.");
+        return;
+      }
       setSelectedPath(clean);
       setExpanded((cur) => {
         const ancestors = ancestorFolders(clean);
@@ -140,50 +176,64 @@ export function FilesTab({
         return next;
       });
       setFileLoading(true);
-      setSecretBlocked(null);
-      setFileError(null);
-      setFile(null);
       try {
-        const res = await api.projectFile(projectId, clean);
+        const res = await api.projectFile(pid, clean);
+        if (seq !== openSeqRef.current) return;
         if (res.ok && res.data) {
           setFile(res.data);
         } else {
-          setFileError("This file could not be read.");
+          setFileError("Not available on this server yet — the file read seam ships with a newer Noodlecup server.");
         }
       } catch (e: unknown) {
+        if (seq !== openSeqRef.current) return;
         if (e instanceof ApiError && e.status === 403) {
           setSecretBlocked(clean);
-        } else if (isMissingEndpoint(e)) {
+        } else if (e instanceof ApiError && isMissingRouteFailure(e.status, e.json)) {
           setFileError("Not available on this server yet — the file read seam ships with a newer Noodlecup server.");
         } else {
-          setFileError(e instanceof Error ? e.message : String(e));
+          setFileError(apiErrorMessage(e, "This file could not be read."));
         }
       } finally {
-        setFileLoading(false);
+        if (seq === openSeqRef.current) setFileLoading(false);
       }
     },
-    [projectId],
+    [effectiveProjectId],
   );
 
   // React to external file-open requests (e.g. clicking a file link in chat).
   useEffect(() => {
-    if (!openFileRequest || !projectId) return;
-    void openFile(openFileRequest.path);
-  }, [openFileRequest?.token, openFileRequest?.path, projectId, openFile]);
+    if (!openFileRequest) return;
+    if (handledRequestRef.current === openFileRequest.token) return;
+    handledRequestRef.current = openFileRequest.token;
+    const requestedProjectId = openFileRequest.projectId ?? projectId;
+    if (!requestedProjectId) {
+      setSelectedPath(null);
+      setFile(null);
+      setSecretBlocked(null);
+      setFileError("This file link has no project to open.");
+      return;
+    }
+    if (requestedProjectId !== projectId) {
+      setProjectOverride({ forProjectId: projectId, projectId: requestedProjectId });
+    } else {
+      setProjectOverride(null);
+    }
+    void openFile(openFileRequest.path, requestedProjectId);
+  }, [openFileRequest, projectId, openFile]);
 
   const handleOpenInApp = async (app: OpenInAppInput["app"]) => {
-    if (!projectId || !selectedPath) return;
+    if (!effectiveProjectId || !selectedPath) return;
     try {
-      await api.openProjectInPath(projectId, { app, path: selectedPath });
+      await api.openProjectInPath(effectiveProjectId, { app, path: selectedPath });
     } catch (e: unknown) {
       if (isMissingEndpoint(e)) {
         try {
-          await api.openProjectInApp(projectId, app);
-        } catch (e2) {
-          onError?.(e2 instanceof Error ? e2.message : String(e2));
+          await api.openProjectInApp(effectiveProjectId, app);
+        } catch (e2: unknown) {
+          onError?.(apiErrorMessage(e2, "Could not open the external app."));
         }
       } else {
-        onError?.(e instanceof Error ? e.message : String(e));
+        onError?.(apiErrorMessage(e, "Could not open the external app."));
       }
     }
   };
@@ -212,7 +262,7 @@ export function FilesTab({
     onInsertComposerText(`From \`${file.path}\`:\n\n\`\`\`${extOf(file.path)}\n${body}\n\`\`${truncatedNote}`);
   };
 
-  if (!projectId) {
+  if (!effectiveProjectId) {
     return (
       <div className="flex h-full items-center justify-center px-4 text-center text-xs text-[var(--muted-foreground)]">
         Open a thread with a project to browse its files.
@@ -352,8 +402,43 @@ export function FilesTab({
               <span>Loading…</span>
             </div>
           ) : fileError ? (
-            <div className="flex h-full items-center justify-center px-4 text-center text-xs text-[var(--subtle-foreground)]">
-              {fileError}
+            <div className="flex h-full items-center justify-center p-4">
+              <Alert variant="destructive" className="max-w-md flex-col items-stretch gap-2 text-xs">
+                <div className="flex items-start gap-2">
+                  <FileSearch className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="min-w-0 flex-1 break-words">{fileError}</span>
+                </div>
+                {selectedPath ? (
+                  <div className="flex flex-wrap items-center gap-1.5 pl-5">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => void openFile(selectedPath)}
+                      title="Retry reading this file"
+                    >
+                      <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                      <span>Retry</span>
+                    </Button>
+                    <Menu>
+                      <MenuTrigger
+                        className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[10px] font-medium text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                        title="Open in external app"
+                      >
+                        <Code className="h-3 w-3" aria-hidden="true" />
+                        <span>Open in…</span>
+                      </MenuTrigger>
+                      <MenuContent side="bottom" align="start" className="min-w-[160px]">
+                        {OPEN_IN_APPS.map(({ app, label, icon: Icon }) => (
+                          <MenuItem key={app} onClick={() => void handleOpenInApp(app)}>
+                            <Icon className="h-3.5 w-3.5 text-[var(--muted-foreground)]" aria-hidden="true" />
+                            <span>{label}</span>
+                          </MenuItem>
+                        ))}
+                      </MenuContent>
+                    </Menu>
+                  </div>
+                ) : null}
+              </Alert>
             </div>
           ) : file === null ? (
             <div className="flex h-full items-center justify-center px-4 text-center text-xs text-[var(--muted-foreground)]">

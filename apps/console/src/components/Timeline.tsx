@@ -518,6 +518,7 @@ export function Timeline({
                           <ProcessLoopBlock
                             item={item}
                             onAnalyze={() => openLoopAnalysis(item, next?.kind === "assistant" ? next.text : undefined)}
+                            {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
                             {...(onOpenFileReference ? { onOpenFileReference } : {})}
                           />
                         );
@@ -592,7 +593,11 @@ export function Timeline({
                           <Alert variant="destructive" className="text-sm">
                             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                             <span>
-                              <FileReferenceText text={item.message} {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})} />
+                              <FileReferenceText
+                                text={item.message}
+                                {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
+                                {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
+                              />
                             </span>
                           </Alert>
                         );

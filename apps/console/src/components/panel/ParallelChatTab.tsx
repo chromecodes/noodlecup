@@ -1,9 +1,17 @@
 import { useMemo, useState } from "react";
 import { MessagesSquare, Plus } from "lucide-react";
-import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
+import type {
+  GitStatus,
+  OpenInAppInput,
+  ProfileDiscovery,
+  ProfileRecord,
+  ProjectRecord,
+  ThreadRecord,
+} from "@noodlecup/domain";
 import { formatMessageWithAttachments, type DraftAttachment } from "../../lib/attachments.js";
+import type { FileReference } from "../../lib/fileLinks.js";
 import { useThreadSession } from "../../state/useThreadSession.js";
-import type { OpenFileInPanelHandler, OpenInAppHandler } from "../FileReferenceLink.js";
+import type { FileLinkContext, OpenFileInPanelHandler, OpenInAppHandler } from "../FileReferenceLink.js";
 import { Composer } from "../Composer.js";
 import { ComposerStatusBar } from "../ComposerStatusBar.js";
 import { Timeline } from "../Timeline.js";
@@ -54,12 +62,25 @@ export function ParallelChatTab({
   const [composer, setComposer] = useState("");
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
 
+  const linkProjectId =
+    session.thread?.projectId ?? threads.find((t) => t.id === threadId)?.projectId ?? null;
   const project = useMemo(
-    () => (session.thread?.projectId ? projects.find((p) => p.id === session.thread?.projectId) ?? null : null),
-    [projects, session.thread],
+    () => (linkProjectId ? projects.find((p) => p.id === linkProjectId) ?? null : null),
+    [projects, linkProjectId],
   );
-  const gitStatus = session.thread?.projectId ? gitStatuses[session.thread.projectId] ?? null : null;
+  const gitStatus = linkProjectId ? gitStatuses[linkProjectId] ?? null : null;
   const activeProfile = profiles.find((p) => p.id === session.thread?.profileId) ?? null;
+  // File links inside this tab belong to THIS thread/project, not the main workspace thread.
+  const fileLinkContext: FileLinkContext = {
+    ...(threadId ? { threadId } : {}),
+    ...(linkProjectId ? { projectId: linkProjectId } : {}),
+  };
+  const handleOpenFileInPanel = onOpenFileInPanel
+    ? (ref: FileReference) => onOpenFileInPanel(ref, fileLinkContext)
+    : undefined;
+  const handleOpenFileReference = onOpenFileReference
+    ? (app: OpenInAppInput["app"], ref: FileReference) => onOpenFileReference(app, ref, fileLinkContext)
+    : undefined;
 
   const handleSend = async () => {
     const payload = formatMessageWithAttachments(composer, attachments);
@@ -150,8 +171,8 @@ export function ParallelChatTab({
           onPermission={async (reqId, decision) => { await session.respondPermission(reqId, decision); }}
           onAskAI={(prompt) => setComposer(prompt)}
           projectRootPath={project?.rootPath ?? null}
-          {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
-          {...(onOpenFileReference ? { onOpenFileReference } : {})}
+          {...(handleOpenFileInPanel ? { onOpenFileInPanel: handleOpenFileInPanel } : {})}
+          {...(handleOpenFileReference ? { onOpenFileReference: handleOpenFileReference } : {})}
           {...(onOpenThread ? { onOpenThread } : {})}
         />
         {session.thread ? (

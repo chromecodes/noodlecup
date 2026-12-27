@@ -1,5 +1,5 @@
-import { Children, isValidElement, useMemo, type ReactNode } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import { Children, createContext, isValidElement, useContext, useMemo, type ReactNode } from "react";
+import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeHighlight from "rehype-highlight";
@@ -18,9 +18,28 @@ import {
   type OpenInAppHandler,
 } from "../FileReferenceLink.js";
 import { cn } from "../../lib/cn.js";
-import { FILE_LINK_SCHEME, fileBasename, parseFileLinkHref, parseMarkdownFileHref } from "../../lib/fileLinks.js";
+import {
+  FILE_LINK_SCHEME,
+  fileBasename,
+  parseFileLinkHref,
+  parseInlineCodeFileReference,
+  parseMarkdownFileHref,
+  shouldPreserveLinkHref,
+} from "../../lib/fileLinks.js";
 import { THREAD_LINK_SCHEME, parseThreadLinkHref } from "../../lib/subagents.js";
 import { decorateProseText } from "../../lib/markdownDecorators.js";
+
+/**
+ * react-markdown's default urlTransform rewrites every custom/local scheme
+ * (`file:`, `noodlecup-file:`, `noodlecup-thread:`) to `""`, which made file
+ * links inert before our `a` renderer ever ran. Preserve those schemes and
+ * delegate everything else (https/mailto/unsafe) to the default sanitizer.
+ */
+const markdownUrlTransform: UrlTransform = (url) =>
+  shouldPreserveLinkHref(url) ? url : defaultUrlTransform(url);
+
+/** True while rendering children of a fenced/indented `<pre>` block. */
+const InPreContext = createContext(false);
 
 export interface MarkdownRendererProps {
   text: string;
@@ -192,14 +211,46 @@ function MarkdownContent({
             return (
               <BlockErrorBoundary>
                 <CalloutBlock kind={kind} title={title} raw={code}>
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{bodyText}</ReactMarkdown>
+                  <MarkdownContent
+                    text={transformCallouts(bodyText)}
+                    deferFence={deferFence}
+                    deferMath={deferMath}
+                    streaming={streaming}
+                    projectRootPath={projectRootPath}
+                    {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
+                    {...(onOpenFileReference ? { onOpenFileReference } : {})}
+                    {...(onOpenThread ? { onOpenThread } : {})}
+                  />
                 </CalloutBlock>
               </BlockErrorBoundary>
             );
           }
-          return <RichCodeBlock code={code} lang={lang || undefined}><pre>{children}</pre></RichCodeBlock>;
+          return (
+            <RichCodeBlock code={code} lang={lang || undefined}>
+              <pre>
+                <InPreContext.Provider value={true}>{children}</InPreContext.Provider>
+              </pre>
+            </RichCodeBlock>
+          );
         },
-        code: ({ className, children }) => <code className={className}>{children}</code>,
+        code: function CodeSpan({ className: codeClassName, children: codeChildren }) {
+          const inPre = useContext(InPreContext);
+          if (!inPre && (onOpenFileInPanel || onOpenFileReference)) {
+            const raw = nodeText(codeChildren);
+            const ref = parseInlineCodeFileReference(raw, projectRootPath);
+            if (ref) {
+              return (
+                <FileReferenceLink
+                  reference={ref}
+                  displayLabel={raw.trim()}
+                  {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
+                  {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
+                />
+              );
+            }
+          }
+          return <code className={codeClassName}>{codeChildren}</code>;
+        },
         table: ({ children }) => {
           const rows = extractRows(children);
           return <RichTable rows={rows}>{children}</RichTable>;
@@ -294,6 +345,7 @@ function MarkdownContent({
     <ReactMarkdown
       remarkPlugins={[remarkGfm, remarkMath]}
       rehypePlugins={[rehypeHighlight]}
+      urlTransform={markdownUrlTransform}
       components={components}
     >
       {text}

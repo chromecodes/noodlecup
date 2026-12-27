@@ -766,11 +766,26 @@ export const api = {
    * (`.env*`, keys, certs) answer 403 — callers render a calm banner. GET
    * reads degrade via `optionalReq`.
    */
-  projectFile: (projectId: string, path: string) =>
-    optionalReq<ProjectFileContent>(
-      "GET",
-      `/api/projects/${encodeURIComponent(projectId)}/file?path=${encodeURIComponent(path)}`,
-    ),
+  projectFile: async (projectId: string, path: string): Promise<Optional<ProjectFileContent>> => {
+    try {
+      return {
+        ok: true,
+        data: await req<ProjectFileContent>(
+          "GET",
+          `/api/projects/${encodeURIComponent(projectId)}/file?path=${encodeURIComponent(path)}`,
+        ),
+      };
+    } catch (e: unknown) {
+      // Only a genuinely absent route / 501 / network failure degrades; real
+      // 404s (`file not found`, `project not found`) must surface honestly.
+      if (e instanceof ApiError) {
+        if (isMissingRouteFailure(e.status, e.json)) return { ok: false, data: null };
+        throw e;
+      }
+      if (e instanceof TypeError) return { ok: false, data: null };
+      throw e;
+    }
+  },
   listDevScripts: (projectId: string) =>
     optionalReq<ProjectDevScript[]>("GET", `/api/projects/${encodeURIComponent(projectId)}/dev-scripts`),
   /** Explicit loopback port kill (server validates PID ownership + audits). */
@@ -874,6 +889,7 @@ export interface QueuedMessageRecord {
   createdAt?: number;
 }
 
+import { isMissingRouteFailure } from "./lib/apiErrors.js";
 import { normalizeProjectFilesResponse, type ProjectFileEntry } from "./lib/projectFiles.js";
 export type { ProjectFileEntry };
 

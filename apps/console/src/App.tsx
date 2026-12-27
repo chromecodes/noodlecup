@@ -15,6 +15,7 @@ import { ManageProjectsDialog } from "./components/ManageProjectsDialog.js";
 import { MessageQueueBar } from "./components/MessageQueueBar.js";
 import { NewThreadView, type NewThreadDraft } from "./components/NewThreadView.js";
 import { RightPanel, UniversalSubActions, type RightPanelDeps } from "./components/RightPanel.js";
+import type { FileLinkContext } from "./components/FileReferenceLink.js";
 import type { FileOpenRequest } from "./components/panel/FilesTab.js";
 import { FourColumnShell } from "./components/shell/FourColumnShell.js";
 import { BlockErrorBoundary } from "./components/markdown/BlockErrorBoundary.js";
@@ -97,6 +98,22 @@ const initialDraft = (): NewThreadDraft => ({
 
 export function App() {
   const ws = useWorkspace();
+  // Latest workspace values for stable file-link callbacks (no stale closure
+  // when a link is clicked after threads/projects refresh or the thread changes).
+  const fileLinkWorkspaceRef = useRef({
+    threads: ws.threads,
+    activeThread: ws.activeThread,
+    activeThreadId: ws.activeThreadId,
+    activeProject: ws.activeProject,
+    setError: ws.setError,
+  });
+  fileLinkWorkspaceRef.current = {
+    threads: ws.threads,
+    activeThread: ws.activeThread,
+    activeThreadId: ws.activeThreadId,
+    activeProject: ws.activeProject,
+    setError: ws.setError,
+  };
   const [theme, setTheme] = useState<ThemeMode>(readThemePref);
   // Canonical 4-column shell layout, persisted per module (`noodlecup:shell-layout`).
   const [shellPrefs, setShellPrefs] = useState<ShellLayoutPrefs>(() => readShellLayoutPrefs());
@@ -140,6 +157,9 @@ export function App() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [focusToken, setFocusToken] = useState(0);
   const [searchRequestToken, setSearchRequestToken] = useState(0);
+  /** Transient request that opens a clicked chat file link directly in the Files tab. */
+  const [fileOpenRequest, setFileOpenRequest] = useState<FileOpenRequest | null>(null);
+  const fileOpenTokenRef = useRef(0);
 
   // --- Per-thread composer draft persistence (blueprint §4.2.1) ---
   // Restore on thread switch, debounced save on change, clear on send. The
@@ -238,6 +258,9 @@ export function App() {
   // (or the default on first open). The <RightPanel key={threadId}> remount
   // swaps all tab contents with it.
   useEffect(() => {
+    // A pending file-open request belongs to the previous thread's panel; drop
+    // it so the newly keyed FilesTab never re-applies a stale cross-project open.
+    setFileOpenRequest(null);
     setRightPanel(resolveThreadPanelState(ws.activeThreadId, globalPanelRef.current, perThreadPanelsRef.current));
   }, [ws.activeThreadId]);
 
@@ -722,30 +745,24 @@ export function App() {
     selectModule("chat");
   };
 
-  /** Transient request that opens a clicked chat file link directly in the Files tab. */
-  const [fileOpenRequest, setFileOpenRequest] = useState<FileOpenRequest | null>(null);
-  const fileOpenTokenRef = useRef(0);
-
-  const handleOpenFileInPanel = useCallback(
-    (ref: FileReference) => {
-      if (ref.insideProject === false) {
-        void handleOpenFileReference("vscode", ref);
-        return;
-      }
-      fileOpenTokenRef.current += 1;
-      setFileOpenRequest({ path: ref.path, token: fileOpenTokenRef.current });
-      // Focus existing Files tab or add one, and open the right panel.
-      const current = rightPanelRef.current;
-      const existingFilesTab = current.tabs.find((t) => t.kind === "files");
-      if (existingFilesTab) {
-        applyRightPanel({ ...current, open: true, activeTabId: existingFilesTab.id });
+  /** Resolve which thread/project a clicked link belongs to (context wins). */
+  const resolveFileLinkTarget = useCallback((context?: FileLinkContext) => {
+    const latest = fileLinkWorkspaceRef.current;
+    const contextThreadId = context?.threadId || null;
+    const threadId = contextThreadId ?? latest.activeThreadId;
+    let projectId: string | null = context?.projectId || null;
+    if (!projectId) {
+      if (contextThreadId) {
+        const thread =
+          latest.threads.find((t) => t.id === contextThreadId) ??
+          (latest.activeThreadId === contextThreadId ? latest.activeThread : null);
+        projectId = thread?.projectId ?? null;
       } else {
-        applyRightPanel(addPanelTab(current, { id: newTabId(), kind: "files", title: "Files" }));
+        projectId = latest.activeThread?.projectId ?? latest.activeProject?.id ?? null;
       }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
-  );
+    }
+    return { threadId: threadId ?? null, projectId };
+  }, []);
 
   /** Delete a thread and drop its preserved right-panel layout (no orphans). */
   const handleDeleteThread = (id: string) => {
@@ -779,15 +796,15 @@ export function App() {
   };
 
   /** Surface a server error's own message (never the raw fetch wrapper). */
-  const reportApiError = (e: unknown) => {
-    ws.setError(
+  const reportApiError = useCallback((e: unknown) => {
+    fileLinkWorkspaceRef.current.setError(
       e instanceof ApiError && typeof e.json?.error === "string" && e.json.error.length > 0
         ? e.json.error
         : e instanceof Error
           ? e.message
           : String(e),
     );
-  };
+  }, []);
 
   /**
    * Safe server-backed launcher: VS Code / Cursor / Zed / OS file manager.
@@ -825,32 +842,65 @@ export function App() {
    * worktree first (with path/line/column), then project root, then the
    * app-only fallback for older servers.
    */
-  const handleOpenFileReference = async (app: OpenInAppInput["app"], ref: FileReference) => {
-    const threadId = ws.activeThreadId;
-    const projectId = ws.activeThread?.projectId ?? null;
-    const payload = buildOpenInPayload(ref, app);
-    try {
-      if (threadId) {
-        await api.openThreadIn(threadId, payload);
-        return;
-      }
-      if (projectId) {
-        await api.openProjectInPath(projectId, payload);
-        return;
-      }
-      ws.setError("This thread has no project to open.");
-    } catch (e: unknown) {
-      if (isMissingEndpoint(e) && projectId) {
-        try {
-          await api.openProjectInApp(projectId, app);
-        } catch (e2: unknown) {
-          reportApiError(e2);
+  const handleOpenFileReference = useCallback(
+    async (app: OpenInAppInput["app"], ref: FileReference, context?: FileLinkContext) => {
+      const target = resolveFileLinkTarget(context);
+      const payload = buildOpenInPayload(ref, app);
+      try {
+        if (target.threadId) {
+          await api.openThreadIn(target.threadId, payload);
+          return;
         }
-      } else {
-        reportApiError(e);
+        if (target.projectId) {
+          await api.openProjectInPath(target.projectId, payload);
+          return;
+        }
+        fileLinkWorkspaceRef.current.setError("This file link has no project or thread to open.");
+      } catch (e: unknown) {
+        if (isMissingEndpoint(e) && target.projectId) {
+          try {
+            await api.openProjectInApp(target.projectId, app);
+          } catch (e2: unknown) {
+            reportApiError(e2);
+          }
+        } else {
+          reportApiError(e);
+        }
       }
-    }
-  };
+    },
+    [reportApiError, resolveFileLinkTarget],
+  );
+
+  const handleOpenFileInPanel = useCallback(
+    (ref: FileReference, context?: FileLinkContext) => {
+      // Directories and out-of-project absolute targets cannot be read in the
+      // Files tab; send those through the external-app launcher for the origin.
+      if (ref.insideProject === false || ref.isDirectory) {
+        void handleOpenFileReference("vscode", ref, context);
+        return;
+      }
+      const target = resolveFileLinkTarget(context);
+      if (!target.projectId) {
+        fileLinkWorkspaceRef.current.setError("This file link has no project to open.");
+        return;
+      }
+      fileOpenTokenRef.current += 1;
+      setFileOpenRequest({
+        path: ref.path,
+        token: fileOpenTokenRef.current,
+        projectId: target.projectId,
+      });
+      // Focus existing Files tab or add one, and open the right panel.
+      const current = rightPanelRef.current;
+      const existingFilesTab = current.tabs.find((t) => t.kind === "files");
+      if (existingFilesTab) {
+        applyRightPanel({ ...current, open: true, activeTabId: existingFilesTab.id });
+      } else {
+        applyRightPanel(addPanelTab(current, { id: newTabId(), kind: "files", title: "Files" }));
+      }
+    },
+    [applyRightPanel, handleOpenFileReference, resolveFileLinkTarget],
+  );
 
   /**
    * Right-panel Parallel Chat: create a fresh thread (same project/profile as

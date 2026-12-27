@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { join, normalize, resolve, sep } from "node:path";
+import { isAbsolute, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, stat } from "node:fs/promises";
@@ -1197,11 +1197,14 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       ? repos.tickets.list({ projectId: thread.projectId }).find((t) => t.threadId === id && t.worktreePath)
       : undefined;
     const rootPath = ticket?.worktreePath ?? project?.rootPath ?? null;
-    if (!rootPath) return reply.code(404).send(bad(404, "thread has no project or worktree path"));
     const p = parse(OpenInAppInputSchema, req.body ?? {});
     if (!p.success) return reply.code(400).send(bad(400, "invalid open-in payload"));
     const data = p.data!;
-    const result = openProjectInApp(rootPath, data.app, {
+    const hasAbsolutePath = typeof data.path === "string" && isAbsolute(data.path);
+    if (!rootPath && !hasAbsolutePath) {
+      return reply.code(404).send(bad(404, "thread has no project or worktree path"));
+    }
+    const result = openProjectInApp(rootPath ?? "", data.app, {
       ...(data.path !== undefined ? { path: data.path } : {}),
       ...(data.line !== undefined ? { line: data.line } : {}),
       ...(data.column !== undefined ? { column: data.column } : {}),

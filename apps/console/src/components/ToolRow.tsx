@@ -4,7 +4,7 @@ import { formatToolAction, type ToolCategory } from "../lib/processFormat.js";
 import type { TimelineItem } from "../lib/timeline.js";
 import { extractToolImages, type ToolImagePreview } from "../lib/toolMedia.js";
 import { CopyButton } from "./CopyButton.js";
-import { FileReferenceText, type OpenInAppHandler } from "./FileReferenceLink.js";
+import { FileReferenceText, type OpenFileInPanelHandler, type OpenInAppHandler } from "./FileReferenceLink.js";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.js";
 import { Dialog, DialogContent } from "./ui/dialog.js";
 
@@ -22,10 +22,13 @@ function CategoryIcon({ category }: { category: ToolCategory }) {
 
 export function ToolRow({
   item,
+  onOpenFileInPanel,
   onOpenFileReference,
 }: {
   item: Extract<TimelineItem, { kind: "tool" }>;
-  /** Phase T9 D1: clickable `file:line` references inside error output. */
+  /** Opens referenced files inside the right-panel Files tab. */
+  onOpenFileInPanel?: OpenFileInPanelHandler;
+  /** Phase T9 D1: clickable `file:line` references inside output/errors. */
   onOpenFileReference?: OpenInAppHandler;
 }) {
   const [open, setOpen] = useState(false);
@@ -99,12 +102,20 @@ export function ToolRow({
         ) : null}
         {item.output ? (
           <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-[var(--surface-recessed)] p-2 font-mono text-[11.5px] text-[var(--foreground)]">
-            {item.output}
+            <FileReferenceText
+              text={item.output}
+              {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
+              {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
+            />
           </pre>
         ) : null}
         {item.error ? (
           <div className="text-[var(--destructive-text)]">
-            <FileReferenceText text={item.error} {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})} />
+            <FileReferenceText
+              text={item.error}
+              {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
+              {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
+            />
           </div>
         ) : null}
       </CollapsibleContent>

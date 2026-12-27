@@ -4,7 +4,7 @@ import { formatDuration, groupStepsIntoPhases, type ProcessPhase } from "../lib/
 import type { ProcessStep } from "../lib/timeline.js";
 import { cn } from "../lib/cn.js";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.js";
-import type { OpenInAppHandler } from "./FileReferenceLink.js";
+import type { OpenFileInPanelHandler, OpenInAppHandler } from "./FileReferenceLink.js";
 import { ThoughtBlock } from "./ThoughtBlock.js";
 import { ToolRow } from "./ToolRow.js";
 
@@ -46,7 +46,15 @@ function PermissionStepRow({ item }: { item: Extract<ProcessStep, { kind: "permi
   );
 }
 
-function PhaseSection({ phase, onOpenFileReference }: { phase: ProcessPhase; onOpenFileReference?: OpenInAppHandler }) {
+function PhaseSection({
+  phase,
+  onOpenFileInPanel,
+  onOpenFileReference,
+}: {
+  phase: ProcessPhase;
+  onOpenFileInPanel?: OpenFileInPanelHandler;
+  onOpenFileReference?: OpenInAppHandler;
+}) {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const open = userOpen ?? (phase.streaming || phase.errorCount > 0);
 
@@ -79,7 +87,14 @@ function PhaseSection({ phase, onOpenFileReference }: { phase: ProcessPhase; onO
               case "thinking":
                 return <ThoughtBlock key={step.key} text={step.text} streaming={step.streaming} forceOpen={false} />;
               case "tool":
-                return <ToolRow key={step.key} item={step} {...(onOpenFileReference ? { onOpenFileReference } : {})} />;
+                return (
+                  <ToolRow
+                    key={step.key}
+                    item={step}
+                    {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
+                    {...(onOpenFileReference ? { onOpenFileReference } : {})}
+                  />
+                );
               case "permission":
                 return <PermissionStepRow key={step.key} item={step} />;
             }
@@ -96,7 +111,17 @@ function PhaseSection({ phase, onOpenFileReference }: { phase: ProcessPhase; onO
  * rail containing collapsible natural-language phase summaries and individual
  * single-line step rows.
  */
-export function ProcessLoopBlock({ item, onAnalyze, onOpenFileReference }: { item: ProcessLoopItem; onAnalyze?: () => void; onOpenFileReference?: OpenInAppHandler }) {
+export function ProcessLoopBlock({
+  item,
+  onAnalyze,
+  onOpenFileInPanel,
+  onOpenFileReference,
+}: {
+  item: ProcessLoopItem;
+  onAnalyze?: () => void;
+  onOpenFileInPanel?: OpenFileInPanelHandler;
+  onOpenFileReference?: OpenInAppHandler;
+}) {
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const open = userOpen ?? item.streaming;
   const phases = useMemo(() => groupStepsIntoPhases(item.steps), [item.steps]);
@@ -133,7 +158,12 @@ export function ProcessLoopBlock({ item, onAnalyze, onOpenFileReference }: { ite
       {open ? (
         <div className="ml-1.5 mt-1 space-y-1.5 border-l border-[var(--border-hairline)] pl-3">
           {phases.map((phase) => (
-            <PhaseSection key={phase.key} phase={phase} {...(onOpenFileReference ? { onOpenFileReference } : {})} />
+            <PhaseSection
+              key={phase.key}
+              phase={phase}
+              {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
+              {...(onOpenFileReference ? { onOpenFileReference } : {})}
+            />
           ))}
         </div>
       ) : null}

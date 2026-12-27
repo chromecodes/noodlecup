@@ -2,14 +2,18 @@ import { describe, expect, it } from "vitest";
 import {
   buildFileLinkHref,
   buildOpenInPayload,
+  decodeFileRefPath,
   fileBasename,
   findFileReferences,
   FILE_LINK_SCHEME,
   linkifyFileReferences,
+  normalizeProjectFilePath,
   parseFileLinkHref,
   parseFileReference,
   parseFileUri,
+  parseInlineCodeFileReference,
   parseMarkdownFileHref,
+  shouldPreserveLinkHref,
   splitTextByFileReferences,
 } from "./fileLinks.js";
 
@@ -294,5 +298,239 @@ describe("linkifyFileReferences bare file:/// URIs (Item 15)", () => {
     expect(linkifyFileReferences(inline)).toBe(inline);
     const fenced = "```\nfile:///home/me/proj/src/app.ts\n```";
     expect(linkifyFileReferences(fenced)).toBe(fenced);
+  });
+});
+
+describe("real thread patterns (thr_py3i8kdrkf)", () => {
+  const root = "/home/hameed/projects/my app";
+
+  it("resolves encoded spaces, route groups, and dot-directories inside the project", () => {
+    expect(
+      parseFileUri("file:///home/hameed/projects/my%20app/src/app/(client)/page.tsx#L42", root),
+    ).toEqual({
+      path: "src/app/(client)/page.tsx",
+      absolutePath: "/home/hameed/projects/my app/src/app/(client)/page.tsx",
+      insideProject: true,
+      line: 42,
+      column: null,
+      raw: "page.tsx",
+    });
+    expect(
+      parseFileUri(
+        "file:///home/hameed/projects/my%20app/PR%20Doc/.ai-export/build_context.py:12:3",
+        root,
+      ),
+    ).toMatchObject({
+      path: "PR Doc/.ai-export/build_context.py",
+      insideProject: true,
+      line: 12,
+      column: 3,
+      raw: "build_context.py",
+    });
+    expect(parseFileReference("src/app/(client)/page.tsx:42")).toMatchObject({
+      path: "src/app/(client)/page.tsx",
+      line: 42,
+      column: null,
+    });
+    expect(parseFileReference("src/app/[id]/page.tsx")).toMatchObject({
+      path: "src/app/[id]/page.tsx",
+      line: null,
+    });
+    expect(parseFileReference(".ai-export/build_context.py")).toMatchObject({
+      path: ".ai-export/build_context.py",
+      line: null,
+    });
+  });
+
+  it("marks encoded-space files and directories outside the project as external", () => {
+    const file = parseFileUri("file:///home/hameed/projects/other%20repo/README.md", root);
+    expect(file).toMatchObject({
+      path: "/home/hameed/projects/other repo/README.md",
+      absolutePath: "/home/hameed/projects/other repo/README.md",
+      insideProject: false,
+      raw: "README.md",
+    });
+    expect(file?.isDirectory).toBeUndefined();
+    const dir = parseFileUri("file:///home/hameed/projects/personal_doc", root);
+    expect(dir).toMatchObject({
+      path: "/home/hameed/projects/personal_doc",
+      absolutePath: "/home/hameed/projects/personal_doc",
+      insideProject: false,
+      isDirectory: true,
+      raw: "personal_doc",
+    });
+    const trailingDir = parseFileUri("file:///home/hameed/projects/personal_doc/", root);
+    expect(trailingDir).toMatchObject({
+      path: "/home/hameed/projects/personal_doc",
+      isDirectory: true,
+      insideProject: false,
+    });
+    expect(parseFileUri("file:///home/hameed/projects/personal_doc/../../etc/passwd")).toBeNull();
+    expect(parseFileUri("file:///home/hameed/projects/bad%E0%A4%A.md")).toBeNull();
+  });
+
+  it("parses relative and absolute markdown file hrefs with encoded spaces and parens", () => {
+    expect(parseMarkdownFileHref("PR%20Doc/notes.md", root)).toMatchObject({
+      path: "PR Doc/notes.md",
+      raw: "PR%20Doc/notes.md",
+      line: null,
+      column: null,
+    });
+    expect(parseMarkdownFileHref("src/app/(client)/page.tsx:42", root)).toMatchObject({
+      path: "src/app/(client)/page.tsx",
+      line: 42,
+    });
+    expect(
+      parseMarkdownFileHref("/home/hameed/projects/my%20app/PR%20Doc/.ai-export/doc.md:7", root),
+    ).toMatchObject({
+      path: "PR Doc/.ai-export/doc.md",
+      absolutePath: "/home/hameed/projects/my app/PR Doc/.ai-export/doc.md",
+      insideProject: true,
+      line: 7,
+    });
+    expect(parseMarkdownFileHref("/home/hameed/projects/my%20app/PR%20Doc", root)).toBeNull();
+    expect(parseMarkdownFileHref("file:///home/hameed/projects/personal_doc", root)).toMatchObject({
+      insideProject: false,
+      isDirectory: true,
+    });
+  });
+
+  it("preserves existing markdown links containing route-group parens and titles", () => {
+    const linked = "[page.tsx](file:///home/me/proj/src/app/(client)/page.tsx)";
+    expect(linkifyFileReferences(linked)).toBe(linked);
+    const titled = '[notes](file:///home/me/proj/PR%20Doc/notes.md "Notes (v2)")';
+    expect(linkifyFileReferences(titled)).toBe(titled);
+    const bracket = "[page](file:///home/me/proj/src/app/[id]/page.tsx)";
+    expect(linkifyFileReferences(bracket)).toBe(bracket);
+  });
+
+  it("linkifies balanced bare file:/// URIs with route groups, spaces, and line/column", () => {
+    expect(
+      linkifyFileReferences("See file:///home/me/proj/src/app/(client)/page.tsx:42 now."),
+    ).toBe(
+      "See [page.tsx:42](file:///home/me/proj/src/app/(client)/page.tsx:42) now.",
+    );
+    expect(
+      linkifyFileReferences("file:///home/me/my%20app/PR%20Doc/.ai-export/build_context.py:12:3"),
+    ).toBe(
+      "[build_context.py:12:3](file:///home/me/my%20app/PR%20Doc/.ai-export/build_context.py:12:3)",
+    );
+    expect(
+      linkifyFileReferences("(see file:///home/me/proj/src/app/(client)/page.tsx)."),
+    ).toBe(
+      "(see [page.tsx](file:///home/me/proj/src/app/(client)/page.tsx)).",
+    );
+  });
+
+  it("linkifies relative paren, bracket, leading-dot, and percent-encoded paths in prose", () => {
+    const input = "Check src/app/(client)/page.tsx:42, .ai-export/build_context.py, and PR%20Doc/notes.md.";
+    const out = linkifyFileReferences(input);
+    expect(out).toContain(`[src/app/(client)/page.tsx:42](${FILE_LINK_SCHEME}://${encodeURIComponent("src/app/(client)/page.tsx:42")})`);
+    expect(out).toContain(`[.ai-export/build_context.py](${FILE_LINK_SCHEME}://${encodeURIComponent(".ai-export/build_context.py")})`);
+    expect(out).toContain(`[PR%20Doc/notes.md](${FILE_LINK_SCHEME}://${encodeURIComponent("PR%20Doc/notes.md")})`);
+  });
+
+  it("rejects version, duration, size, timestamp, and command-like tokens with path prefixes", () => {
+    for (const token of [
+      "logs/12.5s",
+      "perf/12.5ms",
+      "assets/3.5B",
+      "styles/10.5px",
+      "releases/26.14.0",
+      "tool/1.2.3-rc.1",
+      "trace/00:23:17.123Z",
+      "logs/2026-12-28T00:23:17.123Z",
+    ]) {
+      expect(parseFileReference(token), token).toBeNull();
+    }
+    const prose = "Speed logs/12.5s, size assets/3.5B, at trace/00:23:17.123Z and releases/26.14.0.";
+    expect(linkifyFileReferences(prose)).toBe(prose);
+    // Real files with numeric-looking ancestors still link.
+    expect(parseFileReference("logs/2026/report.md")).toMatchObject({ path: "logs/2026/report.md" });
+    expect(parseFileReference("src/v1.2.3/config.ts")).toMatchObject({ path: "src/v1.2.3/config.ts" });
+  });
+
+  it("parses only single-token inline-code file references", () => {
+    expect(parseInlineCodeFileReference("README.md")).toMatchObject({ path: "README.md", raw: "README.md" });
+    expect(parseInlineCodeFileReference("src/app/(client)/page.tsx")).toMatchObject({
+      path: "src/app/(client)/page.tsx",
+    });
+    expect(parseInlineCodeFileReference(".ai-export/build_context.py:12")).toMatchObject({
+      path: ".ai-export/build_context.py",
+      line: 12,
+    });
+    expect(parseInlineCodeFileReference("/abs/backup.tar.gz")).toMatchObject({
+      path: "/abs/backup.tar.gz",
+      absolutePath: "/abs/backup.tar.gz",
+      insideProject: false,
+    });
+    expect(parseInlineCodeFileReference("/abs/backup.tar.gz")?.isDirectory).toBeUndefined();
+    expect(
+      parseInlineCodeFileReference("file:///home/hameed/projects/my%20app/notes.md#L4", root),
+    ).toMatchObject({
+      path: "notes.md",
+      insideProject: true,
+      line: 4,
+    });
+    expect(parseInlineCodeFileReference("PR%20Doc/notes.md")).toMatchObject({ path: "PR Doc/notes.md" });
+
+    for (const nonFile of [
+      "git status",
+      "npm run build",
+      "pnpm --filter @noodlecup/console test",
+      "ls -la",
+      "cat src/app.ts:1",
+      "ls",
+      "Makefile",
+      "TODO",
+      "v1.2.3",
+      "12.5s",
+      "3.5B",
+      "../secrets.txt",
+      "https://example.com/a.ts",
+      "/etc/passwd",
+      "/tmp/",
+    ]) {
+      expect(parseInlineCodeFileReference(nonFile), nonFile).toBeNull();
+    }
+  });
+
+  it("preserves only custom local link schemes for ReactMarkdown urlTransform", () => {
+    expect(shouldPreserveLinkHref("file:///home/me/proj/a.ts")).toBe(true);
+    expect(shouldPreserveLinkHref(`${FILE_LINK_SCHEME}://src%2Fapp.ts%3A1`)).toBe(true);
+    expect(shouldPreserveLinkHref("noodlecup-thread://thr_123")).toBe(true);
+    expect(shouldPreserveLinkHref("https://example.com/a.ts")).toBe(false);
+    expect(shouldPreserveLinkHref("javascript:alert(1)")).toBe(false);
+    expect(shouldPreserveLinkHref("mailto:support")).toBe(false);
+    expect(shouldPreserveLinkHref("#section")).toBe(false);
+  });
+});
+
+describe("path normalization for FilesTab", () => {
+  it("decodes percent escapes and normalizes separators once", () => {
+    expect(normalizeProjectFilePath("PR%20Doc/notes.md")).toBe("PR Doc/notes.md");
+    expect(normalizeProjectFilePath("src\\app\\(client)\\page.tsx")).toBe("src/app/(client)/page.tsx");
+    expect(normalizeProjectFilePath("./src/app.ts")).toBe("src/app.ts");
+    expect(normalizeProjectFilePath("src//app.ts/")).toBe("src/app.ts");
+    expect(normalizeProjectFilePath("%2520.md")).toBe("%20.md");
+    expect(decodeFileRefPath("PR%20Doc//file.ts")).toBe("PR Doc/file.ts");
+  });
+
+  it("rejects absolute, drive, control, scheme, and traversal paths after decoding", () => {
+    for (const unsafe of [
+      "",
+      "   ",
+      "../secrets.txt",
+      "src/%2e%2e/%2e%2e/etc/passwd",
+      "src/./app.ts",
+      "/etc/passwd",
+      "%2Fetc%2Fpasswd",
+      "C:%5CWindows%5Cwin.ini",
+      "file:///home/me/proj/a.ts",
+      "src/a%00.ts",
+      "src/a%0A.ts",
+    ]) {
+      expect(normalizeProjectFilePath(unsafe), unsafe).toBeNull();
+    }
   });
 });

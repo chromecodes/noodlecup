@@ -52,11 +52,27 @@ export function FileTypeIcon({
   return <Icon className={cn("h-3.5 w-3.5 shrink-0 opacity-90", className)} aria-hidden="true" />;
 }
 
+/**
+ * Optional origin context for a clicked file reference (e.g. a Parallel Chat
+ * tab whose thread belongs to a different project than the main workspace).
+ */
+export interface FileLinkContext {
+  threadId?: string | null;
+  projectId?: string | null;
+}
+
 /** Handler signature: which app + which validated reference to open. */
-export type OpenInAppHandler = (app: OpenInAppInput["app"], reference: FileReference) => void;
+export type OpenInAppHandler = (
+  app: OpenInAppInput["app"],
+  reference: FileReference,
+  context?: FileLinkContext,
+) => void;
 
 /** Handler signature: open a file reference directly inside the right-panel Files tab. */
-export type OpenFileInPanelHandler = (reference: FileReference) => void;
+export type OpenFileInPanelHandler = (
+  reference: FileReference,
+  context?: FileLinkContext,
+) => void;
 
 /**
  * One clickable file reference (T3-style inline pill with file-type icon).
@@ -72,6 +88,7 @@ export function FileReferenceLink({
   onOpenInApp,
   onOpenFile,
   displayLabel,
+  context,
   className,
 }: {
   reference: FileReference;
@@ -79,16 +96,24 @@ export function FileReferenceLink({
   onOpenFile?: OpenFileInPanelHandler;
   /** Optional readable label (e.g. basename for `file://` markdown links). */
   displayLabel?: string;
+  /** Optional origin thread/project for cross-project panel tabs. */
+  context?: FileLinkContext;
   className?: string;
 }) {
   const label = displayLabel?.trim() || (reference.insideProject === false ? fileBasename(reference.path) : reference.raw);
   const fullTooltip = reference.absolutePath ?? reference.raw;
-  const canOpenInPanel = Boolean(onOpenFile) && reference.insideProject !== false;
+  const canOpenInPanel = Boolean(onOpenFile) && reference.insideProject !== false && !reference.isDirectory;
 
   const pillClasses = cn(
-    "inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-1.5 py-px align-baseline font-mono text-[1em] leading-snug text-[var(--file-accent)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+    "inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-1.5 py-px align-baseline font-mono text-[1em] leading-snug text-[var(--file-accent)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
     className,
   );
+  const iconFor = (path: string) =>
+    reference.isDirectory ? (
+      <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" aria-hidden="true" />
+    ) : (
+      <FileTypeIcon path={path} className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+    );
 
   if (canOpenInPanel && onOpenFile) {
     return (
@@ -97,13 +122,13 @@ export function FileReferenceLink({
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          onOpenFile(reference);
+          onOpenFile(reference, context);
         }}
         title={`Open ${fullTooltip} in Files panel`}
         className={pillClasses}
       >
-        <FileTypeIcon path={reference.path} className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-        <span className="truncate">{label}</span>
+        {iconFor(reference.path)}
+        <span className="min-w-0 truncate">{label}</span>
       </button>
     );
   }
@@ -111,11 +136,11 @@ export function FileReferenceLink({
   if (!onOpenInApp) {
     return (
       <span
-        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-1.5 py-px align-baseline font-mono text-[1em] leading-snug text-[var(--file-accent)]"
+        className="inline-flex max-w-full items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-1.5 py-px align-baseline font-mono text-[1em] leading-snug text-[var(--file-accent)]"
         title={fullTooltip}
       >
-        <FileTypeIcon path={reference.path} className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-        <span>{label}</span>
+        {iconFor(reference.path)}
+        <span className="min-w-0 truncate">{label}</span>
       </span>
     );
   }
@@ -123,12 +148,12 @@ export function FileReferenceLink({
   return (
     <Menu>
       <MenuTrigger className={pillClasses} title={`Open ${fullTooltip} in…`}>
-        <FileTypeIcon path={reference.path} className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-        <span className="truncate">{label}</span>
+        {iconFor(reference.path)}
+        <span className="min-w-0 truncate">{label}</span>
       </MenuTrigger>
       <MenuContent side="top" align="start" className="min-w-[170px]">
         {OPEN_IN_APPS.map(({ app, label: appLabel, icon: Icon }) => (
-          <MenuItem key={app} onClick={() => onOpenInApp(app, reference)}>
+          <MenuItem key={app} onClick={() => onOpenInApp(app, reference, context)}>
             <Icon className="h-3.5 w-3.5 text-[var(--muted-foreground)]" aria-hidden="true" />
             <span>{appLabel}</span>
           </MenuItem>
@@ -151,11 +176,13 @@ export function FileReferenceText({
   text,
   onOpenInApp,
   onOpenFile,
+  context,
   className,
 }: {
   text: string;
   onOpenInApp?: OpenInAppHandler;
   onOpenFile?: OpenFileInPanelHandler;
+  context?: FileLinkContext;
   className?: string;
 }) {
   const segments = useMemo(() => splitTextByFileReferences(text), [text]);
@@ -171,6 +198,7 @@ export function FileReferenceText({
             reference={seg.ref}
             {...(onOpenInApp ? { onOpenInApp } : {})}
             {...(onOpenFile ? { onOpenFile } : {})}
+            {...(context ? { context } : {})}
           />
         ),
       )}

@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { platform } from "node:os";
-import { resolve, sep } from "node:path";
+import { dirname, isAbsolute, resolve, sep } from "node:path";
 import type { OpenInAppInput } from "@noodlecup/domain";
 
 export type OpenInApp = OpenInAppInput["app"];
@@ -45,76 +45,153 @@ export function isCommandAvailable(command: string): boolean {
   }
 }
 
-/** Resolve an optional project-relative file target inside `rootPath`. */
-function resolveTargetPath(rootPath: string, relPath: string | undefined): { ok: true; path: string } | { ok: false; statusCode: 400 | 404; error: string } {
-  const rootAbs = resolve(rootPath);
-  if (relPath === undefined || relPath.length === 0) return { ok: true, path: rootAbs };
-  if (relPath.includes("\u0000")) {
+interface ResolvedTarget {
+  path: string;
+  isDirectory: boolean;
+  explicit: boolean;
+}
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+
+function hasTraversalSegment(value: string): boolean {
+  return value.split(/[\\/]/).some((segment) => segment === "..");
+}
+
+function isWithin(root: string, candidate: string): boolean {
+  return candidate === root || candidate.startsWith(root + sep);
+}
+
+/**
+ * Resolve an optional target path.
+ *
+ * - Empty path → project root.
+ * - Relative paths stay strictly contained under `rootPath` (lexically and
+ *   after following symlinks).
+ * - Explicit absolute paths are allowed when traversal-free and existing, so
+ *   `file://` links pointing outside the active project (e.g. another repo or
+ *   a directory like `personal_doc`) can still open in an editor/file manager.
+ */
+function resolveTargetPath(
+  rootAbs: string,
+  rootExists: boolean,
+  targetPath: string | undefined,
+): { ok: true; target: ResolvedTarget } | { ok: false; statusCode: 400 | 404; error: string } {
+  if (targetPath === undefined || targetPath.length === 0) {
+    if (!rootExists) return { ok: false, statusCode: 404, error: "project root not found" };
+    return { ok: true, target: { path: rootAbs, isDirectory: true, explicit: false } };
+  }
+  if (CONTROL_CHARS_RE.test(targetPath)) {
     return { ok: false, statusCode: 400, error: "invalid file path" };
   }
-  const target = resolve(rootAbs, relPath);
-  if (target !== rootAbs && !target.startsWith(rootAbs + sep)) {
+  if (hasTraversalSegment(targetPath)) {
+    return { ok: false, statusCode: 400, error: "path escapes project root" };
+  }
+
+  const absoluteTarget = isAbsolute(targetPath) || /^[A-Za-z]:[\\/]/.test(targetPath);
+  if (absoluteTarget) {
+    if (!isAbsolute(targetPath)) {
+      // A Windows drive path cannot be resolved safely on POSIX.
+      return { ok: false, statusCode: 400, error: "path escapes project root" };
+    }
+    const target = resolve(targetPath);
+    if (!existsSync(target)) {
+      return { ok: false, statusCode: 404, error: "target file not found" };
+    }
+    let isDirectory = false;
+    try {
+      isDirectory = statSync(target).isDirectory();
+    } catch {
+      return { ok: false, statusCode: 404, error: "target file not found" };
+    }
+    return { ok: true, target: { path: target, isDirectory, explicit: true } };
+  }
+
+  if (!rootExists) {
+    return { ok: false, statusCode: 404, error: "project root not found" };
+  }
+  const target = resolve(rootAbs, targetPath);
+  if (!isWithin(rootAbs, target)) {
     return { ok: false, statusCode: 400, error: "path escapes project root" };
   }
   if (!existsSync(target)) {
     return { ok: false, statusCode: 404, error: "target file not found" };
   }
-  return { ok: true, path: target };
+  try {
+    const realRoot = realpathSync(rootAbs);
+    const realTarget = realpathSync(target);
+    if (!isWithin(realRoot, realTarget)) {
+      return { ok: false, statusCode: 400, error: "path escapes project root" };
+    }
+  } catch {
+    return { ok: false, statusCode: 404, error: "target file not found" };
+  }
+  let isDirectory = false;
+  try {
+    isDirectory = statSync(target).isDirectory();
+  } catch {
+    return { ok: false, statusCode: 404, error: "target file not found" };
+  }
+  return { ok: true, target: { path: target, isDirectory, explicit: true } };
 }
 
 /**
  * Build the exact argv to open `rootPath` (+ optional `path`/`line`/`column`)
- * in an external editor. Pure: validates containment/existence, never spawns,
- * never uses a shell. VS Code/Cursor get `-g file:line:col`; Zed gets
- * `file:line:col` as a positional argument.
+ * in an external editor. Pure: validates traversal/existence, never spawns,
+ * never uses a shell.
+ *
+ * - Directory targets open as folders (`vscode`/`cursor`/`zed` receive the
+ *   directory path; `files` opens the directory itself).
+ * - File targets use `-g file:line:col` for VS Code/Cursor and
+ *   `file:line:col` for Zed; `files` opens the target path directly.
  */
 export function buildOpenInInvocation(
   rootPath: string,
   app: OpenInApp,
   target: OpenInAppTarget = {},
 ): BuildOpenInResult {
-  if (!rootPath || !existsSync(rootPath)) {
+  const rootExists = Boolean(rootPath) && existsSync(rootPath);
+  const hasExplicitAbsolute =
+    typeof target.path === "string" && target.path.length > 0 && isAbsolute(target.path);
+  if (!rootExists && !hasExplicitAbsolute) {
     return { ok: false, statusCode: 404, error: "project root not found" };
   }
   const command = APP_COMMANDS[app]?.[0];
   if (!command) {
     return { ok: false, statusCode: 400, error: `unknown app: ${String(app)}` };
   }
-  const resolved = resolveTargetPath(rootPath, target.path);
+  const rootAbs = rootPath ? resolve(rootPath) : "";
+  const resolved = resolveTargetPath(rootAbs, rootExists, target.path);
   if (!resolved.ok) return resolved;
-  const cwd = resolve(rootPath);
+  const targetInfo = resolved.target;
+  const cwd = rootExists
+    ? rootAbs
+    : targetInfo.isDirectory
+      ? targetInfo.path
+      : dirname(targetInfo.path);
   const line = typeof target.line === "number" && Number.isInteger(target.line) && target.line >= 1 ? target.line : null;
   const column =
     typeof target.column === "number" && Number.isInteger(target.column) && target.column >= 1
       ? target.column
       : null;
-  const hasFile = target.path !== undefined && target.path.length > 0;
-  const location = hasFile
-    ? line !== null
-      ? `${resolved.path}:${line}:${column ?? 1}`
-      : resolved.path
-    : null;
+  const location =
+    targetInfo.isDirectory
+      ? targetInfo.path
+      : line !== null
+        ? `${targetInfo.path}:${line}:${column ?? 1}`
+        : targetInfo.path;
 
   if (app === "vscode" || app === "cursor") {
-    return {
-      ok: true,
-      app,
-      command,
-      args: location !== null ? ["-g", location] : [cwd],
-      cwd,
-    };
+    if (targetInfo.isDirectory) {
+      return { ok: true, app, command, args: [targetInfo.path], cwd };
+    }
+    return { ok: true, app, command, args: ["-g", location], cwd };
   }
   if (app === "zed") {
-    return {
-      ok: true,
-      app,
-      command,
-      args: location !== null ? [location] : [cwd],
-      cwd,
-    };
+    return { ok: true, app, command, args: [location], cwd };
   }
-  // OS file manager always opens the project root.
-  return { ok: true, app, command, args: [cwd], cwd };
+  // OS file manager opens the target directory/file directly.
+  return { ok: true, app, command, args: [targetInfo.path], cwd };
 }
 
 export interface OpenProjectInAppOptions {
@@ -126,7 +203,7 @@ export interface OpenProjectInAppOptions {
 
 /**
  * Launch an external app (VS Code / Cursor / Zed / OS file manager) on a
- * directory or file:line target. Validates containment/existence, never uses a
+ * directory or file:line target. Validates traversal/existence, never uses a
  * shell, and spawns detached with `stdio: "ignore"` so the child outlives the
  * request.
  */
