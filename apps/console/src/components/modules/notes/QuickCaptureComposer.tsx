@@ -16,6 +16,7 @@ import { ChecklistEditor } from "./ChecklistEditor.js";
 import { NoteColorPalette } from "./NoteColorPalette.js";
 import { NoteLabelPicker } from "./NoteLabelPicker.js";
 import { noteTintStyle } from "./NoteCard.js";
+import { useFlushOnLeave } from "./useFlushOnLeave.js";
 
 /**
  * Google-Keep-style quick-capture composer (blueprint §5): a collapsed
@@ -160,6 +161,8 @@ export function QuickCaptureComposer({
   }, []);
 
   const trigger = (): void => runnerRef.current?.trigger();
+  const flushNow = useCallback(() => runnerRef.current?.flush(), []);
+  const handleBlur = useFlushOnLeave(flushNow, expanded);
 
   /** Flush pending autosave, reset to a fresh empty composer, collapse. */
   const collapse = useCallback(() => {
@@ -257,6 +260,7 @@ export function QuickCaptureComposer({
     <div
       ref={wrapperRef}
       style={noteTintStyle(color)}
+      onBlur={handleBlur}
       className="mb-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-raised)] p-3 shadow-md"
       data-notes-composer=""
     >

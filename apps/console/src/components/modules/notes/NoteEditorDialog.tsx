@@ -32,6 +32,7 @@ import { ChecklistEditor } from "./ChecklistEditor.js";
 import { NoteColorPalette } from "./NoteColorPalette.js";
 import { LabelChip, NoteLabelPicker } from "./NoteLabelPicker.js";
 import { noteTintStyle } from "./NoteCard.js";
+import { useFlushOnLeave } from "./useFlushOnLeave.js";
 
 /**
  * Full Google-Keep-style note editor (blueprint §5): a floating dialog tinted
@@ -174,6 +175,9 @@ export function NoteEditorDialog({
     };
   }, []);
 
+  const flushNow = useCallback(() => runnerRef.current?.flush(), []);
+  const handleBlur = useFlushOnLeave(flushNow, true);
+
   const update = (patch: Partial<EditorDraft>): void => {
     setDraft((cur) => {
       const next = { ...cur, ...patch };
@@ -240,6 +244,7 @@ export function NoteEditorDialog({
       <DialogContent className="max-w-lg" onClose={close}>
         <div
           style={noteTintStyle(draft.color)}
+          onBlur={handleBlur}
           className="-m-5 rounded-2xl bg-transparent p-5"
           data-notes-editor=""
         >

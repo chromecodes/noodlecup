@@ -132,3 +132,12 @@ moved to the toolbar to avoid two search boxes).
    no `window.confirm`.
 6. Screenshot pass (grid/list, composer expanded, editor dialog, dark+light, narrow+wide)
    via preview tools when available; honest report otherwise.
+
+
+## Update: Immediate Autosave on Focus-Out / Leave Events
+- Shared `useFlushOnLeave(flush, enabled)` hook in `apps/console/src/components/modules/notes/useFlushOnLeave.ts` flushes pending debounced edits immediately on:
+  - Container `onBlur` when focus leaves the card (`!currentTarget.contains(relatedTarget)`) — internal moves between Title / Body / Checklist / Toolbar stay untouched.
+  - `window` `blur` (app switch / `Alt+Tab`)
+  - `document` `visibilitychange` (`hidden`)
+  - `window` `pagehide` (tab/window close)
+- Wired into both `QuickCaptureComposer` (without collapsing when focus moves into a portaled color/label popover) and `NoteEditorDialog`.
