@@ -31,8 +31,16 @@ export function loadOpencodeSession(dbPath: string, sessionId: string): ParsedEx
     createdAt: t.createdAt,
     model: t.model,
     usage:
-      t.inputTokens !== null || t.outputTokens !== null || t.costUsd !== null
-        ? { inputTokens: t.inputTokens, outputTokens: t.outputTokens, costUsd: t.costUsd }
+      t.inputTokens !== null || t.outputTokens !== null || t.costUsd !== null ||
+      t.reasoningTokens !== null || t.cacheReadTokens !== null || t.cacheWriteTokens !== null
+        ? {
+            inputTokens: t.inputTokens,
+            outputTokens: t.outputTokens,
+            reasoningTokens: t.reasoningTokens,
+            cacheReadTokens: t.cacheReadTokens,
+            cacheWriteTokens: t.cacheWriteTokens,
+            costUsd: t.costUsd,
+          }
         : null,
     ...(t.tools.length > 0 ? { tools: t.tools.map((tool) => ({ id: tool.id, name: tool.name })) } : {}),
   }));

@@ -2,25 +2,27 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BarChart3, RefreshCw } from "lucide-react";
 import type { BrowserUsageSummary, ProfileRecord, ThreadRecord, UsageRange, UsageSourceFilter, UsageSummary } from "@noodlecup/domain";
 import { api, parseQuota, type ThreadContext } from "../../api.js";
-import { formatCostUsd, formatTokens } from "../../lib/format.js";
 import { cn } from "../../lib/cn.js";
 import {
   USAGE_RANGE_METAS,
   USAGE_SOURCE_METAS,
-  averageOf,
-  countReportingCost,
+  buildCostMixSegments,
+  buildTokenMixSegments,
+  computeQuickOverviewStats,
   hasUsageData,
   probeRangeTargets,
   usageRangeMeta,
+  type UsageMetric,
 } from "../../lib/usageAnalytics.js";
 import { BlockErrorBoundary } from "../markdown/BlockErrorBoundary.js";
 import { Button } from "../ui/button.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "../ui/select.js";
-import { UsageTabs } from "./usage/UsageTabs.js";
 import { UsageKpiStrip, UsageSectionTitle, type UsageKpi } from "./usage/UsageKpiStrip.js";
 import { UsageCostChart, UsageTrendChart } from "./usage/UsageTrendChart.js";
 import { UsageHeatmap } from "./usage/UsageHeatmap.js";
-import { UsageProviderMetrics } from "./usage/UsageProviderMetrics.js";
+import { UsageHeroCard } from "./usage/UsageHeroCard.js";
+import { UsageQuickOverview } from "./usage/UsageQuickOverview.js";
+import { UsageTokenMixBar } from "./usage/UsageTokenMixBar.js";
 import { UsageBreakdownTable } from "./usage/UsageBreakdownTable.js";
 import { QuotaCards } from "./usage/QuotaCards.js";
 import { ContextTable } from "./usage/ContextTable.js";
@@ -41,20 +43,14 @@ export interface UsageViewProps {
 type UsageTabId = "tokens" | "cost" | "limits";
 type SummaryState = "loading" | "ready" | "missing" | "error";
 
-const TABS = [
-  { id: "tokens", label: "Tokens" },
-  { id: "cost", label: "Cost" },
-  { id: "limits", label: "Limits" },
-] as const;
-
 function ChartCard({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
   return (
-    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)] p-3">
+    <div className="flex h-full flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)] p-3">
       <div className="mb-2 flex items-baseline justify-between gap-2 px-0.5">
         <span className="text-[12px] font-medium text-[var(--foreground)]">{title}</span>
         {note ? <span className="truncate text-[10px] text-[var(--subtle-foreground)]">{note}</span> : null}
       </div>
-      {children}
+      <div className="min-h-0 flex-1">{children}</div>
     </div>
   );
 }
@@ -68,14 +64,17 @@ function LoadingBlocks({ label }: { label: string }) {
 }
 
 /**
- * Usage module — T3 Code popup experience (docs/usage-module-t3-popup-blueprint.md).
+ * Usage module — exact `ussage_UI.png` wireframe layout
+ * (docs/usage-module-wireframe-layout-blueprint.md).
  *
- * Three tabs (Tokens / Cost / Limits) over REAL persisted harness `usage`
- * events aggregated in SQLite: five timelines, KPI strips, trend graphs,
- * day×hour heatmaps, provider metrics, and searchable/sortable breakdowns.
- * Honest by construction: unreported fields render "—", estimates keep `~`,
- * and empty windows never show fabricated charts. `UsageViewProps` stays
- * backwards-compatible with the shell's module registry.
+ * Row 1: hero total + Top-3 providers LEFT, area trend chart RIGHT.
+ * Row 2: quick overview LEFT, day×hour heatmap RIGHT.
+ * Row 3: full-width Thinking / Input / Cache read / Output mix strip
+ *        (cost mode: honest provider cost share — never fake USD splits).
+ * Row 4: full-width searchable/sortable breakdown.
+ * The Limits pill keeps Quotas + Thread Context + Browser Agent intact.
+ * Honest by construction: unreported fields render "—", empty windows never
+ * show fabricated charts, and `UsageViewProps` stays backwards-compatible.
  */
 export function UsageView({
   profiles,
@@ -219,6 +218,8 @@ export function UsageView({
   }, [loadSummary, loadContexts, loadBrowserUsage, refreshAll]);
 
   // ---- derived usage data ----
+  const metric: UsageMetric = tab === "cost" ? "cost" : "tokens";
+
   const providerRows = useMemo(() => {
     if (!summary) return [];
     return providerFilter ? summary.byProvider.filter((r) => r.profileId === providerFilter) : summary.byProvider;
@@ -251,53 +252,20 @@ export function UsageView({
     return total;
   }, [summary, providerRows, providerFilter]);
 
-  const focusRow = providerFilter ? providerRows[0] ?? null : null;
-
-  const tokensKpis: UsageKpi[] = useMemo(() => {
+  const quickStats = useMemo(() => {
     if (!summary) return [];
-    const overall = summary.overall;
-    const input = focusRow ? focusRow.inputTokens : overall.inputTokens;
-    const output = focusRow ? focusRow.outputTokens : overall.outputTokens;
-    const total = focusRow ? focusRow.totalTokens : overall.totalTokens;
-    const threadCount = focusRow ? focusRow.threadCount : overall.threadCount;
-    const eventCount = focusRow ? focusRow.eventCount : overall.eventCount;
-    return [
-      { label: "Total tokens", value: formatTokens(total), hint: "Sum of harness-reported input + output tokens" },
-      { label: "Input tokens", value: formatTokens(input), hint: "Tokens reported by harnesses as input" },
-      { label: "Output tokens", value: formatTokens(output), hint: "Tokens reported by harnesses as output" },
-      { label: "Active threads", value: String(threadCount), hint: "Threads with usage events in this window" },
-      { label: "Turns", value: String(eventCount), hint: "Persisted usage events (one per reported turn)" },
-    ];
-  }, [summary, focusRow]);
+    return computeQuickOverviewStats(summary, metric, providerFilter);
+  }, [summary, metric, providerFilter]);
 
-  const costKpis: UsageKpi[] = useMemo(() => {
+  const tokenMixSegments = useMemo(() => {
     if (!summary) return [];
-    const overall = summary.overall;
-    const cost = focusRow ? focusRow.costUsd : overall.costUsd;
-    const threadCount = focusRow ? focusRow.threadCount : overall.threadCount;
-    const eventCount = focusRow ? focusRow.eventCount : overall.eventCount;
-    const costCounters = countReportingCost(providerRows);
-    const avgPerThread = averageOf(cost, threadCount);
-    const avgPerTurn = averageOf(cost, eventCount);
-    return [
-      { label: "Total reported cost", value: formatCostUsd(cost), hint: "Sum of harness-reported USD costs only" },
-      {
-        label: "Avg cost / thread",
-        value: avgPerThread === null ? "—" : formatCostUsd(avgPerThread),
-        hint: "Reported cost divided by threads with usage events",
-      },
-      {
-        label: "Avg cost / turn",
-        value: avgPerTurn === null ? "—" : formatCostUsd(avgPerTurn),
-        hint: "Reported cost divided by reported turns",
-      },
-      {
-        label: "Providers reporting cost",
-        value: `${costCounters.reported} / ${costCounters.total}`,
-        hint: "Provider accounts whose harnesses report USD costs",
-      },
-    ];
-  }, [summary, focusRow, providerRows]);
+    return buildTokenMixSegments(summary.overall);
+  }, [summary]);
+
+  const costMixSegments = useMemo(() => {
+    if (!summary) return [];
+    return buildCostMixSegments(summary.byProvider).segments;
+  }, [summary]);
 
   const limitsKpis: UsageKpi[] = useMemo(() => {
     let reported = 0;
@@ -322,20 +290,38 @@ export function UsageView({
   }, [threads, contexts, profiles]);
 
   const summaryUnavailable = summaryState === "missing" || summaryState === "error";
-  const showAnalytics = tab !== "limits" && summary !== null && hasUsageData(summary) && !summaryUnavailable;
+  const isCost = metric === "cost";
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--background)]">
       <div className="mx-auto w-full max-w-6xl px-5 py-5">
-        {/* ---- Header & controls (T3 Code popup clarity) ---- */}
-        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h1 className="text-lg font-semibold tracking-tight text-[var(--foreground)]">Usage</h1>
-            <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              Real harness metrics — Noodlecup SQLite plus read-only local Pi, OpenCode &amp; Antigravity history (deduplicated).
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+        {/* ---- Header & controls (wireframe: compact title + right-side controls) ---- */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-lg font-semibold tracking-tight text-[var(--foreground)]">Usage</h1>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <div
+              className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-0.5"
+              role="group"
+              aria-label="Timeline range"
+            >
+              {USAGE_RANGE_METAS.map((meta) => (
+                <button
+                  key={meta.id}
+                  type="button"
+                  title={meta.tooltip}
+                  aria-pressed={range === meta.id}
+                  onClick={() => setRange(meta.id)}
+                  className={cn(
+                    "cursor-pointer rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                    range === meta.id
+                      ? "bg-[var(--surface-raised)] text-[var(--foreground)] shadow-[0_0_0_1px_var(--border-hairline)]"
+                      : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+                  )}
+                >
+                  {meta.label}
+                </button>
+              ))}
+            </div>
             <div
               className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-0.5"
               role="group"
@@ -362,29 +348,43 @@ export function UsageView({
                 </button>
               ))}
             </div>
+            {/* Token / Cost segmented toggle (prominent, top right — wireframe) */}
             <div
               className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-0.5"
               role="group"
-              aria-label="Timeline range"
+              aria-label="Usage metric"
             >
-              {USAGE_RANGE_METAS.map((meta) => (
+              {([["tokens", "Token"], ["cost", "Cost"]] as const).map(([id, label]) => (
                 <button
-                  key={meta.id}
+                  key={id}
                   type="button"
-                  title={meta.tooltip}
-                  aria-pressed={range === meta.id}
-                  onClick={() => setRange(meta.id)}
+                  aria-pressed={tab === id}
+                  onClick={() => setTab(id as UsageTabId)}
                   className={cn(
-                    "cursor-pointer rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-                    range === meta.id
+                    "cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                    tab === id
                       ? "bg-[var(--surface-raised)] text-[var(--foreground)] shadow-[0_0_0_1px_var(--border-hairline)]"
                       : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
                   )}
                 >
-                  {meta.label}
+                  {label}
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              aria-pressed={tab === "limits"}
+              title="Quotas, thread context & browser agent usage"
+              onClick={() => setTab(tab === "limits" ? "tokens" : "limits")}
+              className={cn(
+                "cursor-pointer rounded-lg border px-2.5 py-1 text-[11px] font-medium transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                tab === "limits"
+                  ? "border-[var(--border-hairline)] bg-[var(--surface-raised)] text-[var(--foreground)] shadow-[0_0_0_1px_var(--border-hairline)]"
+                  : "border-[var(--border-hairline)] bg-[var(--surface-recessed)] text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+              )}
+            >
+              Limits
+            </button>
             <Select
               value={providerFilter ?? "all"}
               onValueChange={(v) => setProviderFilter(v === "all" ? null : v)}
@@ -416,21 +416,16 @@ export function UsageView({
           </div>
         </div>
 
-        {/* ---- Primary tabs ---- */}
-        <div className="mb-4">
-          <UsageTabs tabs={TABS} active={tab} onChange={(id) => setTab(id as UsageTabId)} ariaLabel="Usage views" />
-        </div>
-
-        {/* ---- Tokens tab ---- */}
-        {tab === "tokens" ? (
-          <BlockErrorBoundary key={`tokens:${range}:${source}`} label="Could not render Tokens usage view">
-          <div role="tabpanel" id="usage-panel-tokens" aria-labelledby="usage-tab-tokens" className="flex flex-col gap-5">
+        {/* ---- Tokens / Cost analytics (wireframe rows 1–4) ---- */}
+        {tab !== "limits" ? (
+          <BlockErrorBoundary key={`${metric}:${range}:${source}`} label={`Could not render ${isCost ? "Cost" : "Tokens"} usage view`}>
+          <div role="tabpanel" id={`usage-panel-${metric}`} aria-labelledby={`usage-metric-${metric}`} className="flex flex-col gap-4">
             {summaryState === "loading" && !summary ? (
               <LoadingBlocks label="Aggregating persisted usage events…" />
             ) : summaryUnavailable ? (
               <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-8 text-center text-xs text-[var(--muted-foreground)]">
                 {summaryState === "missing"
-                  ? "Usage analytics endpoint not available on this server (older build). The Limits tab still shows quotas and context."
+                  ? "Usage analytics endpoint not available on this server (older build). The Limits view still shows quotas and context."
                   : "Usage summary failed to load. Try Refresh."}
               </div>
             ) : summary && !hasUsageData(summary) ? (
@@ -440,7 +435,9 @@ export function UsageView({
                   No harness reported usage events in this {usageRangeMeta(range).label} window.
                 </p>
                 <p className="mx-auto mt-1 max-w-md text-xs text-[var(--muted-foreground)]">
-                  Charts appear only when real persisted events exist — nothing here is fabricated or sampled.
+                  {isCost
+                    ? "Cost data appears only when harnesses report real USD usage — never estimated."
+                    : "Charts appear only when real persisted events exist — nothing here is fabricated or sampled."}
                 </p>
                 {(Object.entries(probe) as Array<[UsageRange, boolean | undefined]>).filter(([, has]) => has === true).length > 0 ? (
                   <div className="mt-3 flex items-center justify-center gap-2">
@@ -456,29 +453,60 @@ export function UsageView({
               </div>
             ) : summary ? (
               <>
-                <UsageKpiStrip items={tokensKpis} />
-                <section aria-label="Quick overview">
-                  <UsageSectionTitle note={providerFilter ? "Trend and heatmap cover all providers — per-provider timelines are not persisted." : usageRangeMeta(range).tooltip}>
-                    Quick Overview
-                  </UsageSectionTitle>
-                  <div className="grid gap-3 lg:grid-cols-2">
-                    <ChartCard title="Token Usage Trend" note={usageRangeMeta(range).granularity === "hour" ? "hourly" : "daily"}>
-                      <UsageTrendChart buckets={summary.buckets} />
-                    </ChartCard>
-                    <ChartCard title="Activity Heatmap" note="day × hour">
-                      <UsageHeatmap heatmap={summary.heatmap} metric="tokens" />
-                    </ChartCard>
-                  </div>
+                {/* Row 1 — hero total + top providers LEFT · area trend chart RIGHT */}
+                <section aria-label="Usage overview" className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.75fr)]">
+                  <UsageHeroCard
+                    metric={metric}
+                    overall={summary.overall}
+                    providerRows={providerRows}
+                    totalForShare={isCost ? costShareDenominator : providerShareDenominator}
+                  />
+                  <ChartCard
+                    title={isCost ? "Cost trend" : "Token usage trend"}
+                    note={isCost ? "reported USD only" : usageRangeMeta(range).granularity === "hour" ? "hourly" : "daily"}
+                  >
+                    {isCost ? (
+                      <UsageCostChart buckets={summary.buckets} height={240} />
+                    ) : (
+                      <UsageTrendChart buckets={summary.buckets} height={240} />
+                    )}
+                  </ChartCard>
                 </section>
-                <section aria-label="Provider-based token metrics">
-                  <UsageSectionTitle>Provider-Based Metrics</UsageSectionTitle>
-                  <UsageProviderMetrics rows={providerRows} metric="tokens" totalForShare={providerShareDenominator} />
+
+                {/* Row 2 — quick overview LEFT · day×hour heatmap RIGHT */}
+                <section aria-label="Quick overview and heatmap" className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.75fr)]">
+                  <UsageQuickOverview
+                    stats={quickStats}
+                    note={providerFilter ? "Trend and heatmap cover all providers — per-provider timelines are not persisted." : usageRangeMeta(range).tooltip}
+                  />
+                  <ChartCard title="Activity heatmap" note="day × hour">
+                    <UsageHeatmap heatmap={summary.heatmap} metric={metric} />
+                  </ChartCard>
                 </section>
-                <section aria-label="Full token breakdown">
-                  <UsageSectionTitle>Full Breakdown</UsageSectionTitle>
+
+                {/* Row 3 — full-width Thinking / Input / Cache read / Output mix strip */}
+                {isCost ? (
+                  <UsageTokenMixBar
+                    title="Cost mix by provider"
+                    note="harnesses do not report per-token-category USD — honest provider cost share"
+                    segments={costMixSegments}
+                    emptyNote="No provider reported USD cost in this window — cost data is never estimated."
+                  />
+                ) : (
+                  <UsageTokenMixBar
+                    title="Thinking / Input / Cache read / Output"
+                    note="share of reported tokens — cache read is additive on top of input"
+                    segments={tokenMixSegments}
+                    emptyNote="No token categories reported in this window — nothing is fabricated."
+                  />
+                )}
+
+                {/* Row 4 — full-width searchable/sortable breakdown */}
+                <section aria-label="Full breakdown">
+                  <UsageSectionTitle>Full breakdown</UsageSectionTitle>
                   <UsageBreakdownTable
                     summary={summary}
-                    metric="tokens"
+                    metric={metric}
                     profiles={profiles}
                     onOpenThread={open}
                     filterProfileId={providerFilter}
@@ -490,79 +518,10 @@ export function UsageView({
           </BlockErrorBoundary>
         ) : null}
 
-        {/* ---- Cost tab ---- */}
-        {tab === "cost" ? (
-          <BlockErrorBoundary key={`cost:${range}:${source}`} label="Could not render Cost usage view">
-          <div role="tabpanel" id="usage-panel-cost" aria-labelledby="usage-tab-cost" className="flex flex-col gap-5">
-            {summaryState === "loading" && !summary ? (
-              <LoadingBlocks label="Aggregating persisted usage events…" />
-            ) : summaryUnavailable ? (
-              <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-8 text-center text-xs text-[var(--muted-foreground)]">
-                {summaryState === "missing"
-                  ? "Usage analytics endpoint not available on this server (older build). The Limits tab still shows quotas and context."
-                  : "Usage summary failed to load. Try Refresh."}
-              </div>
-            ) : summary && !hasUsageData(summary) ? (
-              <div className="rounded-xl border border-dashed border-[var(--border)] px-6 py-10 text-center">
-                <BarChart3 className="mx-auto h-6 w-6 text-[var(--subtle-foreground)]" aria-hidden />
-                <p className="mt-2 text-sm font-medium text-[var(--foreground)]">
-                  No harness reported usage events in this {usageRangeMeta(range).label} window.
-                </p>
-                <p className="mx-auto mt-1 max-w-md text-xs text-[var(--muted-foreground)]">
-                  Cost data appears only when harnesses report real USD usage — never estimated.
-                </p>
-                {(Object.entries(probe) as Array<[UsageRange, boolean | undefined]>).filter(([, has]) => has === true).length > 0 ? (
-                  <div className="mt-3 flex items-center justify-center gap-2">
-                    {(Object.entries(probe) as Array<[UsageRange, boolean | undefined]>)
-                      .filter(([, has]) => has === true)
-                      .map(([r]) => (
-                        <Button key={r} variant="secondary" size="xs" onClick={() => setRange(r)}>
-                          View last {usageRangeMeta(r).label}
-                        </Button>
-                      ))}
-                  </div>
-                ) : null}
-              </div>
-            ) : summary ? (
-              <>
-                <UsageKpiStrip items={costKpis} />
-                <section aria-label="Quick overview">
-                  <UsageSectionTitle note={providerFilter ? "Trend and heatmap cover all providers — per-provider timelines are not persisted." : usageRangeMeta(range).tooltip}>
-                    Quick Overview
-                  </UsageSectionTitle>
-                  <div className="grid gap-3 lg:grid-cols-2">
-                    <ChartCard title="Cost Trend" note="reported USD only">
-                      <UsageCostChart buckets={summary.buckets} />
-                    </ChartCard>
-                    <ChartCard title="Cost Intensity Heatmap" note="day × hour">
-                      <UsageHeatmap heatmap={summary.heatmap} metric="cost" />
-                    </ChartCard>
-                  </div>
-                </section>
-                <section aria-label="Provider-based cost metrics">
-                  <UsageSectionTitle>Provider-Based Metrics</UsageSectionTitle>
-                  <UsageProviderMetrics rows={providerRows} metric="cost" totalForShare={costShareDenominator} />
-                </section>
-                <section aria-label="Full cost breakdown">
-                  <UsageSectionTitle>Full Breakdown</UsageSectionTitle>
-                  <UsageBreakdownTable
-                    summary={summary}
-                    metric="cost"
-                    profiles={profiles}
-                    onOpenThread={open}
-                    filterProfileId={providerFilter}
-                  />
-                </section>
-              </>
-            ) : null}
-          </div>
-          </BlockErrorBoundary>
-        ) : null}
-
-        {/* ---- Limits tab ---- */}
+        {/* ---- Limits view (Quotas + Thread Context + Browser Agent — unchanged) ---- */}
         {tab === "limits" ? (
           <BlockErrorBoundary key="limits" label="Could not render Limits usage view">
-          <div role="tabpanel" id="usage-panel-limits" aria-labelledby="usage-tab-limits" className="flex flex-col gap-5">
+          <div role="tabpanel" id="usage-panel-limits" aria-labelledby="usage-metric-limits" className="flex flex-col gap-5">
             <UsageKpiStrip items={limitsKpis} />
             <section aria-label="Provider accounts and quotas">
               <UsageSectionTitle>Provider Accounts &amp; Quotas</UsageSectionTitle>

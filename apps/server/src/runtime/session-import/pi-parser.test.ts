@@ -57,7 +57,15 @@ describe("parsePiSessionFile", () => {
     expect(assistant.text).toBe("Running the deploy now.");
     expect(assistant.thinking).toBe("inner thought");
     expect(assistant.model).toBe("acme/large");
-    expect(assistant.usage).toEqual({ inputTokens: 100, outputTokens: 20, costUsd: 0.003 });
+    // Real Pi reasoning/cache fields pass through honestly (0 stays 0, absent stays null).
+    expect(assistant.usage).toEqual({
+      inputTokens: 100,
+      outputTokens: 20,
+      reasoningTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.003,
+    });
     expect(assistant.tools).toEqual([{ id: "call_9", name: "bash", output: "deployed ok", isError: false }]);
   });
 

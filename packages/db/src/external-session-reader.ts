@@ -28,6 +28,10 @@ export interface ExternalSessionMeta {
   costUsd: number | null;
   inputTokens: number | null;
   outputTokens: number | null;
+  /** Session-level reasoning/cache totals (null when columns absent/unreported). */
+  reasoningTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
   /** Epoch milliseconds; null when the source lacks a real value. */
   createdAt: number | null;
   updatedAt: number | null;
@@ -44,6 +48,10 @@ export interface ImportedTurn {
   /** Real per-message usage; every missing field stays null. */
   inputTokens: number | null;
   outputTokens: number | null;
+  /** Real per-message reasoning/cache tokens; null when unreported. */
+  reasoningTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
   costUsd: number | null;
   /** Tool parts attached to this message (name + state summary only). */
   tools: Array<{ id: string; name: string }>;
@@ -99,9 +107,14 @@ export function scanOpencodeSessions(dbPath: string, opts: OpenCodeScanOptions =
     const countCols = hasAllColumns(db, "session_v2", ["tokens_input", "tokens_output", "cost", "model", "directory"])
       ? `, directory, model, cost, tokens_input, tokens_output`
       : ``;
+    // Reasoning/cache columns exist only in newer OpenCode schemas — read
+    // them when present, otherwise the fields honestly stay null.
+    const tokenDetailCols = hasAllColumns(db, "session_v2", ["tokens_reasoning", "tokens_cache_read", "tokens_cache_write"])
+      ? `, tokens_reasoning, tokens_cache_read, tokens_cache_write`
+      : ``;
     const rows = db
       .prepare(
-        `SELECT id, title, time_created, time_updated${countCols} FROM session_v2 ORDER BY time_updated DESC LIMIT ?`,
+        `SELECT id, title, time_created, time_updated${countCols}${tokenDetailCols} FROM session_v2 ORDER BY time_updated DESC LIMIT ?`,
       )
       .all(limit) as Array<Record<string, unknown>>;
     let msgCounts: Map<string, number> = new Map();
@@ -122,6 +135,9 @@ export function scanOpencodeSessions(dbPath: string, opts: OpenCodeScanOptions =
       costUsd: numOrNull(r.cost),
       inputTokens: numOrNull(r.tokens_input),
       outputTokens: numOrNull(r.tokens_output),
+      reasoningTokens: numOrNull(r.tokens_reasoning),
+      cacheReadTokens: numOrNull(r.tokens_cache_read),
+      cacheWriteTokens: numOrNull(r.tokens_cache_write),
       createdAt: numOrNull(r.time_created),
       updatedAt: numOrNull(r.time_updated),
       messageCount: msgCounts.get(String(r.id)) ?? 0,
@@ -146,6 +162,25 @@ export interface SyntheticOpencodeFixtureOptions {
   userText?: string;
   createdAt?: number;
   updatedAt?: number;
+  /** Session-level totals written to `session_v2` (0 when omitted). */
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+  reasoningTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  /**
+   * When provided, one assistant message with real per-message
+   * `data.tokens` (including `reasoning` + `cache.read/write`) is inserted.
+   */
+  assistantTokens?: {
+    input: number;
+    output: number;
+    reasoning?: number;
+    cacheRead?: number;
+    cacheWrite?: number;
+    costUsd?: number;
+  } | null;
 }
 
 /**
@@ -160,14 +195,33 @@ export function writeSyntheticOpencodeDb(dbPath: string, opts: SyntheticOpencode
   const db = new DatabaseSync(dbPath);
   try {
     db.exec(`
-      CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL, directory text NOT NULL, title text, model text, cost real DEFAULT 0 NOT NULL, tokens_input integer DEFAULT 0 NOT NULL, tokens_output integer DEFAULT 0 NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
+      CREATE TABLE session_v2 (id text PRIMARY KEY, project_id text NOT NULL, directory text NOT NULL, title text, model text, cost real DEFAULT 0 NOT NULL, tokens_input integer DEFAULT 0 NOT NULL, tokens_output integer DEFAULT 0 NOT NULL, tokens_reasoning integer DEFAULT 0 NOT NULL, tokens_cache_read integer DEFAULT 0 NOT NULL, tokens_cache_write integer DEFAULT 0 NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL);
       CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL, time_created integer NOT NULL, time_updated integer NOT NULL, data text NOT NULL);
       CREATE TABLE session_part (message_id text NOT NULL, ordinal integer NOT NULL, session_id text NOT NULL, type text NOT NULL, data text NOT NULL, PRIMARY KEY (message_id, ordinal));
     `);
-    db.prepare(`INSERT INTO session_v2 (id, project_id, directory, title, model, cost, tokens_input, tokens_output, time_created, time_updated) VALUES (?,?,?,?,?,?,?,?,?,?)`)
-      .run(sessionId, "p1", opts.directory ?? "/tmp/synth", opts.title ?? "Synthetic session", opts.model ?? null, 0, 0, 0, createdAt, updatedAt);
-    db.prepare(`INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?,?,?,?,?,?,?)`)
-      .run(`msg_${sessionId}_1`, sessionId, "user", 1, createdAt, createdAt, JSON.stringify({ time: { created: createdAt }, text: opts.userText ?? "hello", files: [], agents: [] }));
+    db.prepare(`INSERT INTO session_v2 (id, project_id, directory, title, model, cost, tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, tokens_cache_write, time_created, time_updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(
+        sessionId, "p1", opts.directory ?? "/tmp/synth", opts.title ?? "Synthetic session", opts.model ?? null,
+        opts.costUsd ?? 0, opts.inputTokens ?? 0, opts.outputTokens ?? 0,
+        opts.reasoningTokens ?? 0, opts.cacheReadTokens ?? 0, opts.cacheWriteTokens ?? 0,
+        createdAt, updatedAt,
+      );
+    const insMsg = db.prepare(`INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?,?,?,?,?,?,?)`);
+    insMsg.run(`msg_${sessionId}_1`, sessionId, "user", 1, createdAt, createdAt, JSON.stringify({ time: { created: createdAt }, text: opts.userText ?? "hello", files: [], agents: [] }));
+    if (opts.assistantTokens) {
+      const t = opts.assistantTokens;
+      const at = opts.updatedAt ?? createdAt;
+      insMsg.run(`msg_${sessionId}_2`, sessionId, "assistant", 2, at, at, JSON.stringify({
+        time: { created: at, completed: at },
+        cost: t.costUsd ?? 0,
+        tokens: {
+          input: t.input,
+          output: t.output,
+          reasoning: t.reasoning ?? 0,
+          cache: { read: t.cacheRead ?? 0, write: t.cacheWrite ?? 0 },
+        },
+      }));
+    }
   } finally {
     db.close();
   }
@@ -215,7 +269,7 @@ export function readOpencodeSessionMessages(dbPath: string, sessionId: string): 
       if (m.type === "user") {
         const text = typeof data.text === "string" ? data.text : "";
         if (text.trim().length > 0) {
-          turns.push({ role: "user", text, createdAt, model: null, inputTokens: null, outputTokens: null, costUsd: null, tools: [] });
+          turns.push({ role: "user", text, createdAt, model: null, inputTokens: null, outputTokens: null, reasoningTokens: null, cacheReadTokens: null, cacheWriteTokens: null, costUsd: null, tools: [] });
         }
         continue;
       }
@@ -238,6 +292,7 @@ export function readOpencodeSessionMessages(dbPath: string, sessionId: string): 
           ? modelData.id
           : sessionModel;
       const tokens = (data.tokens ?? {}) as Record<string, unknown>;
+      const cache = (tokens.cache ?? {}) as Record<string, unknown>;
       const cost = numOrNull(data.cost);
       turns.push({
         role: "assistant",
@@ -246,6 +301,9 @@ export function readOpencodeSessionMessages(dbPath: string, sessionId: string): 
         model,
         inputTokens: numOrNull(tokens.input),
         outputTokens: numOrNull(tokens.output),
+        reasoningTokens: numOrNull(tokens.reasoning),
+        cacheReadTokens: numOrNull(cache.read),
+        cacheWriteTokens: numOrNull(cache.write),
         costUsd: cost !== null && cost > 0 ? cost : null,
         tools,
       });

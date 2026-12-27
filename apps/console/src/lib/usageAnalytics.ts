@@ -1,4 +1,4 @@
-import type { UsageBucket, UsageHeatmapCell, UsageProviderRow, UsageRange, UsageSourceFilter, UsageSummary, UsageThreadRow } from "@noodlecup/domain";
+import type { UsageBucket, UsageHeatmap, UsageHeatmapCell, UsageOverallTotals, UsageProviderRow, UsageRange, UsageSourceFilter, UsageSummary, UsageThreadRow } from "@noodlecup/domain";
 import { formatCostUsd, formatTokens } from "./format.js";
 
 /**
@@ -211,4 +211,280 @@ export function toCostSeriesData(buckets: readonly UsageBucket[]): CostChartPoin
     cost: b.eventCount === 0 ? 0 : b.costUsd,
     eventCount: b.eventCount,
   }));
+}
+
+// ---- Wireframe layout helpers (docs/usage-module-wireframe-layout-blueprint.md §4) ----
+
+/**
+ * One segment of a full-width proportional mix strip (token mix or cost mix).
+ * `value === null` means "not reported" — rendered as "—" and excluded from
+ * the bar; `share` is the segment's percent of the REPORTED mix (never of a
+ * fabricated total).
+ */
+export interface MixSegment {
+  id: string;
+  label: string;
+  /** Raw reported value; `null` stays `null` (Rule 5 — never fabricated). */
+  value: number | null;
+  /** Pre-formatted value ("—" when unreported). */
+  valueLabel: string;
+  /** Percent of the reported mix; `null` when unreported or mix is empty. */
+  share: number | null;
+  /** CSS color token string (OKLCH vars / color-mix only — zero hex). */
+  color: string;
+}
+
+/**
+ * Token-mix strip colors: Thinking = `--warning`, Input = `--primary`,
+ * Cache read = a recessed `--primary`/`--muted-foreground` mix, Output =
+ * `--success`. Pure CSS tokens — zero hardcoded hex.
+ */
+export const TOKEN_MIX_SEGMENT_COLORS: Record<"thinking" | "input" | "cacheRead" | "output", string> = {
+  thinking: "var(--warning)",
+  input: "var(--primary)",
+  cacheRead: "color-mix(in oklch, var(--primary) 45%, var(--muted-foreground))",
+  output: "var(--success)",
+};
+
+/**
+ * Builds the four honest Thinking / Input / Cache read / Output segments from
+ * real overall totals. `null` segments (unreported — e.g. Antigravity) stay
+ * `null` and are excluded from the share denominator; the denominator is the
+ * sum of REPORTED segments only (cache read is additive on top of input, so
+ * the mix honestly can exceed `totalTokens`). Zero-division safe.
+ */
+export function buildTokenMixSegments(overall: UsageOverallTotals): MixSegment[] {
+  const defs: Array<{ id: "thinking" | "input" | "cacheRead" | "output"; label: string; value: number | null }> = [
+    { id: "thinking", label: "Thinking", value: overall.reasoningTokens ?? null },
+    { id: "input", label: "Input", value: overall.inputTokens },
+    { id: "cacheRead", label: "Cache read", value: overall.cacheReadTokens ?? null },
+    { id: "output", label: "Output", value: overall.outputTokens },
+  ];
+  let reportedSum = 0;
+  let anyReported = false;
+  for (const d of defs) {
+    if (d.value !== null && Number.isFinite(d.value)) {
+      reportedSum += d.value;
+      anyReported = true;
+    }
+  }
+  return defs.map((d) => ({
+    id: d.id,
+    label: d.label,
+    value: d.value,
+    valueLabel: formatTokens(d.value),
+    color: TOKEN_MIX_SEGMENT_COLORS[d.id],
+    share:
+      d.value === null || !Number.isFinite(d.value) || !anyReported || reportedSum <= 0
+        ? null
+        : (d.value / reportedSum) * 100,
+  }));
+}
+
+/** Distinct, token-based colors for the provider cost-mix strip (zero hex). */
+const COST_MIX_PALETTE: readonly string[] = [
+  "var(--primary)",
+  "var(--success)",
+  "var(--warning)",
+  "color-mix(in oklch, var(--primary) 45%, var(--muted-foreground))",
+  "color-mix(in oklch, var(--success) 45%, var(--muted-foreground))",
+  "color-mix(in oklch, var(--warning) 45%, var(--muted-foreground))",
+];
+
+/**
+ * Cost-mode mix strip: honest provider cost share (harnesses never report
+ * per-token-category USD, so no fake Thinking/Input/Output cost splits).
+ * Rows without a reported `costUsd` are excluded (stated via `omitted`).
+ * Beyond `limit` providers the tail is grouped into one "Other (N)" segment.
+ */
+export function buildCostMixSegments(
+  rows: readonly UsageProviderRow[],
+  limit = 6,
+): { segments: MixSegment[]; omitted: number } {
+  const reported = rows
+    .filter((r) => r.costUsd !== null && Number.isFinite(r.costUsd))
+    .sort((a, b) => (b.costUsd as number) - (a.costUsd as number));
+  const omitted = Math.max(0, reported.length - limit);
+  const shown = reported.slice(0, limit);
+  const head = shown.reduce((acc, r) => acc + (r.costUsd as number), 0);
+  const tail = reported.slice(limit).reduce((acc, r) => acc + (r.costUsd as number), 0);
+  const total = head + tail;
+  if (total <= 0) {
+    return {
+      segments: reported.map((r, i) => ({
+        id: r.profileId,
+        label: r.profileName,
+        value: r.costUsd,
+        valueLabel: formatCostUsd(r.costUsd),
+        share: null,
+        color: COST_MIX_PALETTE[i % COST_MIX_PALETTE.length]!,
+      })),
+      omitted,
+    };
+  }
+  const segments: MixSegment[] = shown.map((r, i) => ({
+    id: r.profileId,
+    label: r.profileName,
+    value: r.costUsd,
+    valueLabel: formatCostUsd(r.costUsd),
+    share: ((r.costUsd as number) / total) * 100,
+    color: COST_MIX_PALETTE[i % COST_MIX_PALETTE.length]!,
+  }));
+  if (omitted > 0) {
+    segments.push({
+      id: "__other",
+      label: `Other (${omitted})`,
+      value: tail,
+      valueLabel: formatCostUsd(tail),
+      share: (tail / total) * 100,
+      color: "var(--subtle-foreground)",
+    });
+  }
+  return { segments, omitted };
+}
+
+/**
+ * Top providers for the hero card, ranked by the metric (nulls sort last).
+ * `remaining` counts providers BEYOND the top slice that still reported a
+ * value for the metric — the honest "+N more in breakdown" signal.
+ */
+export function topProviders(
+  rows: readonly UsageProviderRow[],
+  limit = 3,
+  metric: UsageMetric = "tokens",
+): { top: UsageProviderRow[]; remaining: number } {
+  const pick = (r: UsageProviderRow): number | null => (metric === "cost" ? r.costUsd : r.totalTokens);
+  const sorted = [...rows].sort((a, b) => {
+    const av = pick(a);
+    const bv = pick(b);
+    if (av === null && bv === null) return 0;
+    if (av === null) return 1;
+    if (bv === null) return -1;
+    return bv - av;
+  });
+  const top = sorted.slice(0, Math.max(0, limit));
+  let remaining = 0;
+  for (const r of sorted.slice(Math.max(0, limit))) {
+    const v = pick(r);
+    if (v !== null && Number.isFinite(v)) remaining += 1;
+  }
+  return { top, remaining };
+}
+
+/** Distinct calendar days with at least one real event (heatmap-derived). */
+export function countActiveDays(heatmap: UsageHeatmap): number {
+  const days = new Set<number>();
+  for (const c of heatmap.cells) {
+    if (c.eventCount > 0) days.add(c.dayIndex);
+  }
+  return days.size;
+}
+
+export interface PeakDayInfo {
+  label: string;
+  /** Largest reported metric value across days (tokens or USD). */
+  value: number;
+}
+
+/**
+ * Real peak day from the heatmap: the day whose REPORTED metric total is
+ * largest. Days with no reported value for the metric never win; `null` when
+ * nothing reported it (never fabricated).
+ */
+export function peakDay(summary: UsageSummary, metric: UsageMetric): PeakDayInfo | null {
+  const pick = (c: UsageHeatmapCell): number | null => (metric === "cost" ? c.costUsd : c.totalTokens);
+  const byDay = new Map<number, number>();
+  for (const c of summary.heatmap.cells) {
+    const v = pick(c);
+    if (v === null || !Number.isFinite(v) || v <= 0) continue;
+    byDay.set(c.dayIndex, (byDay.get(c.dayIndex) ?? 0) + v);
+  }
+  let best: { dayIndex: number; value: number } | null = null;
+  for (const [dayIndex, value] of byDay) {
+    if (!best || value > best.value) best = { dayIndex, value };
+  }
+  if (!best) return null;
+  const row = summary.heatmap.rows.find((r) => r.dayIndex === best!.dayIndex);
+  return { label: row ? `${row.weekday} ${row.label}` : `Day ${best.dayIndex + 1}`, value: best.value };
+}
+
+/** One honest Quick-Overview stat (pre-formatted; "—" when unreported). */
+export interface QuickOverviewStat {
+  label: string;
+  value: string;
+  hint?: string;
+}
+
+/**
+ * Compact Quick-Overview stats derived only from real summary data.
+ * When `filterProfileId` matches a provider row, thread/turn/average stats
+ * scope to that row; Peak day and provider counts stay window-level
+ * (per-provider timelines are not persisted). Zero-division safe.
+ */
+export function computeQuickOverviewStats(
+  summary: UsageSummary,
+  metric: UsageMetric,
+  filterProfileId?: string | null,
+): QuickOverviewStat[] {
+  const overall = summary.overall;
+  const focusRow = filterProfileId ? summary.byProvider.find((r) => r.profileId === filterProfileId) ?? null : null;
+  const threadCount = focusRow ? focusRow.threadCount : overall.threadCount;
+  const eventCount = focusRow ? focusRow.eventCount : overall.eventCount;
+  const totalTokens = focusRow ? focusRow.totalTokens : overall.totalTokens;
+  const costUsd = focusRow ? focusRow.costUsd : overall.costUsd;
+  const activeDays = countActiveDays(summary.heatmap);
+  const peak = peakDay(summary, metric);
+
+  if (metric === "cost") {
+    const avgPerThread = averageOf(costUsd, threadCount);
+    const avgPerTurn = averageOf(costUsd, eventCount);
+    const costCounters = countReportingCost(summary.byProvider);
+    return [
+      { label: "Active threads", value: String(threadCount), hint: "Threads with usage events in this window" },
+      { label: "Turns", value: String(eventCount), hint: "Persisted usage events (one per reported turn)" },
+      {
+        label: "Avg cost / thread",
+        value: avgPerThread === null ? "—" : formatCostUsd(avgPerThread),
+        hint: "Reported cost divided by threads with usage events",
+      },
+      {
+        label: "Avg cost / turn",
+        value: avgPerTurn === null ? "—" : formatCostUsd(avgPerTurn),
+        hint: "Reported cost divided by reported turns",
+      },
+      {
+        label: "Peak day",
+        value: peak ? `${peak.label} · ${formatCostUsd(peak.value)}` : "—",
+        hint: "Day with the largest reported cost (all providers)",
+      },
+      {
+        label: "Reporting cost",
+        value: `${costCounters.reported}/${costCounters.total}`,
+        hint: "Provider accounts whose harnesses report USD costs",
+      },
+    ];
+  }
+
+  const avgPerTurn = averageOf(totalTokens, eventCount);
+  const avgPerActiveDay = averageOf(totalTokens, activeDays);
+  return [
+    { label: "Active threads", value: String(threadCount), hint: "Threads with usage events in this window" },
+    { label: "Turns", value: String(eventCount), hint: "Persisted usage events (one per reported turn)" },
+    {
+      label: "Avg tokens / turn",
+      value: avgPerTurn === null ? "—" : formatTokens(avgPerTurn),
+      hint: "Reported total tokens divided by reported turns",
+    },
+    {
+      label: "Avg tokens / active day",
+      value: avgPerActiveDay === null ? "—" : formatTokens(avgPerActiveDay),
+      hint: "Reported total tokens divided by days with real activity",
+    },
+    {
+      label: "Peak day",
+      value: peak ? `${peak.label} · ${formatTokens(peak.value)}` : "—",
+      hint: "Day with the largest reported token total (all providers)",
+    },
+    { label: "Providers", value: String(overall.providerCount), hint: "Provider accounts with usage in this window" },
+  ];
 }

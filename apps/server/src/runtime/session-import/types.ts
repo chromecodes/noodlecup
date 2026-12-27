@@ -46,6 +46,10 @@ export interface ImportedMessage {
   usage?: {
     inputTokens: number | null;
     outputTokens: number | null;
+    /** Real reasoning/cache tokens when the source reports them (else null). */
+    reasoningTokens?: number | null;
+    cacheReadTokens?: number | null;
+    cacheWriteTokens?: number | null;
     costUsd: number | null;
   } | null;
 }
