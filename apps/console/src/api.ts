@@ -97,6 +97,8 @@ import type {
   ThreadRecord,
   ThreadStats,
   UpdateBrowserRecipeInput,
+  UsageRange,
+  UsageSummary,
   VaultFile,
   VaultSource,
   VaultTreeNode,
@@ -277,6 +279,16 @@ export const api = {
   forkThread: (threadId: string, upToSeq: number, title?: string) =>
     req<ThreadRecord>("POST", `/api/threads/${encodeURIComponent(threadId)}/fork`, { upToSeq, ...(title ? { title } : {}) }),
   threadStats: (id: string) => req<ThreadStats>("GET", `/api/threads/${id}/stats`),
+  /**
+   * Honest windowed usage summary over persisted harness `usage` events
+   * (Usage module T3-popup blueprint). `tzOffsetMin` is minutes east of UTC
+   * (JS `-getTimezoneOffset()`); degrades to `null` on older servers.
+   */
+  usageSummary: (range: UsageRange, tzOffsetMin?: number) => {
+    const params = new URLSearchParams({ range });
+    if (tzOffsetMin !== undefined && Number.isFinite(tzOffsetMin)) params.set("tzOffsetMin", String(Math.round(tzOffsetMin)));
+    return optionalReq<UsageSummary>("GET", `/api/usage/summary?${params.toString()}`);
+  },
   events: (threadId: string, afterSeq = 0) => req<ThreadEventRecord[]>("GET", `/api/threads/${threadId}/events?afterSeq=${afterSeq}`),
   sendMessage: (threadId: string, text: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/messages`, { text }),
   cancel: (threadId: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/cancel`, {}),

@@ -185,6 +185,128 @@ export const ThreadStatsSchema = z.object({
 });
 export type ThreadStats = z.infer<typeof ThreadStatsSchema>;
 
+// ---- Usage module analytics (T3-popup blueprint; honest: null whenever a
+// harness never reported the field — never estimated or fabricated) ----
+
+/** Timeline windows for `GET /api/usage/summary`. */
+export const UsageRangeSchema = z.enum(["24h", "1d", "3d", "7d", "30d"]);
+export type UsageRange = z.infer<typeof UsageRangeSchema>;
+
+/** Honest overall totals over real persisted `usage` events in a window. */
+export const UsageOverallTotalsSchema = z.object({
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  totalTokens: z.number().nullable(),
+  costUsd: z.number().nullable(),
+  eventCount: z.number().int().nonnegative(),
+  threadCount: z.number().int().nonnegative(),
+  providerCount: z.number().int().nonnegative(),
+});
+export type UsageOverallTotals = z.infer<typeof UsageOverallTotalsSchema>;
+
+/** One real time-series bucket (hourly or daily) inside the window. */
+export const UsageBucketSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  startMs: z.number(),
+  endMs: z.number(),
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  costUsd: z.number().nullable(),
+  eventCount: z.number().int().nonnegative(),
+});
+export type UsageBucket = z.infer<typeof UsageBucketSchema>;
+
+/** One heatmap row (a calendar day inside the window). */
+export const UsageHeatmapRowSchema = z.object({
+  dayIndex: z.number().int().nonnegative(),
+  dateKey: z.string(),
+  label: z.string(),
+  weekday: z.string(),
+});
+export type UsageHeatmapRow = z.infer<typeof UsageHeatmapRowSchema>;
+
+/** One real day×hour heatmap cell derived from persisted event timestamps. */
+export const UsageHeatmapCellSchema = z.object({
+  dayIndex: z.number().int().nonnegative(),
+  hour: z.number().int().min(0).max(23),
+  eventCount: z.number().int().nonnegative(),
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  totalTokens: z.number().nullable(),
+  costUsd: z.number().nullable(),
+});
+export type UsageHeatmapCell = z.infer<typeof UsageHeatmapCellSchema>;
+
+/** Real day×hour activity grid; cell event counts sum to overall.eventCount. */
+export const UsageHeatmapSchema = z.object({
+  rows: z.array(UsageHeatmapRowSchema),
+  cells: z.array(UsageHeatmapCellSchema),
+});
+export type UsageHeatmap = z.infer<typeof UsageHeatmapSchema>;
+
+/** Usage grouped by provider account (thread → profile). */
+export const UsageProviderRowSchema = z.object({
+  profileId: z.string(),
+  profileName: z.string(),
+  harnessId: z.string(),
+  accountLabel: z.string().nullable(),
+  planLabel: z.string().nullable(),
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  totalTokens: z.number().nullable(),
+  costUsd: z.number().nullable(),
+  eventCount: z.number().int().nonnegative(),
+  threadCount: z.number().int().nonnegative(),
+});
+export type UsageProviderRow = z.infer<typeof UsageProviderRowSchema>;
+
+/** Usage grouped by (model, harnessId); `model: null` when never set. */
+export const UsageModelRowSchema = z.object({
+  model: z.string().nullable(),
+  harnessId: z.string(),
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  totalTokens: z.number().nullable(),
+  costUsd: z.number().nullable(),
+  eventCount: z.number().int().nonnegative(),
+});
+export type UsageModelRow = z.infer<typeof UsageModelRowSchema>;
+
+/** Usage grouped by thread. */
+export const UsageThreadRowSchema = z.object({
+  threadId: z.string(),
+  title: z.string(),
+  projectId: z.string().nullable(),
+  profileId: z.string(),
+  harnessId: z.string(),
+  model: z.string().nullable(),
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  totalTokens: z.number().nullable(),
+  costUsd: z.number().nullable(),
+  eventCount: z.number().int().nonnegative(),
+  lastEventAt: z.number(),
+});
+export type UsageThreadRow = z.infer<typeof UsageThreadRowSchema>;
+
+/** Full honest usage summary for one timeline window. */
+export const UsageSummarySchema = z.object({
+  range: UsageRangeSchema,
+  sinceMs: z.number(),
+  untilMs: z.number(),
+  /** Minutes east of UTC used for calendar-day alignment (client-local). */
+  tzOffsetMin: z.number(),
+  granularity: z.enum(["hour", "day"]),
+  overall: UsageOverallTotalsSchema,
+  buckets: z.array(UsageBucketSchema),
+  heatmap: UsageHeatmapSchema,
+  byProvider: z.array(UsageProviderRowSchema),
+  byModel: z.array(UsageModelRowSchema),
+  byThread: z.array(UsageThreadRowSchema),
+});
+export type UsageSummary = z.infer<typeof UsageSummarySchema>;
+
 /** Per-(thread, profile) native session mapping row (blueprint §4). */
 export const ThreadSessionSchema = z.object({
   threadId: z.string(),
