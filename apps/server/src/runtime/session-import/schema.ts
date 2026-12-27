@@ -8,6 +8,13 @@ export const SessionImportScanQuerySchema = z.object({
 });
 export type SessionImportScanQuery = z.infer<typeof SessionImportScanQuerySchema>;
 
+/** Query validation for `GET /api/sessions/import/preview`. */
+export const SessionImportPreviewQuerySchema = z.object({
+  source: z.enum(IMPORT_SOURCES),
+  id: z.string().min(1).max(512),
+});
+export type SessionImportPreviewQuery = z.infer<typeof SessionImportPreviewQuerySchema>;
+
 /** Body validation for `POST /api/sessions/import`. */
 export const SessionImportInputSchema = z.object({
   items: z

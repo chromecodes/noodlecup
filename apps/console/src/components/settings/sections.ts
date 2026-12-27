@@ -6,6 +6,7 @@ import {
   Keyboard,
   KeySquare,
   LifeBuoy,
+  MessageSquareText,
   Package,
   PackageOpen,
   Palette,
@@ -19,6 +20,7 @@ import type { LucideIcon } from "lucide-react";
 /** The settings sections, identified by their sidebar navigation id. */
 export type SettingsSectionId =
   | "general"
+  | "threads"
   | "profile"
   | "providers"
   | "tools"
@@ -55,6 +57,12 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: "General",
     description: "Startup module, text-to-speech, and secret storage.",
     icon: SlidersHorizontal,
+  },
+  {
+    id: "threads",
+    label: "Threads",
+    description: "Project/thread defaults, snooze rules, auto-settle, and local thread import.",
+    icon: MessageSquareText,
   },
   {
     // Profile & Theme moved here from the activity rail (blueprint §2.3):

@@ -114,9 +114,13 @@ import { createSecretStore, type SecretStore } from "./secrets/store.js";
 import { installHttpGuards, SlidingWindowRateLimiter } from "./security/http-guards.js";
 import { safeErrorResponse } from "./security/redact.js";
 import { auditLog } from "./security/audit.js";
-import { importSessions, scanLocalSessions } from "./runtime/session-import/importer.js";
+import { importSessions, previewLocalSession, scanLocalSessions } from "./runtime/session-import/importer.js";
 import { mergeUsageSummaries, scanLocalUsage } from "./runtime/session-import/usage-scan.js";
-import { SessionImportInputSchema, SessionImportScanQuerySchema } from "./runtime/session-import/schema.js";
+import {
+  SessionImportInputSchema,
+  SessionImportPreviewQuerySchema,
+  SessionImportScanQuerySchema,
+} from "./runtime/session-import/schema.js";
 import {
   McpOauthStateStore,
   exchangeMcpOauthCode,
@@ -1514,6 +1518,17 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       return reply.code(500).send(bad(500, safeErrorResponse(e).error));
     }
   });
+  app.get("/api/sessions/import/preview", async (req, reply) => {
+    const p = parse(SessionImportPreviewQuerySchema, req.query ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid preview query"));
+    try {
+      const preview = previewLocalSession({ repos, source: p.data!.source, id: p.data!.id });
+      if (!preview) return reply.code(404).send(bad(404, "session not found"));
+      return preview;
+    } catch (e) {
+      return reply.code(500).send(bad(500, safeErrorResponse(e).error));
+    }
+  });
   app.post("/api/sessions/import", async (req, reply) => {
     const p = parse(SessionImportInputSchema, req.body ?? {});
     if (!p.success) return reply.code(400).send(bad(400, "invalid import payload"));
@@ -1526,7 +1541,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       skippedAlreadyImported: result.skippedAlreadyImported,
       failed: result.failed,
     });
-    return { imported: result.imported, skippedAlreadyImported: result.skippedAlreadyImported, failed: result.failed, threadIds: result.threadIds };
+    return {
+      imported: result.imported,
+      skippedAlreadyImported: result.skippedAlreadyImported,
+      failed: result.failed,
+      threadIds: result.threadIds,
+      failures: result.failures,
+    };
   });
 
   // ---- Vault (Obsidian-style local markdown vault; allowlisted roots only) ----

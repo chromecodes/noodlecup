@@ -6,7 +6,6 @@ import { TtsSettingsSection } from "../TtsSettingsSection.js";
 import { Card } from "../ui/card.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "../ui/select.js";
 import { FontSettingsSection } from "./FontSettingsSection.js";
-import { SessionImportCard } from "./SessionImportCard.js";
 
 /** Startup module choices — rail module ids plus the “last active” rule. */
 const STARTUP_OPTIONS = [
@@ -22,7 +21,7 @@ const STARTUP_OPTIONS = [
  * `<TtsSettingsSection />` panel (no duplicated TTS controls), and a
  * read-only, honest readout of the server SecretStore backend.
  */
-export function GeneralSection({ secretBackend, onDataChanged }: { secretBackend: string; onDataChanged?: () => void | Promise<void> }) {
+export function GeneralSection({ secretBackend }: { secretBackend: string }) {
   const [railPrefs, setRailPrefsState] = useState(() => readRailPrefs());
   const [ttsPrefs, updateTtsPrefs] = useTtsPrefs();
   const voices = useSpeechVoices();
@@ -67,8 +66,6 @@ export function GeneralSection({ secretBackend, onDataChanged }: { secretBackend
       />
 
       <FontSettingsSection />
-
-      <SessionImportCard onDataChanged={onDataChanged} />
 
       <Card className="p-4">
         <div className="flex items-start gap-2.5">

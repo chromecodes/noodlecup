@@ -56,7 +56,13 @@ import type {
   ThreadMcpOverrideInput,
   ThreadMcpOverrideRow,
 } from "./lib/phaseT9Types.js";
-import type { SessionImportItem, SessionImportResponse, SessionScanResponse } from "./lib/sessionImport.js";
+import type {
+  SessionImportItem,
+  SessionImportResponse,
+  SessionImportSource,
+  SessionPreviewResponse,
+  SessionScanResponse,
+} from "./lib/sessionImport.js";
 import type {
   BrowserDriverSource,
   BrowserExtensionPairResult,
@@ -572,6 +578,12 @@ export const api = {
   /** Old Session Importer: read-only scan of local Pi/OpenCode/Antigravity sessions. */
   scanSessionImports: (source: "all" | "pi" | "opencode" | "antigravity" = "all", limit = 200) =>
     req<SessionScanResponse>("GET", `/api/sessions/import/scan?source=${encodeURIComponent(source)}&limit=${limit}`),
+  /** Old Session Importer: read-only redacted metadata & snippet preview. */
+  previewSessionImport: (source: SessionImportSource, id: string) =>
+    req<SessionPreviewResponse>(
+      "GET",
+      `/api/sessions/import/preview?source=${encodeURIComponent(source)}&id=${encodeURIComponent(id)}`,
+    ),
   /** Old Session Importer: idempotent import of selected discovered sessions. */
   importSessions: (b: { items: SessionImportItem[]; projectId?: string | null; profileId?: string | null }) =>
     req<SessionImportResponse>("POST", "/api/sessions/import", b),

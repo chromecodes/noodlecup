@@ -16,6 +16,8 @@ import {
   type ImportedMessage,
   type ParsedExternalSession,
   type SessionImportRoots,
+  type SessionPreviewMessage,
+  type SessionPreviewResult,
   type SessionScanResult,
   type SourceScanStatus,
 } from "./types.js";
@@ -56,8 +58,20 @@ export function defaultSessionImportRoots(): SessionImportRoots {
   };
 }
 
-function statusFor(root: string | null, available: boolean, count: number, error: string | null): SourceScanStatus {
-  return { available, root, sessionCount: count, error };
+function statusFor(
+  root: string | null,
+  available: boolean,
+  count: number,
+  error: string | null,
+  truncated = false,
+): SourceScanStatus {
+  return { available, root, sessionCount: count, truncated, error };
+}
+
+function isWithinRoot(rootPath: string, candidatePath: string): boolean {
+  const rootDir = resolve(rootPath);
+  const resolved = resolve(candidatePath);
+  return resolved === rootDir || resolved.startsWith(rootDir + sep);
 }
 
 function truncateTitle(text: string, max = 90): string {
@@ -80,10 +94,8 @@ function loadParsed(source: ImportSource, item: ImportItemInput, roots: SessionI
     const match = files.find((f) => f.id === item.id);
     if (!match) return null;
     // Containment: the resolved path must stay inside the allowlisted root.
-    const rootDir = resolve(roots.piSessionsDir);
-    const filePath = resolve(match.path);
-    if (filePath !== rootDir && !filePath.startsWith(rootDir + sep)) return null;
-    return parsePiSessionFile(filePath);
+    if (!isWithinRoot(roots.piSessionsDir, match.path)) return null;
+    return parsePiSessionFile(resolve(match.path));
   }
   if (source === "opencode") {
     const metas = scanOpencode(roots.opencodeDbPath, 2000);
@@ -93,7 +105,53 @@ function loadParsed(source: ImportSource, item: ImportItemInput, roots: SessionI
   const { files } = discoverAntigravityTranscripts(roots.antigravityBrainDirs, { limit: 2000 });
   const match = files.find((f) => f.id === item.id);
   if (!match) return null;
-  return parseAntigravityTranscriptFile(match.path, match.id);
+  if (!roots.antigravityBrainDirs.some((dir) => isWithinRoot(dir, match.path))) return null;
+  return parseAntigravityTranscriptFile(resolve(match.path), match.id);
+}
+
+/**
+ * Read-only, redacted metadata & snippet preview for one discovered session.
+ * Returns `null` when `{ source, id }` is not found inside allowlisted roots.
+ */
+export function previewLocalSession(input: {
+  repos: Repositories;
+  source: ImportSource;
+  id: string;
+  roots?: SessionImportRoots;
+  maxMessages?: number;
+  maxChars?: number;
+}): SessionPreviewResult | null {
+  const roots = input.roots ?? defaultSessionImportRoots();
+  const maxMessages = Math.max(1, Math.min(50, input.maxMessages ?? 16));
+  const maxChars = Math.max(60, Math.min(2000, input.maxChars ?? 420));
+  const parsed = loadParsed(input.source, { source: input.source, id: input.id }, roots);
+  if (!parsed) return null;
+  const resolvedId = parsed.id || input.id;
+  const alreadyImported = input.repos.threads.findByHarnessSessionId(importKey(input.source, resolvedId)) !== null;
+  const messages: SessionPreviewMessage[] = parsed.messages.slice(0, maxMessages).map((msg) => {
+    const redacted = redactSecrets(msg.text ?? "").trim();
+    const truncated = redacted.length > maxChars;
+    return {
+      role: msg.role,
+      text: truncated ? `${redacted.slice(0, maxChars - 1)}…` : redacted,
+      createdAt: msg.createdAt,
+      toolCount: msg.tools?.length ?? 0,
+      truncated,
+    };
+  });
+  return {
+    source: input.source,
+    id: resolvedId,
+    title: fallbackTitle(input.source, parsed),
+    subtitle: parsed.subtitle,
+    model: parsed.model,
+    createdAt: parsed.createdAt,
+    updatedAt: parsed.updatedAt,
+    messageCount: parsed.messages.length,
+    alreadyImported,
+    messages,
+    truncatedMessages: parsed.messages.length > maxMessages,
+  };
 }
 
 /** Scan all (or selected) sources; never throws for missing directories. */
@@ -120,9 +178,11 @@ export function scanLocalSessions(input: {
   };
 
   if (wanted.includes("pi")) {
-    const { files, error } = discoverPiSessionFiles(roots.piSessionsDir, { limit });
+    const { files, error } = discoverPiSessionFiles(roots.piSessionsDir, { limit: limit + 1 });
+    const truncated = files.length > limit;
+    const bounded = truncated ? files.slice(0, limit) : files;
     const list: DiscoveredSession[] = [];
-    for (const f of files) {
+    for (const f of bounded) {
       const parsed = parsePiSessionFile(f.path);
       const id = parsed.id || f.id;
       list.push({
@@ -140,13 +200,15 @@ export function scanLocalSessions(input: {
     markImported(list);
     sessions.push(...list);
     const piRootExists = existsSync(roots.piSessionsDir);
-    sources.pi = statusFor(piRootExists ? roots.piSessionsDir : null, piRootExists, list.length, error);
+    sources.pi = statusFor(piRootExists ? roots.piSessionsDir : null, piRootExists, list.length, error, truncated);
   }
 
   if (wanted.includes("opencode")) {
     const dbExists = existsSync(roots.opencodeDbPath);
-    const metas = dbExists ? scanOpencode(roots.opencodeDbPath, limit) : [];
-    const list: DiscoveredSession[] = metas.map((m) => ({
+    const metas = dbExists ? scanOpencode(roots.opencodeDbPath, limit + 1) : [];
+    const truncated = metas.length > limit;
+    const bounded = truncated ? metas.slice(0, limit) : metas;
+    const list: DiscoveredSession[] = bounded.map((m) => ({
       source: "opencode" as const,
       id: m.id,
       title: m.title ? truncateTitle(m.title) : `OpenCode session ${m.id.slice(0, 8)}`,
@@ -159,13 +221,15 @@ export function scanLocalSessions(input: {
     }));
     markImported(list);
     sessions.push(...list);
-    sources.opencode = statusFor(dbExists ? roots.opencodeDbPath : null, dbExists, list.length, null);
+    sources.opencode = statusFor(dbExists ? roots.opencodeDbPath : null, dbExists, list.length, null, truncated);
   }
 
   if (wanted.includes("antigravity")) {
-    const { files, error } = discoverAntigravityTranscripts(roots.antigravityBrainDirs, { limit });
+    const { files, error } = discoverAntigravityTranscripts(roots.antigravityBrainDirs, { limit: limit + 1 });
+    const truncated = files.length > limit;
+    const bounded = truncated ? files.slice(0, limit) : files;
     const list: DiscoveredSession[] = [];
-    for (const f of files) {
+    for (const f of bounded) {
       const parsed = parseAntigravityTranscriptFile(f.path, f.id);
       list.push({
         source: "antigravity",
@@ -182,7 +246,7 @@ export function scanLocalSessions(input: {
     markImported(list);
     sessions.push(...list);
     const anyRoot = roots.antigravityBrainDirs.find((d) => existsSync(d)) ?? null;
-    sources.antigravity = statusFor(anyRoot, anyRoot !== null, list.length, error);
+    sources.antigravity = statusFor(anyRoot, anyRoot !== null, list.length, error, truncated);
   }
 
   sessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));

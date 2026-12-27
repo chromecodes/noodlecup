@@ -79,6 +79,7 @@ import {
   type ShellLayoutPrefs,
 } from "./lib/shellLayoutPrefs.js";
 import { builtinModules, getModule } from "./modules/registry.js";
+import { parseModelPreference, readThreadSettings } from "./lib/threadSettings.js";
 import type { ModuleContext } from "./modules/types.js";
 import { useWorkspace } from "./state/useWorkspace.js";
 
@@ -590,19 +591,28 @@ export function App() {
 
   /** Opens the fresh start page (optionally pre-selected to a project). */
   const startNewThread = (projectId?: string | null) => {
-    const profile = ws.profiles.find((p) => p.status === "ready") ?? ws.profiles[0];
+    const threadDefaults = readThreadSettings();
+    const modelPref = parseModelPreference(threadDefaults.defaultModel);
+    const preferredProfile = modelPref
+      ? ws.profiles.find((p) => p.id === modelPref.profileId)
+      : undefined;
+    const profile = preferredProfile ?? ws.profiles.find((p) => p.status === "ready") ?? ws.profiles[0];
     if (!profile) {
       ws.setError("Add a provider profile first to start a thread.");
       openSettings();
       return;
     }
     const initialProject = projectId !== undefined ? projectId : readSelectedProjectPref();
+    const defaultModel =
+      modelPref && preferredProfile && profile.id === preferredProfile.id
+        ? modelPref.modelId
+        : (profile.defaultModel ?? "");
     setDraft({
       projectId: initialProject,
       branchName: null,
-      permissionMode: "prompt",
+      permissionMode: threadDefaults.defaultPermissionMode,
       profileId: profile.id,
-      model: profile.defaultModel ?? "",
+      model: defaultModel,
       effort: profile.defaultEffort ?? null,
     });
     setComposingNew(true);
@@ -1371,6 +1381,7 @@ export function App() {
         open={browseOpen}
         onClose={() => setBrowseOpen(false)}
         title="Add Project"
+        initialPath={readThreadSettings().projectStartDir || undefined}
         onPick={(folderPath, projectName) => handleCreateProject(projectName, folderPath)}
       />
       <ManageProjectsDialog

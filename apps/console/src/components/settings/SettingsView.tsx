@@ -20,6 +20,7 @@ import { PluginsSection } from "./PluginsSection.js";
 import { ProvidersSection } from "./ProvidersSection.js";
 import { SecretsSection } from "./SecretsSection.js";
 import { ServicesSection } from "./ServicesSection.js";
+import { ThreadsSection } from "./ThreadsSection.js";
 import { ToolsSection } from "./ToolsSection.js";
 import { UpdatesSection } from "./UpdatesSection.js";
 import { DEFAULT_SETTINGS_SECTION, SETTINGS_SECTIONS } from "./sections.js";
@@ -84,7 +85,15 @@ export function SettingsSectionContent(props: SettingsSectionContentProps): Reac
 function renderSettingsSection(props: SettingsSectionContentProps): ReactNode {
   switch (props.active) {
     case "general":
-      return <GeneralSection secretBackend={props.secretBackend} onDataChanged={props.onChanged} />;
+      return <GeneralSection secretBackend={props.secretBackend} />;
+    case "threads":
+      return (
+        <ThreadsSection
+          profiles={props.profiles}
+          discoveries={props.discoveries}
+          onDataChanged={props.onChanged}
+        />
+      );
     case "profile":
       return <ProfileSection profiles={props.profiles} onNavigate={props.onNavigate} />;
     case "providers":

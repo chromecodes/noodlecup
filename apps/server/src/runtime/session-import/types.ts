@@ -79,12 +79,38 @@ export interface SourceScanStatus {
   /** Allowlisted root the scanner looked at (null when not found). */
   root: string | null;
   sessionCount: number;
+  /** True when the scanner hit the requested limit and more sessions exist. */
+  truncated?: boolean;
   error: string | null;
 }
 
 export interface SessionScanResult {
   sources: Record<ImportSource, SourceScanStatus>;
   sessions: DiscoveredSession[];
+}
+
+/** One redacted transcript snippet returned by the read-only preview endpoint. */
+export interface SessionPreviewMessage {
+  role: "user" | "assistant";
+  text: string;
+  createdAt: number | null;
+  toolCount: number;
+  truncated: boolean;
+}
+
+/** Metadata + redacted transcript preview for one local external session. */
+export interface SessionPreviewResult {
+  source: ImportSource;
+  id: string;
+  title: string;
+  subtitle: string | null;
+  model: string | null;
+  createdAt: number | null;
+  updatedAt: number | null;
+  messageCount: number;
+  alreadyImported: boolean;
+  messages: SessionPreviewMessage[];
+  truncatedMessages: boolean;
 }
 
 export interface ImportItemInput {

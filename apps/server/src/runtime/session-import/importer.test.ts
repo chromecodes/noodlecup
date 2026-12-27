@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRepositories, openDb, writeSyntheticOpencodeDb, type Repositories } from "@noodlecup/db";
-import { importSessions, scanLocalSessions } from "./importer.js";
+import { importSessions, previewLocalSession, scanLocalSessions } from "./importer.js";
 import type { SessionImportRoots } from "./types.js";
 
 /**
@@ -80,7 +80,7 @@ describe("scanLocalSessions", () => {
 
   it("missing roots are honest empty statuses, never throws", () => {
     const scan = scanLocalSessions({ repos, roots: { piSessionsDir: join(home, "nope"), opencodeDbPath: join(home, "nope.db"), antigravityBrainDirs: [join(home, "nope2")] } });
-    expect(scan.sources.pi).toEqual({ available: false, root: null, sessionCount: 0, error: null });
+    expect(scan.sources.pi).toEqual({ available: false, root: null, sessionCount: 0, truncated: false, error: null });
     expect(scan.sources.opencode.available).toBe(false);
     expect(scan.sources.antigravity.available).toBe(false);
     expect(scan.sessions).toEqual([]);
@@ -172,5 +172,22 @@ describe("importSessions", () => {
     const result = importSessions({ repos, roots, items: [{ source: "pi", id: "sess-pi-1" }], profileId: "no-such-profile" });
     expect(result.failed).toBe(1);
     expect(result.failures[0]!.reason).toBe("profile not found");
+  });
+
+  it("redacts secrets in read-only previews and rejects traversal/unknown ids", () => {
+    const preview = previewLocalSession({ repos, roots, source: "pi", id: "sess-pi-1" });
+    expect(preview).not.toBeNull();
+    const text = preview!.messages.map((m) => m.text).join("\n");
+    expect(text).not.toContain(SYNTHETIC_TOKEN);
+    expect(text).toContain("[REDACTED]");
+
+    expect(previewLocalSession({ repos, roots, source: "pi", id: "../../etc/passwd" })).toBeNull();
+    expect(previewLocalSession({ repos, roots, source: "antigravity", id: "does-not-exist" })).toBeNull();
+  });
+
+  it("marks source truncated when discovery exceeds limit", () => {
+    const scan = scanLocalSessions({ repos, roots, source: "pi", limit: 1 });
+    expect(scan.sources.pi.truncated).toBe(true);
+    expect(scan.sources.pi.sessionCount).toBe(1);
   });
 });
