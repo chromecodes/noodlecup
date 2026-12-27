@@ -126,7 +126,7 @@ import {
   validateOauthUrl,
 } from "./runtime/mcp-oauth.js";
 import { ConflictError, SessionManager, UnsupportedError } from "./runtime/session-manager.js";
-import { findHarnessUpdateSpec, getHarnessVersions, updateHarness } from "./runtime/harness-updater.js";
+import { findHarnessUpdateSpec, getHarnessVersions, updateAllHarnesses, updateHarness } from "./runtime/harness-updater.js";
 import { BrowserService, DEFAULT_BROWSER_SESSION, normalizeSessionKey } from "./runtime/browser-service.js";
 import {
   EXTENSION_PAIRING_TTL_SEC,
@@ -879,6 +879,15 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
 
   app.get("/api/harnesses", async () => bridgeList(bridges));
   app.get("/api/harnesses/versions", async () => getHarnessVersions());
+  app.post("/api/harnesses/update-all", async (req, reply) => {
+    const batch = await updateAllHarnesses();
+    auditLog(repos, req, "harness.update_all", { type: "harness", id: "all" }, batch.ok ? "ok" : "error", {
+      count: batch.results.length,
+      succeeded: batch.results.filter((r) => r.ok).length,
+      failed: batch.results.filter((r) => !r.ok).length,
+    });
+    return reply.code(batch.ok ? 200 : 207).send(batch);
+  });
   app.post("/api/harnesses/:harnessId/update", async (req, reply) => {
     const { harnessId } = req.params as { harnessId: string };
     const spec = findHarnessUpdateSpec(harnessId);

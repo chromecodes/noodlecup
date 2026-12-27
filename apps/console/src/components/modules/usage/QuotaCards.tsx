@@ -1,9 +1,14 @@
 import type { ProfileRecord } from "@noodlecup/domain";
 import { parseQuota } from "../../../api.js";
 import { cn } from "../../../lib/cn.js";
+import {
+  formatResetCountdown,
+  maskAccountLabel,
+  maskSensitiveText,
+} from "../../../lib/quotaSummary.js";
 import { ProviderIcon } from "../../ProviderIcon.js";
 
-function QuotaBar({ usedPct }: { usedPct: number }) {
+export function QuotaBar({ usedPct }: { usedPct: number }) {
   const clamped = Math.min(100, Math.max(0, usedPct));
   return (
     <div className="h-1.5 overflow-hidden rounded-full bg-[var(--surface-recessed)]" role="img" aria-label={`Quota ${Math.round(clamped)}% used`}>
@@ -23,7 +28,15 @@ function QuotaBar({ usedPct }: { usedPct: number }) {
  * `parseQuota` returns null when a harness never reported a quota snapshot,
  * which renders "Quota not reported" — never a fabricated percentage.
  */
-export function QuotaCards({ profiles }: { profiles: readonly ProfileRecord[] }) {
+export function QuotaCards({
+  profiles,
+  hideSensitive = false,
+  nowMs,
+}: {
+  profiles: readonly ProfileRecord[];
+  hideSensitive?: boolean;
+  nowMs?: number;
+}) {
   if (profiles.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-8 text-center text-xs text-[var(--muted-foreground)]">
@@ -35,6 +48,15 @@ export function QuotaCards({ profiles }: { profiles: readonly ProfileRecord[] })
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       {profiles.map((profile) => {
         const quota = parseQuota(profile);
+        const displayName = maskSensitiveText(profile.name, hideSensitive);
+        const displayAccount = profile.accountLabel
+          ? maskAccountLabel(profile.accountLabel, hideSensitive)
+          : null;
+        const displaySummary = quota?.summary
+          ? maskSensitiveText(quota.summary, hideSensitive)
+          : null;
+        const countdown = quota?.resetsAt ? formatResetCountdown(quota.resetsAt, nowMs) : null;
+        const leftPct = quota ? Math.round(Math.min(100, Math.max(0, 100 - quota.usedPct))) : null;
         return (
           <div
             key={profile.id}
@@ -42,24 +64,24 @@ export function QuotaCards({ profiles }: { profiles: readonly ProfileRecord[] })
           >
             <div className="flex items-center gap-2">
               <ProviderIcon harnessId={profile.harnessId} className="h-4 w-4 shrink-0 text-[var(--muted-foreground)]" />
-              <span className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--foreground)]" title={profile.name}>
-                {profile.name}
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--foreground)]" title={displayName}>
+                {displayName}
               </span>
               <span className="shrink-0 text-[11px] text-[var(--subtle-foreground)]">{profile.status}</span>
             </div>
             <div className="mt-0.5 truncate text-[11px] text-[var(--subtle-foreground)]">
-              {[profile.accountLabel, profile.planLabel].filter(Boolean).join(" · ") || profile.harnessId}
+              {[displayAccount, profile.planLabel].filter(Boolean).join(" · ") || profile.harnessId}
             </div>
-            {quota ? (
+            {quota && leftPct !== null ? (
               <div className="mt-2.5">
                 <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
-                  <span>Quota</span>
-                  <span className="font-mono tabular-nums">{Math.round(quota.usedPct)}% used</span>
+                  <span>{countdown ? `↻ ${countdown}` : "Quota"}</span>
+                  <span className="font-mono tabular-nums">{leftPct}% left</span>
                 </div>
                 <QuotaBar usedPct={quota.usedPct} />
-                {quota.summary ? (
-                  <div className="mt-1 truncate text-[11px] text-[var(--subtle-foreground)]" title={quota.summary}>
-                    {quota.summary}
+                {displaySummary ? (
+                  <div className="mt-1 truncate text-[11px] text-[var(--subtle-foreground)]" title={displaySummary}>
+                    {displaySummary}
                   </div>
                 ) : null}
               </div>

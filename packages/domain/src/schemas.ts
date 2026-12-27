@@ -29,11 +29,22 @@ export const ProjectSchema = z.object({
 });
 export type ProjectRecord = z.infer<typeof ProjectSchema>;
 
-export const QuotaSnapshotSchema = z.object({
+export const QuotaWindowSchema = z.object({
+  id: z.string(),
+  label: z.string().optional(),
   usedPct: z.number(),
   resetsAt: z.string().optional(),
   summary: z.string().optional(),
 });
+export type QuotaWindow = z.infer<typeof QuotaWindowSchema>;
+
+export const QuotaSnapshotSchema = z.object({
+  usedPct: z.number(),
+  resetsAt: z.string().optional(),
+  summary: z.string().optional(),
+  windows: z.array(QuotaWindowSchema).optional(),
+});
+export type QuotaSnapshot = z.infer<typeof QuotaSnapshotSchema>;
 
 export const ProfileSchema = z.object({
   id: z.string(),

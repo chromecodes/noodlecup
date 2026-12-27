@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BarChart3, RefreshCw } from "lucide-react";
+import { BarChart3, Eye, EyeOff, RefreshCw } from "lucide-react";
 import type { BrowserUsageSummary, ProfileRecord, ThreadRecord, UsageRange, UsageSourceFilter, UsageSummary } from "@noodlecup/domain";
 import { api, parseQuota, type ThreadContext } from "../../api.js";
 import { cn } from "../../lib/cn.js";
+import { readLimitsPrivacyPref, writeLimitsPrivacyPref } from "../../lib/prefs.js";
 import {
   USAGE_RANGE_METAS,
   USAGE_SOURCE_METAS,
@@ -24,6 +25,7 @@ import { UsageHeroCard } from "./usage/UsageHeroCard.js";
 import { UsageQuickOverview } from "./usage/UsageQuickOverview.js";
 import { UsageTokenMixBar } from "./usage/UsageTokenMixBar.js";
 import { UsageBreakdownTable } from "./usage/UsageBreakdownTable.js";
+import { AccumulatedLimitsView } from "./usage/AccumulatedLimitsView.js";
 import { QuotaCards } from "./usage/QuotaCards.js";
 import { ContextTable } from "./usage/ContextTable.js";
 import { BrowserUsageStrip } from "./usage/BrowserUsageStrip.js";
@@ -41,6 +43,7 @@ export interface UsageViewProps {
 }
 
 type UsageTabId = "tokens" | "cost" | "limits";
+type LimitsSubTabId = "accumulated" | "accounts";
 type SummaryState = "loading" | "ready" | "missing" | "error";
 
 function ChartCard({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
@@ -100,10 +103,28 @@ export function UsageView({
   const [summaryState, setSummaryState] = useState<SummaryState>("loading");
   const [probe, setProbe] = useState<Partial<Record<UsageRange, boolean>>>({});
 
-  // ---- limits-tab state (contexts + browser agent) ----
+  // ---- limits-tab state (sub-tab + privacy + contexts + browser agent) ----
+  const [limitsSubTab, setLimitsSubTab] = useState<LimitsSubTabId>("accumulated");
+  const [hideSensitive, setHideSensitive] = useState<boolean>(() => readLimitsPrivacyPref());
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [contexts, setContexts] = useState<Record<string, ThreadContext>>(() => ({ ...seededContexts }));
   const [contextsLoading, setContextsLoading] = useState(false);
   const [browserUsage, setBrowserUsage] = useState<BrowserUsageSummary | null>(null);
+
+  useEffect(() => {
+    if (tab !== "limits") return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, [tab]);
+
+  const toggleHideSensitive = () => {
+    setHideSensitive((prev) => {
+      const next = !prev;
+      writeLimitsPrivacyPref(next);
+      return next;
+    });
+  };
 
   /** Minutes east of UTC for calendar-day alignment (JS convention). */
   const tzEast = useMemo(() => -new Date().getTimezoneOffset(), []);
@@ -518,25 +539,68 @@ export function UsageView({
           </BlockErrorBoundary>
         ) : null}
 
-        {/* ---- Limits view (Quotas + Thread Context + Browser Agent — unchanged) ---- */}
+        {/* ---- Limits view (Accumulated sub-tab + Accounts & Context sub-tab + privacy toggle) ---- */}
         {tab === "limits" ? (
           <BlockErrorBoundary key="limits" label="Could not render Limits usage view">
-          <div role="tabpanel" id="usage-panel-limits" aria-labelledby="usage-metric-limits" className="flex flex-col gap-5">
-            <UsageKpiStrip items={limitsKpis} />
-            <section aria-label="Provider accounts and quotas">
-              <UsageSectionTitle>Provider Accounts &amp; Quotas</UsageSectionTitle>
-              <QuotaCards profiles={profiles} />
-            </section>
-            <section aria-label="Thread context usage">
-              <UsageSectionTitle note={contextsLoading ? "loading…" : undefined}>Thread Context Usage</UsageSectionTitle>
-              <ContextTable threads={threads} contexts={contexts} profiles={profiles} onOpenThread={open} />
-            </section>
-            <section aria-label="Browser agent usage">
-              <UsageSectionTitle note="lightweight counters — reset when the server restarts">
-                Browser Agent (this session)
-              </UsageSectionTitle>
-              <BrowserUsageStrip usage={browserUsage} />
-            </section>
+          <div role="tabpanel" id="usage-panel-limits" aria-labelledby="usage-metric-limits" className="flex flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-0.5"
+                role="tablist"
+                aria-label="Limits view"
+              >
+                {([["accumulated", "Accumulated"], ["accounts", "Accounts & Context"]] as const).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={limitsSubTab === id}
+                    onClick={() => setLimitsSubTab(id)}
+                    className={cn(
+                      "cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                      limitsSubTab === id
+                        ? "bg-[var(--surface-raised)] text-[var(--foreground)] shadow-[0_0_0_1px_var(--border-hairline)]"
+                        : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <Button
+                variant="secondary"
+                size="xs"
+                aria-pressed={hideSensitive}
+                onClick={toggleHideSensitive}
+                title={hideSensitive ? "Show emails and account details" : "Hide emails and account details"}
+              >
+                {hideSensitive ? <EyeOff className="h-3.5 w-3.5" aria-hidden="true" /> : <Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+                <span>{hideSensitive ? "Show details" : "Hide details"}</span>
+              </Button>
+            </div>
+
+            {limitsSubTab === "accumulated" ? (
+              <AccumulatedLimitsView profiles={profiles} hideSensitive={hideSensitive} nowMs={nowMs} />
+            ) : (
+              <div className="flex flex-col gap-5">
+                <UsageKpiStrip items={limitsKpis} />
+                <section aria-label="Provider accounts and quotas">
+                  <UsageSectionTitle>Provider Accounts &amp; Quotas</UsageSectionTitle>
+                  <QuotaCards profiles={profiles} hideSensitive={hideSensitive} nowMs={nowMs} />
+                </section>
+                <section aria-label="Thread context usage">
+                  <UsageSectionTitle note={contextsLoading ? "loading…" : undefined}>Thread Context Usage</UsageSectionTitle>
+                  <ContextTable threads={threads} contexts={contexts} profiles={profiles} onOpenThread={open} />
+                </section>
+                <section aria-label="Browser agent usage">
+                  <UsageSectionTitle note="lightweight counters — reset when the server restarts">
+                    Browser Agent (this session)
+                  </UsageSectionTitle>
+                  <BrowserUsageStrip usage={browserUsage} />
+                </section>
+              </div>
+            )}
+
             <section aria-label="Honesty note">
               <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-4 py-3 text-xs leading-relaxed text-[var(--muted-foreground)]">
                 Values prefixed with ~ are estimated from the conversation and model window — they are never

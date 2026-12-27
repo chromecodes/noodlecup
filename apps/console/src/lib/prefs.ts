@@ -48,3 +48,33 @@ export function readFilesWordWrapPref(): boolean {
 export function writeFilesWordWrapPref(wrapped: boolean): void {
   try { localStorage.setItem(FILES_WORD_WRAP_KEY, wrapped ? "1" : "0"); } catch { /* ignore */ }
 }
+
+const AUTO_UPDATE_CHECK_KEY = "noodlecup:auto-update-check";
+
+/** Defaults to `true`: check harness update notifications automatically. */
+export function readAutoUpdateCheckPref(): boolean {
+  try {
+    const saved = localStorage.getItem(AUTO_UPDATE_CHECK_KEY);
+    if (saved === "0") return false;
+    return true;
+  } catch { return true; }
+}
+
+export function writeAutoUpdateCheckPref(enabled: boolean): void {
+  try { localStorage.setItem(AUTO_UPDATE_CHECK_KEY, enabled ? "1" : "0"); } catch { /* ignore */ }
+}
+
+const LIMITS_HIDE_SENSITIVE_KEY = "noodlecup:limits-hide-sensitive";
+
+/** Defaults to `true`: mask emails and sensitive account details in Limits view. */
+export function readLimitsPrivacyPref(): boolean {
+  try {
+    const saved = localStorage.getItem(LIMITS_HIDE_SENSITIVE_KEY);
+    if (saved === "0") return false;
+    return true;
+  } catch { return true; }
+}
+
+export function writeLimitsPrivacyPref(hidden: boolean): void {
+  try { localStorage.setItem(LIMITS_HIDE_SENSITIVE_KEY, hidden ? "1" : "0"); } catch { /* ignore */ }
+}

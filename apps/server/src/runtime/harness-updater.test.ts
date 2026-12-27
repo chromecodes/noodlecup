@@ -3,9 +3,12 @@ import {
   findHarnessUpdateSpec,
   getHarnessVersions,
   parseCliVersion,
+  parseHarnessUpdateNotice,
   resolveNpmPrefixFromBinary,
   resolveUpdateInvocation,
+  updateAllHarnesses,
   updateHarness,
+  type HarnessUpdateNotice,
 } from "./harness-updater.js";
 
 describe("parseCliVersion", () => {
@@ -120,5 +123,54 @@ describe("updateHarness", () => {
       fileExists: () => false,
     });
     expect(inv).toEqual({ cmd: "npm", args: ["install", "-g", "@openai/codex@latest"] });
+  });
+});
+
+describe("parseHarnessUpdateNotice & updateAllHarnesses", () => {
+  it("extracts real update notifications and ignores normal version output", () => {
+    expect(parseHarnessUpdateNotice("1.11.0\n", "1.11.0")).toBeNull();
+    expect(parseHarnessUpdateNotice("Update available: 1.11.0 -> 1.12.0", "1.11.0", 123)).toEqual({
+      latestVersion: "1.12.0",
+      message: "Update available: 1.11.0 -> 1.12.0",
+      detectedAt: 123,
+    });
+    expect(parseHarnessUpdateNotice("New version 2.7.0 available", "2.6.7", 456)).toEqual({
+      latestVersion: "2.7.0",
+      message: "New version 2.7.0 available",
+      detectedAt: 456,
+    });
+  });
+
+  it("surfaces notices via getHarnessVersions and clears them after successful updateAllHarnesses", async () => {
+    const notices = new Map<string, HarnessUpdateNotice>();
+    let opencodeVersion = "2.6.6";
+    const deps = {
+      updateNotices: notices,
+      binaryExists: (cmd: string) => cmd === "opencode",
+      runCommand: async (_cmd: string, args: string[]) => {
+        if (args[0] === "--version") {
+          return opencodeVersion === "2.6.6"
+            ? { stdout: `opencode v${opencodeVersion}`, stderr: "Update available: 2.6.6 -> 2.6.7", code: 0 }
+            : { stdout: `opencode v${opencodeVersion}`, stderr: "", code: 0 };
+        }
+        opencodeVersion = "2.6.7";
+        return { stdout: "Updated", stderr: "", code: 0 };
+      },
+    };
+
+    const before = await getHarnessVersions(deps);
+    const ocBefore = before.find((h) => h.harnessId === "opencode");
+    expect(ocBefore?.updateAvailable).toBe(true);
+    expect(ocBefore?.latestVersion).toBe("2.6.7");
+
+    const batch = await updateAllHarnesses(deps);
+    expect(batch.ok).toBe(true);
+    expect(batch.results).toHaveLength(1);
+    expect(batch.results[0]).toMatchObject({ harnessId: "opencode", previousVersion: "2.6.6", newVersion: "2.6.7" });
+
+    const after = await getHarnessVersions(deps);
+    const ocAfter = after.find((h) => h.harnessId === "opencode");
+    expect(ocAfter?.updateAvailable).toBe(false);
+    expect(ocAfter?.latestVersion).toBeNull();
   });
 });

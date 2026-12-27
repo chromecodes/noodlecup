@@ -216,6 +216,9 @@ export interface HarnessVersionInfo {
   canUpdate: boolean;
   updateHint: string;
   error: string | null;
+  latestVersion?: string | null;
+  updateAvailable?: boolean;
+  updateNotice?: string | null;
 }
 
 export interface HarnessUpdateResult {
@@ -229,11 +232,17 @@ export interface HarnessUpdateResult {
   error: string | null;
 }
 
+export interface HarnessBatchUpdateResult {
+  ok: boolean;
+  results: HarnessUpdateResult[];
+}
+
 export const api = {
   harnesses: () => req<HarnessInfo[]>("GET", "/api/harnesses"),
   harnessVersions: () => optionalReq<HarnessVersionInfo[]>("GET", "/api/harnesses/versions"),
   updateHarness: (harnessId: string) =>
     req<HarnessUpdateResult>("POST", `/api/harnesses/${encodeURIComponent(harnessId)}/update`, {}),
+  updateAllHarnesses: () => req<HarnessBatchUpdateResult>("POST", "/api/harnesses/update-all", {}),
   health: () => req<{ ok: boolean; secretBackend: string }>("GET", "/api/health"),
   projects: () => req<ProjectRecord[]>("GET", "/api/projects"),
   createProject: (b: CreateProjectInput) => req<ProjectRecord>("POST", "/api/projects", b),
@@ -841,11 +850,55 @@ export type BrowserWsMessage =
   | { type: "browser_takeover"; session: string; paused: boolean; request?: BrowserTakeoverEvent }
   | { type: "browser_error"; session: string; error: string };
 
-export function parseQuota(p: ProfileRecord): { usedPct: number; summary?: string } | null {
+export interface ParsedQuotaWindow {
+  id: string;
+  label?: string;
+  usedPct: number;
+  resetsAt?: string;
+  summary?: string;
+}
+
+export interface ParsedQuota {
+  usedPct: number;
+  resetsAt?: string;
+  summary?: string;
+  windows?: ParsedQuotaWindow[];
+}
+
+export function parseQuota(p: ProfileRecord): ParsedQuota | null {
   if (!p.quotaSnapshotJson) return null;
   try {
-    const q = JSON.parse(p.quotaSnapshotJson) as { usedPct?: number; summary?: string };
-    return typeof q.usedPct === "number" ? { usedPct: q.usedPct, ...(q.summary ? { summary: q.summary } : {}) } : null;
+    const q = JSON.parse(p.quotaSnapshotJson) as {
+      usedPct?: unknown;
+      resetsAt?: unknown;
+      summary?: unknown;
+      windows?: unknown;
+    };
+    if (typeof q.usedPct !== "number" || !Number.isFinite(q.usedPct)) return null;
+    const windows = Array.isArray(q.windows)
+      ? q.windows
+          .filter(
+            (w): w is Record<string, unknown> =>
+              Boolean(w) &&
+              typeof w === "object" &&
+              typeof (w as Record<string, unknown>).id === "string" &&
+              typeof (w as Record<string, unknown>).usedPct === "number" &&
+              Number.isFinite((w as Record<string, unknown>).usedPct),
+          )
+          .map((w) => ({
+            id: String(w.id),
+            ...(typeof w.label === "string" && w.label ? { label: w.label } : {}),
+            usedPct: w.usedPct as number,
+            ...(typeof w.resetsAt === "string" && w.resetsAt ? { resetsAt: w.resetsAt } : {}),
+            ...(typeof w.summary === "string" && w.summary ? { summary: w.summary } : {}),
+          }))
+      : undefined;
+    return {
+      usedPct: q.usedPct,
+      ...(typeof q.resetsAt === "string" && q.resetsAt ? { resetsAt: q.resetsAt } : {}),
+      ...(typeof q.summary === "string" && q.summary ? { summary: q.summary } : {}),
+      ...(windows && windows.length > 0 ? { windows } : {}),
+    };
   } catch { return null; }
 }
 

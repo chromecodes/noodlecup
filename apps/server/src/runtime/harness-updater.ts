@@ -56,6 +56,12 @@ export const HARNESS_UPDATE_ALLOWLIST: readonly HarnessUpdateSpec[] = [
   },
 ];
 
+export interface HarnessUpdateNotice {
+  latestVersion: string | null;
+  message: string;
+  detectedAt: number;
+}
+
 export interface HarnessVersionInfo {
   harnessId: string;
   displayName: string;
@@ -65,6 +71,17 @@ export interface HarnessVersionInfo {
   canUpdate: boolean;
   updateHint: string;
   error: string | null;
+  /** Real version parsed from a harness update notification, or null when none observed. */
+  latestVersion?: string | null;
+  /** True only when a harness notification explicitly indicated an available update. */
+  updateAvailable?: boolean;
+  /** Concise notification text emitted by the harness CLI, or null. */
+  updateNotice?: string | null;
+}
+
+export interface HarnessBatchUpdateResult {
+  ok: boolean;
+  results: HarnessUpdateResult[];
 }
 
 export interface HarnessUpdateResult {
@@ -88,6 +105,64 @@ export interface HarnessUpdaterDeps {
     args: string[],
     opts?: { timeoutMs?: number; env?: NodeJS.ProcessEnv },
   ) => Promise<RunResult>;
+  /** Optional injected notice map (tests); defaults to the in-process store. */
+  updateNotices?: Map<string, HarnessUpdateNotice>;
+  now?: () => number;
+}
+
+const DEFAULT_UPDATE_NOTICES = new Map<string, HarnessUpdateNotice>();
+
+/**
+ * Extract an honest update notification from real CLI stdout/stderr output.
+ * Returns null when the CLI output contains no explicit update notice — never
+ * fabricates availability.
+ */
+export function parseHarnessUpdateNotice(
+  raw: string,
+  currentVersion: string | null = null,
+  nowMs: number = Date.now(),
+): HarnessUpdateNotice | null {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  for (const line of lines) {
+    if (!/\b(update\s+available|new\s+version|newer\s+version|upgrade\s+available|run\s+.*(update|upgrade))\b/i.test(line)) {
+      continue;
+    }
+    const semvers = [...line.matchAll(/v?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)/g)].map((m) => m[1]!).filter(Boolean);
+    const arrowTarget = /(?:->|→)\s*v?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)/.exec(line)?.[1] ?? null;
+    let latestVersion: string | null = arrowTarget;
+    if (!latestVersion && semvers.length > 0) {
+      latestVersion = semvers.find((v) => v !== currentVersion) ?? null;
+    }
+    if (latestVersion && currentVersion && latestVersion === currentVersion) continue;
+    return {
+      latestVersion,
+      message: line.slice(0, 240),
+      detectedAt: nowMs,
+    };
+  }
+  return null;
+}
+
+export function recordHarnessUpdateNotice(
+  harnessId: string,
+  rawOutput: string,
+  currentVersion: string | null = null,
+  store: Map<string, HarnessUpdateNotice> = DEFAULT_UPDATE_NOTICES,
+  nowMs: number = Date.now(),
+): HarnessUpdateNotice | null {
+  const parsed = parseHarnessUpdateNotice(rawOutput, currentVersion, nowMs);
+  if (parsed) store.set(harnessId, parsed);
+  return parsed;
+}
+
+export function clearHarnessUpdateNotice(
+  harnessId: string,
+  store: Map<string, HarnessUpdateNotice> = DEFAULT_UPDATE_NOTICES,
+): void {
+  store.delete(harnessId);
 }
 
 /** Resolve the first executable path for `cmd` across the augmented `PATH`. */
@@ -183,11 +258,14 @@ export async function getHarnessVersions(
 ): Promise<HarnessVersionInfo[]> {
   const hasBinary = deps.binaryExists ?? binaryExists;
   const exec = deps.runCommand ?? runCommand;
+  const notices = deps.updateNotices ?? DEFAULT_UPDATE_NOTICES;
+  const nowMs = (deps.now ?? Date.now)();
 
   return Promise.all(
     HARNESS_UPDATE_ALLOWLIST.map(async (spec) => {
       const installed = hasBinary(spec.binary);
       if (!installed) {
+        clearHarnessUpdateNotice(spec.harnessId, notices);
         return {
           harnessId: spec.harnessId,
           displayName: spec.displayName,
@@ -197,11 +275,21 @@ export async function getHarnessVersions(
           canUpdate: spec.updateCommand !== null,
           updateHint: spec.updateHint,
           error: null,
+          latestVersion: null,
+          updateAvailable: false,
+          updateNotice: null,
         };
       }
       try {
         const res = await exec(spec.binary, [...spec.versionArgs], { timeoutMs: 8_000 });
-        const version = res.code === 0 ? parseCliVersion(`${res.stdout}\n${res.stderr}`) : null;
+        const combined = `${res.stdout}\n${res.stderr}`;
+        const version = res.code === 0 ? parseCliVersion(combined) : null;
+        const parsedNotice = recordHarnessUpdateNotice(spec.harnessId, combined, version, notices, nowMs);
+        const existingNotice = parsedNotice ?? notices.get(spec.harnessId) ?? null;
+        if (existingNotice && version && existingNotice.latestVersion && existingNotice.latestVersion === version) {
+          clearHarnessUpdateNotice(spec.harnessId, notices);
+        }
+        const activeNotice = notices.get(spec.harnessId) ?? null;
         return {
           harnessId: spec.harnessId,
           displayName: spec.displayName,
@@ -211,8 +299,12 @@ export async function getHarnessVersions(
           canUpdate: spec.updateCommand !== null,
           updateHint: spec.updateHint,
           error: res.code === 0 ? null : res.stderr.trim().slice(0, 300) || `Exited with code ${res.code}`,
+          latestVersion: activeNotice?.latestVersion ?? null,
+          updateAvailable: activeNotice !== null,
+          updateNotice: activeNotice?.message ?? null,
         };
       } catch (e) {
+        const activeNotice = notices.get(spec.harnessId) ?? null;
         return {
           harnessId: spec.harnessId,
           displayName: spec.displayName,
@@ -222,6 +314,9 @@ export async function getHarnessVersions(
           canUpdate: spec.updateCommand !== null,
           updateHint: spec.updateHint,
           error: e instanceof Error ? e.message : String(e),
+          latestVersion: activeNotice?.latestVersion ?? null,
+          updateAvailable: activeNotice !== null,
+          updateNotice: activeNotice?.message ?? null,
         };
       }
     }),
@@ -308,6 +403,7 @@ export async function updateHarness(
         const after = await exec(spec.binary, [...spec.versionArgs], { timeoutMs: 8_000 });
         if (after.code === 0) newVersion = parseCliVersion(`${after.stdout}\n${after.stderr}`);
       } catch { /* keep previousVersion */ }
+      clearHarnessUpdateNotice(spec.harnessId, deps.updateNotices ?? DEFAULT_UPDATE_NOTICES);
     }
     return {
       ok: res.code === 0,
@@ -331,4 +427,23 @@ export async function updateHarness(
       error: e instanceof Error ? e.message : String(e),
     };
   }
+}
+
+/**
+ * Sequentially update all installed, allowlisted, updatable harnesses.
+ * Reuses `updateHarness` directly so prefix pinning and error handling stay unified.
+ */
+export async function updateAllHarnesses(
+  deps: HarnessUpdaterDeps = {},
+): Promise<HarnessBatchUpdateResult> {
+  const hasBinary = deps.binaryExists ?? binaryExists;
+  const targets = HARNESS_UPDATE_ALLOWLIST.filter((spec) => spec.updateCommand !== null && hasBinary(spec.binary));
+  const results: HarnessUpdateResult[] = [];
+  for (const spec of targets) {
+    results.push(await updateHarness(spec.harnessId, deps));
+  }
+  return {
+    ok: results.every((r) => r.ok),
+    results,
+  };
 }

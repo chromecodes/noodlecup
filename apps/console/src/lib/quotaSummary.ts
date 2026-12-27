@@ -1,0 +1,238 @@
+import type { ProfileRecord } from "@noodlecup/domain";
+import { parseQuota, type ParsedQuotaWindow } from "../api.js";
+
+/**
+ * Pure accumulated-limits and privacy-masking helpers for Usage → Limits.
+ * Honest by construction: never fabricates missing windows (e.g., if harnesses
+ * only report weekly limits, `session` returns `null` remaining percentage).
+ * React-free, DOM-free, fetch-free — tested in `quotaSummary.test.ts`.
+ */
+
+export type QuotaWindowKind = "session" | "weekly" | "other";
+
+export interface QuotaAccountEntry {
+  profileId: string;
+  profileName: string;
+  harnessId: string;
+  status: string;
+  accountLabel: string | null;
+  planLabel: string | null;
+  windowKind: QuotaWindowKind;
+  windowId: string;
+  usedPct: number;
+  leftPct: number;
+  resetsAt: string | null;
+  resetMs: number | null;
+  countdown: string | null;
+  summary: string | null;
+}
+
+export interface AccumulatedWindowSummary {
+  kind: "session" | "weekly";
+  title: string;
+  reportingCount: number;
+  leftPct: number | null;
+  usedPct: number | null;
+  nextResetAt: string | null;
+  resetCountdown: string | null;
+  /** Exact pool % gained when the soonest-resetting account refreshes. */
+  refreshPct: number | null;
+  /** Formatted line like `↻ +9% in 4h 27m` (null when no reset info). */
+  refreshLine: string | null;
+}
+
+export interface AccumulatedLimitsResult {
+  session: AccumulatedWindowSummary;
+  weekly: AccumulatedWindowSummary;
+  otherEntries: QuotaAccountEntry[];
+  accounts: QuotaAccountEntry[];
+  reportingProfileCount: number;
+  totalProfileCount: number;
+}
+
+const SESSION_RE = /(?:^|[^a-z0-9])(session|5h|5[-_ ]?hour|five[-_ ]?hour|hourly|short[-_ ]?term|burst|daily|day)(?:$|[^a-z0-9])/i;
+const WEEKLY_RE = /(?:^|[^a-z0-9])(week|weekly|7d|7[-_ ]?day)(?:$|[^a-z0-9])/i;
+const EMAIL_RE = /([A-Za-z0-9._%+-])([A-Za-z0-9._%+-]*)@([A-Za-z0-9.-]+)\.([A-Za-z]{2,})/g;
+
+function clampPct(value: number): number {
+  return Math.min(100, Math.max(0, value));
+}
+
+export function classifyQuotaWindow(meta: {
+  id?: string | null;
+  label?: string | null;
+  summary?: string | null;
+}): QuotaWindowKind {
+  const haystack = [meta.id, meta.label, meta.summary].filter(Boolean).join(" ");
+  if (SESSION_RE.test(haystack)) return "session";
+  if (WEEKLY_RE.test(haystack)) return "weekly";
+  return "other";
+}
+
+export function parseResetMs(resetsAt: string | null | undefined): number | null {
+  if (!resetsAt) return null;
+  const ms = Date.parse(resetsAt);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Format duration until `resetsAt` relative to `nowMs`.
+ * Examples: `"4h 27m"`, `"2d 17h"`, `"42m"`, `"<1m"`, `"now"`, or `null`.
+ */
+export function formatResetCountdown(resetsAt: string | null | undefined, nowMs: number = Date.now()): string | null {
+  const target = parseResetMs(resetsAt);
+  if (target === null) return null;
+  const diffMs = target - nowMs;
+  if (diffMs <= 0) return "now";
+  const totalMinutes = Math.floor(diffMs / 60_000);
+  if (totalMinutes < 1) return "<1m";
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  return `${minutes}m`;
+}
+
+function summarizeWindowBucket(
+  kind: "session" | "weekly",
+  title: string,
+  entries: readonly QuotaAccountEntry[],
+  nowMs: number,
+): AccumulatedWindowSummary {
+  if (entries.length === 0) {
+    return {
+      kind,
+      title,
+      reportingCount: 0,
+      leftPct: null,
+      usedPct: null,
+      nextResetAt: null,
+      resetCountdown: null,
+      refreshPct: null,
+      refreshLine: null,
+    };
+  }
+  const sumUsed = entries.reduce((acc, e) => acc + e.usedPct, 0);
+  const meanUsed = clampPct(sumUsed / entries.length);
+  const usedPct = Math.round(meanUsed);
+  const leftPct = Math.round(clampPct(100 - meanUsed));
+
+  const future = entries
+    .filter((e) => e.resetMs !== null && e.resetMs > nowMs)
+    .sort((a, b) => (a.resetMs ?? Infinity) - (b.resetMs ?? Infinity));
+  const soonest = future[0] ?? null;
+  const nextResetAt = soonest?.resetsAt ?? null;
+  const resetCountdown = soonest ? formatResetCountdown(soonest.resetsAt, nowMs) : null;
+  // When the soonest account refreshes to 100%, the accumulated pool gains `usedPct / N`.
+  const refreshPct = soonest ? Math.round(soonest.usedPct / entries.length) : null;
+  const refreshLine =
+    resetCountdown && refreshPct !== null && refreshPct > 0
+      ? `↻ +${refreshPct}% in ${resetCountdown}`
+      : resetCountdown
+        ? `↻ resets in ${resetCountdown}`
+        : null;
+
+  return {
+    kind,
+    title,
+    reportingCount: entries.length,
+    leftPct,
+    usedPct,
+    nextResetAt,
+    resetCountdown,
+    refreshPct,
+    refreshLine,
+  };
+}
+
+function entryFromWindow(
+  profile: ProfileRecord,
+  w: ParsedQuotaWindow,
+  nowMs: number,
+): QuotaAccountEntry {
+  const usedPct = clampPct(w.usedPct);
+  const resetMs = parseResetMs(w.resetsAt);
+  return {
+    profileId: profile.id,
+    profileName: profile.name,
+    harnessId: profile.harnessId,
+    status: profile.status,
+    accountLabel: profile.accountLabel ?? null,
+    planLabel: profile.planLabel ?? null,
+    windowKind: classifyQuotaWindow({ id: w.id, label: w.label, summary: w.summary }),
+    windowId: w.id,
+    usedPct,
+    leftPct: clampPct(100 - usedPct),
+    resetsAt: w.resetsAt ?? null,
+    resetMs,
+    countdown: formatResetCountdown(w.resetsAt, nowMs),
+    summary: w.summary ?? null,
+  };
+}
+
+/** Aggregate real persisted quota snapshots across all reporting profiles. */
+export function computeAccumulatedLimits(
+  profiles: readonly ProfileRecord[],
+  nowMs: number = Date.now(),
+): AccumulatedLimitsResult {
+  const accounts: QuotaAccountEntry[] = [];
+  const reportingIds = new Set<string>();
+
+  for (const profile of profiles) {
+    const quota = parseQuota(profile);
+    if (!quota) continue;
+    reportingIds.add(profile.id);
+    if (quota.windows && quota.windows.length > 0) {
+      for (const w of quota.windows) {
+        accounts.push(entryFromWindow(profile, w, nowMs));
+      }
+    } else {
+      accounts.push(
+        entryFromWindow(
+          profile,
+          {
+            id: "default",
+            usedPct: quota.usedPct,
+            ...(quota.resetsAt ? { resetsAt: quota.resetsAt } : {}),
+            ...(quota.summary ? { summary: quota.summary } : {}),
+          },
+          nowMs,
+        ),
+      );
+    }
+  }
+
+  const sessionEntries = accounts.filter((a) => a.windowKind === "session");
+  const weeklyEntries = accounts.filter((a) => a.windowKind === "weekly");
+  const otherEntries = accounts.filter((a) => a.windowKind === "other");
+
+  return {
+    session: summarizeWindowBucket("session", "Session", sessionEntries, nowMs),
+    weekly: summarizeWindowBucket("weekly", "Weekly", weeklyEntries, nowMs),
+    otherEntries,
+    accounts,
+    reportingProfileCount: reportingIds.size,
+    totalProfileCount: profiles.length,
+  };
+}
+
+/** Mask email addresses inside arbitrary display text (names, summaries). */
+export function maskSensitiveText(text: string | null | undefined, hidden: boolean): string {
+  if (!text) return "";
+  if (!hidden) return text;
+  return text.replace(EMAIL_RE, (_full, first: string, _rest: string, _host: string, tld: string) => `${first}•••@•••.${tld}`);
+}
+
+/** Mask an account identifier (`accountLabel`) when privacy mode is active. */
+export function maskAccountLabel(
+  label: string | null | undefined,
+  hidden: boolean,
+  fallback = "Hidden account",
+): string {
+  if (!label) return "";
+  if (!hidden) return label;
+  const redacted = maskSensitiveText(label, true);
+  if (redacted !== label) return redacted;
+  return fallback;
+}

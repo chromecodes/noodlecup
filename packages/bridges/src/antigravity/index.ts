@@ -190,13 +190,23 @@ export class AntigravityBridge implements HarnessBridge {
     if (usageRes.code === 0) {
       try {
         const parsed = JSON.parse(usageRes.stdout);
-        const buckets = parsed?.command?.data?.groups?.[0]?.buckets ?? [];
-        const weekly = buckets.find((b: any) => String(b.id).includes("weekly")) ?? buckets[0];
-        if (weekly && typeof weekly.remaining_fraction === "number") {
+        const rawBuckets: any[] = parsed?.command?.data?.groups?.[0]?.buckets ?? [];
+        const windows = rawBuckets
+          .filter((b: any) => b && typeof b.remaining_fraction === "number" && Number.isFinite(b.remaining_fraction))
+          .map((b: any, index: number) => ({
+            id: typeof b.id === "string" && b.id.trim() ? b.id.trim() : `window-${index}`,
+            ...(typeof b.label === "string" && b.label.trim() ? { label: b.label.trim() } : {}),
+            usedPct: Math.round((1 - b.remaining_fraction) * 1000) / 10,
+            ...(b.reset_time ? { resetsAt: String(b.reset_time) } : {}),
+            ...(b.description ? { summary: String(b.description) } : {}),
+          }));
+        const weekly = rawBuckets.find((b: any) => String(b?.id ?? "").toLowerCase().includes("weekly")) ?? rawBuckets[0];
+        if (weekly && typeof weekly.remaining_fraction === "number" && Number.isFinite(weekly.remaining_fraction)) {
           quota = {
             usedPct: Math.round((1 - weekly.remaining_fraction) * 1000) / 10,
             ...(weekly.reset_time ? { resetsAt: String(weekly.reset_time) } : {}),
             ...(weekly.description ? { summary: String(weekly.description) } : {}),
+            ...(windows.length > 0 ? { windows } : {}),
           };
         }
       } catch { quota = null; }

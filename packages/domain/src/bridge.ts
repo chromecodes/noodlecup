@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { HarnessId, PermissionMode, ProfileRecord } from "./schemas.js";
+import { QuotaSnapshotSchema, type HarnessId, type PermissionMode, type ProfileRecord } from "./schemas.js";
 import type { NormalizedEvent } from "./events.js";
 
 export interface AuthMethodSpec {
@@ -17,13 +17,7 @@ export const ProfileDiscoverySchema = z.object({
   accountLabel: z.string().optional(),
   planLabel: z.string().optional(),
   models: z.array(z.object({ id: z.string(), label: z.string() })),
-  quota: z
-    .object({
-      usedPct: z.number(),
-      resetsAt: z.string().optional(),
-      summary: z.string().optional(),
-    })
-    .nullable(),
+  quota: QuotaSnapshotSchema.nullable(),
   // Human-readable reason the harness cannot run turns (signed out,
   // provider eligibility failure, CLI error). Never contains secrets.
   error: z.string().optional(),
