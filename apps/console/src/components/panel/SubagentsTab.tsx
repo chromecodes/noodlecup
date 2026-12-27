@@ -15,6 +15,7 @@ import {
   SubagentTree,
   subagentStatusBadgeVariant,
 } from "../SubagentTree.js";
+import type { OpenFileInPanelHandler, OpenInAppHandler } from "../FileReferenceLink.js";
 import { ParallelChatTab } from "./ParallelChatTab.js";
 import { ProviderIcon } from "../ProviderIcon.js";
 import { Badge } from "../ui/badge.js";
@@ -49,6 +50,8 @@ export interface SubagentsTabProps {
   createParallelThread: () => Promise<string | null>;
   ensureDiscovered: () => void;
   onError: (message: string) => void;
+  onOpenFileInPanel?: OpenFileInPanelHandler;
+  onOpenFileReference?: OpenInAppHandler;
 }
 
 /**
@@ -72,6 +75,8 @@ export function SubagentsTab({
   createParallelThread,
   ensureDiscovered,
   onError,
+  onOpenFileInPanel,
+  onOpenFileReference,
 }: SubagentsTabProps) {
   const [summary, setSummary] = useState<ThreadSubagentsResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -213,6 +218,9 @@ export function SubagentsTab({
             }}
             onEnsureDiscovered={ensureDiscovered}
             onError={onError}
+            {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
+            {...(onOpenFileReference ? { onOpenFileReference } : {})}
+            {...(openThread ? { onOpenThread: openThread } : {})}
           />
         </div>
       </div>

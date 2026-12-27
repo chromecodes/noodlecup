@@ -9,6 +9,7 @@ import {
   parseFileLinkHref,
   parseFileReference,
   parseFileUri,
+  parseMarkdownFileHref,
   splitTextByFileReferences,
 } from "./fileLinks.js";
 
@@ -189,13 +190,48 @@ describe("version numbers & numeric tokens (Bug 1)", () => {
     expect(parseFileReference("26.14.0")).toBeNull();
     expect(parseFileReference("1.2.3")).toBeNull();
     expect(parseFileReference("V1.0.0-rc1")).toBeNull();
+    expect(parseFileReference("v2.6.7-beta.1")).toBeNull();
     expect(parseFileReference("3.14.159")).toBeNull();
     expect(parseFileReference("0.1")).toBeNull();
+    expect(parseFileReference("127.0.0.1:4317")).toBeNull();
   });
 
-  it("does not linkify version strings in prose", () => {
-    const input = "Node ≥ 22 (developed on v26.14.0), TypeScript strict (strict: true).";
+  it("rejects durations, seconds, sizes, multipliers, and clock/ISO timestamps", () => {
+    expect(parseFileReference("12.5s")).toBeNull();
+    expect(parseFileReference("0.8ms")).toBeNull();
+    expect(parseFileReference("3.2sec")).toBeNull();
+    expect(parseFileReference("1.5min")).toBeNull();
+    expect(parseFileReference("2.5h")).toBeNull();
+    expect(parseFileReference("1.2mb")).toBeNull();
+    expect(parseFileReference("4.2kb")).toBeNull();
+    expect(parseFileReference("3.5B")).toBeNull();
+    expect(parseFileReference("2.4x")).toBeNull();
+    expect(parseFileReference("10.5px")).toBeNull();
+    expect(parseFileReference("12:30")).toBeNull();
+    expect(parseFileReference("00:23:17.123Z")).toBeNull();
+    expect(parseFileReference("2026-12-28T00:23:17.123Z")).toBeNull();
+  });
+
+  it("does not linkify versions, durations, or timestamps in prose", () => {
+    const input = "Node ≥ 22 (v26.14.0) built in 1.85s (450.2ms), used 3.5B tokens at 2026-12-28T00:23:17.123Z.";
     expect(linkifyFileReferences(input)).toBe(input);
+  });
+
+  it("resolves plain relative and absolute markdown file hrefs", () => {
+    expect(parseMarkdownFileHref("apps/console/src/App.tsx", "/home/me/proj")).toMatchObject({
+      path: "apps/console/src/App.tsx",
+      line: null,
+    });
+    expect(parseMarkdownFileHref("/home/me/proj/apps/console/src/App.tsx:42", "/home/me/proj")).toEqual({
+      path: "apps/console/src/App.tsx",
+      absolutePath: "/home/me/proj/apps/console/src/App.tsx",
+      insideProject: true,
+      line: 42,
+      column: null,
+      raw: "App.tsx",
+    });
+    expect(parseMarkdownFileHref("https://example.com/a.ts", "/home/me/proj")).toBeNull();
+    expect(parseMarkdownFileHref("#section", "/home/me/proj")).toBeNull();
   });
 
   it("still links real file paths with extensions containing letters", () => {

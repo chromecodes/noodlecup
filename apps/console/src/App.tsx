@@ -1228,6 +1228,8 @@ export function App() {
     // Blueprint §7.5: Subagents tab helpers (promote to main view / focus in panel).
     openThread: handleSelectThread,
     openSubagentInPanel,
+    onOpenFileInPanel: handleOpenFileInPanel,
+    onOpenFileReference: handleOpenFileReference,
   };
 
   // Ctrl+K palette entries: threads, modules, and shell actions (blueprint §4.6).

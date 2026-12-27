@@ -18,7 +18,7 @@ import {
   type OpenInAppHandler,
 } from "../FileReferenceLink.js";
 import { cn } from "../../lib/cn.js";
-import { FILE_LINK_SCHEME, fileBasename, parseFileLinkHref, parseFileUri } from "../../lib/fileLinks.js";
+import { FILE_LINK_SCHEME, fileBasename, parseFileLinkHref, parseMarkdownFileHref } from "../../lib/fileLinks.js";
 import { THREAD_LINK_SCHEME, parseThreadLinkHref } from "../../lib/subagents.js";
 import { decorateProseText } from "../../lib/markdownDecorators.js";
 
@@ -238,21 +238,21 @@ function MarkdownContent({
               );
             }
           }
-          // `file://` markdown links render T3-style with file-type icon + readable basename.
-          if (href !== undefined && /^file:\/\//i.test(href)) {
-            const ref = parseFileUri(href, projectRootPath);
-            if (ref) {
-              const childText = nodeText(children).trim();
-              const label = childText || fileBasename(ref.path);
-              return (
-                <FileReferenceLink
-                  reference={ref}
-                  displayLabel={label}
-                  {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
-                  {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
-                />
-              );
-            }
+          // Local file links (`file://`, plain absolute `/path/to/file.ts:42`,
+          // or relative `src/app.ts:42`) render with a file-type icon and open
+          // in the right-panel Files tab (or IDE menu when outside project).
+          const fileRef = parseMarkdownFileHref(href, projectRootPath);
+          if (fileRef) {
+            const childText = nodeText(children).trim();
+            const label = childText || fileBasename(fileRef.path);
+            return (
+              <FileReferenceLink
+                reference={fileRef}
+                displayLabel={label}
+                {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
+                {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
+              />
+            );
           }
           const external = href !== undefined && /^(https?:)?\/\//.test(href);
           if (external) {

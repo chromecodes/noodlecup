@@ -49,7 +49,7 @@ export function FileTypeIcon({
   className?: string;
 }) {
   const Icon = ICON_MAP[classifyFileIcon(path)];
-  return <Icon className={cn("h-3.5 w-3.5 shrink-0 opacity-75", className)} aria-hidden="true" />;
+  return <Icon className={cn("h-3.5 w-3.5 shrink-0 opacity-90", className)} aria-hidden="true" />;
 }
 
 /** Handler signature: which app + which validated reference to open. */
@@ -102,7 +102,7 @@ export function FileReferenceLink({
         title={`Open ${fullTooltip} in Files panel`}
         className={pillClasses}
       >
-        <FileTypeIcon path={reference.path} className="h-3 w-3 text-[var(--muted-foreground)]" />
+        <FileTypeIcon path={reference.path} className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
         <span className="truncate">{label}</span>
       </button>
     );
@@ -114,7 +114,7 @@ export function FileReferenceLink({
         className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-1.5 py-px align-baseline font-mono text-[1em] leading-snug text-[var(--file-accent)]"
         title={fullTooltip}
       >
-        <FileTypeIcon path={reference.path} className="h-3 w-3 text-[var(--muted-foreground)]" />
+        <FileTypeIcon path={reference.path} className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
         <span>{label}</span>
       </span>
     );
@@ -123,7 +123,7 @@ export function FileReferenceLink({
   return (
     <Menu>
       <MenuTrigger className={pillClasses} title={`Open ${fullTooltip} in…`}>
-        <FileTypeIcon path={reference.path} className="h-3 w-3 text-[var(--muted-foreground)]" />
+        <FileTypeIcon path={reference.path} className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
         <span className="truncate">{label}</span>
       </MenuTrigger>
       <MenuContent side="top" align="start" className="min-w-[170px]">

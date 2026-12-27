@@ -3,6 +3,7 @@ import { MessagesSquare, Plus } from "lucide-react";
 import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
 import { formatMessageWithAttachments, type DraftAttachment } from "../../lib/attachments.js";
 import { useThreadSession } from "../../state/useThreadSession.js";
+import type { OpenFileInPanelHandler, OpenInAppHandler } from "../FileReferenceLink.js";
 import { Composer } from "../Composer.js";
 import { ComposerStatusBar } from "../ComposerStatusBar.js";
 import { Timeline } from "../Timeline.js";
@@ -28,6 +29,9 @@ export function ParallelChatTab({
   onCreateParallel,
   onEnsureDiscovered,
   onError,
+  onOpenFileInPanel,
+  onOpenFileReference,
+  onOpenThread,
 }: {
   threadId: string | null;
   threads: ThreadRecord[];
@@ -42,6 +46,9 @@ export function ParallelChatTab({
   onCreateParallel: () => void;
   onEnsureDiscovered: () => void;
   onError: (message: string) => void;
+  onOpenFileInPanel?: OpenFileInPanelHandler;
+  onOpenFileReference?: OpenInAppHandler;
+  onOpenThread?: (threadId: string) => void;
 }) {
   const session = useThreadSession(threadId, onError);
   const [composer, setComposer] = useState("");
@@ -142,6 +149,10 @@ export function ParallelChatTab({
           isRunning={session.isRunning}
           onPermission={async (reqId, decision) => { await session.respondPermission(reqId, decision); }}
           onAskAI={(prompt) => setComposer(prompt)}
+          projectRootPath={project?.rootPath ?? null}
+          {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
+          {...(onOpenFileReference ? { onOpenFileReference } : {})}
+          {...(onOpenThread ? { onOpenThread } : {})}
         />
         {session.thread ? (
           <>

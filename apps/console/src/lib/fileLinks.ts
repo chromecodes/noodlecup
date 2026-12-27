@@ -9,6 +9,8 @@
  * traversal-safety before launching an IDE — this is defense in depth.
  */
 
+import { KNOWN_FILE_EXTENSIONS } from "./fileIcons.js";
+
 /** Custom scheme used to round-trip references through MarkdownRenderer. */
 export const FILE_LINK_SCHEME = "noodlecup-file";
 
@@ -26,10 +28,15 @@ export interface FileReference {
 }
 
 /**
- * Matches version-number / numeric-only dotted tokens such as
- * `v26.14.0`, `26.14.0`, `1.2.3`, `V2.0`, `3.14.159`, `v1.2.3-rc.1`.
+ * Matches version-number / numeric-only / duration / size / prerelease dotted
+ * tokens such as `v26.14.0`, `26.14.0`, `1.2.3`, `V2.0`, `3.14.159`,
+ * `v1.2.3-rc.1`, `12.5s`, `450.2ms`, `3.2sec`, `1.5min`, `2.0h`, `3.5B`.
  */
 const VERSION_OR_NUMERIC_RE = /^[vV]?\d+(?:\.\d+)+(?:[-+][A-Za-z0-9._-]+)?$/;
+const NUMERIC_STEM_RE = /^[vV]?\d+(?:\.\d+)*$/;
+const ISO_TIMESTAMP_RE = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/i;
+const CLOCK_TIME_RE = /^\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+[A-Za-z]*)?$/;
+const UNIT_OR_VERSION_EXT_RE = /^(?:s|sec|secs|second|seconds|ms|msec|us|ns|min|mins|minute|minutes|hr|hrs|hour|hours|h|d|day|days|wk|mo|yr|k|m|b|kb|mb|gb|tb|pb|kib|mib|gib|px|pt|rem|em|vw|vh|vmin|vmax|pct|fps|hz|khz|mhz|ghz|x|z|rc\d*|alpha\d*|beta\d*|pre\d*|canary\d*|nightly\d*)$/i;
 
 /**
  * Final segment must carry a real file extension containing at least one ASCII
@@ -119,12 +126,51 @@ export function parseFileReference(raw: string): FileReference | null {
   while (path.startsWith("./")) path = path.slice(2);
   if (!isSafeRelativePath(path)) return null;
   // Final segment must have a real file extension (containing at least one
-  // letter) and must not be a bare version/numeric token like `v26.14.0`.
+  // letter) and must not be a version number, timestamp, clock time, duration,
+  // or size token (`v26.14.0`, `12.5s`, `450.2ms`, `00:23:17.123Z`, `3.5B`).
+  if (ISO_TIMESTAMP_RE.test(trimmed) || CLOCK_TIME_RE.test(trimmed)) return null;
   const base = path.split("/").pop() ?? "";
-  if (!path.includes("/") && VERSION_OR_NUMERIC_RE.test(base)) return null;
+  const dotIdx = base.lastIndexOf(".");
+  if (dotIdx <= 0) return null;
+  const stem = base.slice(0, dotIdx);
+  const ext = base.slice(dotIdx + 1).toLowerCase();
   if (!REAL_FILE_EXT_RE.test(base)) return null;
+  if (!path.includes("/")) {
+    if (VERSION_OR_NUMERIC_RE.test(base)) return null;
+    if (NUMERIC_STEM_RE.test(stem)) return null;
+    if (!KNOWN_FILE_EXTENSIONS.has(ext)) return null;
+  } else if (UNIT_OR_VERSION_EXT_RE.test(ext) && NUMERIC_STEM_RE.test(stem)) {
+    return null;
+  }
 
   return { path, line, column, raw: trimmed };
+}
+
+/**
+ * Resolve any markdown link `href` that represents a local file reference:
+ * `file://` URIs, plain absolute paths (`/home/.../file.ts:42`), or safe
+ * relative paths (`apps/console/src/App.tsx:10`, `./docs/plan.md`).
+ */
+export function parseMarkdownFileHref(
+  href: string | undefined,
+  projectRootPath?: string | null,
+): FileReference | null {
+  if (!href) return null;
+  const trimmed = href.trim();
+  if (!trimmed) return null;
+  if (/^file:\/\//i.test(trimmed)) return parseFileUri(trimmed, projectRootPath);
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith("#") || trimmed.startsWith("//")) {
+    return null;
+  }
+  if (trimmed.startsWith("/")) {
+    const asUri = parseFileUri(`file://${trimmed}`, projectRootPath);
+    if (!asUri) return null;
+    const base = asUri.path.split("/").pop() ?? "";
+    const dotIdx = base.lastIndexOf(".");
+    if (dotIdx <= 0 || !REAL_FILE_EXT_RE.test(base)) return null;
+    return asUri;
+  }
+  return parseFileReference(trimmed);
 }
 
 /**

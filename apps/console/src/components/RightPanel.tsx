@@ -36,6 +36,7 @@ import {
 import { ApiTab } from "./panel/ApiTab.js";
 import { BrowserTab } from "./panel/BrowserTab.js";
 import { DbTab } from "./panel/DbTab.js";
+import type { OpenFileInPanelHandler, OpenInAppHandler } from "./FileReferenceLink.js";
 import { FilesTab, type FileOpenRequest } from "./panel/FilesTab.js";
 import { GitDiffTab } from "./panel/GitDiffTab.js";
 import { InfoTab } from "./panel/InfoTab.js";
@@ -80,6 +81,10 @@ export interface RightPanelDeps {
    * loaded in-panel (blueprint §7.5) — used by `ThreadSubagentsPanel` rows.
    */
   openSubagentInPanel?: (subagentId: string) => void;
+  /** Open a file mention from Parallel Chat / Subagents inside the Files tab. */
+  onOpenFileInPanel?: OpenFileInPanelHandler;
+  /** Fallback IDE launcher for out-of-project file mentions inside panel tabs. */
+  onOpenFileReference?: OpenInAppHandler;
   /**
    * Phase T9 D3: the Element Picker attaches a structured UI-context chip to
    * the composer draft (removable visual chip instead of raw text dump).
@@ -279,6 +284,9 @@ export function RightPanel({
             onCreateParallel={() => { void deps.createParallelThread(); }}
             onEnsureDiscovered={deps.ensureAllDiscovered}
             onError={deps.onError}
+            {...(deps.onOpenFileInPanel ? { onOpenFileInPanel: deps.onOpenFileInPanel } : {})}
+            {...(deps.onOpenFileReference ? { onOpenFileReference: deps.onOpenFileReference } : {})}
+            {...(deps.openThread ? { onOpenThread: deps.openThread } : {})}
           />
         );
       case "subagents":
@@ -297,6 +305,8 @@ export function RightPanel({
             createParallelThread={deps.createParallelThread}
             ensureDiscovered={deps.ensureAllDiscovered}
             onError={deps.onError}
+            {...(deps.onOpenFileInPanel ? { onOpenFileInPanel: deps.onOpenFileInPanel } : {})}
+            {...(deps.onOpenFileReference ? { onOpenFileReference: deps.onOpenFileReference } : {})}
           />
         );
       case "module":

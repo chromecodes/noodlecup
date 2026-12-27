@@ -97,6 +97,98 @@ const EXT_KIND: Record<string, FileIconKind> = {
   patch: "text",
 };
 
+/**
+ * Additional real file extensions without a dedicated icon bucket yet.
+ * Deliberately excludes units/durations/version tags (`s`, `sec`, `ms`,
+ * `min`, `hr`, `h`, `d`, `k`, `m`, `b`, `kb`, `mb`, `gb`, `tb`, `px`, `rem`,
+ * `em`, `x`, `z`, `rc`, `alpha`, `beta`, `dev`, `next`, `pre`).
+ */
+const EXTRA_KNOWN_FILE_EXTENSIONS: readonly string[] = [
+  "env",
+  "map",
+  "prisma",
+  "graphql",
+  "gql",
+  "proto",
+  "tf",
+  "hcl",
+  "tfvars",
+  "gradle",
+  "cmake",
+  "plist",
+  "pdf",
+  "zip",
+  "tar",
+  "gz",
+  "tgz",
+  "bz2",
+  "xz",
+  "wasm",
+  "sqlite",
+  "sqlite3",
+  "db",
+  "astro",
+  "mp4",
+  "mp3",
+  "wav",
+  "webm",
+  "ogg",
+  "mov",
+  "woff",
+  "woff2",
+  "ttf",
+  "otf",
+  "eot",
+  "mjs",
+  "cjs",
+  "mts",
+  "cts",
+  "dts",
+  "lockb",
+  "editorconfig",
+  "gitignore",
+  "npmrc",
+  "nvmrc",
+  "prettierrc",
+  "eslintrc",
+  "babelrc",
+  "dockerfile",
+  "makefile",
+  "service",
+  "desktop",
+  "spec",
+  "snap",
+  "cjs",
+  "r",
+  "scala",
+  "ex",
+  "exs",
+  "erl",
+  "clj",
+  "cljs",
+  "hs",
+  "ml",
+  "mli",
+  "nix",
+  "vim",
+  "tex",
+  "bib",
+  "org",
+  "ipynb",
+  "sol",
+  "glsl",
+  "wgsl",
+];
+
+/**
+ * Single source of truth for real file extensions shared by icon mapping and
+ * prose autolinking (prevents `12.5s`, `0.8ms`, `v2.1.0-rc1`, `3.5B` false hits).
+ */
+export const KNOWN_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
+  ...Object.keys(EXT_KIND),
+  ...EXTRA_KNOWN_FILE_EXTENSIONS,
+]);
+
 /** Classify a file path or filename into a semantic icon kind. */
 export function classifyFileIcon(filePath: string): FileIconKind {
   const base = (filePath.split(/[\\/]/).pop() ?? "").toLowerCase();
