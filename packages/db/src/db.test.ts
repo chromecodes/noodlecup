@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { openDb, createRepositories, ensureThreadColumns, ensureMcpServerColumns, MIGRATION_008_SQL } from "./index.js";
+import { openDb, createRepositories, ensureThreadColumns, ensureMcpServerColumns, computeUsageWindow, MIGRATION_008_SQL } from "./index.js";
 
 /**
  * Legacy schema exactly as MIGRATION_001 first shipped: `threads.project_id`
@@ -114,6 +114,113 @@ describe("db repositories", () => {
     expect(replay.map((e) => e.seq)).toEqual([3, 4, 5]);
     expect(JSON.parse(replay[0]!.payloadJson)).toEqual({ type: "user_message", text: "m2" });
     expect(repos.threadEvents.maxSeq(t.id)).toBe(5);
+    db.close();
+  });
+
+  it("summarizeUsage aggregates real usage events across ranges (honest nulls, groupings, sums)", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "Usage", rootPath: join(dir, "usage") });
+    const profA = repos.profiles.create({ harnessId: "pi", name: "pi-a", authMethod: "api_key", credentialDir: dir });
+    repos.profiles.patch(profA.id, { accountLabel: "acct-a", planLabel: "pro" });
+    const profB = repos.profiles.create({ harnessId: "mock", name: "mock-b", authMethod: "api_key", credentialDir: dir });
+    const t1 = repos.threads.create({ projectId: proj.id, profileId: profA.id, title: "T1", model: "claude-x" });
+    const t2 = repos.threads.create({ projectId: proj.id, profileId: profB.id, title: "T2" });
+
+    const now = Date.now();
+    const H = 3_600_000;
+    // append() stamps now(); backdate created_at for deterministic windows.
+    const addUsage = (threadId: string, payload: unknown, createdAt: number) => {
+      const rec = repos.threadEvents.append(threadId, "user", payload as any);
+      db.prepare(`UPDATE thread_events SET created_at=? WHERE id=?`).run(createdAt, rec.id);
+      return rec;
+    };
+    addUsage(t1.id, { type: "usage", inputTokens: 100, outputTokens: 50, costUsd: 0.01 }, now - 5 * 60_000);
+    addUsage(t1.id, { type: "usage", inputTokens: 200, outputTokens: 100, costUsd: 0.02 }, now - 30 * 60_000);
+    addUsage(t2.id, { type: "usage", inputTokens: 7 }, now - 10 * 60_000); // costUsd absent → honest null
+    addUsage(t2.id, { type: "usage", inputTokens: -1, outputTokens: "abc" }, now - 9 * 60_000); // invalid → skipped
+    addUsage(t1.id, { type: "usage", inputTokens: 1000, outputTokens: 500, costUsd: 0.5 }, now - 10 * 24 * H); // inside 30d only
+    addUsage(t1.id, { type: "usage", inputTokens: 9999 }, now - 40 * 24 * H); // outside every range
+    repos.threadEvents.append(t1.id, "user", { type: "user_message", text: "hi" }); // non-usage → ignored
+
+    // ---- 24h (rolling, hourly) ----
+    const sum24 = repos.threadEvents.summarizeUsage({ ...computeUsageWindow("24h", now, 0), range: "24h", tzOffsetMin: 0 });
+    expect(sum24.granularity).toBe("hour");
+    // 4 real usage rows: the invalid-payload row still counts as a persisted
+    // event (its fields just stay null); the 10d/40d rows fall outside 24h.
+    expect(sum24.overall.eventCount).toBe(4);
+    expect(sum24.overall.inputTokens).toBe(307); // 100+200+7; invalid -1 skipped
+    expect(sum24.overall.outputTokens).toBe(150);
+    expect(sum24.overall.totalTokens).toBe(457);
+    expect(sum24.overall.costUsd).toBeCloseTo(0.03, 10);
+    expect(sum24.overall.threadCount).toBe(2);
+    expect(sum24.overall.providerCount).toBe(2);
+    // Bucket totals match overall totals exactly.
+    expect(sum24.buckets.reduce((a, b) => a + (b.inputTokens ?? 0), 0)).toBe(sum24.overall.inputTokens);
+    expect(sum24.buckets.reduce((a, b) => a + (b.outputTokens ?? 0), 0)).toBe(sum24.overall.outputTokens);
+    expect(sum24.buckets.reduce((a, b) => a + b.eventCount, 0)).toBe(4);
+    // Heatmap cells sum to the total event count.
+    expect(sum24.heatmap.cells.reduce((a, c) => a + c.eventCount, 0)).toBe(4);
+    // Provider grouping carries profile metadata + honest nulls.
+    const piRow = sum24.byProvider.find((r) => r.profileId === profA.id)!;
+    expect(piRow.profileName).toBe("pi-a");
+    expect(piRow.accountLabel).toBe("acct-a");
+    expect(piRow.planLabel).toBe("pro");
+    expect(piRow.inputTokens).toBe(300);
+    expect(piRow.threadCount).toBe(1);
+    const mockRow = sum24.byProvider.find((r) => r.profileId === profB.id)!;
+    expect(mockRow.costUsd).toBeNull(); // harness never reported USD
+    expect(mockRow.accountLabel).toBeNull();
+    expect(mockRow.inputTokens).toBe(7);
+    // Model grouping: unset model stays null (UI renders "unknown").
+    expect(sum24.byModel.find((r) => r.model === "claude-x")?.inputTokens).toBe(300);
+    expect(sum24.byModel.some((r) => r.model === null)).toBe(true);
+    // Thread grouping.
+    const t1Row = sum24.byThread.find((r) => r.threadId === t1.id)!;
+    expect(t1Row.title).toBe("T1");
+    expect(t1Row.projectId).toBe(proj.id);
+    expect(t1Row.harnessId).toBe("pi");
+    expect(t1Row.lastEventAt).toBe(now - 5 * 60_000);
+    expect(t1Row.eventCount).toBe(2);
+
+    // ---- 1d (today, hourly): window starts at local midnight ----
+    const day1 = computeUsageWindow("1d", now, 0);
+    expect(day1.untilMs).toBe(now);
+    expect(now - day1.sinceMs).toBeLessThan(24 * H); // today starts at local midnight
+    const sum1 = repos.threadEvents.summarizeUsage({ ...day1, range: "1d", tzOffsetMin: 0 });
+    const expected1d = [now - 5 * 60_000, now - 30 * 60_000, now - 10 * 60_000, now - 9 * 60_000].filter((ts) => ts >= day1.sinceMs).length;
+    expect(sum1.overall.eventCount).toBe(expected1d);
+    expect(sum1.buckets.every((b) => b.endMs - b.startMs === 3_600_000)).toBe(true);
+
+    // ---- 7d excludes the 10-day-old event; 30d includes it ----
+    const sum7 = repos.threadEvents.summarizeUsage({ ...computeUsageWindow("7d", now, 0), range: "7d", tzOffsetMin: 0 });
+    expect(sum7.overall.eventCount).toBe(4); // the 4 recent rows; the 10d-old row is outside
+    expect(sum7.overall.inputTokens).toBe(307);
+    expect(sum7.buckets).toHaveLength(7);
+    expect(sum7.granularity).toBe("day");
+    const sum30 = repos.threadEvents.summarizeUsage({ ...computeUsageWindow("30d", now, 0), range: "30d", tzOffsetMin: 0 });
+    expect(sum30.overall.eventCount).toBe(5); // + the 10-day-old event
+    expect(sum30.overall.inputTokens).toBe(1307);
+    expect(sum30.buckets).toHaveLength(30);
+
+    // ---- 3d daily buckets + tzOffsetMin alignment ----
+    const sum3 = repos.threadEvents.summarizeUsage({ ...computeUsageWindow("3d", now, 0), range: "3d", tzOffsetMin: 0 });
+    expect(sum3.buckets).toHaveLength(3);
+    const sum3tz = repos.threadEvents.summarizeUsage({ ...computeUsageWindow("3d", now, -600), range: "3d", tzOffsetMin: -600 });
+    expect(sum3tz.tzOffsetMin).toBe(-600);
+    expect(sum3tz.buckets).toHaveLength(3);
+
+    // ---- empty window: honest nulls, no fabricated rows ----
+    const empty = repos.threadEvents.summarizeUsage({ sinceMs: now + 1000, untilMs: now + 2000, range: "24h", tzOffsetMin: 0 });
+    expect(empty.overall.eventCount).toBe(0);
+    expect(empty.overall.inputTokens).toBeNull();
+    expect(empty.overall.outputTokens).toBeNull();
+    expect(empty.overall.costUsd).toBeNull();
+    expect(empty.overall.threadCount).toBe(0);
+    expect(empty.buckets.every((b) => b.eventCount === 0 && b.inputTokens === null)).toBe(true);
+    expect(empty.heatmap.cells).toHaveLength(0);
+    expect(empty.byProvider).toHaveLength(0);
+    expect(empty.byModel).toHaveLength(0);
+    expect(empty.byThread).toHaveLength(0);
     db.close();
   });
 

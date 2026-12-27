@@ -88,6 +88,7 @@ import {
   TerminalInputSchema,
   TestRunKindSchema,
   UpdateBrowserRecipeSchema,
+  UsageRangeSchema,
   VaultArchiveInputSchema,
   VaultRestoreInputSchema,
   VaultSourceSchema,
@@ -101,6 +102,7 @@ import {
 import { createAllBridges } from "@noodlecup/bridges";
 import {
   backupSqliteDb,
+  computeUsageWindow,
   getDbStatus,
   probeDbConnection,
   pruneRetentionTables,
@@ -1755,6 +1757,34 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     };
     return stats;
   });
+
+  // ---- Usage module analytics (T3-popup blueprint): honest windowed
+  // aggregation over real persisted `usage` events. All SQL stays in
+  // packages/db; this route only validates the query and delegates.
+  app.get("/api/usage/summary", async (req, reply) => {
+    const q = req.query as { range?: string; tzOffsetMin?: string };
+    const rangeParsed = UsageRangeSchema.safeParse(q.range);
+    if (!rangeParsed.success) return reply.code(400).send(bad(400, "invalid range"));
+    // Minutes EAST of UTC (JS `-getTimezoneOffset()` convention); default is
+    // the server's own local offset so "1d" means the server's today.
+    let tzOffsetMin = -new Date().getTimezoneOffset();
+    if (q.tzOffsetMin !== undefined && q.tzOffsetMin.length > 0) {
+      const tz = Number(q.tzOffsetMin);
+      if (!Number.isInteger(tz) || tz < -840 || tz > 840) {
+        return reply.code(400).send(bad(400, "invalid tzOffsetMin"));
+      }
+      tzOffsetMin = tz;
+    }
+    const nowMs = Date.now();
+    const window = computeUsageWindow(rangeParsed.data, nowMs, tzOffsetMin);
+    return repos.threadEvents.summarizeUsage({
+      sinceMs: window.sinceMs,
+      untilMs: window.untilMs,
+      range: rangeParsed.data,
+      tzOffsetMin,
+    });
+  });
+
   app.get("/api/threads/:id/events", async (req, reply) => {
     const { id } = req.params as { id: string };
     const q = req.query as { afterSeq?: string };

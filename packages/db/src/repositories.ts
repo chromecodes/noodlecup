@@ -71,6 +71,14 @@ import type {
   ThreadEventRecord,
   ThreadMcpOverrideRecord,
   ThreadRecord,
+  UsageBucket,
+  UsageHeatmapCell,
+  UsageHeatmapRow,
+  UsageModelRow,
+  UsageProviderRow,
+  UsageRange,
+  UsageSummary,
+  UsageThreadRow,
   ThreadSessionRecord,
   TicketRecord,
   TicketStepRecord,
@@ -80,6 +88,7 @@ import type {
 } from "@noodlecup/domain";
 import type { SqliteDb } from "./client.js";
 import { dbLocationPath } from "./maintenance.js";
+import { buildBucketTemplates, localDateKey, localDayLabel, localHour, localWeekday } from "./usage-window.js";
 
 const now = () => Date.now();
 const uid = () => randomUUID();
@@ -525,6 +534,236 @@ export class ThreadEventsRepository {
       add("costUsd", parsed?.costUsd);
     }
     return { inputTokens, outputTokens, costUsd };
+  }
+
+  /**
+   * Honest windowed usage summary over real persisted `usage` events
+   * (docs/usage-module-t3-popup-blueprint.md §2). One windowed SQL query
+   * joins events → threads → profiles; payload parsing mirrors
+   * `aggregateUsage()` numeric rules — a field with no finite non-negative
+   * report anywhere in the window stays `null`, never estimated.
+   */
+  summarizeUsage(opts: {
+    sinceMs: number;
+    untilMs: number;
+    range: UsageRange;
+    tzOffsetMin?: number;
+  }): UsageSummary {
+    const tzOffsetMin = opts.tzOffsetMin ?? -new Date().getTimezoneOffset();
+    const rows = this.db.prepare(
+      `SELECT e.thread_id, e.created_at, e.payload_json,
+              t.title, t.project_id, t.profile_id, t.model AS thread_model,
+              p.name AS profile_name, p.harness_id, p.account_label, p.plan_label
+       FROM thread_events e
+       JOIN threads t ON t.id = e.thread_id
+       JOIN profiles p ON p.id = t.profile_id
+       WHERE e.type = 'usage' AND e.created_at >= ? AND e.created_at <= ?
+       ORDER BY e.created_at ASC`,
+    ).all(opts.sinceMs, opts.untilMs) as any[];
+
+    // ---- per-event parsed numbers (honest: invalid/absent → skipped) ----
+    interface ParsedEvent {
+      threadId: string;
+      createdAt: number;
+      inputTokens: number | null;
+      outputTokens: number | null;
+      costUsd: number | null;
+      title: string;
+      projectId: string | null;
+      profileId: string;
+      profileName: string;
+      harnessId: string;
+      accountLabel: string | null;
+      planLabel: string | null;
+      model: string | null;
+    }
+    const events: ParsedEvent[] = [];
+    for (const row of rows) {
+      let parsed: any;
+      try { parsed = JSON.parse(row.payload_json); } catch { continue; }
+      const num = (value: unknown): number | null =>
+        typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+      events.push({
+        threadId: row.thread_id,
+        createdAt: Number(row.created_at),
+        inputTokens: num(parsed?.inputTokens),
+        outputTokens: num(parsed?.outputTokens),
+        costUsd: num(parsed?.costUsd),
+        title: row.title,
+        projectId: row.project_id ?? null,
+        profileId: row.profile_id,
+        profileName: row.profile_name,
+        harnessId: row.harness_id,
+        accountLabel: row.account_label ?? null,
+        planLabel: row.plan_label ?? null,
+        model: row.thread_model ?? null,
+      });
+    }
+
+    const sumOrNull = (pick: (e: ParsedEvent) => number | null): number | null => {
+      let total: number | null = null;
+      for (const e of events) {
+        const v = pick(e);
+        if (v !== null) total = (total ?? 0) + v;
+      }
+      return total;
+    };
+    const totalOf = (input: number | null, output: number | null): number | null =>
+      input === null && output === null ? null : (input ?? 0) + (output ?? 0);
+
+    // ---- overall totals ----
+    const overallInput = sumOrNull((e) => e.inputTokens);
+    const overallOutput = sumOrNull((e) => e.outputTokens);
+    const overallCost = sumOrNull((e) => e.costUsd);
+    const overall = {
+      inputTokens: overallInput,
+      outputTokens: overallOutput,
+      totalTokens: totalOf(overallInput, overallOutput),
+      costUsd: overallCost,
+      eventCount: events.length,
+      threadCount: new Set(events.map((e) => e.threadId)).size,
+      providerCount: new Set(events.map((e) => e.profileId)).size,
+    };
+
+    // ---- time-series buckets (templates always cover the window) ----
+    const templates = buildBucketTemplates(opts.range, opts.sinceMs, opts.untilMs, tzOffsetMin);
+    const bucketState = templates.map((t) => ({ ...t, inputTokens: null as number | null, outputTokens: null as number | null, costUsd: null as number | null, eventCount: 0 }));
+    for (const e of events) {
+      const bucket =
+        bucketState.find((b) => e.createdAt >= b.startMs && (e.createdAt < b.endMs || (b === bucketState[bucketState.length - 1] && e.createdAt <= b.endMs))) ??
+        bucketState[bucketState.length - 1];
+      if (!bucket) continue;
+      bucket.eventCount += 1;
+      if (e.inputTokens !== null) bucket.inputTokens = (bucket.inputTokens ?? 0) + e.inputTokens;
+      if (e.outputTokens !== null) bucket.outputTokens = (bucket.outputTokens ?? 0) + e.outputTokens;
+      if (e.costUsd !== null) bucket.costUsd = (bucket.costUsd ?? 0) + e.costUsd;
+    }
+    const buckets: UsageBucket[] = bucketState.map((b) => ({
+      key: b.key,
+      label: b.label,
+      startMs: b.startMs,
+      endMs: b.endMs,
+      inputTokens: b.inputTokens,
+      outputTokens: b.outputTokens,
+      costUsd: b.costUsd,
+      eventCount: b.eventCount,
+    }));
+
+    // ---- day×hour heatmap (rows = calendar days present in the window) ----
+    const rowIndex = new Map<string, number>();
+    const heatmapRows: UsageHeatmapRow[] = [];
+    const cellMap = new Map<string, UsageHeatmapCell>();
+    for (const e of events) {
+      const dateKey = localDateKey(e.createdAt, tzOffsetMin);
+      let dayIndex = rowIndex.get(dateKey);
+      if (dayIndex === undefined) {
+        dayIndex = heatmapRows.length;
+        rowIndex.set(dateKey, dayIndex);
+        heatmapRows.push({ dayIndex, dateKey, label: localDayLabel(e.createdAt, tzOffsetMin), weekday: localWeekday(e.createdAt, tzOffsetMin) });
+      }
+      const hour = localHour(e.createdAt, tzOffsetMin);
+      const cellKey = `${dayIndex}:${hour}`;
+      let cell = cellMap.get(cellKey);
+      if (!cell) {
+        cell = { dayIndex, hour, eventCount: 0, inputTokens: null, outputTokens: null, totalTokens: null, costUsd: null };
+        cellMap.set(cellKey, cell);
+      }
+      cell.eventCount += 1;
+      if (e.inputTokens !== null) cell.inputTokens = (cell.inputTokens ?? 0) + e.inputTokens;
+      if (e.outputTokens !== null) cell.outputTokens = (cell.outputTokens ?? 0) + e.outputTokens;
+      if (e.costUsd !== null) cell.costUsd = (cell.costUsd ?? 0) + e.costUsd;
+      cell.totalTokens = totalOf(cell.inputTokens, cell.outputTokens);
+    }
+    const heatmap = { rows: heatmapRows, cells: [...cellMap.values()].sort((a, b) => a.dayIndex - b.dayIndex || a.hour - b.hour) };
+
+    // ---- groupings ----
+    const providerMap = new Map<string, UsageProviderRow & { threads: Set<string> }>();
+    const modelMap = new Map<string, UsageModelRow>();
+    const threadMap = new Map<string, UsageThreadRow>();
+    for (const e of events) {
+      let provider = providerMap.get(e.profileId);
+      if (!provider) {
+        provider = {
+          profileId: e.profileId,
+          profileName: e.profileName,
+          harnessId: e.harnessId,
+          accountLabel: e.accountLabel,
+          planLabel: e.planLabel,
+          inputTokens: null,
+          outputTokens: null,
+          totalTokens: null,
+          costUsd: null,
+          eventCount: 0,
+          threadCount: 0,
+          threads: new Set(),
+        };
+        providerMap.set(e.profileId, provider);
+      }
+      provider.eventCount += 1;
+      provider.threads.add(e.threadId);
+      if (e.inputTokens !== null) provider.inputTokens = (provider.inputTokens ?? 0) + e.inputTokens;
+      if (e.outputTokens !== null) provider.outputTokens = (provider.outputTokens ?? 0) + e.outputTokens;
+      if (e.costUsd !== null) provider.costUsd = (provider.costUsd ?? 0) + e.costUsd;
+      provider.totalTokens = totalOf(provider.inputTokens, provider.outputTokens);
+
+      const modelKey = `${e.model ?? ""}\u0000${e.harnessId}`;
+      let modelRow = modelMap.get(modelKey);
+      if (!modelRow) {
+        modelRow = { model: e.model, harnessId: e.harnessId, inputTokens: null, outputTokens: null, totalTokens: null, costUsd: null, eventCount: 0 };
+        modelMap.set(modelKey, modelRow);
+      }
+      modelRow.eventCount += 1;
+      if (e.inputTokens !== null) modelRow.inputTokens = (modelRow.inputTokens ?? 0) + e.inputTokens;
+      if (e.outputTokens !== null) modelRow.outputTokens = (modelRow.outputTokens ?? 0) + e.outputTokens;
+      if (e.costUsd !== null) modelRow.costUsd = (modelRow.costUsd ?? 0) + e.costUsd;
+      modelRow.totalTokens = totalOf(modelRow.inputTokens, modelRow.outputTokens);
+
+      let threadRow = threadMap.get(e.threadId);
+      if (!threadRow) {
+        threadRow = {
+          threadId: e.threadId,
+          title: e.title,
+          projectId: e.projectId,
+          profileId: e.profileId,
+          harnessId: e.harnessId,
+          model: e.model,
+          inputTokens: null,
+          outputTokens: null,
+          totalTokens: null,
+          costUsd: null,
+          eventCount: 0,
+          lastEventAt: e.createdAt,
+        };
+        threadMap.set(e.threadId, threadRow);
+      }
+      threadRow.eventCount += 1;
+      threadRow.lastEventAt = Math.max(threadRow.lastEventAt, e.createdAt);
+      if (e.inputTokens !== null) threadRow.inputTokens = (threadRow.inputTokens ?? 0) + e.inputTokens;
+      if (e.outputTokens !== null) threadRow.outputTokens = (threadRow.outputTokens ?? 0) + e.outputTokens;
+      if (e.costUsd !== null) threadRow.costUsd = (threadRow.costUsd ?? 0) + e.costUsd;
+      threadRow.totalTokens = totalOf(threadRow.inputTokens, threadRow.outputTokens);
+    }
+    const byDesc = (a: { totalTokens: number | null; costUsd: number | null }, b: { totalTokens: number | null; costUsd: number | null }): number =>
+      (b.totalTokens ?? -1) - (a.totalTokens ?? -1) || (b.costUsd ?? -1) - (a.costUsd ?? -1);
+    const byProvider: UsageProviderRow[] = [...providerMap.values()]
+      .map(({ threads, ...row }) => ({ ...row, threadCount: threads.size }))
+      .sort(byDesc);
+    const byModel: UsageModelRow[] = [...modelMap.values()].sort(byDesc);
+    const byThread: UsageThreadRow[] = [...threadMap.values()].sort((a, b) => b.lastEventAt - a.lastEventAt);
+
+    return {
+      range: opts.range,
+      sinceMs: opts.sinceMs,
+      untilMs: opts.untilMs,
+      tzOffsetMin,
+      granularity: opts.range === "24h" || opts.range === "1d" ? "hour" : "day",
+      overall,
+      buckets,
+      heatmap,
+      byProvider,
+      byModel,
+      byThread,
+    };
   }
 }
 
