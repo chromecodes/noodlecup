@@ -139,3 +139,12 @@ Systematically fixes all 15 user-reported UI issues and bugs across `packages/br
   - Update `linkifyLine` (and `splitTextByFileReferences`) in `apps/console/src/lib/fileLinks.ts` to match bare `file://` URIs (supporting `#L10`, `#L10C4`, `:10:4`, and stopping cleanly before trailing quotes/parens/commas/periods) inside prose while keeping code spans, fenced blocks, existing markdown links, and version numbers (`v26.14.0`) untouched.
   - Convert matched bare `file:///...` URIs into markdown links `[basename](file:///...)` (or handle cleanly so `MarkdownRenderer`'s `a` renderer turns them into clickable `FileReferenceLink` pills with monochrome `FileTypeIcon`, basename label, full path tooltip, and click-to-open in the right-panel `Files` tab).
   - Add thorough unit tests in `apps/console/src/lib/fileLinks.test.ts`.
+
+
+## Update: Fix npm-Based Harness Updater Prefix (`EACCES` under nvm / Desktop `PATH`)
+- Root cause: On GUI launches where `/usr/local/bin` precedes `~/.nvm/versions/node/<ver>/bin`, `updateHarness("pi")` ran system `/usr/local/bin/npm` instead of the `npm` / prefix owning the installed `pi` binary (`/home/hameed/.nvm/versions/node/v26.14.0`), failing with `EACCES: permission denied, mkdir '/usr/local/lib/node_modules/@earendil-works'`.
+- Fix (`apps/server/src/runtime/harness-updater.ts`):
+  - Resolve the installed harness binary path (`resolveBinaryPath`) + `realpath`.
+  - Derive the owning npm global prefix (`resolveNpmPrefixFromBinary`) from `<prefix>/bin/<bin>` or `<prefix>/lib/node_modules/...`.
+  - For `updateCommand.cmd === "npm"`, run `<prefix>/bin/npm` (when present) with `--prefix <prefix>` and pass `<prefix>/bin` prepended in `env.PATH` (still strict allowlist, zero shell interpolation).
+  - Unit tests cover nvm prefix resolution, sibling `npm` selection, and fallback when binary is absent or non-npm.

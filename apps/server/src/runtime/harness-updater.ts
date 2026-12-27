@@ -1,4 +1,6 @@
-import { binaryExists, runCommand, type RunResult } from "@noodlecup/bridges";
+import { accessSync, constants, existsSync, realpathSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
+import { augmentPath, binaryExists, runCommand, type RunResult } from "@noodlecup/bridges";
 
 export interface HarnessUpdateSpec {
   readonly harnessId: string;
@@ -78,11 +80,89 @@ export interface HarnessUpdateResult {
 
 export interface HarnessUpdaterDeps {
   binaryExists?: (cmd: string) => boolean;
+  resolveBinaryPath?: (cmd: string) => string | null;
+  realpath?: (p: string) => string;
+  fileExists?: (p: string) => boolean;
   runCommand?: (
     cmd: string,
     args: string[],
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; env?: NodeJS.ProcessEnv },
   ) => Promise<RunResult>;
+}
+
+/** Resolve the first executable path for `cmd` across the augmented `PATH`. */
+export function resolveBinaryPath(cmd: string, pathEnv: string = augmentPath(process.env.PATH ?? "")): string | null {
+  for (const dir of pathEnv.split(":")) {
+    if (!dir) continue;
+    const candidate = join(dir, cmd);
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch { /* keep searching */ }
+  }
+  return null;
+}
+
+/**
+ * Derive the owning npm global prefix from an installed CLI binary path (or
+ * its symlink target inside `<prefix>/lib/node_modules/...`). Handles nvm,
+ * fnm, volta, Homebrew, and custom `--prefix` installs uniformly.
+ */
+export function resolveNpmPrefixFromBinary(
+  binaryPath: string | null,
+  realPath?: string | null,
+  checkExists: (p: string) => boolean = existsSync,
+): string | null {
+  const marker = `${sep}lib${sep}node_modules${sep}`;
+  for (const p of [realPath, binaryPath]) {
+    if (!p) continue;
+    const idx = p.indexOf(marker);
+    if (idx > 0) return p.slice(0, idx);
+  }
+  if (binaryPath) {
+    const binDir = dirname(binaryPath);
+    if (binDir.endsWith(`${sep}bin`)) {
+      const prefix = dirname(binDir);
+      if (checkExists(join(prefix, "lib", "node_modules"))) return prefix;
+    }
+  }
+  return null;
+}
+
+/**
+ * Build the exact `{ cmd, args, env? }` invocation for an allowlisted update
+ * command. For `npm` updates, pins execution to the owning prefix & sibling
+ * `npm` binary so GUI desktop launches never hit root-owned `/usr/local/lib`.
+ */
+export function resolveUpdateInvocation(
+  spec: HarnessUpdateSpec,
+  deps: Pick<HarnessUpdaterDeps, "resolveBinaryPath" | "realpath" | "fileExists"> = {},
+): { cmd: string; args: string[]; env?: NodeJS.ProcessEnv } | null {
+  if (!spec.updateCommand) return null;
+  if (spec.updateCommand.cmd !== "npm") {
+    return { cmd: spec.updateCommand.cmd, args: [...spec.updateCommand.args] };
+  }
+  const resolveBin = deps.resolveBinaryPath ?? resolveBinaryPath;
+  const toReal = deps.realpath ?? ((p: string) => realpathSync(p));
+  const hasFile = deps.fileExists ?? existsSync;
+
+  const binPath = resolveBin(spec.binary);
+  let realPath: string | null = null;
+  if (binPath) {
+    try { realPath = toReal(binPath); } catch { realPath = null; }
+  }
+  const prefix = resolveNpmPrefixFromBinary(binPath, realPath, hasFile);
+  if (!prefix) {
+    return { cmd: spec.updateCommand.cmd, args: [...spec.updateCommand.args] };
+  }
+  const siblingBin = join(prefix, "bin");
+  const siblingNpm = join(siblingBin, "npm");
+  const cmd = hasFile(siblingNpm) ? siblingNpm : spec.updateCommand.cmd;
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: `${siblingBin}:${augmentPath(process.env.PATH ?? "")}`,
+  };
+  return { cmd, args: ["--prefix", prefix, ...spec.updateCommand.args], env };
 }
 
 /** Extract a clean, honest version string from CLI `--version` output. */
@@ -186,7 +266,8 @@ export async function updateHarness(
     } catch { /* best-effort */ }
   }
 
-  if (!spec.updateCommand) {
+  const invocation = resolveUpdateInvocation(spec, deps);
+  if (!invocation) {
     return {
       ok: false,
       harnessId: spec.harnessId,
@@ -199,7 +280,9 @@ export async function updateHarness(
     };
   }
 
-  if (!hasBinary(spec.updateCommand.cmd)) {
+  const checkExists = deps.fileExists ?? existsSync;
+  const updaterAvailable = invocation.cmd.includes(sep) ? checkExists(invocation.cmd) : hasBinary(invocation.cmd);
+  if (!updaterAvailable) {
     return {
       ok: false,
       harnessId: spec.harnessId,
@@ -208,12 +291,15 @@ export async function updateHarness(
       exitCode: null,
       stdout: "",
       stderr: "",
-      error: `Updater binary "${spec.updateCommand.cmd}" is not installed.`,
+      error: `Updater binary "${invocation.cmd}" is not installed.`,
     };
   }
 
   try {
-    const res = await exec(spec.updateCommand.cmd, [...spec.updateCommand.args], { timeoutMs: 120_000 });
+    const res = await exec(invocation.cmd, invocation.args, {
+      timeoutMs: 120_000,
+      ...(invocation.env ? { env: invocation.env } : {}),
+    });
     const stdout = res.stdout.trim().slice(0, 4_000);
     const stderr = res.stderr.trim().slice(0, 4_000);
     let newVersion = previousVersion;

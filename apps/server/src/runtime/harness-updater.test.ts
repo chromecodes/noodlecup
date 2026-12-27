@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  findHarnessUpdateSpec,
   getHarnessVersions,
   parseCliVersion,
+  resolveNpmPrefixFromBinary,
+  resolveUpdateInvocation,
   updateHarness,
 } from "./harness-updater.js";
 
@@ -71,5 +74,51 @@ describe("updateHarness", () => {
     expect(res.previousVersion).toBe("2.6.6");
     expect(res.newVersion).toBe("2.6.7");
     expect(calls).toContainEqual({ cmd: "opencode", args: ["upgrade"] });
+  });
+
+  it("pins npm updates to the nvm prefix & sibling npm owning the installed pi binary", async () => {
+    const nvmPrefix = "/home/u/.nvm/versions/node/v26.14.0";
+    const piBin = `${nvmPrefix}/bin/pi`;
+    const piReal = `${nvmPrefix}/lib/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js`;
+    const nvmNpm = `${nvmPrefix}/bin/npm`;
+
+    expect(resolveNpmPrefixFromBinary(piBin, piReal, () => false)).toBe(nvmPrefix);
+
+    const spec = findHarnessUpdateSpec("pi")!;
+    const inv = resolveUpdateInvocation(spec, {
+      resolveBinaryPath: (cmd) => (cmd === "pi" ? piBin : null),
+      realpath: () => piReal,
+      fileExists: (p) => p === nvmNpm,
+    });
+    expect(inv?.cmd).toBe(nvmNpm);
+    expect(inv?.args).toEqual(["--prefix", nvmPrefix, "install", "-g", "@earendil-works/pi-coding-agent@latest"]);
+    expect(inv?.env?.PATH?.startsWith(`${nvmPrefix}/bin:`)).toBe(true);
+
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const res = await updateHarness("pi", {
+      binaryExists: () => true,
+      resolveBinaryPath: (cmd) => (cmd === "pi" ? piBin : null),
+      realpath: () => piReal,
+      fileExists: (p) => p === nvmNpm,
+      runCommand: async (cmd, args) => {
+        calls.push({ cmd, args });
+        if (args[0] === "--version") return { stdout: "1.11.0", stderr: "", code: 0 };
+        return { stdout: "added 1 package", stderr: "", code: 0 };
+      },
+    });
+    expect(res.ok).toBe(true);
+    expect(calls).toContainEqual({
+      cmd: nvmNpm,
+      args: ["--prefix", nvmPrefix, "install", "-g", "@earendil-works/pi-coding-agent@latest"],
+    });
+  });
+
+  it("falls back cleanly to plain npm when the harness binary has no resolvable prefix", () => {
+    const spec = findHarnessUpdateSpec("codex")!;
+    const inv = resolveUpdateInvocation(spec, {
+      resolveBinaryPath: () => null,
+      fileExists: () => false,
+    });
+    expect(inv).toEqual({ cmd: "npm", args: ["install", "-g", "@openai/codex@latest"] });
   });
 });
