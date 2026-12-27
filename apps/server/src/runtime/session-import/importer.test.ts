@@ -356,6 +356,86 @@ describe("importSessions", () => {
     db2.close();
   });
 
+  it("re-syncs an incomplete import losslessly without duplicating the thread or losing post-import turns", async () => {
+    const db3 = openDb(join(home, "resync.db"));
+    const repos3 = createRepositories(db3);
+    const p3 = repos3.profiles.create({ harnessId: "mock", name: "Resync", authMethod: "api_key" });
+
+    // Simulate an earlier import made while the source was incomplete: only a
+    // partial user/assistant slice was persisted, plus a real importedAt stamp.
+    const importedAt = Date.now();
+    const existing = repos3.threads.createImported({
+      title: "Build feature X",
+      harnessSessionId: null,
+      importKey: "import:bb:bb_root",
+      forkSourceJson: JSON.stringify({ source: "bb", externalId: "bb_root", importedAt }),
+      profileId: p3.id,
+      createdAt: 1000,
+      updatedAt: 5000,
+    });
+    repos3.threadEvents.appendImportedBatch(existing.id, "local-user", [
+      { createdAt: 1000, event: { type: "user_message", text: "Please build feature X" } },
+      { createdAt: 1300, event: { type: "assistant_message", text: "Old partial answer" } },
+    ]);
+    // Real post-import live activity appended after the import stamp.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const liveUser = repos3.threadEvents.append(existing.id, "local-user", {
+      type: "user_message",
+      text: "follow-up after import",
+    });
+    const liveAssistant = repos3.threadEvents.append(existing.id, "local-user", {
+      type: "assistant_message",
+      text: "live reply after import",
+    });
+
+    const res = await importSessions({
+      repos: repos3,
+      roots,
+      items: [{ source: "bb", id: "bb_root" }],
+      profileId: p3.id,
+      includeSubagents: true,
+      forkMode: true,
+    });
+    // The thread is repaired in place — never duplicated; its two missing
+    // subagent children are backfilled as usual.
+    expect(res.skippedAlreadyImported).toBe(1);
+    expect(res.imported).toBe(2);
+    expect(res.subagentThreadIds).toHaveLength(2);
+    expect(res.repairedImports).toBe(1);
+    expect(res.repairedEvents).toBe(5); // user, thinking, tool_call, tool_result, assistant
+    expect(res.threadIds).toHaveLength(0);
+    expect(repos3.threads.list().filter((t) => t.importKey === "import:bb:bb_root")).toHaveLength(1);
+
+    const rows = repos3.threadEvents.listByThread(existing.id);
+    // Fresh lossless history (5) + preserved post-import live events (2)
+    // + the freshly backfilled subagent summary link, contiguous seq.
+    expect(rows.map((r) => r.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    const types = rows.map((r) => r.type);
+    expect(types.slice(0, 5)).toEqual(["user_message", "thinking", "tool_call", "tool_result", "assistant_message"]);
+    expect(JSON.parse(rows[3]!.payloadJson)).toMatchObject({ toolCallId: "c1", name: "command: pnpm test", output: "ok" });
+    expect(JSON.parse(rows[4]!.payloadJson)).toEqual({ type: "assistant_message", text: "Feature X is ready!" });
+    // Post-import live turns survive the replace verbatim (same ids, after fresh history).
+    expect(rows[5]!.id).toBe(liveUser.id);
+    expect(JSON.parse(rows[5]!.payloadJson)).toEqual({ type: "user_message", text: "follow-up after import" });
+    expect(rows[6]!.id).toBe(liveAssistant.id);
+    expect(JSON.parse(rows[6]!.payloadJson)).toEqual({ type: "assistant_message", text: "live reply after import" });
+    expect(JSON.parse(rows[7]!.payloadJson)).toMatchObject({ text: expect.stringContaining("Backfilled 2 subagent threads from bb") });
+
+    // A second identical re-import is a true no-op (fingerprint matches).
+    const res2 = await importSessions({
+      repos: repos3,
+      roots,
+      items: [{ source: "bb", id: "bb_root" }],
+      profileId: p3.id,
+      includeSubagents: true,
+      forkMode: true,
+    });
+    expect(res2.skippedAlreadyImported).toBe(3); // root + 2 already-imported children
+    expect(res2.repairedImports).toBe(0);
+    expect(repos3.threadEvents.listByThread(existing.id)).toHaveLength(8);
+    db3.close();
+  });
+
   it("imports a 10,000+ event parent + 9-child bb tree quickly and yields to the event loop", async () => {
     const bigBbPath = join(home, "bb-large.db");
     writeSyntheticLargeBbDb(bigBbPath, {

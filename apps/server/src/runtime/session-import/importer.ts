@@ -2,8 +2,12 @@ import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import type { NormalizedEvent } from "@noodlecup/domain";
-import type { Repositories } from "@noodlecup/db";
-import { redactSecrets } from "../../security/redact.js";
+import {
+  fingerprintImportEvents,
+  type ImportBatchEvent,
+  type Repositories,
+} from "@noodlecup/db";
+import { redactObject, redactSecrets } from "../../security/redact.js";
 import { loadOpencodeSession, scanOpencode } from "./opencode-parser.js";
 import { discoverAntigravityTranscripts, parseAntigravityTranscriptFile } from "./antigravity-parser.js";
 import { discoverPiSessionFiles, parsePiSessionFile } from "./pi-parser.js";
@@ -356,7 +360,9 @@ function redactMessage(msg: ImportedMessage): ImportedMessage {
       ? {
           tools: msg.tools.map((t) => ({
             ...t,
+            ...(t.input !== undefined ? { input: redactObject(t.input) } : {}),
             ...(t.output !== undefined ? { output: redactSecrets(t.output) } : {}),
+            ...(t.error !== undefined ? { error: redactSecrets(t.error) } : {}),
           })),
         }
       : {}),
@@ -378,13 +384,20 @@ function messagesToEvents(msg: ImportedMessage): NormalizedEvent[] {
     );
   }
   for (const tool of redacted.tools ?? []) {
-    events.push({ type: "tool_call", toolCallId: tool.id, name: tool.name });
+    events.push({
+      type: "tool_call",
+      toolCallId: tool.id,
+      name: tool.name,
+      ...(tool.input !== undefined ? { input: tool.input } : {}),
+    });
+    const errorText = tool.error ?? (tool.isError ? "tool reported an error" : undefined);
     events.push({
       type: "tool_result",
       toolCallId: tool.id,
       name: tool.name,
       ...(tool.output !== undefined ? { output: tool.output } : {}),
-      ...(tool.isError ? { error: "tool reported an error", isError: true } : {}),
+      ...(errorText !== undefined ? { error: errorText } : {}),
+      ...(tool.isError || errorText !== undefined ? { isError: true } : {}),
     });
   }
   const usage = redacted.usage;
@@ -407,6 +420,99 @@ function messagesToEvents(msg: ImportedMessage): NormalizedEvent[] {
     });
   }
   return events;
+}
+
+/** Deep-redact every text surface of a normalized event before persistence. */
+function redactNormalizedEvent(event: NormalizedEvent): NormalizedEvent {
+  switch (event.type) {
+    case "user_message":
+    case "assistant_delta":
+    case "assistant_message":
+    case "thinking":
+      return { ...event, text: redactSecrets(event.text) };
+    case "tool_call":
+      return {
+        ...event,
+        name: redactSecrets(event.name),
+        ...(event.input !== undefined ? { input: redactObject(event.input) } : {}),
+      };
+    case "tool_result":
+      return {
+        ...event,
+        ...(event.name !== undefined ? { name: redactSecrets(event.name) } : {}),
+        ...(event.output !== undefined ? { output: redactSecrets(event.output) } : {}),
+        ...(event.error !== undefined ? { error: redactSecrets(event.error) } : {}),
+      };
+    case "permission_request":
+      return {
+        ...event,
+        ...(event.title !== undefined ? { title: redactSecrets(event.title) } : {}),
+        ...(event.description !== undefined ? { description: redactSecrets(event.description) } : {}),
+      };
+    case "permission_response":
+      return event;
+    case "error":
+      return { ...event, message: redactSecrets(event.message) };
+    case "status":
+      return event;
+    case "compaction":
+      return {
+        ...event,
+        ...(event.error !== undefined ? { error: redactSecrets(event.error) } : {}),
+      };
+    case "context_usage":
+      return event;
+    case "handoff":
+      return { ...event, profileName: redactSecrets(event.profileName) };
+    case "usage":
+      return event;
+    case "html_artifact":
+      return {
+        ...event,
+        title: redactSecrets(event.title),
+        previewUrl: redactSecrets(event.previewUrl),
+      };
+  }
+}
+
+/**
+ * Build the chronological persisted batch for one parsed session. Prefers the
+ * lossless `events` stream when the parser emits one; falls back to the legacy
+ * per-message mapping for parsers/sessions without it.
+ */
+function buildImportedBatch(parsed: ParsedExternalSession, fallbackTimestamp: number): ImportBatchEvent[] {
+  const batch: ImportBatchEvent[] = [];
+  if (parsed.events !== undefined) {
+    for (const parsedEvent of parsed.events) {
+      batch.push({
+        event: redactNormalizedEvent(parsedEvent.event),
+        createdAt: parsedEvent.createdAt ?? fallbackTimestamp,
+      });
+    }
+    return batch;
+  }
+  let seqFallback = fallbackTimestamp;
+  for (const msg of parsed.messages) {
+    const at = msg.createdAt ?? seqFallback;
+    seqFallback = at;
+    for (const event of messagesToEvents(msg)) {
+      batch.push({ event, createdAt: at });
+    }
+  }
+  return batch;
+}
+
+/** Extract real `importedAt` from `fork_source_json`, or `null` when absent/invalid. */
+function importedAtFromForkSource(forkSourceJson: string | null | undefined): number | null {
+  if (!forkSourceJson) return null;
+  try {
+    const parsed = JSON.parse(forkSourceJson) as { importedAt?: unknown };
+    return typeof parsed.importedAt === "number" && Number.isFinite(parsed.importedAt)
+      ? parsed.importedAt
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -438,6 +544,8 @@ export async function importSessions(input: {
     imported: 0,
     skippedAlreadyImported: 0,
     backfilledSubagents: 0,
+    repairedImports: 0,
+    repairedEvents: 0,
     failed: 0,
     threadIds: [],
     subagentThreadIds: [],
@@ -470,6 +578,33 @@ export async function importSessions(input: {
     }
     return outcome;
   }
+
+  /**
+   * Lossless repair for an already-imported thread: re-parse the source and
+   * compare its deterministic fingerprint against the imported portion of the
+   * persisted thread. When they differ, atomically replace only imported rows
+   * (post-import live events and subagent summary links are preserved).
+   */
+  const repairExistingThread = (opts: {
+    source: ImportSource;
+    externalId: string;
+    thread: { id: string; updatedAt: number; forkSourceJson?: string | null };
+  }): void => {
+    const parsed = loadParsed(opts.source, { source: opts.source, id: opts.externalId }, roots);
+    if (!parsed) return;
+    const importedAt = importedAtFromForkSource(opts.thread.forkSourceJson) ?? opts.thread.updatedAt;
+    const batch = buildImportedBatch(parsed, parsed.updatedAt ?? parsed.createdAt ?? 0);
+    if (batch.length === 0) return;
+    const existing = repos.threadEvents.fingerprintImportedEvents(opts.thread.id, importedAt);
+    if (existing.fingerprint === fingerprintImportEvents(batch) && existing.importedCount === batch.length) {
+      return;
+    }
+    const result = repos.threadEvents.replaceImportedEvents(opts.thread.id, IMPORT_ACTOR, batch, importedAt);
+    if (result.replaced) {
+      outcome.repairedImports += 1;
+      outcome.repairedEvents += result.afterImported;
+    }
+  };
 
   const persistParsedThread = (opts: {
     source: ImportSource;
@@ -510,15 +645,7 @@ export async function importSessions(input: {
       // Legacy archive mode: non-resumable `import:` marker in thread_sessions.
       repos.threadSessions.upsert({ threadId: thread.id, profileId: profileId!, harnessSessionId: key });
     }
-    const batch: Array<{ event: NormalizedEvent; createdAt: number }> = [];
-    let seqFallback = updatedAt;
-    for (const msg of opts.parsed.messages) {
-      const at = msg.createdAt ?? seqFallback;
-      seqFallback = at;
-      for (const event of messagesToEvents(msg)) {
-        batch.push({ event, createdAt: at });
-      }
-    }
+    const batch = buildImportedBatch(opts.parsed, updatedAt);
     if (batch.length > 0) {
       repos.threadEvents.appendImportedBatch(thread.id, IMPORT_ACTOR, batch);
     }
@@ -547,6 +674,7 @@ export async function importSessions(input: {
       const existingChild = findExistingThread(repos, childKey);
       if (existingChild) {
         importedIdByExternal.set(child.id, existingChild.id);
+        repairExistingThread({ source: opts.source, externalId: child.id, thread: existingChild });
         outcome.skippedAlreadyImported += 1;
         continue;
       }
@@ -603,6 +731,7 @@ export async function importSessions(input: {
       const existingRoot = findExistingThread(repos, key);
       if (existingRoot) {
         outcome.skippedAlreadyImported += 1;
+        repairExistingThread({ source: item.source, externalId: item.id, thread: existingRoot });
         if (includeSubagents && (item.source === "bb" || item.source === "t3")) {
           await importChildrenForRoot({
             source: item.source,

@@ -81,6 +81,114 @@ describe("parsePiSessionFile", () => {
     expect(parsed.messages).toEqual([]);
     expect(parsed.id).toBe("");
   });
+
+  it("emits a lossless chronological event stream with tool inputs, outputs, thinking and usage", () => {
+    const parsed = parsePiSessionFile(filePath);
+    expect(parsed.events).toBeDefined();
+    const events = parsed.events!.map((e) => e.event);
+    expect(events.some((e) => e.type === "user_message" && e.text.includes(SYNTHETIC_TOKEN))).toBe(true);
+    expect(events.some((e) => e.type === "thinking" && e.text === "inner thought")).toBe(true);
+    expect(events.some((e) => e.type === "assistant_message" && e.text === "Running the deploy now.")).toBe(true);
+    expect(events.some((e) => e.type === "tool_call" && e.toolCallId === "call_9" && e.name === "bash" && e.input !== undefined && JSON.stringify(e.input) === "{}" )).toBe(true);
+    expect(events.some((e) => e.type === "tool_result" && e.toolCallId === "call_9" && e.output === "deployed ok" && e.isError === false)).toBe(true);
+    expect(
+      events.some(
+        (e) => e.type === "usage" && e.inputTokens === 100 && e.outputTokens === 20 && e.costUsd === 0.003,
+      ),
+    ).toBe(true);
+    expect(events.some((e) => e.type === "assistant_message" && e.text === "[system] system note")).toBe(true);
+    // Malformed JSON line is skipped honestly; event count stays finite/ordered.
+    const times = parsed.events!.map((e) => e.createdAt ?? 0);
+    for (let i = 1; i < times.length; i++) expect(times[i]!).toBeGreaterThanOrEqual(times[i - 1]!);
+  });
+
+  it("preserves every line type (custom, compaction, media descriptors, unknown) without leaking inline base64", () => {
+    const richPath = join(dir, "2026-01-03T00-00-00-000Z_sess-rich.jsonl");
+    const lines = [
+      JSON.stringify({ type: "session", version: 3, id: "sess-rich", timestamp: "2026-01-03T00:00:00.000Z", cwd: "/home/demo" }),
+      JSON.stringify({ type: "thinking_level_change", id: "e0", timestamp: "2026-01-03T00:00:00.500Z", level: "high" }),
+      JSON.stringify({ type: "custom", id: "e1", timestamp: "2026-01-03T00:00:01.000Z", customType: "hook", data: { a: 1 } }),
+      JSON.stringify({ type: "custom_message", id: "e2", timestamp: "2026-01-03T00:00:02.000Z", customType: "note", content: "hello", display: true, details: { x: 1 } }),
+      JSON.stringify({
+        type: "message",
+        id: "m1",
+        timestamp: "2026-01-03T00:00:03.000Z",
+        message: {
+          role: "assistant",
+          timestamp: "2026-01-03T00:00:03.000Z",
+          content: [
+            { type: "thinking", thinking: "deep thought", thinkingSignature: "sig" },
+            { type: "text", text: "answer text" },
+            { type: "toolCall", id: "c1", name: "bash", arguments: "{\"cmd\":\"ls\"}" },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "message",
+        id: "m2",
+        timestamp: "2026-01-03T00:00:04.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "c1",
+          toolName: "bash",
+          content: [
+            { type: "text", text: "done" },
+            { type: "image", data: "BASE64SECRETPAYLOAD", mimeType: "image/png" },
+          ],
+          isError: false,
+          timestamp: "2026-01-03T00:00:04.000Z",
+        },
+      }),
+      JSON.stringify({
+        type: "compaction",
+        id: "cmp1",
+        timestamp: "2026-01-03T00:00:05.000Z",
+        summary: "compacted prose",
+        tokensBefore: 123,
+        firstKeptEntryId: "e1",
+        usage: { input: 5, output: 2, cost: { total: 0.5 } },
+        details: { x: 1 },
+        fromHook: true,
+        systemMessage: { note: "kept" },
+      }),
+      JSON.stringify({ type: "future_event", timestamp: "2026-01-03T00:00:06.000Z", payload: { foo: "bar" } }),
+    ];
+    writeFileSync(richPath, `${lines.join("\n")}\n`);
+    const parsed = parsePiSessionFile(richPath);
+    const events = parsed.events!.map((e) => e.event);
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain("BASE64SECRETPAYLOAD");
+
+    expect(events.some((e) => e.type === "assistant_message" && e.text.includes("[Custom event: hook]") && e.text.includes('"a":1'))).toBe(true);
+    expect(events.some((e) => e.type === "assistant_message" && e.text.includes("[custom_message: note]") && e.text.includes("details: {\"x\":1}") && e.text.includes("display: true"))).toBe(true);
+    expect(events.some((e) => e.type === "thinking" && e.text === "deep thought")).toBe(true);
+    expect(events.some((e) => e.type === "assistant_message" && e.text === "answer text")).toBe(true);
+    expect(events.some((e) => e.type === "tool_call" && e.toolCallId === "c1" && e.name === "bash" && JSON.stringify(e.input) === '{"cmd":"ls"}')).toBe(true);
+    const result = events.find((e) => e.type === "tool_result" && e.toolCallId === "c1");
+    expect(result).toBeDefined();
+    if (result?.type === "tool_result") {
+      expect(result.name).toBe("bash");
+      expect(result.output).toContain("done");
+      expect(result.output).toContain('[image: {"mimeType":"image/png"}]');
+      expect(result.isError).toBe(false);
+    }
+    expect(events.some((e) => e.type === "compaction" && e.compactionId === "cmp1" && e.status === "completed")).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.type === "assistant_message" &&
+          e.text.includes("[Compaction summary]") &&
+          e.text.includes("compacted prose") &&
+          e.text.includes("tokensBefore: 123") &&
+          e.text.includes("firstKeptEntryId: e1") &&
+          e.text.includes("fromHook: true") &&
+          e.text.includes("kept"),
+      ),
+    ).toBe(true);
+    expect(events.some((e) => e.type === "usage" && e.inputTokens === 5 && e.outputTokens === 2 && e.costUsd === 0.5)).toBe(true);
+    expect(events.some((e) => e.type === "assistant_message" && e.text.includes("[Pi event: future_event]") && e.text.includes('"foo":"bar"'))).toBe(true);
+    expect(serialized).not.toContain("thinking_level_change");
+  });
 });
 
 describe("discoverPiSessionFiles", () => {

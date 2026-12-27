@@ -3,6 +3,8 @@
  * Pure types only; no I/O here.
  */
 
+import type { NormalizedEvent } from "@noodlecup/domain";
+
 export type ImportSource = "pi" | "opencode" | "antigravity" | "bb" | "t3";
 
 export const IMPORT_SOURCES: readonly ImportSource[] = ["pi", "opencode", "antigravity", "bb", "t3"] as const;
@@ -72,6 +74,16 @@ export interface ImportedToolCall {
   /** Result output text when the source recorded one (redacted on import). */
   output?: string;
   isError?: boolean;
+  /** Full tool input/arguments preserved when the source recorded one. */
+  input?: unknown;
+  /** Explicit error text from the source when recorded. */
+  error?: string;
+}
+
+/** One chronological normalized event parsed from an external source. */
+export interface ParsedEvent {
+  event: NormalizedEvent;
+  createdAt: number | null;
 }
 
 /** Full parse result of one external session file/store row. */
@@ -83,6 +95,8 @@ export interface ParsedExternalSession {
   createdAt: number | null;
   updatedAt: number | null;
   messages: ImportedMessage[];
+  /** Lossless chronological event stream (preferred by the importer when present). */
+  events?: ParsedEvent[];
 }
 
 /** Per-source availability report for the scan endpoint. */
@@ -136,6 +150,10 @@ export interface ImportOutcome {
   imported: number;
   skippedAlreadyImported: number;
   backfilledSubagents: number;
+  /** Existing imported threads whose persisted history differed and was re-synced. */
+  repairedImports: number;
+  /** Fresh imported events written during repairs. */
+  repairedEvents: number;
   failed: number;
   threadIds: string[];
   subagentThreadIds: string[];

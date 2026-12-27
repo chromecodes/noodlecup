@@ -38,6 +38,28 @@ export interface ExternalSessionMeta {
   messageCount: number;
 }
 
+/** Ordered `session_part` row attached to an OpenCode message (JSON capped field-by-field). */
+export interface ExternalOpencodePart {
+  ordinal: number;
+  type: string;
+  data: string;
+}
+
+/** One OpenCode `session_message` row of any type with ordered parts (transcript view). */
+export interface ExternalOpencodeMessage {
+  id: string;
+  type: string;
+  seq: number;
+  timeCreated: number | null;
+  data: string;
+  parts: ExternalOpencodePart[];
+}
+
+export interface ExternalOpencodeTranscript {
+  sessionModel: string | null;
+  messages: ExternalOpencodeMessage[];
+}
+
 /** One normalized conversation turn read from an external store. */
 export interface ImportedTurn {
   role: "user" | "assistant";
@@ -154,6 +176,22 @@ export function scanOpencodeSessions(dbPath: string, opts: OpenCodeScanOptions =
   }
 }
 
+export interface SyntheticOpencodeTranscriptPart {
+  ordinal?: number;
+  type: string;
+  data: Record<string, unknown> | string;
+}
+
+export interface SyntheticOpencodeTranscriptMessage {
+  id: string;
+  type: string;
+  seq?: number;
+  timeCreated?: number;
+  timeUpdated?: number;
+  data: Record<string, unknown> | string;
+  parts?: SyntheticOpencodeTranscriptPart[];
+}
+
 export interface SyntheticOpencodeFixtureOptions {
   sessionId?: string;
   title?: string | null;
@@ -181,6 +219,12 @@ export interface SyntheticOpencodeFixtureOptions {
     cacheWrite?: number;
     costUsd?: number;
   } | null;
+  /**
+   * When provided, these messages (and optional ordered parts) replace the
+   * default user/assistant fixture rows. Covers every real OpenCode message
+   * type and part shape for transcript/event-stream tests.
+   */
+  transcript?: SyntheticOpencodeTranscriptMessage[];
 }
 
 /**
@@ -207,23 +251,114 @@ export function writeSyntheticOpencodeDb(dbPath: string, opts: SyntheticOpencode
         createdAt, updatedAt,
       );
     const insMsg = db.prepare(`INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?,?,?,?,?,?,?)`);
-    insMsg.run(`msg_${sessionId}_1`, sessionId, "user", 1, createdAt, createdAt, JSON.stringify({ time: { created: createdAt }, text: opts.userText ?? "hello", files: [], agents: [] }));
-    if (opts.assistantTokens) {
-      const t = opts.assistantTokens;
-      const at = opts.updatedAt ?? createdAt;
-      insMsg.run(`msg_${sessionId}_2`, sessionId, "assistant", 2, at, at, JSON.stringify({
-        time: { created: at, completed: at },
-        cost: t.costUsd ?? 0,
-        tokens: {
-          input: t.input,
-          output: t.output,
-          reasoning: t.reasoning ?? 0,
-          cache: { read: t.cacheRead ?? 0, write: t.cacheWrite ?? 0 },
-        },
-      }));
+    const insPart = db.prepare(`INSERT INTO session_part (message_id, ordinal, session_id, type, data) VALUES (?,?,?,?,?)`);
+    if (opts.transcript && opts.transcript.length > 0) {
+      opts.transcript.forEach((msg, index) => {
+        const timeCreated = msg.timeCreated ?? createdAt;
+        const timeUpdated = msg.timeUpdated ?? timeCreated;
+        const seq = msg.seq ?? index + 1;
+        insMsg.run(
+          msg.id,
+          sessionId,
+          msg.type,
+          seq,
+          timeCreated,
+          timeUpdated,
+          typeof msg.data === "string" ? msg.data : JSON.stringify(msg.data),
+        );
+        (msg.parts ?? []).forEach((part, partIndex) => {
+          insPart.run(
+            msg.id,
+            part.ordinal ?? partIndex,
+            sessionId,
+            part.type,
+            typeof part.data === "string" ? part.data : JSON.stringify(part.data),
+          );
+        });
+      });
+    } else {
+      insMsg.run(`msg_${sessionId}_1`, sessionId, "user", 1, createdAt, createdAt, JSON.stringify({ time: { created: createdAt }, text: opts.userText ?? "hello", files: [], agents: [] }));
+      if (opts.assistantTokens) {
+        const t = opts.assistantTokens;
+        const at = opts.updatedAt ?? createdAt;
+        insMsg.run(`msg_${sessionId}_2`, sessionId, "assistant", 2, at, at, JSON.stringify({
+          time: { created: at, completed: at },
+          cost: t.costUsd ?? 0,
+          tokens: {
+            input: t.input,
+            output: t.output,
+            reasoning: t.reasoning ?? 0,
+            cache: { read: t.cacheRead ?? 0, write: t.cacheWrite ?? 0 },
+          },
+        }));
+      }
     }
   } finally {
     db.close();
+  }
+}
+
+/**
+ * Read one OpenCode session's full transcript (every message type + ordered
+ * parts, oversized JSON strings capped field-by-field). Strictly read-only.
+ */
+export function readOpencodeSessionTranscript(dbPath: string, sessionId: string): ExternalOpencodeTranscript {
+  if (!dbPath || !sessionId || !existsSync(dbPath)) return { sessionModel: null, messages: [] };
+  let db: DatabaseSync | null = null;
+  try {
+    db = openReadOnly(dbPath);
+    const tables = tableNames(db);
+    if (!tables.has("session_v2") || !tables.has("session_message") || !tables.has("session_part")) {
+      return { sessionModel: null, messages: [] };
+    }
+    if (!hasAllColumns(db, "session_message", ["id", "session_id", "type", "seq", "time_created", "data"])) {
+      return { sessionModel: null, messages: [] };
+    }
+    const session = db.prepare(`SELECT model FROM session_v2 WHERE id=?`).get(sessionId) as
+      | { model?: unknown }
+      | undefined;
+    const sessionModel = session && typeof session.model === "string" && session.model ? session.model : null;
+    const rows = db
+      .prepare(
+        `SELECT id, type, seq, time_created, data FROM session_message WHERE session_id=? ORDER BY seq ASC, id ASC`,
+      )
+      .all(sessionId) as Array<{ id: string; type: string; seq: unknown; time_created: unknown; data: string }>;
+    const partsByMessage = new Map<string, ExternalOpencodePart[]>();
+    if (hasAllColumns(db, "session_part", ["message_id", "ordinal", "session_id", "type", "data"])) {
+      const parts = db
+        .prepare(
+          `SELECT message_id, ordinal, type, data FROM session_part WHERE session_id=? ORDER BY message_id, ordinal ASC`,
+        )
+        .all(sessionId) as Array<{ message_id: string; ordinal: unknown; type: string; data: string }>;
+      for (const p of parts) {
+        const list = partsByMessage.get(p.message_id) ?? [];
+        list.push({
+          ordinal: Number(p.ordinal ?? 0),
+          type: String(p.type ?? ""),
+          data: compactExternalJson(typeof p.data === "string" ? p.data : "{}").text,
+        });
+        partsByMessage.set(p.message_id, list);
+      }
+    }
+    return {
+      sessionModel,
+      messages: rows.map((m) => ({
+        id: String(m.id),
+        type: String(m.type ?? ""),
+        seq: Number(m.seq ?? 0),
+        timeCreated: numOrNull(m.time_created),
+        data: compactExternalJson(typeof m.data === "string" ? m.data : "{}").text,
+        parts: partsByMessage.get(String(m.id)) ?? [],
+      })),
+    };
+  } catch {
+    return { sessionModel: null, messages: [] };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* already closed */
+    }
   }
 }
 
@@ -234,90 +369,56 @@ export function writeSyntheticOpencodeDb(dbPath: string, opts: SyntheticOpencode
  * a missing DB, or a mismatched schema.
  */
 export function readOpencodeSessionMessages(dbPath: string, sessionId: string): ImportedTurn[] {
-  if (!dbPath || !sessionId || !existsSync(dbPath)) return [];
-  let db: DatabaseSync | null = null;
-  try {
-    db = openReadOnly(dbPath);
-    const tables = tableNames(db);
-    if (!tables.has("session_v2") || !tables.has("session_message") || !tables.has("session_part")) return [];
-    if (!hasAllColumns(db, "session_message", ["id", "session_id", "type", "seq", "time_created", "data"])) return [];
-    const session = db.prepare(`SELECT model FROM session_v2 WHERE id=?`).get(sessionId) as
-      | { model?: unknown }
-      | undefined;
-    const sessionModel = session && typeof session.model === "string" && session.model ? session.model : null;
-    const messages = db
-      .prepare(
-        `SELECT id, type, time_created, data FROM session_message WHERE session_id=? AND type IN ('user','assistant') ORDER BY seq ASC`,
-      )
-      .all(sessionId) as Array<{ id: string; type: string; time_created: unknown; data: string }>;
-    const partsByMessage = new Map<string, Array<{ type: string; data: string; ordinal: number }>>();
-    if (hasAllColumns(db, "session_part", ["message_id", "ordinal", "type", "data"])) {
-      const parts = db
-        .prepare(`SELECT message_id, ordinal, type, data FROM session_part WHERE session_id=? ORDER BY message_id, ordinal ASC`)
-        .all(sessionId) as Array<{ message_id: string; ordinal: number; type: string; data: string }>;
-      for (const p of parts) {
-        const list = partsByMessage.get(p.message_id) ?? [];
-        list.push(p);
-        partsByMessage.set(p.message_id, list);
+  const transcript = readOpencodeSessionTranscript(dbPath, sessionId);
+  if (transcript.messages.length === 0) return [];
+  const turns: ImportedTurn[] = [];
+  for (const m of transcript.messages) {
+    if (m.type !== "user" && m.type !== "assistant") continue;
+    const data = safeJson(m.data);
+    const time = (data.time ?? {}) as Record<string, unknown>;
+    const createdAt = numOrNull(time.created) ?? m.timeCreated;
+    if (m.type === "user") {
+      const text = typeof data.text === "string" ? data.text : "";
+      if (text.trim().length > 0) {
+        turns.push({ role: "user", text, createdAt, model: null, inputTokens: null, outputTokens: null, reasoningTokens: null, cacheReadTokens: null, cacheWriteTokens: null, costUsd: null, tools: [] });
+      }
+      continue;
+    }
+    // Assistant: prefer ordered text parts; fall back to nothing when empty.
+    const textParts: string[] = [];
+    const tools: Array<{ id: string; name: string }> = [];
+    for (const p of m.parts) {
+      const pd = safeJson(p.data);
+      if (p.type === "text" && typeof pd.text === "string") textParts.push(pd.text);
+      if (p.type === "tool") {
+        const id = typeof pd.id === "string" ? pd.id : "";
+        const name = typeof pd.name === "string" ? pd.name : "tool";
+        if (id) tools.push({ id, name });
       }
     }
-    const turns: ImportedTurn[] = [];
-    for (const m of messages) {
-      const data = safeJson(m.data);
-      const time = (data.time ?? {}) as Record<string, unknown>;
-      const createdAt = numOrNull(time.created) ?? numOrNull(m.time_created);
-      if (m.type === "user") {
-        const text = typeof data.text === "string" ? data.text : "";
-        if (text.trim().length > 0) {
-          turns.push({ role: "user", text, createdAt, model: null, inputTokens: null, outputTokens: null, reasoningTokens: null, cacheReadTokens: null, cacheWriteTokens: null, costUsd: null, tools: [] });
-        }
-        continue;
-      }
-      // Assistant: prefer ordered text parts; fall back to nothing when empty.
-      const parts = partsByMessage.get(m.id) ?? [];
-      const textParts: string[] = [];
-      const tools: Array<{ id: string; name: string }> = [];
-      for (const p of parts) {
-        const pd = safeJson(p.data);
-        if (p.type === "text" && typeof pd.text === "string") textParts.push(pd.text);
-        if (p.type === "tool") {
-          const id = typeof pd.id === "string" ? pd.id : "";
-          const name = typeof pd.name === "string" ? pd.name : "tool";
-          if (id) tools.push({ id, name });
-        }
-      }
-      const modelData = data.model as Record<string, unknown> | undefined;
-      const model =
-        modelData && typeof modelData.id === "string" && modelData.id
-          ? modelData.id
-          : sessionModel;
-      const tokens = (data.tokens ?? {}) as Record<string, unknown>;
-      const cache = (tokens.cache ?? {}) as Record<string, unknown>;
-      const cost = numOrNull(data.cost);
-      turns.push({
-        role: "assistant",
-        text: textParts.join(""),
-        createdAt,
-        model,
-        inputTokens: numOrNull(tokens.input),
-        outputTokens: numOrNull(tokens.output),
-        reasoningTokens: numOrNull(tokens.reasoning),
-        cacheReadTokens: numOrNull(cache.read),
-        cacheWriteTokens: numOrNull(cache.write),
-        costUsd: cost !== null && cost > 0 ? cost : null,
-        tools,
-      });
-    }
-    return turns;
-  } catch {
-    return [];
-  } finally {
-    try {
-      db?.close();
-    } catch {
-      /* already closed */
-    }
+    const modelData = data.model as Record<string, unknown> | undefined;
+    const model =
+      modelData && typeof modelData.id === "string" && modelData.id
+        ? modelData.id
+        : transcript.sessionModel;
+    const tokens = (data.tokens ?? {}) as Record<string, unknown>;
+    const cache = (tokens.cache ?? {}) as Record<string, unknown>;
+    const cost = numOrNull(data.cost);
+    turns.push({
+      role: "assistant",
+      text: textParts.join(""),
+      createdAt,
+      model,
+      inputTokens: numOrNull(tokens.input),
+      outputTokens: numOrNull(tokens.output),
+      reasoningTokens: numOrNull(tokens.reasoning),
+      cacheReadTokens: numOrNull(cache.read),
+      cacheWriteTokens: numOrNull(cache.write),
+      costUsd: cost !== null && cost > 0 ? cost : null,
+      tools,
+    });
   }
+  return turns;
 }
 
 // ============================================================================
@@ -370,6 +471,8 @@ export interface ExternalBbEventRow {
   itemKind: string | null;
   data: string | null;
   createdAt: number | null;
+  /** Full `retained_event_outputs` overrides keyed by `output_path` (uncapped). */
+  retainedOutputs?: Record<string, string>;
 }
 
 export interface ExternalT3ThreadMeta {
@@ -404,6 +507,8 @@ export interface ExternalT3TurnItemRow {
   payloadJson: string;
   startedAt: number | null;
   completedAt: number | null;
+  /** Real `type` column (or payload `type` fallback) when present. */
+  itemType?: string | null;
 }
 
 /** Parse epoch ms or ISO-8601 string timestamps honestly (`null` when invalid). */
@@ -646,16 +751,38 @@ export function readBbThreadChildrenTree(dbPath: string, rootThreadId: string): 
 }
 
 /** Maximum chars kept per imported tool output / huge text blob (honest marker appended). */
-export const MAX_IMPORTED_TOOL_OUTPUT_CHARS = 16_384;
+export const MAX_IMPORTED_TOOL_OUTPUT_CHARS = 131_072;
 
-/** Maximum raw SQLite JSON string length parsed per event before capping. */
-const MAX_RAW_EVENT_JSON_CHARS = 65_536;
+/** Maximum raw SQLite JSON string length retained before field-by-field compaction. */
+export const MAX_RAW_EVENT_JSON_CHARS = 262_144;
 
-/** Truncate oversized text with an explicit marker (never silently drop content). */
+/**
+ * Non-conversation `bb` event types omitted by the reader: SDK wire noise,
+ * accepted turn acks, non-conversation metadata updates and progress acks.
+ * Every conversation, tool, error, interaction, usage and lifecycle event
+ * type is preserved.
+ */
+export const BB_NOISE_EVENT_TYPES = [
+  "provider/unhandled",
+  "turn/input/accepted",
+  "turn/started",
+  "thread/extensionState/updated",
+  "thread/identity",
+  "thread/name/updated",
+  "provider.env-resolved",
+  "system/thread-provisioning",
+  "client/thread/start",
+  "item/toolCall/progress",
+] as const;
+
+const TRUNCATION_MARKER_RE = /\n… \[truncated [\d,]+ chars\]$/;
+
+/** Truncate oversized text with an explicit marker (never silently drop content; idempotent). */
 export function truncateWithMarker(text: string, maxChars: number = MAX_IMPORTED_TOOL_OUTPUT_CHARS): {
   text: string;
   truncated: boolean;
 } {
+  if (TRUNCATION_MARKER_RE.test(text)) return { text, truncated: true };
   if (text.length <= maxChars) return { text, truncated: false };
   const omitted = text.length - maxChars;
   return {
@@ -664,61 +791,46 @@ export function truncateWithMarker(text: string, maxChars: number = MAX_IMPORTED
   };
 }
 
-/**
- * Compact an oversized `bb` event JSON blob immediately while reading so we
- * never retain megabytes of raw tool output in JS memory across 30k+ events.
- */
-function compactBbEventData(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  if (raw.length <= MAX_RAW_EVENT_JSON_CHARS) return raw;
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (parsed && typeof parsed === "object" && parsed.item && typeof parsed.item === "object") {
-      const item = parsed.item as Record<string, unknown>;
-      if (typeof item.aggregatedOutput === "string") {
-        item.aggregatedOutput = truncateWithMarker(item.aggregatedOutput, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text;
-      }
-      if (typeof item.result === "string") {
-        item.result = truncateWithMarker(item.result, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text;
-      } else if (item.result !== undefined) {
-        const str = JSON.stringify(item.result);
-        item.result = truncateWithMarker(str, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text;
-      }
-      if (typeof item.text === "string" && item.text.length > MAX_RAW_EVENT_JSON_CHARS) {
-        item.text = truncateWithMarker(item.text, MAX_RAW_EVENT_JSON_CHARS).text;
-      }
-      return JSON.stringify(parsed);
+/** Recursively cap every string field while preserving valid JSON structure. */
+export function capJsonStrings<T>(value: T, maxChars: number = MAX_IMPORTED_TOOL_OUTPUT_CHARS): T {
+  const visit = (current: unknown, depth: number): unknown => {
+    if (typeof current === "string") return truncateWithMarker(current, maxChars).text;
+    if (current === null || typeof current !== "object") return current;
+    if (depth > 64) return current;
+    if (Array.isArray(current)) return current.map((item) => visit(item, depth + 1));
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(current as Record<string, unknown>)) {
+      out[key] = visit(val, depth + 1);
     }
-  } catch {
-    /* fall through to plain cap */
-  }
-  return truncateWithMarker(raw, MAX_RAW_EVENT_JSON_CHARS).text;
+    return out;
+  };
+  return visit(value, 0) as T;
 }
 
 /**
- * Compact an oversized T3 turn-item JSON blob immediately while reading.
+ * Compact an oversized external JSON blob field-by-field (strings capped,
+ * structure preserved). Invalid JSON falls back to a marked plain cap.
  */
-function compactT3PayloadJson(raw: unknown): string {
-  if (typeof raw !== "string") return "{}";
-  if (raw.length <= MAX_RAW_EVENT_JSON_CHARS) return raw;
+export function compactExternalJson(
+  raw: string,
+  maxStringChars: number = MAX_IMPORTED_TOOL_OUTPUT_CHARS,
+  maxRawChars: number = MAX_RAW_EVENT_JSON_CHARS,
+): { text: string; truncated: boolean } {
+  if (raw.length <= maxRawChars) return { text: raw, truncated: false };
   try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (parsed && typeof parsed === "object") {
-      if (typeof parsed.output === "string") {
-        parsed.output = truncateWithMarker(parsed.output, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text;
-      } else if (parsed.output !== undefined) {
-        const str = JSON.stringify(parsed.output);
-        parsed.output = truncateWithMarker(str, MAX_IMPORTED_TOOL_OUTPUT_CHARS).text;
-      }
-      if (typeof parsed.text === "string" && parsed.text.length > MAX_RAW_EVENT_JSON_CHARS) {
-        parsed.text = truncateWithMarker(parsed.text, MAX_RAW_EVENT_JSON_CHARS).text;
-      }
-      return JSON.stringify(parsed);
-    }
+    const parsed: unknown = JSON.parse(raw);
+    const text = JSON.stringify(capJsonStrings(parsed, maxStringChars));
+    if (typeof text === "string") return { text, truncated: text !== raw };
   } catch {
     /* fall through to plain cap */
   }
-  return truncateWithMarker(raw, MAX_RAW_EVENT_JSON_CHARS).text;
+  const capped = truncateWithMarker(raw, maxRawChars);
+  return { text: capped.text, truncated: capped.truncated };
+}
+
+function compactBbEventData(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  return compactExternalJson(raw, MAX_IMPORTED_TOOL_OUTPUT_CHARS, MAX_RAW_EVENT_JSON_CHARS).text;
 }
 
 /** Read conversation-relevant events for one `bb` thread in sequence order. */
@@ -748,17 +860,42 @@ export function iterateBbThreadEvents(
     const tables = tableNames(db);
     if (!tables.has("events")) return 0;
     if (!hasAllColumns(db, "events", ["id", "thread_id", "sequence", "type", "item_id", "item_kind", "data", "created_at"])) return 0;
+    const retainedByEvent = new Map<string, Record<string, string>>();
+    if (
+      tables.has("retained_event_outputs") &&
+      hasAllColumns(db, "retained_event_outputs", ["event_id", "output_path", "value"])
+    ) {
+      const retainedRows = db
+        .prepare(
+          `SELECT r.event_id, r.output_path, r.value
+           FROM retained_event_outputs r
+           JOIN events e ON e.id = r.event_id
+           WHERE e.thread_id = ?`,
+        )
+        .all(threadId) as Array<{ event_id: string; output_path: string; value: string }>;
+      for (const rr of retainedRows) {
+        const eventId = String(rr.event_id ?? "");
+        const outputPath = String(rr.output_path ?? "");
+        if (!eventId || !outputPath) continue;
+        const map = retainedByEvent.get(eventId) ?? {};
+        map[outputPath] = typeof rr.value === "string" ? rr.value : String(rr.value ?? "");
+        retainedByEvent.set(eventId, map);
+      }
+    }
+    const noisePlaceholders = BB_NOISE_EVENT_TYPES.map(() => "?").join(", ");
     const stmt = db.prepare(
       `SELECT id, thread_id, sequence, type, item_id, item_kind, data, created_at
        FROM events
        WHERE thread_id = ?
-         AND type IN ('client/turn/requested', 'item/completed', 'turn/completed', 'provider/error')
+         AND type NOT IN (${noisePlaceholders})
        ORDER BY sequence ASC`,
     );
-    for (const r of stmt.iterate(threadId) as Iterable<Record<string, unknown>>) {
+    for (const r of stmt.iterate(threadId, ...BB_NOISE_EVENT_TYPES) as Iterable<Record<string, unknown>>) {
       count += 1;
+      const id = String(r.id);
+      const retainedOutputs = retainedByEvent.get(id);
       onEvent({
-        id: String(r.id),
+        id,
         threadId: String(r.thread_id),
         sequence: Number(r.sequence ?? 0),
         type: String(r.type ?? ""),
@@ -766,6 +903,7 @@ export function iterateBbThreadEvents(
         itemKind: typeof r.item_kind === "string" ? r.item_kind : null,
         data: compactBbEventData(r.data),
         createdAt: parseExternalTimestampMs(r.created_at),
+        ...(retainedOutputs ? { retainedOutputs } : {}),
       });
     }
     return count;
@@ -1056,7 +1194,7 @@ export function readT3ThreadMessages(dbPath: string, threadId: string): External
   }
 }
 
-/** Read turn items for one T3 Code thread in ordinal order (compacting huge outputs). */
+/** Read turn items for one T3 Code thread in ordinal order (compacting huge outputs field-by-field). */
 export function readT3ThreadTurnItems(dbPath: string, threadId: string): ExternalT3TurnItemRow[] {
   if (!dbPath || !threadId || !existsSync(dbPath)) return [];
   let db: DatabaseSync | null = null;
@@ -1064,31 +1202,64 @@ export function readT3ThreadTurnItems(dbPath: string, threadId: string): Externa
     db = openReadOnly(dbPath);
     const tables = tableNames(db);
     if (!tables.has("orchestration_v2_projection_turn_items")) return [];
-    if (!hasAllColumns(db, "orchestration_v2_projection_turn_items", ["thread_id", "ordinal", "payload_json"])) return [];
-    const hasRunId = hasAllColumns(db, "orchestration_v2_projection_turn_items", ["run_id"]);
-    const hasStatus = hasAllColumns(db, "orchestration_v2_projection_turn_items", ["status"]);
-    const hasStarted = hasAllColumns(db, "orchestration_v2_projection_turn_items", ["started_at"]);
-    const hasCompleted = hasAllColumns(db, "orchestration_v2_projection_turn_items", ["completed_at"]);
+    const table = "orchestration_v2_projection_turn_items";
+    if (!hasAllColumns(db, table, ["thread_id", "ordinal", "payload_json"])) return [];
+    const has = (col: string): boolean => hasAllColumns(db!, table, [col]);
+    const hasTurnItemId = has("turn_item_id");
+    const hasRunId = has("run_id");
+    const hasStatus = has("status");
+    const hasType = has("type");
+    const hasStarted = has("started_at");
+    const hasCompleted = has("completed_at");
+    const hasUpdated = has("updated_at");
     const stmt = db.prepare(
-      `SELECT rowid AS rid, thread_id, ${hasRunId ? "run_id" : "NULL AS run_id"}, ordinal,
-              ${hasStatus ? "status" : "NULL AS status"}, payload_json,
+      `SELECT rowid AS rid, thread_id,
+              ${hasTurnItemId ? "turn_item_id" : "NULL AS turn_item_id"},
+              ${hasRunId ? "run_id" : "NULL AS run_id"}, ordinal,
+              ${hasStatus ? "status" : "NULL AS status"},
+              ${hasType ? "type" : "NULL AS type"}, payload_json,
               ${hasStarted ? "started_at" : "NULL AS started_at"},
-              ${hasCompleted ? "completed_at" : "NULL AS completed_at"}
-       FROM orchestration_v2_projection_turn_items
+              ${hasCompleted ? "completed_at" : "NULL AS completed_at"},
+              ${hasUpdated ? "updated_at" : "NULL AS updated_at"}
+       FROM ${table}
        WHERE thread_id = ?
        ORDER BY ordinal ASC, rowid ASC`,
     );
     const out: ExternalT3TurnItemRow[] = [];
     for (const r of stmt.iterate(threadId) as Iterable<Record<string, unknown>>) {
+      const rawPayload = typeof r.payload_json === "string" ? r.payload_json : "{}";
+      const payloadJson = compactExternalJson(rawPayload, MAX_IMPORTED_TOOL_OUTPUT_CHARS, MAX_RAW_EVENT_JSON_CHARS).text;
+      const payload = safeJson(payloadJson);
+      const colId = typeof r.turn_item_id === "string" && r.turn_item_id ? r.turn_item_id : null;
+      const payloadId = typeof payload.id === "string" && payload.id ? payload.id : null;
+      const colType = typeof r.type === "string" && r.type ? r.type : null;
+      const payloadType = typeof payload.type === "string" && payload.type ? payload.type : null;
+      const colRunId = typeof r.run_id === "string" && r.run_id ? r.run_id : null;
+      const payloadRunId = typeof payload.runId === "string" && payload.runId ? payload.runId : null;
+      const colStatus = typeof r.status === "string" && r.status ? r.status : null;
+      const payloadStatus = typeof payload.status === "string" && payload.status ? payload.status : null;
+      const colUpdated = parseExternalTimestampMs(r.updated_at);
+      const startedAt =
+        parseExternalTimestampMs(r.started_at) ??
+        parseExternalTimestampMs(payload.startedAt) ??
+        parseExternalTimestampMs(payload.updatedAt) ??
+        colUpdated;
+      const completedAt =
+        parseExternalTimestampMs(r.completed_at) ??
+        parseExternalTimestampMs(payload.completedAt) ??
+        colUpdated ??
+        parseExternalTimestampMs(payload.updatedAt) ??
+        startedAt;
       out.push({
-        id: `item_${String(r.rid)}`,
+        id: colId ?? payloadId ?? `item_${String(r.rid)}`,
         threadId: String(r.thread_id),
-        runId: typeof r.run_id === "string" ? r.run_id : null,
+        runId: colRunId ?? payloadRunId,
         ordinal: Number(r.ordinal ?? 0),
-        status: typeof r.status === "string" ? r.status : null,
-        payloadJson: compactT3PayloadJson(r.payload_json),
-        startedAt: parseExternalTimestampMs(r.started_at),
-        completedAt: parseExternalTimestampMs(r.completed_at),
+        status: colStatus ?? payloadStatus,
+        payloadJson,
+        startedAt,
+        completedAt,
+        itemType: colType ?? payloadType,
       });
     }
     return out;
@@ -1229,6 +1400,583 @@ export function writeSyntheticLargeBbDb(
         }
       }
     }
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Write a rich synthetic `bb` SQLite fixture covering EVERY real event type,
+ * item kind, retained output override, streaming delta, interaction
+ * lifecycle, usage event, error path and noise type. Zero private data.
+ */
+export function writeSyntheticLosslessBbDb(dbPath: string): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, created_at INTEGER, updated_at INTEGER, deleted_at INTEGER, git_remote_url TEXT);
+      CREATE TABLE project_sources (id TEXT PRIMARY KEY, project_id TEXT, type TEXT, host_id TEXT, path TEXT, is_default INTEGER, created_at INTEGER, updated_at INTEGER);
+      CREATE TABLE threads (id TEXT PRIMARY KEY, project_id TEXT, provider_id TEXT, model_override TEXT, title TEXT, status TEXT, parent_thread_id TEXT, created_at INTEGER, updated_at INTEGER, deleted_at INTEGER);
+      CREATE TABLE events (id TEXT PRIMARY KEY, thread_id TEXT, turn_id TEXT, sequence INTEGER, type TEXT, item_id TEXT, item_kind TEXT, data TEXT, created_at INTEGER);
+      CREATE TABLE retained_event_outputs (event_id TEXT PRIMARY KEY, output_path TEXT NOT NULL, value TEXT NOT NULL, expires_at INTEGER NOT NULL);
+    `);
+    db.prepare(`INSERT INTO projects VALUES (?,?,?,?,?,?)`).run("proj_lossless", "Lossless", 1, 2, null, null);
+    db.prepare(`INSERT INTO project_sources VALUES (?,?,?,?,?,?,?,?)`).run("ps_lossless", "proj_lossless", "local", "h1", "/work/lossless", 1, 1, 2);
+    db.exec("BEGIN IMMEDIATE");
+    const insT = db.prepare(`INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?,?)`);
+    insT.run("bb_lossless", "proj_lossless", "claude", "claude-sonnet-4", "Lossless thread", "idle", null, 1000, 9000, null);
+    insT.run("bb_lossless_child", "proj_lossless", "claude", "claude-haiku-4", "Lossless child", "idle", "bb_lossless", 2000, 8000, null);
+    const insE = db.prepare(`INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?)`);
+    const ev = (
+      id: string,
+      threadId: string,
+      sequence: number,
+      type: string,
+      itemId: string | null,
+      itemKind: string | null,
+      data: unknown,
+      createdAt: number,
+    ): void => {
+      insE.run(id, threadId, "turn_1", sequence, type, itemId, itemKind, JSON.stringify(data), createdAt);
+    };
+    ev("ev_u1", "bb_lossless", 1, "client/turn/requested", null, null, {
+      input: [
+        { type: "text", text: "Fix the widget with token sk-syntheticLossless0001" },
+        { type: "localFile", path: "/work/lossless/a.ts" },
+      ],
+    }, 1000);
+    ev("ev_r1_s", "bb_lossless", 2, "item/started", "r1", "reasoning", { item: { type: "reasoning", id: "r1", summary: [], content: [] } }, 1010);
+    ev("ev_r1_d", "bb_lossless", 3, "item/reasoning/textDelta", null, null, { itemId: "r1", delta: "Thinking" }, 1011);
+    ev("ev_r1_c", "bb_lossless", 4, "item/completed", "r1", "reasoning", {
+      item: { type: "reasoning", id: "r1", summary: ["Summary line"], content: ["Content line"] },
+    }, 1012);
+    ev("ev_c1", "bb_lossless", 5, "item/completed", "c1", "commandExecution", {
+      item: {
+        type: "commandExecution",
+        id: "c1",
+        command: "pnpm test",
+        cwd: "/work/lossless",
+        status: "completed",
+        approvalStatus: "approved",
+        exitCode: 1,
+        aggregatedOutput: "1 failed",
+        presentation: { title: "pnpm test", label: { completed: "Ran command" } },
+      },
+    }, 1020);
+    ev("ev_t1", "bb_lossless", 6, "item/completed", "t1", "toolCall", {
+      item: { type: "toolCall", id: "t1", tool: "read_file", status: "completed", arguments: { path: "a.ts" }, result: "short result" },
+    }, 1030);
+    ev("ev_f1", "bb_lossless", 7, "item/completed", "f1", "fileChange", {
+      item: {
+        type: "fileChange",
+        id: "f1",
+        status: "completed",
+        approvalStatus: null,
+        changes: [{ path: "truncated.ts", kind: "edit", diff: "… [truncated 99 chars]" }],
+      },
+    }, 1040);
+    ev("ev_fr1", "bb_lossless", 8, "item/completed", "fr1", "fileRead", {
+      item: { type: "fileRead", id: "fr1", path: "/work/lossless/a.ts", status: "completed", presentation: { title: "a.ts" } },
+    }, 1050);
+    ev("ev_iv1", "bb_lossless", 9, "item/completed", "iv1", "imageView", {
+      item: { type: "imageView", id: "iv1", path: "/work/lossless/img.png" },
+    }, 1060);
+    ev("ev_s1", "bb_lossless", 10, "item/completed", "s1", "search", {
+      item: { type: "search", id: "s1", mode: "content", query: "widget", status: "completed", presentation: { title: "search" } },
+    }, 1070);
+    ev("ev_wf1", "bb_lossless", 11, "item/completed", "wf1", "webFetch", {
+      item: { type: "webFetch", id: "wf1", url: "https://example.com", prompt: "fetch", pattern: "x", resultText: "fetched text" },
+    }, 1080);
+    ev("ev_ps1", "bb_lossless", 12, "item/completed", "ps1", "planSteps", {
+      item: { type: "planSteps", id: "ps1", status: "completed", steps: [{ step: "one", status: "done" }], presentation: { title: "Plan" } },
+    }, 1090);
+    ev("ev_d1", "bb_lossless", 13, "item/completed", "d1", "delegation", {
+      item: { type: "delegation", id: "d1", label: "Research", childRef: "bb_lossless_child", status: "completed", background: false, presentation: { title: "Delegate" } },
+    }, 1100);
+    ev("ev_cc1", "bb_lossless", 14, "item/completed", "cc1", "contextCompaction", {
+      item: { type: "contextCompaction", id: "cc1", presentation: { title: "Compaction" } },
+    }, 1110);
+    ev("ev_x1", "bb_lossless", 15, "item/completed", "x1", "futureKind", {
+      item: { type: "futureKind", id: "x1", foo: "bar" },
+    }, 1120);
+    ev("ev_t2", "bb_lossless", 16, "item/completed", "t2", "toolCall", {
+      item: { type: "toolCall", id: "t2", tool: "grep", status: "completed", arguments: { pattern: "x" }, result: "truncated", truncation: { omittedChars: 100 } },
+    }, 1130);
+    ev("ev_orphan", "bb_lossless", 17, "item/started", "orphan1", "commandExecution", {
+      item: { type: "commandExecution", id: "orphan1", command: "npm run seed", cwd: "/work/lossless", status: "running" },
+    }, 1140);
+    ev("ev_da_s", "bb_lossless", 18, "item/started", "da1", "agentMessage", { item: { type: "agentMessage", id: "da1", text: "" } }, 1150);
+    ev("ev_da_d1", "bb_lossless", 19, "item/agentMessage/delta", null, null, { itemId: "da1", delta: "Streamed " }, 1151);
+    ev("ev_da_d2", "bb_lossless", 20, "item/agentMessage/delta", null, null, { itemId: "da1", delta: "answer" }, 1152);
+    ev("ev_dr_s", "bb_lossless", 21, "item/started", "dr1", "reasoning", { item: { type: "reasoning", id: "dr1", summary: [], content: [] } }, 1160);
+    ev("ev_dr_d", "bb_lossless", 22, "item/reasoning/textDelta", null, null, { itemId: "dr1", delta: "Streamed reasoning" }, 1161);
+    ev("ev_dc_s", "bb_lossless", 23, "item/started", "dc1", "commandExecution", { item: { type: "commandExecution", id: "dc1", command: "echo partial", cwd: "/work/lossless", status: "running" } }, 1170);
+    ev("ev_dc_d", "bb_lossless", 24, "item/commandExecution/outputDelta", null, null, { itemId: "dc1", delta: "partial output" }, 1171);
+    const approvalPayload = {
+      kind: "approval",
+      subject: { kind: "command", itemId: "c1", command: "pnpm test", cwd: "/work/lossless", actions: [], sessionGrant: null },
+      reason: "run tests",
+    };
+    ev("ev_ap_p", "bb_lossless", 25, "system/interaction/lifecycle", null, null, {
+      interaction: { id: "pint_a1", status: "pending", statusReason: null, payload: approvalPayload, resolution: null },
+    }, 1180);
+    ev("ev_ap_rg", "bb_lossless", 26, "system/interaction/lifecycle", null, null, {
+      interaction: { id: "pint_a1", status: "resolving", statusReason: null, payload: approvalPayload, resolution: null },
+    }, 1181);
+    ev("ev_ap_rd", "bb_lossless", 27, "system/interaction/lifecycle", null, null, {
+      interaction: {
+        id: "pint_a1",
+        status: "resolved",
+        statusReason: null,
+        payload: approvalPayload,
+        resolution: { decision: "allow_once", grantedPermissions: null },
+      },
+    }, 1182);
+    const questionPayload = {
+      kind: "user_question",
+      questions: [
+        {
+          id: "q1",
+          prompt: "The agent has a question.\n\nWhich next step should I execute?",
+          shortLabel: "Which next step should I execute?",
+          multiSelect: false,
+          options: [
+            { value: "1", label: "Build curated eval suite" },
+            { value: "2", label: "Ship it" },
+          ],
+          allowFreeText: true,
+          required: false,
+        },
+      ],
+    };
+    ev("ev_q_p", "bb_lossless", 28, "system/interaction/lifecycle", null, null, {
+      interaction: { id: "pint_q1", status: "pending", statusReason: null, payload: questionPayload, resolution: null },
+    }, 1190);
+    ev("ev_q_rg", "bb_lossless", 29, "system/interaction/lifecycle", null, null, {
+      interaction: { id: "pint_q1", status: "resolving", statusReason: null, payload: questionPayload, resolution: null },
+    }, 1191);
+    ev("ev_q_rd", "bb_lossless", 30, "system/interaction/lifecycle", null, null, {
+      interaction: {
+        id: "pint_q1",
+        status: "resolved",
+        statusReason: null,
+        payload: questionPayload,
+        resolution: { kind: "user_answer", answers: { q1: { selected: ["1"] } } },
+      },
+    }, 1192);
+    ev("ev_i_int", "bb_lossless", 31, "system/interaction/lifecycle", null, null, {
+      interaction: {
+        id: "pint_i1",
+        status: "interrupted",
+        statusReason: "Host daemon restarted while awaiting user interaction; retry the thread to continue",
+        payload: approvalPayload,
+        resolution: null,
+      },
+    }, 1193);
+    ev("ev_sys_err", "bb_lossless", 32, "system/error", null, null, {
+      code: "thread_command_failed",
+      message: "Thread interrupted because the host daemon disconnected",
+      detail: "Please retry the thread to continue.",
+    }, 1200);
+    ev("ev_sys_int", "bb_lossless", 33, "system/thread/interrupted", null, null, { reason: "host-daemon-restarted" }, 1201);
+    ev("ev_p_err", "bb_lossless", 34, "provider/error", null, null, {
+      providerThreadId: "pi_1",
+      message: "Provider error",
+      detail: "Service temporarily overloaded",
+      willRetry: true,
+    }, 1210);
+    ev("ev_p_warn", "bb_lossless", 35, "provider/warning", null, null, {
+      providerThreadId: "pi_1",
+      category: "general",
+      summary: "Antigravity Auto is unavailable",
+      details: "Enable the CLI sandbox in plugin settings.",
+    }, 1211);
+    ev("ev_rej", "bb_lossless", 36, "client/turn/rejected", null, null, {
+      requestId: "creq_1",
+      reason: "command_failed",
+      message: "ACP agent exited",
+    }, 1212);
+    ev("ev_op1", "bb_lossless", 37, "system/operation", null, null, {
+      operation: "context_clear",
+      operationId: "op_1",
+      status: "completed",
+      message: "New prompts won’t include messages above. Thread history and workspace are unchanged.",
+    }, 1220);
+    ev("ev_op2", "bb_lossless", 38, "system/operation", null, null, {
+      operation: "edit_message",
+      operationId: "op_2",
+      status: "failed",
+      message: "Cannot edit after compaction",
+      metadata: { cutoffSequence: 3 },
+    }, 1221);
+    ev("ev_cmp", "bb_lossless", 39, "thread/compacted", null, null, { providerThreadId: "pi_1" }, 1230);
+    ev("ev_ctx", "bb_lossless", 40, "thread/contextWindowUsage/updated", null, null, {
+      usedTokens: 482991,
+      modelContextWindow: 1048576,
+      estimated: false,
+    }, 1240);
+    ev("ev_tok1", "bb_lossless", 41, "thread/tokenUsage/updated", null, null, {
+      providerThreadId: "pi_1",
+      tokenUsage: {
+        total: {
+          totalTokens: 150,
+          inputTokens: 100,
+          cachedInputTokens: 20,
+          cacheReadInputTokens: 20,
+          cacheWriteInputTokens: 5,
+          outputTokens: 50,
+          reasoningOutputTokens: 10,
+        },
+      },
+    }, 1250);
+    ev("ev_tok2", "bb_lossless", 42, "thread/tokenUsage/updated", null, null, {
+      providerThreadId: "pi_1",
+      tokenUsage: {
+        total: {
+          totalTokens: 250,
+          inputTokens: 150,
+          cachedInputTokens: 30,
+          cacheReadInputTokens: 30,
+          cacheWriteInputTokens: 5,
+          outputTokens: 100,
+          reasoningOutputTokens: 20,
+        },
+      },
+    }, 1251);
+    ev("ev_turn_ok", "bb_lossless", 43, "turn/completed", null, null, { providerThreadId: "pi_1", status: "completed" }, 1260);
+    ev("ev_turn_fail", "bb_lossless", 44, "turn/completed", null, null, { providerThreadId: "pi_1", status: "failed", error: "boom" }, 1261);
+    ev("ev_turn_int", "bb_lossless", 45, "turn/completed", null, null, { providerThreadId: "pi_1", status: "interrupted" }, 1262);
+    const noise: Array<[string, string]> = [
+      ["provider/unhandled", "{}"],
+      ["turn/input/accepted", '{"inputId":"in_1"}'],
+      ["turn/started", '{"providerThreadId":"pi_1"}'],
+      ["thread/extensionState/updated", '{}'],
+      ["thread/identity", '{"providerThreadId":"pi_1"}'],
+      ["thread/name/updated", '{"title":"x"}'],
+      ["provider.env-resolved", '{}'],
+      ["system/thread-provisioning", '{}'],
+      ["client/thread/start", '{}'],
+      ["item/toolCall/progress", '{"itemId":"t1"}'],
+    ];
+    noise.forEach(([type, data], index) => {
+      insE.run(`ev_noise_${index}`, "bb_lossless", "turn_1", 1300 + index, type, null, null, data, 1300 + index);
+    });
+    ev("ev_r2_s", "bb_lossless", 1310, "item/started", "r2", "reasoning", { item: { type: "reasoning", id: "r2", summary: [], content: [] } }, 1320);
+    ev("ev_r2_d", "bb_lossless", 1311, "item/reasoning/textDelta", null, null, { itemId: "r2", delta: "duplicate delta" }, 1321);
+    ev("ev_r2_c", "bb_lossless", 1312, "item/completed", "r2", "reasoning", {
+      item: { type: "reasoning", id: "r2", summary: [], content: ["Final reasoning"] },
+    }, 1322);
+    ev("ev_child_u", "bb_lossless_child", 1, "client/turn/requested", null, null, {
+      input: [{ type: "text", text: "Child task" }],
+    }, 2000);
+    ev("ev_child_a", "bb_lossless_child", 2, "item/completed", "ca1", "agentMessage", {
+      item: { type: "agentMessage", id: "ca1", text: "Child done" },
+    }, 2100);
+    const insRetained = db.prepare(`INSERT INTO retained_event_outputs VALUES (?,?,?,?)`);
+    insRetained.run(
+      "ev_f1",
+      "changes",
+      JSON.stringify([
+        {
+          path: "/work/lossless/full.ts",
+          kind: "add",
+          diff: "--- /dev/null\n+++ b/full.ts\n+FULL RETAINED DIFF",
+        },
+      ]),
+      9999999999,
+    );
+    insRetained.run("ev_t2", "result", JSON.stringify("FULL RETAINED TOOL RESULT\nline2"), 9999999999);
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Write a synthetic T3 Code fixture using the REAL `statev2.sqlite` turn-item
+ * schema (`turn_item_id`, `type`, `updated_at`, `payload_json`; no
+ * `started_at`/`completed_at` columns) covering all 18 real item types,
+ * message reconciliation and unmatched-message fallback.
+ */
+export function writeSyntheticLosslessT3Db(dbPath: string): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec(`
+      CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT);
+      CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_messages (message_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, role TEXT, created_at TEXT, updated_at TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, child_thread_id TEXT, origin TEXT, status TEXT, provider TEXT, driver TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, node_id TEXT, provider_thread_id TEXT, provider_turn_id TEXT, parent_item_id TEXT, ordinal INTEGER, type TEXT, status TEXT, updated_at TEXT, payload_json TEXT, inline_work_output TEXT);
+    `);
+    db.prepare(`INSERT INTO projection_projects VALUES (?,?,?)`).run("proj_lossless_t3", "Lossless T3", "/work/lossless");
+    db.prepare(`INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?)`).run(
+      "t3_lossless",
+      "proj_lossless_t3",
+      "Lossless T3 thread",
+      "pi",
+      "2026-12-26T00:00:00.000Z",
+      "2026-12-26T01:00:00.000Z",
+      null,
+      JSON.stringify({ modelSelection: { instanceId: "pi", model: "qwen4-35b" } }),
+    );
+    db.exec("BEGIN IMMEDIATE");
+    const insM = db.prepare(`INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?)`);
+    insM.run(
+      "m_user",
+      "t3_lossless",
+      "run_1",
+      "user",
+      "2026-12-26T00:00:01.000Z",
+      "2026-12-26T00:00:01.000Z",
+      JSON.stringify({
+        id: "m_user",
+        role: "user",
+        text: "Fix lossless import",
+        senderThreadId: "parent_thread_x",
+        modelSwitch: {
+          from: { instanceId: "pi", model: "old-model" },
+          to: { instanceId: "pi", model: "qwen4-35b", options: [{ id: "thought_level", value: "high" }] },
+        },
+        freshContext: true,
+        attachments: [],
+        context: {
+          version: 1,
+          records: [
+            { contextId: "image_1", label: "shot.png", kind: "image", name: "shot.png", mimeType: "image/png", sizeBytes: 123 },
+          ],
+        },
+      }),
+    );
+    insM.run(
+      "m_assist",
+      "t3_lossless",
+      "run_1",
+      "assistant",
+      "2026-12-26T00:00:13.000Z",
+      "2026-12-26T00:00:13.000Z",
+      JSON.stringify({
+        id: "m_assist",
+        role: "assistant",
+        text: "On it — fixing now.",
+        phase: "final_answer",
+        mediaSizes: [{ mediaType: "image/png", sizeBytes: 42 }],
+        streaming: false,
+      }),
+    );
+    insM.run(
+      "m_notif",
+      "t3_lossless",
+      "run_1",
+      "user",
+      "2026-12-26T00:00:14.000Z",
+      "2026-12-26T00:00:14.000Z",
+      JSON.stringify({ id: "m_notif", role: "user", text: "Background task completed." }),
+    );
+    insM.run(
+      "m_unmatched",
+      "t3_lossless",
+      "run_1",
+      "user",
+      "2026-12-26T00:00:20.000Z",
+      "2026-12-26T00:00:20.000Z",
+      JSON.stringify({ id: "m_unmatched", role: "user", text: "Unmatched fallback message" }),
+    );
+    const insI = db.prepare(`INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const item = (
+      id: string,
+      type: string,
+      status: string,
+      ordinal: number,
+      startedAt: string,
+      completedAt: string | null,
+      extra: Record<string, unknown>,
+      columnUpdatedAt?: string,
+    ): void => {
+      const payload: Record<string, unknown> = {
+        id,
+        threadId: "t3_lossless",
+        runId: "run_1",
+        nodeId: "node_1",
+        providerThreadId: "pt_1",
+        providerTurnId: "turn_1",
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status,
+        title: null,
+        startedAt,
+        completedAt,
+        updatedAt: completedAt ?? startedAt,
+        type,
+        ...extra,
+      };
+      insI.run(
+        id,
+        "t3_lossless",
+        "run_1",
+        "node_1",
+        "pt_1",
+        "turn_1",
+        null,
+        ordinal,
+        type,
+        status,
+        columnUpdatedAt ?? completedAt ?? startedAt,
+        JSON.stringify(payload),
+        null,
+      );
+    };
+    item("ti_user", "user_message", "completed", 1000001, "2026-12-26T00:00:01.000Z", "2026-12-26T00:00:01.000Z", {
+      messageId: "m_user",
+      text: "Fix lossless import",
+      senderThreadId: "parent_thread_x",
+      modelSwitch: {
+        from: { instanceId: "pi", model: "old-model" },
+        to: { instanceId: "pi", model: "qwen4-35b", options: [{ id: "thought_level", value: "high" }] },
+      },
+      freshContext: true,
+      attachments: [],
+      context: {
+        version: 1,
+        records: [
+          { contextId: "image_1", label: "shot.png", kind: "image", name: "shot.png", mimeType: "image/png", sizeBytes: 123 },
+        ],
+      },
+    });
+    item("ti_cmd_ok", "command_execution", "completed", 1000002, "2026-12-26T00:00:02.000Z", "2026-12-26T00:00:03.000Z", {
+      input: "pnpm build",
+      output: "built ok",
+      exitCode: 0,
+      title: "Build",
+    }, "2026-12-26T00:09:59.000Z");
+    item("ti_cmd_fail", "command_execution", "failed", 1000003, "2026-12-26T00:00:04.000Z", "2026-12-26T00:00:05.000Z", {
+      input: "pnpm test",
+      output: "1 failed",
+      exitCode: 1,
+      title: "Test",
+    });
+    item("ti_tool_ok", "dynamic_tool", "completed", 1000004, "2026-12-26T00:00:06.000Z", "2026-12-26T00:00:07.000Z", {
+      toolName: "read_file",
+      input: { path: "a.ts" },
+      output: "file body",
+      title: "Read",
+    });
+    item("ti_tool_fail", "dynamic_tool", "failed", 1000005, "2026-12-26T00:00:08.000Z", "2026-12-26T00:00:09.000Z", {
+      toolName: "grep",
+      input: { pattern: "x" },
+      output: "permission denied",
+      title: "Grep",
+    });
+    item("ti_reason", "reasoning", "completed", 1000006, "2026-12-26T00:00:10.000Z", "2026-12-26T00:00:11.000Z", {
+      text: "Thinking through import",
+    });
+    item("ti_assist", "assistant_message", "completed", 1000007, "2026-12-26T00:00:12.000Z", "2026-12-26T00:00:13.000Z", {
+      messageId: "m_assist",
+      text: "On it — fixing now.",
+      phase: "final_answer",
+      mediaSizes: [{ mediaType: "image/png", sizeBytes: 42 }],
+      streaming: false,
+    });
+    item(
+      "turn-item:message:m_notif",
+      "notification",
+      "completed",
+      1000008,
+      "2026-12-26T00:00:14.000Z",
+      "2026-12-26T00:00:14.000Z",
+      {
+        source: { kind: "background_task" },
+        outcome: "updated",
+        summary: "Background activity updated",
+      },
+    );
+    item("ti_file", "file_change", "completed", 1000009, "2026-12-26T00:00:15.000Z", "2026-12-26T00:00:16.000Z", {
+      fileName: "src/a.ts",
+      operation: "edit",
+      diffStr: "--- a/src/a.ts\n+++ b/src/a.ts\n+line",
+      oldStr: "old",
+      newStr: "new",
+      additions: 1,
+      deletions: 1,
+      title: "Edit a.ts",
+    });
+    item("ti_search", "file_search", "completed", 1000010, "2026-12-26T00:00:17.000Z", "2026-12-26T00:00:18.000Z", {
+      pattern: "lossless",
+      results: [{ path: "a.ts", line: 1, preview: "lossless" }],
+      title: "Search",
+    });
+    item("ti_subagent", "subagent", "completed", 1000011, "2026-12-26T00:00:19.000Z", "2026-12-26T00:00:20.000Z", {
+      subagentId: "sub_1",
+      origin: "delegate",
+      driver: "pi",
+      providerInstanceId: "default",
+      childThreadId: "child-1",
+      prompt: "Audit schemas",
+      result: "Audit done",
+      title: "Audit",
+    });
+    item("ti_todo", "todo_list", "completed", 1000012, "2026-12-26T00:00:21.000Z", "2026-12-26T00:00:22.000Z", {
+      planId: "plan_1",
+      steps: [{ step: "one", status: "completed" }],
+      title: "Plan",
+    });
+    item("ti_ckpt", "checkpoint", "completed", 1000013, "2026-12-26T00:00:23.000Z", "2026-12-26T00:00:24.000Z", {
+      checkpointId: "cp_1",
+      scopeId: "scope_1",
+      files: ["a.ts"],
+      title: "Checkpoint",
+    });
+    item("ti_input", "user_input_request", "completed", 1000014, "2026-12-26T00:00:25.000Z", "2026-12-26T00:00:26.000Z", {
+      requestId: "req_1",
+      questions: [{ id: "q1", prompt: "Choose?" }],
+      questionAnswer: { q1: "A" },
+      title: "Question",
+    });
+    item("ti_int_req", "run_interrupt_request", "completed", 1000015, "2026-12-26T00:00:27.000Z", "2026-12-26T00:00:28.000Z", {
+      message: "Interrupt requested",
+      title: "Interrupt",
+    });
+    item("ti_int_res", "run_interrupt_result", "completed", 1000016, "2026-12-26T00:00:29.000Z", "2026-12-26T00:00:30.000Z", {
+      message: "Interrupt applied",
+      title: "Interrupt result",
+    });
+    item("ti_error", "error", "failed", 1000017, "2026-12-26T00:00:31.000Z", "2026-12-26T00:00:32.000Z", {
+      failure: {
+        class: "provider_error",
+        message: "Free usage limit reached. Connect a provider or switch models.",
+        code: "provider.free-limit",
+        retryable: true,
+      },
+      retry: { attempt: 1 },
+      title: "Error",
+    });
+    item("ti_notice", "system_notice", "completed", 1000018, "2026-12-26T00:00:33.000Z", "2026-12-26T00:00:34.000Z", {
+      message: "Heads up: check workspace",
+      level: "warning",
+      title: "Notice",
+    });
+    item("ti_compact", "compaction", "completed", 1000019, "2026-12-26T00:00:35.000Z", "2026-12-26T00:00:36.000Z", {
+      driver: "anthropic",
+      summary: "Summary prose of compaction.",
+      title: "Compaction",
+    });
+    item("ti_handoff", "handoff", "completed", 1000020, "2026-12-26T00:00:37.000Z", "2026-12-26T00:00:38.000Z", {
+      contextHandoffId: "hand_1",
+      fromProviderThreadIds: ["pt_old"],
+      toProviderThreadId: "pt_new",
+      fromProviderInstanceIds: ["old"],
+      toProviderInstanceId: "antigravity",
+      fromModelSelections: [{ model: "old-model" }],
+      toModel: "gemini-helium",
+      strategy: "full_thread_summary",
+      summary: "Handoff summary prose.",
+      title: "Recovered context",
+    });
+    item("ti_unknown", "unknown_future_kind", "completed", 1000021, "2026-12-26T00:00:39.000Z", "2026-12-26T00:00:40.000Z", {
+      foo: "bar",
+      title: "Unknown future",
+    });
     db.exec("COMMIT");
   } finally {
     db.close();

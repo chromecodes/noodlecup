@@ -79,6 +79,8 @@ export interface SessionImportResponse {
   imported: number;
   skippedAlreadyImported: number;
   backfilledSubagents?: number;
+  repairedImports?: number;
+  repairedEvents?: number;
   failed: number;
   threadIds: string[];
   subagentThreadIds?: string[];
@@ -307,6 +309,9 @@ export function formatImportSummary(result: SessionImportResponse): string {
   const parts = [`Imported ${result.imported}`, `Skipped ${result.skippedAlreadyImported}`];
   if (result.backfilledSubagents && result.backfilledSubagents > 0) {
     parts.push(`Backfilled ${result.backfilledSubagents}`);
+  }
+  if (result.repairedImports && result.repairedImports > 0) {
+    parts.push(`Repaired ${result.repairedImports}`);
   }
   parts.push(`Failed ${result.failed}`);
   return parts.join(" · ");
