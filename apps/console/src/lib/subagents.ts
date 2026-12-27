@@ -51,6 +51,149 @@ export function countSubagentsByStatus(subagents: readonly Pick<SubagentSummary,
   return { total: subagents.length, running, idle, error };
 }
 
+// ---------------------------------------------------------------------------
+// Recursive tree model (blueprint §7.2)
+// ---------------------------------------------------------------------------
+
+/** A node in the recursive subagent tree (blueprint §7.2). */
+export interface SubagentTreeNode {
+  item: SubagentSummary;
+  children: SubagentTreeNode[];
+  /** Total number of descendants below this node (children + grandchildren…). */
+  descendantCount: number;
+  hasChildren: boolean;
+}
+
+/** One visible row of the flattened tree, with connector-line metadata. */
+export interface SubagentTreeRow {
+  node: SubagentTreeNode;
+  /** Nesting depth (0 = top level). */
+  depth: number;
+  /** True when this node is the last visible child among its siblings. */
+  isLast: boolean;
+  /**
+   * Per-ancestor-level guide flags (length === depth): `ancestorContinues[i]`
+   * is true when the ancestor at level `i` still has visible rows below this
+   * row, so the UI draws that ancestor's vertical connector through this row.
+   */
+  ancestorContinues: boolean[];
+}
+
+interface TreeBuildIndex {
+  byId: Map<string, SubagentSummary>;
+  /** Insertion order for the deterministic tiebreak. */
+  index: Map<string, number>;
+}
+
+function indexSubagents(subagents: readonly SubagentSummary[]): TreeBuildIndex {
+  const byId = new Map<string, SubagentSummary>();
+  const index = new Map<string, number>();
+  subagents.forEach((s, i) => {
+    if (!byId.has(s.id)) {
+      byId.set(s.id, s);
+      index.set(s.id, i);
+    }
+  });
+  return { byId, index };
+}
+
+/** Deterministic sibling order: `updatedAt` ascending, insertion order on ties. */
+function siblingComparator(index: Map<string, number>) {
+  return (a: SubagentSummary, b: SubagentSummary): number => {
+    if (a.updatedAt !== b.updatedAt) return a.updatedAt - b.updatedAt;
+    return (index.get(a.id) ?? 0) - (index.get(b.id) ?? 0);
+  };
+}
+
+/**
+ * Build the recursive subagent tree (blueprint §7.2):
+ * - Siblings order deterministically by `updatedAt` ascending (insertion order
+ *   on ties).
+ * - Orphans (missing or self `parentThreadId`) become top-level roots.
+ * - Cycle-guarded via a `visited` set: nodes inside a parent cycle are
+ *   promoted to top level instead of recursing forever.
+ * - Duplicate ids dedupe to the first occurrence.
+ */
+export function buildSubagentTree(subagents: readonly SubagentSummary[]): SubagentTreeNode[] {
+  const { byId, index } = indexSubagents(subagents);
+  const compare = siblingComparator(index);
+
+  const childrenOf = new Map<string, SubagentSummary[]>();
+  const roots: SubagentSummary[] = [];
+  for (const s of byId.values()) {
+    const parent = s.parentThreadId;
+    if (parent && parent !== s.id && byId.has(parent)) {
+      const list = childrenOf.get(parent) ?? [];
+      list.push(s);
+      childrenOf.set(parent, list);
+    } else {
+      roots.push(s);
+    }
+  }
+  for (const list of childrenOf.values()) list.sort(compare);
+  roots.sort(compare);
+
+  const visited = new Set<string>();
+  const buildNode = (item: SubagentSummary): SubagentTreeNode => {
+    visited.add(item.id);
+    const children = (childrenOf.get(item.id) ?? [])
+      .filter((child) => !visited.has(child.id))
+      .map(buildNode);
+    const descendantCount = children.reduce((acc, child) => acc + child.descendantCount + 1, 0);
+    return { item, children, descendantCount, hasChildren: children.length > 0 };
+  };
+
+  const nodes = roots.map(buildNode);
+  // Cycle members are unreachable from any root: promote them to top level
+  // (the visited guard keeps their descendants from re-entering the tree).
+  for (const s of byId.values()) {
+    if (!visited.has(s.id)) nodes.push(buildNode(s));
+  }
+  return nodes;
+}
+
+/**
+ * Flatten a subagent tree into visible rows with connector metadata
+ * (blueprint §7.2). Collapsed nodes hide their entire subtree. Rows render
+ * depth guide cells from `ancestorContinues` plus an L/T elbow from `isLast`.
+ */
+export function flattenVisibleSubagentTree(
+  nodes: readonly SubagentTreeNode[],
+  collapsedIds: ReadonlySet<string>,
+): SubagentTreeRow[] {
+  const rows: SubagentTreeRow[] = [];
+  const walk = (list: readonly SubagentTreeNode[], depth: number, inherited: boolean[]): void => {
+    list.forEach((node, i) => {
+      const isLast = i === list.length - 1;
+      // Rows at this depth carry flags for ancestor levels 0..depth-1; the
+      // immediate-parent flag is this row's own `!isLast` (its parent's guide
+      // continues below it exactly when it is not the last sibling).
+      const ancestorContinues = depth === 0 ? [] : [...inherited, !isLast];
+      rows.push({ node, depth, isLast, ancestorContinues });
+      if (node.children.length > 0 && !collapsedIds.has(node.item.id)) {
+        walk(node.children, depth + 1, ancestorContinues);
+      }
+    });
+  };
+  walk(nodes, 0, []);
+  return rows;
+}
+
+/** Every node id in the tree that has children (for Expand all / Collapse all). */
+export function collectSubagentTreeExpandableIds(nodes: readonly SubagentTreeNode[]): string[] {
+  const ids: string[] = [];
+  const walk = (list: readonly SubagentTreeNode[]): void => {
+    for (const node of list) {
+      if (node.children.length > 0) {
+        ids.push(node.item.id);
+        walk(node.children);
+      }
+    }
+  };
+  walk(nodes);
+  return ids;
+}
+
 /**
  * Build a deterministic flat ordered list of subagents in depth-first tree
  * order so nested grandchildren stay grouped directly under their parent.

@@ -12,6 +12,8 @@ export type RightPanelTabKind =
   | "browser"
   | "chat"
   | "module"
+  /** Recursive subagent tree of the active thread + in-panel subagent viewing. */
+  | "subagents"
   /** Phase T9 D2 developer tabs (Quick Code Viewer, Logs, API, DB, Tests). */
   | "files"
   | "logs"
@@ -25,7 +27,7 @@ export interface RightPanelTab {
   title: string;
   /** `kind: "module"` — the rail module id rendered via the registry. */
   moduleId?: string;
-  /** `kind: "chat"` — the thread shown side-by-side. */
+  /** `kind: "chat"` — the thread shown side-by-side; `kind: "subagents"` — the focused subagent thread. */
   threadId?: string;
   /** `kind: "browser"` — last normalized URL. */
   url?: string;
@@ -60,6 +62,7 @@ const TAB_KINDS: ReadonlySet<string> = new Set<RightPanelTabKind>([
   "browser",
   "chat",
   "module",
+  "subagents",
   "files",
   "logs",
   "api",

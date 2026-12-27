@@ -219,6 +219,21 @@ export function App() {
     applyRightPanel({ ...cur, open: !cur.open });
   }, [applyRightPanel]);
 
+  /**
+   * Open a subagent thread inside the Right Panel `Subagents` tab (blueprint
+   * §7.5): ensures the panel is open, creates/activates the tab, and records
+   * the focused thread id on it. The main workspace stays on the parent.
+   */
+  const openSubagentInPanel = useCallback((subagentId: string) => {
+    const cur = rightPanelRef.current;
+    const existing = cur.tabs.find((t) => t.kind === "subagents");
+    const tabs = existing
+      ? cur.tabs.map((t) => (t.id === existing.id ? { ...t, threadId: subagentId } : t))
+      : [...cur.tabs, { id: newTabId(), kind: "subagents" as const, title: "Subagents", threadId: subagentId }];
+    const activeTabId = existing ? existing.id : tabs[tabs.length - 1]?.id ?? null;
+    applyRightPanel({ ...cur, open: true, tabs, activeTabId });
+  }, [applyRightPanel]);
+
   // Thread switch: immediately resolve that thread's preserved panel layout
   // (or the default on first open). The <RightPanel key={threadId}> remount
   // swaps all tab contents with it.
@@ -1020,6 +1035,7 @@ export function App() {
           <ThreadSubagentsPanel
             parent={threadSubagents.parent}
             subagents={threadSubagents.subagents}
+            onOpenInPanel={openSubagentInPanel}
             onOpenThread={handleSelectThread}
           />
           <Timeline
@@ -1209,6 +1225,9 @@ export function App() {
     onAttachUiContextChip: (chip) => {
       setUiChips((cur) => [...cur, { ...chip, id: newTabId() }]);
     },
+    // Blueprint §7.5: Subagents tab helpers (promote to main view / focus in panel).
+    openThread: handleSelectThread,
+    openSubagentInPanel,
   };
 
   // Ctrl+K palette entries: threads, modules, and shell actions (blueprint §4.6).

@@ -423,13 +423,13 @@ export function Sidebar({
 
   const renderThreadTreeList = (list: readonly ThreadRecord[]) => {
     const { roots, childrenByParent } = buildThreadTree(list);
-    const renderNode = (node: ThreadRecord, depth: number, visited: Set<string>): ReactNode => {
+    const renderNode = (node: ThreadRecord, visited: Set<string>): ReactNode => {
       if (visited.has(node.id)) return null;
       visited.add(node.id);
       const kids = childrenByParent.get(node.id) ?? [];
       const expanded = expandedParents.has(node.id);
       return (
-        <div key={node.id} style={depth > 0 ? { paddingLeft: `${Math.min(depth, 3) * 14}px` } : undefined}>
+        <div key={node.id}>
           <div className="flex items-center gap-0.5">
             {kids.length > 0 ? (
               <button
@@ -441,19 +441,24 @@ export function Sidebar({
               >
                 {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
               </button>
-            ) : null}
+            ) : (
+              // Childless nodes keep a chevron-sized spacer so siblings align.
+              <span aria-hidden className="h-5 w-4 shrink-0" />
+            )}
             <div className="min-w-0 flex-1">{renderThreadRow(node)}</div>
           </div>
           {kids.length > 0 && expanded ? (
-            <div className="mt-0.5 space-y-0.5 border-l border-[var(--border-hairline)] pl-1">
-              {kids.map((child) => renderNode(child, depth + 1, visited))}
+            // Per-level vertical guide starts under the chevron center
+            // (chevron w-4 → ml-2), matching the SubagentTree connectors.
+            <div className="ml-2 mt-0.5 space-y-0.5 border-l border-[var(--border-hairline)] pl-1">
+              {kids.map((child) => renderNode(child, visited))}
             </div>
           ) : null}
         </div>
       );
     };
     const visited = new Set<string>();
-    return roots.map((r) => renderNode(r, 0, visited));
+    return roots.map((r) => renderNode(r, visited));
   };
 
   if (collapsed) {

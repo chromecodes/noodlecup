@@ -314,6 +314,29 @@ describe("per-thread right-panel layouts", () => {
     expect(back.activeTabId).toBe(terminalTab.id);
   });
 
+  it("subagents tab kind round-trips with its focused thread id", () => {
+    const subTab: RightPanelTab = { id: "sub1", kind: "subagents", title: "Subagents", threadId: "thr_child" };
+    const state: RightPanelState = { open: true, width: 440, activeTabId: "sub1", tabs: [subTab] };
+
+    // Persist + parse through the same JSON round-trip used by localStorage.
+    const storage = memoryStorage();
+    writeRightPanelState(state, storage);
+    const parsed = parseRightPanelState(storage.data.get(RIGHT_PANEL_STORAGE_KEY) ?? null);
+    expect(parsed.tabs[0]).toEqual(subTab);
+    expect(parsed.tabs[0]?.kind).toBe("subagents");
+    expect(parsed.tabs[0]?.threadId).toBe("thr_child");
+
+    // Per-thread preservation keeps the focused subagent too.
+    const perThread = { thr_p: { tabs: [subTab], activeTabId: "sub1" } };
+    const resolved = resolveThreadPanelState("thr_p", defaultRightPanelState(), perThread);
+    expect(resolved.tabs[0]?.kind).toBe("subagents");
+    expect(resolved.tabs[0]?.threadId).toBe("thr_child");
+
+    // Focusing a different subagent patches the tab cleanly.
+    const updated = updatePanelTab(parsed, "sub1", { threadId: "thr_grandchild" });
+    expect(updated.tabs[0]?.threadId).toBe("thr_grandchild");
+  });
+
   it("resolveThreadPanelState repairs dangling active ids", () => {
     const globalState = defaultRightPanelState();
     const perThread = { thr_x: { tabs: [tab("only")], activeTabId: "deleted-tab" } };

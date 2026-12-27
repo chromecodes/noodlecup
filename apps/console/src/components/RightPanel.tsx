@@ -3,6 +3,7 @@ import {
   Database,
   FlaskConical,
   Files,
+  GitBranch,
   GitPullRequest,
   Globe,
   Info,
@@ -41,6 +42,7 @@ import { InfoTab } from "./panel/InfoTab.js";
 import { LogsTab } from "./panel/LogsTab.js";
 import { ModuleTab } from "./panel/ModuleTab.js";
 import { ParallelChatTab } from "./panel/ParallelChatTab.js";
+import { SubagentsTab } from "./panel/SubagentsTab.js";
 import { TerminalTab } from "./panel/TerminalTab.js";
 import { TestsTab } from "./panel/TestsTab.js";
 import { BlockErrorBoundary } from "./markdown/BlockErrorBoundary.js";
@@ -71,6 +73,13 @@ export interface RightPanelDeps {
   onError: (message: string) => void;
   /** Browser recipes "Run in chat": insert text into the main composer. */
   onInsertComposerText: (text: string) => void;
+  /** Promote a thread to the main workspace view (Subagents tab "Open full view"). */
+  openThread?: (threadId: string) => void;
+  /**
+   * Open/focus the Right Panel `Subagents` tab with the given subagent thread
+   * loaded in-panel (blueprint §7.5) — used by `ThreadSubagentsPanel` rows.
+   */
+  openSubagentInPanel?: (subagentId: string) => void;
   /**
    * Phase T9 D3: the Element Picker attaches a structured UI-context chip to
    * the composer draft (removable visual chip instead of raw text dump).
@@ -85,6 +94,7 @@ const TAB_ICON: Record<RightPanelTabKind, typeof Info> = {
   browser: Globe,
   chat: MessagesSquare,
   module: Info,
+  subagents: GitBranch,
   files: Files,
   logs: ScrollText,
   api: Send,
@@ -98,6 +108,7 @@ const KIND_LABEL: Record<Exclude<RightPanelTabKind, "module">, string> = {
   terminal: "Terminal",
   browser: "Browser",
   chat: "Parallel Chat",
+  subagents: "Subagents",
   files: "Files",
   logs: "Logs",
   api: "API",
@@ -270,6 +281,24 @@ export function RightPanel({
             onError={deps.onError}
           />
         );
+      case "subagents":
+        return (
+          <SubagentsTab
+            threadId={deps.thread?.id ?? null}
+            threads={deps.threads}
+            focusedThreadId={tab.threadId ?? null}
+            onSelectThread={(threadId) => onChange(updatePanelTab(state, tab.id, { threadId: threadId ?? undefined }))}
+            {...(deps.openThread ? { openThread: deps.openThread } : {})}
+            projects={deps.projects}
+            profiles={deps.profiles}
+            discoveries={deps.discoveries}
+            discoverLoading={deps.discoverLoading}
+            gitStatuses={deps.gitStatuses}
+            createParallelThread={deps.createParallelThread}
+            ensureDiscovered={deps.ensureAllDiscovered}
+            onError={deps.onError}
+          />
+        );
       case "module":
         return tab.moduleId ? <ModuleTab moduleId={tab.moduleId} moduleContext={moduleContext} /> : null;
       default:
@@ -378,6 +407,10 @@ export function RightPanel({
             <MenuItem onClick={() => addTab("chat")}>
               <MessagesSquare className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
               <span>Parallel Chat</span>
+            </MenuItem>
+            <MenuItem onClick={() => addTab("subagents")}>
+              <GitBranch className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Subagents</span>
             </MenuItem>
             <MenuSeparator />
             <div className="px-2.5 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">

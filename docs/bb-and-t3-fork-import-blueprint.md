@@ -101,3 +101,31 @@ Scope: `packages/domain`, `packages/db`, `apps/server`, `apps/console`
   - When viewing a **subagent thread**: clean **Back to parent: `<parent title>`** breadcrumb bar.
 - **`App.tsx`:** Wraps the thread workspace (`ThreadSubagentsPanel` + `Timeline`) in `BlockErrorBoundary` keyed by `activeThreadId`. Passes `onOpenThread` into `SettingsView` → `ThreadsSection` → `ThreadImportSection`.
 - **`ThreadImportSection.tsx` & `Sidebar.tsx`:** Shows `"Importing root + N subagents…"`, honest `backfilledSubagents` count in summary, and a one-click **`Open imported thread`** button that navigates to the parent thread and expands its project group in the sidebar.
+
+## 7. Addendum — Recursive Subagent Tree UI & Right Panel `Subagents` Tab
+
+### 7.1 Goals
+1. Replace the flat 2-column card grid in `ThreadSubagentsPanel` with a real **recursive collapsible tree** (IDE/git-style hairline connector guides) shared by every subagent surface.
+2. Add a **`Subagents` tab in the Right Panel** that lists all subagents of the active thread as that tree and opens any clicked subagent thread **directly inside the Right Panel** (main workspace stays on the parent thread).
+
+### 7.2 Pure Helpers (`apps/console/src/lib/subagents.ts` + `subagents.test.ts`)
+- **`buildSubagentTree(subagents): SubagentTreeNode[]`** — nodes carry `{ item, children, descendantCount, hasChildren }`. Deterministic sibling ordering by `updatedAt` ascending with insertion-index tiebreak; orphans (missing/self `parentThreadId`) render as top-level roots; cycle-guarded via a `visited` set (cycle members are promoted to top level instead of recursing forever); duplicate ids dedupe to the first occurrence.
+- **`flattenVisibleSubagentTree(nodes, collapsedIds): SubagentTreeRow[]`** — depth-first flat rows `{ node, depth, isLast, ancestorContinues }` where `ancestorContinues[i]` (length === depth) says whether the ancestor at level `i` still has visible rows below this row — this drives crisp vertical/elbow connector cells with zero fragile CSS hacks. Collapsed nodes hide their whole subtree.
+- **`collectSubagentTreeExpandableIds(nodes)`** — every node id that has children (for Expand all / Collapse all).
+- `orderSubagentTree`, `countSubagentsByStatus`, `subagentForkSourceLabel`, `parseThreadLinkHref`, `linkifyThreadReferences` stay backwards-compatible.
+
+### 7.3 Shared Tree Component (`apps/console/src/components/SubagentTree.tsx`)
+- One reusable `<SubagentTree />` used by BOTH `ThreadSubagentsPanel` and the Right Panel `SubagentsTab`. Per-row: hairline guide cells (`bg-[var(--border-hairline)]` 1px spans driven by `ancestorContinues`), an L/T elbow (`isLast`), a chevron expand/collapse button **only** on nodes with children (`aria-expanded`), plus Expand all / Collapse all when any node has children.
+- Row content is strictly data-driven from the API summary: pulsing status dot (`--success` running / `--destructive` error / `--subtle-foreground` idle), `ProviderIcon`, truncated title, mono event count, optional model + fork provenance badge. Row click selects/opens; selected row highlights with `--surface-selected`; buttons keep focus rings and keyboard semantics.
+- Optional per-row **Open full view** action (promote to the main workspace) supplied by the caller.
+
+### 7.4 `ThreadSubagentsPanel` (main view)
+- Keeps the Back-to-parent breadcrumb and collapsible header (status counts), but renders the shared tree instead of cards. Row click opens the subagent inside the Right Panel `Subagents` tab via the new `onOpenInPanel` prop (falls back to `onOpenThread` when absent); the per-row full-view button still promotes it to the main workspace in one click.
+
+### 7.5 Right Panel `Subagents` Tab
+- `"subagents"` added to `RightPanelTabKind` (`rightPanelPrefs.ts`, round-trip covered in its test) with label `Subagents` + `GitBranch` icon in `RightPanel` (`+ New Tab` menu and tab bar). The focused subagent thread persists on the tab record as `threadId`.
+- **`SubagentsTab.tsx`**: fetches `api.threadSubagents(thread.id)` (refetch on thread change + Refresh) and merges live status/`updatedAt`/provenance from `deps.threads`; tree mode (default) shows status-count chips + Refresh + `<SubagentTree />`; clicking any node switches to **in-panel thread detail**: `← Subagents` back button, title, status badge, provider icon, model, fork chip, **Open full view**, and the subagent thread rendered by **reusing `ParallelChatTab`** (it already drives live `Timeline` + `Composer` + WS streaming for any thread id through `useThreadSession` — zero duplicated chat UI). Empty states: no active thread → "Select a thread to view its subagents."; zero subagents → "No subagents for this thread.".
+- `RightPanelDeps` gains optional `openThread` (promote to main workspace) and `openSubagentInPanel` (open/focus the panel Subagents tab with a given subagent loaded). The shell implements `openSubagentInPanel` by ensuring the panel is open, creating/activating the `subagents` tab, and recording the focused thread id. Timeline `noodlecup-thread://` links keep their existing main-workspace navigation (blueprint §6.2C); the new helpers are the panel-side path for tree rows and future callers.
+
+### 7.6 `Sidebar.tsx` consistency
+- Nested subagent rows: childless nodes get a chevron-sized spacer so siblings align; the per-level vertical guide (`border-[var(--border-hairline)]`) is offset (`ml-2`) to start under the chevron center, replacing the compounded per-depth padding hack. Per-node collapse/expand and the active-chain auto-expand are unchanged.
