@@ -134,3 +134,57 @@ Scope: `packages/domain`, `packages/db`, `apps/server`, `apps/console`
 
 ### 7.6 `Sidebar.tsx` consistency
 - Nested subagent rows: childless nodes get a chevron-sized spacer so siblings align; the per-level vertical guide (`border-[var(--border-hairline)]`) is offset (`ml-2`) to start under the chevron center, replacing the compounded per-depth padding hack. Per-node collapse/expand and the active-chain auto-expand are unchanged.
+
+## 8. Addendum — Lossless Thread Import (Verified Data-Loss Audit & Repair)
+
+Status: **In progress on branch `t3/fix-lossless-thread-import-bb-t3-code`**
+
+### 8.1 Verified Root Causes of Missing Events
+1. **Partial `bb` import was never repaired.** The already-imported Noodlecup thread for `bb` `thr_py3i8kdrkf` (`bea3efa7-8ad9-4a24-b7fc-10226a924f9e`) contains only 2,517 imported source events (cut off around source sequence ~7,408, max source `createdAt` `1797105776968`) plus 1 subagent-summary event. `importSessions` treated any existing root as `skippedAlreadyImported` and only backfilled missing descendants — it never compared imported history against the source or repaired a truncated root.
+2. **`bb` reader dropped most event types and item kinds.**
+   - `iterateBbThreadEvents` only read `client/turn/requested`, `item/completed`, `turn/completed`, `provider/error`, silently discarding `system/error`, `system/thread/interrupted`, `provider/warning`, `thread/tokenUsage/updated`, `thread/contextWindowUsage/updated`, `thread/compacted`, `system/interaction/lifecycle`, `client/turn/rejected`, `system/operation`, and all streaming item kinds.
+   - `bb-parser` only mapped `agentMessage`, `reasoning`, `commandExecution`, `toolCall`, `fileChange`, `fileRead`, `search`; it dropped `imageView`, `webFetch`, `planSteps`, `delegation`, `contextCompaction`, and unknown future kinds.
+   - `bb` `retained_event_outputs` overrides (full `changes` diffs and `result` payloads that the source deliberately truncated in `events.data`) were never read, so large diffs/results were permanently lost.
+   - Tool inputs (`command`, `cwd`, `fileChange` changes/diffs, `fileRead` paths, `toolCall` arguments, `search` query/path) were not persisted in `tool_call` events; `fileRead`/`fileChange` produced no `tool_result`.
+   - `thread/tokenUsage/updated` carries cumulative totals; dropping it lost all usage for `bb` threads.
+   - Streaming delta-only items (12 items globally) have no `item/completed`; their text was lost.
+3. **`T3 Code` reader/parser dropped event categories and real timestamps/IDs.**
+   - `readT3ThreadTurnItems` assumed `started_at`/`completed_at` columns that do not exist in the live schema; real timestamps live in `payload_json.startedAt`/`completedAt`, and item IDs in `payload_json.id` (rows are keyed by `turn_item_id`). It also substituted `item_<rowid>` instead of the real `turn_item_id`.
+   - The parser only mapped `reasoning`, `dynamic_tool`, `command_execution`, `file_change`; it dropped `user_message`, `assistant_message`, `notification`, `file_search`, `todo_list`, `checkpoint`, `subagent`, `error`, `system_notice`, `handoff`, `compaction`, `user_input_request`, `run_interrupt_request`, `run_interrupt_result`. Messages and turn items duplicated the same user/assistant/notification content and were not reconciled.
+   - Tool inputs/outputs/diffs/errors for all tool-like kinds were mostly dropped.
+4. **Other sources were also lossy.**
+   - `Pi`: only `user`/`assistant` message text became turns; `system`, `thinking` parts (real Pi shape `{ type: 'thinking', thinking }`), `toolCall` arguments, `toolResult` errors/names, `compaction`, `custom_message`, and other real line types were dropped or collapsed.
+   - `OpenCode`: only `user`/`assistant` messages were read; `system`, `compaction`, `synthetic`, `idle`, `model-switched` messages and `reasoning`/tool input/output/error parts were dropped.
+   - `Antigravity`: only `USER_INPUT` and `PLANNER_RESPONSE` became events; `GENERIC`, `SYSTEM_MESSAGE`, `EPHEMERAL_MESSAGE`, `CHECKPOINT`, `CONVERSATION_HISTORY`, `LIST_DIRECTORY`, `VIEW_FILE`, `CODE_ACTION`, `GREP_SEARCH`, and `ERROR_MESSAGE` lines were dropped.
+5. **Aggressive 16 KB cap and non-idempotent truncation.** `MAX_IMPORTED_TOOL_OUTPUT_CHARS = 16_384` truncated legitimate large diffs/tool outputs; `truncateWithMarker` double-truncated already-marked text (e.g. repeated re-syncs).
+6. **No atomic re-sync path.** Existing imported threads had no way to compare/replace only their imported portion without touching post-import live activity or subagent summary links.
+
+### 8.2 Design — Lossless Event Stream + Atomic Non-Destructive Repair
+- **Additive optional lossless stream:** `ParsedExternalSession.events?: ParsedEvent[]` where `ParsedEvent = { event: NormalizedEvent; createdAt: number | null }`. Keep `messages` for previews/backward compatibility and existing usage-scan callers. The importer prefers `events` (chronological, one normalized event per source fact) and falls back to `messagesToEvents()` for legacy parsers.
+- **Preserve all content honestly within existing domain schema:**
+  - `NormalizedEventSchema` stays unchanged (zero fake schema fields, zero compaction-summary leakage in `compaction` rows). Content that has no typed field is still preserved via `tool_call.input`, `tool_result.output`/`error`, message text with explicit `[System notice]`/`[Compaction summary]` prefix where needed, and rich structured JSON in tool inputs/outputs.
+  - Extend `ImportedToolCall` with optional `input?: unknown`, `error?: string`, `isError?: boolean`; keep `messages` tool shapes backwards-compatible for existing exact tests.
+  - All text surfaces (`text`, thinking, message, tool `name`/`input`/`output`/`error`, notice text) pass through `redactSecrets(...)` recursively before persistence; tool-call IDs remain stable and matching.
+- **Raised caps with explicit markers:** `MAX_IMPORTED_TOOL_OUTPUT_CHARS = 131_072`; `MAX_RAW_EVENT_JSON_CHARS = 262_144`. `truncateWithMarker` becomes idempotent (detects a trailing `\n… [truncated N chars]` marker and never re-marks already-truncated text). Oversized fields are capped field-by-field (preserving valid JSON) rather than dropping the whole event; retained outputs are never capped silently.
+- **`bb` reader/parser:**
+  - Read `retained_event_outputs` (`event_id`, `output_path`, `value`, `expires_at`) when the table exists, attaching `retainedOutputs?: Record<string, string>` to rows; parser prefers retained `changes`/`result` over truncated embedded values.
+  - Include all conversation/tool/error/usage/interaction/lifecycle event types; still skip raw SDK wire noise (`provider/unhandled`), acks, and non-conversation metadata updates.
+  - Map every known `item/completed` kind (`agentMessage`, `reasoning`, `commandExecution`, `toolCall`, `fileChange`, `fileRead`, `imageView`, `search`, `webFetch`, `planSteps`, `delegation`, `contextCompaction`, unknown) to faithful events; preserve command/path/arguments/diff/output/error/status.
+  - Map `system/error`, `system/thread/interrupted`, `provider/error`, `provider/warning`, `client/turn/rejected` to `error`; `turn/completed` completed → `status idle`, failed → `error`; `thread/compacted` (and `contextCompaction` item) → `compaction`; `thread/tokenUsage/updated` cumulative totals → per-provider delta `usage` events (real fields only, cost omitted); `thread/contextWindowUsage/updated` → `context_usage`; `system/interaction/lifecycle` → `permission_request`/`permission_response` plus formatted user-answer `user_message` when a user question is resolved; `system/operation` → `error` for failed or `assistant_message` with `[System operation]` prefix otherwise.
+  - Buffer streaming deltas (`item/reasoning/textDelta`, `item/agentMessage/delta`, `item/commandExecution/outputDelta`) as fallback content only for items that never got `item/completed` (preventing duplicate text), emitted without dropping anything.
+- **`T3 Code` reader/parser:**
+  - Reader selects real `turn_item_id` and `type`, falls back to payload `id`/`type`, and parses timestamps from real columns when present or payload `startedAt`/`completedAt`/`updatedAt`.
+  - Emit chronological events from turn items (ordinal order preserved) covering every real type; reconcile `orchestration_v2_projection_messages` against `user_message`/`assistant_message`/`notification` items by payload `messageId` or encoded `turn-item:message:` id so each content appears once, emitting only unmatched message rows as fallback.
+  - Preserve tool inputs/outputs/diffs/errors/statuses; `reasoning` → `thinking`; `compaction` → `compaction` + preserved summary text where needed; `handoff` → `handoff`; `error`/`system_notice` → `error`; `subagent`/`todo_list`/`checkpoint`/`user_input_request`/`run_interrupt_*` → tool call/result pairs preserving payloads.
+- **`Pi`, `OpenCode`, `Antigravity` parsers:** emit chronological event streams covering messages, thinking, tool calls (with arguments), tool results (with output/error), real usage, compaction/system/custom/tool/error line types while preserving existing `messages` outputs and usage-scan behavior exactly.
+- **Atomic repair/re-sync (`packages/db` + importer):**
+  - Export deterministic fingerprint helper over `{ createdAt, event }` plus `ThreadEventsRepository.fingerprintImportedEvents(threadId, cutoff)` (streaming SQL rows) and `replaceImportedEvents(threadId, actorId, importedEvents, preservedRows)` in one `BEGIN IMMEDIATE`/`COMMIT`.
+  - On re-import of an existing thread, parse fresh lossless events, compute the expected imported batch, and compare against the existing imported portion (excluding post-import live events with `created_at > importedAt` and excluding the importer's `Cloned`/`Backfilled N subagent threads…` summary events). If the fingerprint differs, atomically replace only the imported portion: renumber `seq` from 1 with all fresh imported events first, then append preserved rows (live post-import events + subagent summary links) with their original `actor_id`, `type`, `payload_json`, `created_at`; preserve thread `id`, `parentThreadId`, `forkSourceJson`, project/profile, and links. Re-sync is idempotent: after repair, the next import reports zero repairs.
+  - New honest `ImportOutcome` fields `repairedImports` and `repairedEvents`, surfaced through `POST /api/sessions/import` response/audit and optional console summary/refresh.
+- **No migrations, zero SQL outside `packages/db/`, zero changes to theme/prefs/settings UI primitives.**
+
+### 8.3 Verification Gates
+1. Synthetic fixture tests in `packages/db/src/external-session-reader.test.ts`: raised cap + idempotent marker (fixture exceeds new raw cap), `retained_event_outputs` read, real T3 schema columns/IDs/payload timestamps, SHA-256 read-only checks unchanged, atomic replace/fingerprint behavior.
+2. Parser tests for `bb`, `t3`, `pi`, `antigravity`, plus OpenCode coverage and `importer.test.ts`: every real type mapped, counts/order/caps/redaction, partial-thread repair without touching post-import live events or subagent summary links, idempotent re-import.
+3. Read-only dry-run against real `~/.bb/bb.db` (`thr_py3i8kdrkf`) comparing before/after per-type counts (never mutating `~/.noodlecup/noodlecup.db`); source SHA-256 unchanged.
+4. `pnpm -r build`, `pnpm -r typecheck`, `pnpm test` all green; static audit for hardcoded colors, native `<select>`, `window.confirm`, SQL outside `packages/db/`; commit cleanly on branch `t3/fix-lossless-thread-import-bb-t3-code`.

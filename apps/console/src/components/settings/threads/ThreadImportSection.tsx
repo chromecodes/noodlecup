@@ -232,7 +232,7 @@ export function ThreadImportSection({
       setChecked(new Set());
       setProjectTouched(false);
       await runScan({ preserveResult: true });
-      if ((res.threadIds.length > 0 || (res.backfilledSubagents ?? 0) > 0) && onDataChanged) await onDataChanged();
+      if ((res.threadIds.length > 0 || (res.backfilledSubagents ?? 0) > 0 || (res.repairedImports ?? 0) > 0) && onDataChanged) await onDataChanged();
     } catch (e) {
       setScanError(e instanceof Error ? e.message : "Import failed");
     } finally {
@@ -255,7 +255,7 @@ export function ThreadImportSection({
       setResult(res);
       setLastSyncedThreadId(importedThreadByKey.get(`import:${row.source}:${row.id}`) ?? null);
       await runScan({ preserveResult: true });
-      if ((res.threadIds.length > 0 || (res.backfilledSubagents ?? 0) > 0) && onDataChanged) await onDataChanged();
+      if ((res.threadIds.length > 0 || (res.backfilledSubagents ?? 0) > 0 || (res.repairedImports ?? 0) > 0) && onDataChanged) await onDataChanged();
     } catch (e) {
       setScanError(e instanceof Error ? e.message : "Subagent sync failed");
     } finally {
@@ -684,7 +684,7 @@ export function ThreadImportSection({
                   Open imported thread
                 </Button>
               ) : null}
-              {result.threadIds.length > 0 && onDataChanged ? (
+              {(result.threadIds.length > 0 || (result.repairedImports ?? 0) > 0) && onDataChanged ? (
                 <Button variant="ghost" size="sm" onClick={() => void onDataChanged()}>
                   Refresh threads
                 </Button>

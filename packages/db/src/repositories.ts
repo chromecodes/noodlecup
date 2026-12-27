@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   ApiCollectionRecord,
   ApiRequestHeader,
@@ -666,6 +666,52 @@ export class ThreadsRepository {
   }
 }
 
+/** Persisted-event batch item shared by import + lossless repair paths. */
+export interface ImportBatchEvent {
+  event: NormalizedEvent;
+  createdAt: number;
+}
+
+/** Canonical JSON with sorted object keys (undefined object properties omitted, like JSON.stringify). */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
+}
+
+function updateFingerprintHash(
+  hash: ReturnType<typeof createHash>,
+  createdAt: number,
+  canonicalEvent: string,
+): void {
+  hash.update(`${createdAt}\n${canonicalEvent}\n`);
+}
+
+/** Deterministic fingerprint over a freshly parsed imported event batch. */
+export function fingerprintImportEvents(events: readonly ImportBatchEvent[]): string {
+  const hash = createHash("sha256");
+  for (const item of events) {
+    updateFingerprintHash(hash, item.createdAt, canonicalJson(item.event));
+  }
+  return hash.digest("hex");
+}
+
+/** True for importer-generated parent→subagent summary events (preserved across repairs). */
+export function isImportedSubagentSummaryRow(row: { type: string; payloadJson: string }): boolean {
+  if (row.type !== "assistant_message") return false;
+  try {
+    const parsed = JSON.parse(row.payloadJson) as { text?: unknown };
+    const text = typeof parsed.text === "string" ? parsed.text : "";
+    return /^(Cloned|Backfilled) \d+ subagent threads? from [^\n]+:/.test(text) && text.includes("noodlecup-thread://");
+  } catch {
+    return false;
+  }
+}
+
 export class ThreadEventsRepository {
   constructor(private db: SqliteDb) {}
   /** Append with monotonic per-thread seq (computed and inserted atomically). */
@@ -739,6 +785,130 @@ export class ThreadEventsRepository {
       throw e;
     }
   }
+  /**
+   * Fingerprint only the imported portion of a thread's events (always
+   * excludes post-import live events with `createdAt > importedAt` and
+   * importer-generated subagent summary links). Streaming SQL rows keeps
+   * memory bounded on huge threads.
+   */
+  fingerprintImportedEvents(
+    threadId: string,
+    importedAt: number,
+  ): { fingerprint: string; importedCount: number; preservedCount: number } {
+    const hash = createHash("sha256");
+    let importedCount = 0;
+    let preservedCount = 0;
+    const stmt = this.db.prepare(
+      `SELECT actor_id, type, payload_json, created_at FROM thread_events WHERE thread_id=? ORDER BY seq ASC`,
+    );
+    for (const row of stmt.iterate(threadId) as Iterable<any>) {
+      const createdAt = Number(row.created_at ?? 0);
+      const type = String(row.type ?? "");
+      const payloadJson = String(row.payload_json ?? "");
+      if (createdAt > importedAt || isImportedSubagentSummaryRow({ type, payloadJson })) {
+        preservedCount += 1;
+        continue;
+      }
+      importedCount += 1;
+      try {
+        updateFingerprintHash(hash, createdAt, canonicalJson(JSON.parse(payloadJson)));
+      } catch {
+        updateFingerprintHash(hash, createdAt, `raw:${payloadJson}`);
+      }
+    }
+    return { fingerprint: hash.digest("hex"), importedCount, preservedCount };
+  }
+
+  /**
+   * Atomically replace only the imported portion of a thread when its content
+   * differs from the fresh lossless parse. Preserves every post-import live
+   * event and subagent summary link (row id / actor / type / payload /
+   * createdAt) re-appended after the freshly imported history.
+   */
+  replaceImportedEvents(
+    threadId: string,
+    actorId: string,
+    events: readonly ImportBatchEvent[],
+    importedAt: number,
+  ): {
+    replaced: boolean;
+    beforeImported: number;
+    afterImported: number;
+    preservedEvents: number;
+  } {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT id, seq, actor_id, type, payload_json, created_at FROM thread_events WHERE thread_id=? ORDER BY seq ASC`,
+        )
+        .all(threadId) as Array<{
+        id: string;
+        seq: number;
+        actor_id: string;
+        type: string;
+        payload_json: string;
+        created_at: number;
+      }>;
+      const preserved: typeof rows = [];
+      const existingHash = createHash("sha256");
+      let existingCount = 0;
+      for (const row of rows) {
+        if (Number(row.created_at) > importedAt || isImportedSubagentSummaryRow({ type: row.type, payloadJson: row.payload_json })) {
+          preserved.push(row);
+          continue;
+        }
+        existingCount += 1;
+        try {
+          updateFingerprintHash(existingHash, Number(row.created_at), canonicalJson(JSON.parse(row.payload_json)));
+        } catch {
+          updateFingerprintHash(existingHash, Number(row.created_at), `raw:${row.payload_json}`);
+        }
+      }
+      const freshFingerprint = fingerprintImportEvents(events);
+      const existingFingerprint = existingHash.digest("hex");
+      if (existingFingerprint === freshFingerprint && existingCount === events.length) {
+        this.db.exec("COMMIT");
+        return {
+          replaced: false,
+          beforeImported: existingCount,
+          afterImported: existingCount,
+          preservedEvents: preserved.length,
+        };
+      }
+
+      this.db.prepare(`DELETE FROM thread_events WHERE thread_id=?`).run(threadId);
+      const insert = this.db.prepare(
+        `INSERT INTO thread_events (id,thread_id,seq,actor_id,type,payload_json,created_at) VALUES (?,?,?,?,?,?,?)`,
+      );
+      let seq = 1;
+      let maxCreatedAt = 0;
+      for (const item of events) {
+        insert.run(uid(), threadId, seq, actorId, item.event.type, JSON.stringify(item.event), item.createdAt);
+        if (item.createdAt > maxCreatedAt) maxCreatedAt = item.createdAt;
+        seq += 1;
+      }
+      for (const row of preserved) {
+        insert.run(row.id, threadId, seq, row.actor_id, row.type, row.payload_json, row.created_at);
+        if (Number(row.created_at) > maxCreatedAt) maxCreatedAt = Number(row.created_at);
+        seq += 1;
+      }
+      if (maxCreatedAt > 0) {
+        this.db.prepare(`UPDATE threads SET updated_at=MAX(updated_at, ?) WHERE id=?`).run(maxCreatedAt, threadId);
+      }
+      this.db.exec("COMMIT");
+      return {
+        replaced: true,
+        beforeImported: existingCount,
+        afterImported: events.length,
+        preservedEvents: preserved.length,
+      };
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
+  }
+
   /** Fast SQL-side check for whether a thread already has an event containing `needle`. */
   hasEventContaining(threadId: string, needle: string): boolean {
     const row = this.db

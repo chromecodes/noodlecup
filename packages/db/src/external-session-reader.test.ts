@@ -6,6 +6,9 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
   MAX_IMPORTED_TOOL_OUTPUT_CHARS,
+  MAX_RAW_EVENT_JSON_CHARS,
+  capJsonStrings,
+  compactExternalJson,
   iterateBbThreadEvents,
   scanOpencodeSessions,
   readOpencodeSessionMessages,
@@ -16,6 +19,8 @@ import {
   truncateWithMarker,
   writeSyntheticBbDb,
   writeSyntheticLargeBbDb,
+  writeSyntheticLosslessBbDb,
+  writeSyntheticLosslessT3Db,
   scanT3Threads,
   readT3ThreadMeta,
   readT3ThreadChildrenTree,
@@ -24,7 +29,12 @@ import {
   writeSyntheticT3Db,
 } from "./external-session-reader.js";
 import { openDb, migrate } from "./client.js";
-import { createRepositories } from "./repositories.js";
+import {
+  createRepositories,
+  fingerprintImportEvents,
+  isImportedSubagentSummaryRow,
+  type ImportBatchEvent,
+} from "./repositories.js";
 
 /**
  * Synthetic OpenCode-shaped SQLite fixture (zero private data). The fixture
@@ -441,7 +451,12 @@ describe("bb & t3 read-only readers + MIGRATION_012", () => {
 
   it("caps oversized bb tool outputs with honest marker via iterateBbThreadEvents", () => {
     const bigDb = join(tmp, "bb-big-cap.db");
-    writeSyntheticLargeBbDb(bigDb, { rootEventCount: 50, childCount: 1, childEventCount: 5, oversizedOutputChars: 80_000 });
+    writeSyntheticLargeBbDb(bigDb, {
+      rootEventCount: 50,
+      childCount: 1,
+      childEventCount: 5,
+      oversizedOutputChars: 300_000,
+    });
     let seenCount = 0;
     let sawTruncatedMarker = false;
     const total = iterateBbThreadEvents(bigDb, "bb_big_root", (ev) => {
@@ -454,5 +469,245 @@ describe("bb & t3 read-only readers + MIGRATION_012", () => {
     const t = truncateWithMarker("a".repeat(MAX_IMPORTED_TOOL_OUTPUT_CHARS + 25), MAX_IMPORTED_TOOL_OUTPUT_CHARS);
     expect(t.truncated).toBe(true);
     expect(t.text).toContain("[truncated 25 chars]");
+    // Idempotent: already-marked text is never re-truncated or double-marked.
+    const again = truncateWithMarker(t.text, MAX_IMPORTED_TOOL_OUTPUT_CHARS);
+    expect(again).toEqual({ text: t.text, truncated: true });
+    expect(again.text.match(/\[truncated /g)).toHaveLength(1);
+  });
+
+  it("caps JSON strings field-by-field while preserving valid JSON, and marks invalid raw JSON honestly", () => {
+    const long = "x".repeat(MAX_IMPORTED_TOOL_OUTPUT_CHARS + 40);
+    const capped = capJsonStrings({ nested: { text: long }, list: ["short", long], n: 7 }, MAX_IMPORTED_TOOL_OUTPUT_CHARS);
+    expect(capped.n).toBe(7);
+    expect(capped.list[0]).toBe("short");
+    expect(capped.nested.text).toContain("[truncated 40 chars]");
+    expect(capped.list[1]).toContain("[truncated 40 chars]");
+    expect(() => JSON.parse(JSON.stringify(capped))).not.toThrow();
+
+    const oversizedValid = JSON.stringify({
+      keep: "ok",
+      blob: "x".repeat(MAX_RAW_EVENT_JSON_CHARS + 500),
+      extra: long,
+    });
+    expect(oversizedValid.length).toBeGreaterThan(MAX_RAW_EVENT_JSON_CHARS);
+    const compacted = compactExternalJson(oversizedValid);
+    expect(compacted.truncated).toBe(true);
+    const parsed = JSON.parse(compacted.text) as { keep: string; blob: string };
+    expect(parsed.keep).toBe("ok");
+    expect(parsed.blob).toContain("[truncated ");
+
+    const invalidRaw = `{not-json-${"y".repeat(MAX_RAW_EVENT_JSON_CHARS + 100)}`;
+    const invalid = compactExternalJson(invalidRaw);
+    expect(invalid.truncated).toBe(true);
+    expect(invalid.text).toContain("[truncated ");
+    expect(invalid.text.length).toBeLessThan(MAX_RAW_EVENT_JSON_CHARS + 64);
+    expect(compactExternalJson(invalid.text).text).toBe(invalid.text);
+  });
+
+  it("reads retained bb outputs and all conversation event types while skipping noise, preserving SHA-256", () => {
+    const losslessDb = join(tmp, "bb-lossless.db");
+    writeSyntheticLosslessBbDb(losslessDb);
+    const before = createHash("sha256").update(readFileSync(losslessDb)).digest("hex");
+
+    const rows = readBbThreadEvents(losslessDb, "bb_lossless");
+    expect(rows.length).toBeGreaterThan(45);
+    for (const noiseType of [
+      "provider/unhandled",
+      "turn/input/accepted",
+      "turn/started",
+      "thread/extensionState/updated",
+      "thread/identity",
+      "thread/name/updated",
+      "provider.env-resolved",
+      "system/thread-provisioning",
+      "client/thread/start",
+      "item/toolCall/progress",
+    ]) {
+      expect(rows.some((r) => r.type === noiseType)).toBe(false);
+    }
+    for (const type of [
+      "client/turn/requested",
+      "item/started",
+      "item/reasoning/textDelta",
+      "item/completed",
+      "system/interaction/lifecycle",
+      "system/error",
+      "system/thread/interrupted",
+      "provider/error",
+      "provider/warning",
+      "client/turn/rejected",
+      "system/operation",
+      "thread/compacted",
+      "thread/contextWindowUsage/updated",
+      "thread/tokenUsage/updated",
+      "turn/completed",
+    ]) {
+      expect(rows.some((r) => r.type === type)).toBe(true);
+    }
+    const fileChange = rows.find((r) => r.id === "ev_f1")!;
+    expect(fileChange.retainedOutputs?.changes).toContain("FULL RETAINED DIFF");
+    expect(fileChange.data).toContain("truncated.ts");
+    const retainedResult = rows.find((r) => r.id === "ev_t2")!;
+    expect(retainedResult.retainedOutputs?.result).toContain("FULL RETAINED TOOL RESULT");
+    expect(rows.find((r) => r.id === "ev_child_u")).toBeUndefined();
+
+    let iterated = 0;
+    iterateBbThreadEvents(losslessDb, "bb_lossless", () => {
+      iterated += 1;
+    });
+    expect(iterated).toBe(rows.length);
+    const after = createHash("sha256").update(readFileSync(losslessDb)).digest("hex");
+    expect(after).toBe(before);
+  });
+
+  it("reads real-schema T3 turn items with turn_item_id, payload types/timestamps and message rows, preserving SHA-256", () => {
+    const losslessT3 = join(tmp, "statev2-lossless.sqlite");
+    writeSyntheticLosslessT3Db(losslessT3);
+    const before = createHash("sha256").update(readFileSync(losslessT3)).digest("hex");
+
+    const roots = scanT3Threads(losslessT3);
+    expect(roots.map((r) => r.id)).toEqual(["t3_lossless"]);
+    const items = readT3ThreadTurnItems(losslessT3, "t3_lossless");
+    expect(items).toHaveLength(21);
+    expect(items.map((i) => i.id)).toContain("ti_user");
+    expect(items.map((i) => i.id)).toContain("turn-item:message:m_notif");
+    expect(items.some((i) => i.id.startsWith("item_"))).toBe(false);
+    const cmd = items.find((i) => i.id === "ti_cmd_ok")!;
+    expect(cmd.itemType).toBe("command_execution");
+    expect(cmd.runId).toBe("run_1");
+    expect(cmd.startedAt).toBe(Date.parse("2026-12-26T00:00:02.000Z"));
+    // Payload completedAt wins over the newer column updated_at (00:09:59).
+    expect(cmd.completedAt).toBe(Date.parse("2026-12-26T00:00:03.000Z"));
+    expect(cmd.status).toBe("completed");
+
+    const msgs = readT3ThreadMessages(losslessT3, "t3_lossless");
+    expect(msgs.map((m) => m.id)).toEqual(["m_user", "m_assist", "m_notif", "m_unmatched"]);
+    const after = createHash("sha256").update(readFileSync(losslessT3)).digest("hex");
+    expect(after).toBe(before);
+  });
+});
+
+describe("lossless import fingerprints & atomic repair primitives", () => {
+  it("computes deterministic fingerprints independent of object key order", () => {
+    const a: ImportBatchEvent = {
+      createdAt: 1000,
+      event: { type: "tool_call", toolCallId: "c1", name: "bash", input: { command: "ls", args: { b: 2, a: 1 } } },
+    };
+    const b: ImportBatchEvent = {
+      createdAt: 1000,
+      event: { type: "tool_call", toolCallId: "c1", name: "bash", input: { args: { a: 1, b: 2 }, command: "ls" } },
+    };
+    expect(fingerprintImportEvents([a])).toBe(fingerprintImportEvents([b]));
+    expect(fingerprintImportEvents([a])).not.toBe(fingerprintImportEvents([{ ...a, createdAt: 1001 }]));
+  });
+
+  it("detects importer-generated subagent summaries only", () => {
+    expect(
+      isImportedSubagentSummaryRow({
+        type: "assistant_message",
+        payloadJson: JSON.stringify({ text: "Cloned 1 subagent thread from bb:\n- [Sub](noodlecup-thread://abc)" }),
+      }),
+    ).toBe(true);
+    expect(
+      isImportedSubagentSummaryRow({
+        type: "assistant_message",
+        payloadJson: JSON.stringify({ text: "Backfilled 2 subagent threads from t3:\n- [S](noodlecup-thread://x)" }),
+      }),
+    ).toBe(true);
+    expect(
+      isImportedSubagentSummaryRow({
+        type: "assistant_message",
+        payloadJson: JSON.stringify({ text: "ordinary message mentioning noodlecup-thread://abc" }),
+      }),
+    ).toBe(false);
+    expect(
+      isImportedSubagentSummaryRow({ type: "user_message", payloadJson: JSON.stringify({ text: "Cloned 1 subagent thread from bb: x" }) }),
+    ).toBe(false);
+  });
+
+  it("fingerprints imported rows excluding post-import live events and summary links, then atomically replaces with idempotence", () => {
+    const db = openDb(":memory:");
+    const repos = createRepositories(db);
+    const profile = repos.profiles.create({ name: "Repair", harnessId: "mock", authMethod: "api_key" });
+    const thread = repos.threads.createImported({
+      title: "Imported",
+      harnessSessionId: null,
+      importKey: "import:bb:repair-root",
+      forkSourceJson: JSON.stringify({ source: "bb", externalId: "repair-root", importedAt: 5000, forkMode: true }),
+      profileId: profile.id,
+      createdAt: 1000,
+      updatedAt: 4000,
+    });
+    const initial: ImportBatchEvent[] = [
+      { createdAt: 1000, event: { type: "user_message", text: "hello" } },
+      { createdAt: 1100, event: { type: "tool_call", toolCallId: "c1", name: "bash", input: { command: "ls" } } },
+      { createdAt: 1200, event: { type: "tool_result", toolCallId: "c1", name: "bash", output: "old output" } },
+    ];
+    repos.threadEvents.appendImportedBatch(thread.id, "local-user", initial);
+    const summaryRow = repos.threadEvents.appendImportedBatch(thread.id, "local-user", [
+      {
+        createdAt: 4000,
+        event: {
+          type: "assistant_message",
+          text: "Cloned 1 subagent thread from bb:\n- [Child](noodlecup-thread://child-id)",
+        },
+      },
+    ]);
+    expect(summaryRow.lastSeq).toBe(4);
+    const summaryPersisted = repos.threadEvents.listByThread(thread.id).at(-1)!;
+    const live = repos.threadEvents.appendImported(
+      thread.id,
+      "local-user",
+      { type: "user_message", text: "live after import" },
+      6000,
+    );
+
+    const fp = repos.threadEvents.fingerprintImportedEvents(thread.id, 5000);
+    expect(fp).toEqual({
+      fingerprint: fingerprintImportEvents(initial),
+      importedCount: 3,
+      preservedCount: 2,
+    });
+
+    const fresh: ImportBatchEvent[] = [
+      { createdAt: 1000, event: { type: "user_message", text: "hello" } },
+      { createdAt: 1100, event: { type: "thinking", text: "new reasoning" } },
+      { createdAt: 1100, event: { type: "tool_call", toolCallId: "c1", name: "bash", input: { command: "ls -la" } } },
+      { createdAt: 1200, event: { type: "tool_result", toolCallId: "c1", name: "bash", output: "full output" } },
+    ];
+    const replaced = repos.threadEvents.replaceImportedEvents(thread.id, "local-user", fresh, 5000);
+    expect(replaced).toEqual({ replaced: true, beforeImported: 3, afterImported: 4, preservedEvents: 2 });
+
+    const rows = repos.threadEvents.listByThread(thread.id);
+    expect(rows.map((r) => r.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(rows.slice(0, 4).map((r) => JSON.parse(r.payloadJson))).toEqual(fresh.map((f) => f.event));
+    expect(rows[4]!.id).toBe(summaryPersisted.id);
+    expect(rows[4]!.payloadJson).toBe(summaryPersisted.payloadJson);
+    expect(rows[4]!.createdAt).toBe(4000);
+    expect(rows[4]!.actorId).toBe(summaryPersisted.actorId);
+    expect(rows[5]!.id).toBe(live.id);
+    expect(rows[5]!.createdAt).toBe(6000);
+    expect(rows[5]!.payloadJson).toBe(live.payloadJson);
+
+    const threadAfter = repos.threads.get(thread.id)!;
+    expect(threadAfter.forkSourceJson).toBe(thread.forkSourceJson);
+    expect(threadAfter.updatedAt).toBeGreaterThanOrEqual(6000);
+    expect(repos.threadEvents.fingerprintImportedEvents(thread.id, 5000)).toEqual({
+      fingerprint: fingerprintImportEvents(fresh),
+      importedCount: 4,
+      preservedCount: 2,
+    });
+
+    // Second identical replace is a true no-op (idempotent re-sync).
+    expect(repos.threadEvents.replaceImportedEvents(thread.id, "local-user", fresh, 5000)).toEqual({
+      replaced: false,
+      beforeImported: 4,
+      afterImported: 4,
+      preservedEvents: 2,
+    });
+    expect(repos.threadEvents.listByThread(thread.id).map((r) => r.id)).toEqual(
+      rows.map((r) => r.id),
+    );
+    db.close();
   });
 });
