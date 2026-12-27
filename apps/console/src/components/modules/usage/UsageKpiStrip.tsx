@@ -7,6 +7,8 @@ export interface UsageKpi {
   hint?: string;
   /** Subtle secondary line (e.g. "3 threads"). */
   sub?: string;
+  /** Optional semantic color class for the KPI value. */
+  valueClassName?: string;
 }
 
 /**
@@ -24,7 +26,9 @@ export function UsageKpiStrip({ items, className }: { items: readonly UsageKpi[]
           className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-3 py-2.5"
         >
           <div className="truncate text-[11px] text-[var(--subtle-foreground)]">{item.label}</div>
-          <div className="mt-0.5 truncate font-mono text-sm font-medium tabular-nums text-[var(--foreground)]">{item.value}</div>
+          <div className={cn("mt-0.5 truncate font-mono text-sm font-medium tabular-nums text-[var(--foreground)]", item.valueClassName)}>
+            {item.value}
+          </div>
           {item.sub ? <div className="mt-0.5 truncate text-[11px] text-[var(--muted-foreground)]">{item.sub}</div> : null}
         </div>
       ))}

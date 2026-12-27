@@ -4,6 +4,7 @@ import type { BrowserUsageSummary, ProfileRecord, ThreadRecord, UsageRange, Usag
 import { api, parseQuota, type ThreadContext } from "../../api.js";
 import { cn } from "../../lib/cn.js";
 import { readLimitsPrivacyPref, writeLimitsPrivacyPref } from "../../lib/prefs.js";
+import { formatRemainingPct, quotaRemainingTone, quotaToneTextClass } from "../../lib/quotaSummary.js";
 import {
   USAGE_RANGE_METAS,
   USAGE_SOURCE_METAS,
@@ -298,12 +299,23 @@ export function UsageView({
       else if (ctx.estimated) estimated += 1;
       else reported += 1;
     }
-    const quotaPcts = profiles.map((p) => parseQuota(p)?.usedPct ?? null).filter((v): v is number => v !== null);
-    const quotasReported = quotaPcts.length;
-    const highest = quotaPcts.length > 0 ? Math.max(...quotaPcts) : null;
+    const leftPcts = profiles
+      .map((p) => {
+        const q = parseQuota(p);
+        return q ? Math.min(100, Math.max(0, 100 - q.usedPct)) : null;
+      })
+      .filter((v): v is number => v !== null);
+    const quotasReported = leftPcts.length;
+    const lowestLeft = leftPcts.length > 0 ? Math.min(...leftPcts) : null;
+    const lowestTone = quotaRemainingTone(lowestLeft);
     return [
       { label: "Providers reporting quota", value: `${quotasReported} / ${profiles.length}`, hint: "Accounts with a persisted quota snapshot" },
-      { label: "Highest quota used", value: highest === null ? "—" : `${Math.round(highest)}%`, hint: "Maximum quota usage across provider accounts" },
+      {
+        label: "Lowest quota left",
+        value: lowestLeft === null ? "—" : formatRemainingPct(lowestLeft),
+        hint: "Minimum remaining quota across provider accounts",
+        valueClassName: lowestLeft === null ? undefined : quotaToneTextClass(lowestTone),
+      },
       { label: "Context-reported threads", value: String(reported), hint: "Threads with harness-reported context usage" },
       { label: "Estimated (~) threads", value: String(estimated), hint: "Threads whose context is estimated from the model window" },
       { label: "Context not reported", value: String(unknown), hint: "Threads without any context usage data" },

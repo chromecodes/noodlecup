@@ -2,13 +2,15 @@ import type { ProfileRecord } from "@noodlecup/domain";
 import { parseQuota, type ParsedQuotaWindow } from "../api.js";
 
 /**
- * Pure accumulated-limits and privacy-masking helpers for Usage → Limits.
- * Honest by construction: never fabricates missing windows (e.g., if harnesses
- * only report weekly limits, `session` returns `null` remaining percentage).
- * React-free, DOM-free, fetch-free — tested in `quotaSummary.test.ts`.
+ * Pure accumulated-limits, color-threshold, and privacy-masking helpers for
+ * Usage → Limits. Honest by construction: never fabricates missing windows
+ * (e.g., if harnesses only report weekly limits, `session` returns `null`
+ * remaining percentage). React-free, DOM-free, fetch-free — tested in
+ * `quotaSummary.test.ts`.
  */
 
 export type QuotaWindowKind = "session" | "weekly" | "other";
+export type QuotaTone = "blue" | "yellow" | "red" | "muted";
 
 export interface QuotaAccountEntry {
   profileId: string;
@@ -19,11 +21,13 @@ export interface QuotaAccountEntry {
   planLabel: string | null;
   windowKind: QuotaWindowKind;
   windowId: string;
+  windowLabel: string | null;
   usedPct: number;
   leftPct: number;
   resetsAt: string | null;
   resetMs: number | null;
   countdown: string | null;
+  resetPassed: boolean;
   summary: string | null;
 }
 
@@ -33,12 +37,19 @@ export interface AccumulatedWindowSummary {
   reportingCount: number;
   leftPct: number | null;
   usedPct: number | null;
+  /** Exact sum of remaining % across reporting accounts (1 decimal). */
+  sumLeftPct: number | null;
+  /** Total capacity across reporting accounts (`reportingCount * 100`). */
+  capacityPct: number;
   nextResetAt: string | null;
   resetCountdown: string | null;
-  /** Exact pool % gained when the soonest-resetting account refreshes. */
+  hasExpiredReset: boolean;
+  /** Exact pool % gained when the soonest-resetting future account refreshes. */
   refreshPct: number | null;
-  /** Formatted line like `↻ +9% in 4h 27m` (null when no reset info). */
+  /** Formatted line like `↻ +50% in 3h 44m` or honest status text. */
   refreshLine: string | null;
+  /** Sorted contributing account entries for this specific window. */
+  entries: QuotaAccountEntry[];
 }
 
 export interface AccumulatedLimitsResult {
@@ -50,12 +61,61 @@ export interface AccumulatedLimitsResult {
   totalProfileCount: number;
 }
 
-const SESSION_RE = /(?:^|[^a-z0-9])(session|5h|5[-_ ]?hour|five[-_ ]?hour|hourly|short[-_ ]?term|burst|daily|day)(?:$|[^a-z0-9])/i;
+// Strict 5-hour session tokens only (typical on Pro & Ultra plans).
+// Deliberately excludes broad tokens like "day"/"daily" which falsely match
+// weekly summary strings such as "fully refresh in 1 day, 18 hours".
+const SESSION_RE = /(?:^|[^a-z0-9])(session|5h|5[-_ ]?hour|five[-_ ]?hour|short[-_ ]?term)(?:$|[^a-z0-9])/i;
 const WEEKLY_RE = /(?:^|[^a-z0-9])(week|weekly|7d|7[-_ ]?day)(?:$|[^a-z0-9])/i;
 const EMAIL_RE = /([A-Za-z0-9._%+-])([A-Za-z0-9._%+-]*)@([A-Za-z0-9.-]+)\.([A-Za-z]{2,})/g;
 
 function clampPct(value: number): number {
   return Math.min(100, Math.max(0, value));
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+/**
+ * Consistent 3-tier color tone for remaining quota percentage across ALL
+ * Limits metrics:
+ * - 100% to 40% left (`>= 40`) → `"blue"` (`--primary`)
+ * - below 40% and above 10% left (`> 10 && < 40`) → `"yellow"` (`--warning`)
+ * - 10% and below left (`<= 10`) → `"red"` (`--destructive`)
+ * - `null` / non-finite → `"muted"`
+ */
+export function quotaRemainingTone(leftPct: number | null | undefined): QuotaTone {
+  if (typeof leftPct !== "number" || !Number.isFinite(leftPct)) return "muted";
+  const clamped = clampPct(leftPct);
+  if (clamped >= 40) return "blue";
+  if (clamped > 10) return "yellow";
+  return "red";
+}
+
+export function quotaToneBarClass(tone: QuotaTone): string {
+  switch (tone) {
+    case "blue":
+      return "bg-[var(--primary)]";
+    case "yellow":
+      return "bg-[var(--warning)]";
+    case "red":
+      return "bg-[var(--destructive)]";
+    default:
+      return "bg-[var(--subtle-foreground)]";
+  }
+}
+
+export function quotaToneTextClass(tone: QuotaTone): string {
+  switch (tone) {
+    case "blue":
+      return "text-[var(--primary)]";
+    case "yellow":
+      return "text-[var(--warning-text)]";
+    case "red":
+      return "text-[var(--destructive-text)]";
+    default:
+      return "text-[var(--subtle-foreground)]";
+  }
 }
 
 export function classifyQuotaWindow(meta: {
@@ -94,6 +154,26 @@ export function formatResetCountdown(resetsAt: string | null | undefined, nowMs:
   return `${minutes}m`;
 }
 
+/** Format a remaining percentage cleanly (integer when exact, 1 decimal otherwise). */
+export function formatRemainingPct(leftPct: number): string {
+  const rounded = round1(clampPct(leftPct));
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
+}
+
+function sortWindowEntries(entries: readonly QuotaAccountEntry[]): QuotaAccountEntry[] {
+  return [...entries].sort((a, b) => {
+    const aFuture = a.resetMs !== null && !a.resetPassed;
+    const bFuture = b.resetMs !== null && !b.resetPassed;
+    if (aFuture && bFuture) {
+      const diff = (a.resetMs ?? Infinity) - (b.resetMs ?? Infinity);
+      if (diff !== 0) return diff;
+    } else if (aFuture !== bFuture) {
+      return aFuture ? -1 : 1;
+    }
+    return a.leftPct - b.leftPct;
+  });
+}
+
 function summarizeWindowBucket(
   kind: "session" | "weekly",
   title: string,
@@ -107,42 +187,57 @@ function summarizeWindowBucket(
       reportingCount: 0,
       leftPct: null,
       usedPct: null,
+      sumLeftPct: null,
+      capacityPct: 0,
       nextResetAt: null,
       resetCountdown: null,
+      hasExpiredReset: false,
       refreshPct: null,
       refreshLine: null,
+      entries: [],
     };
   }
-  const sumUsed = entries.reduce((acc, e) => acc + e.usedPct, 0);
-  const meanUsed = clampPct(sumUsed / entries.length);
+  const sorted = sortWindowEntries(entries);
+  const sumUsed = sorted.reduce((acc, e) => acc + e.usedPct, 0);
+  const sumLeft = sorted.reduce((acc, e) => acc + e.leftPct, 0);
+  const meanUsed = clampPct(sumUsed / sorted.length);
   const usedPct = Math.round(meanUsed);
   const leftPct = Math.round(clampPct(100 - meanUsed));
+  const sumLeftPct = round1(sumLeft);
+  const capacityPct = sorted.length * 100;
 
-  const future = entries
+  const future = sorted
     .filter((e) => e.resetMs !== null && e.resetMs > nowMs)
     .sort((a, b) => (a.resetMs ?? Infinity) - (b.resetMs ?? Infinity));
+  const hasExpiredReset = sorted.some((e) => e.resetPassed);
   const soonest = future[0] ?? null;
   const nextResetAt = soonest?.resetsAt ?? null;
   const resetCountdown = soonest ? formatResetCountdown(soonest.resetsAt, nowMs) : null;
-  // When the soonest account refreshes to 100%, the accumulated pool gains `usedPct / N`.
-  const refreshPct = soonest ? Math.round(soonest.usedPct / entries.length) : null;
-  const refreshLine =
-    resetCountdown && refreshPct !== null && refreshPct > 0
-      ? `↻ +${refreshPct}% in ${resetCountdown}`
-      : resetCountdown
-        ? `↻ resets in ${resetCountdown}`
-        : null;
+  // When the soonest future account refreshes to 100%, the accumulated pool gains `usedPct / N`.
+  const refreshPct = soonest ? Math.round(soonest.usedPct / sorted.length) : null;
+  let refreshLine: string | null = null;
+  if (resetCountdown && refreshPct !== null && refreshPct > 0) {
+    refreshLine = `↻ +${refreshPct}% in ${resetCountdown}`;
+  } else if (resetCountdown) {
+    refreshLine = `↻ resets in ${resetCountdown}`;
+  } else if (hasExpiredReset) {
+    refreshLine = "Reset passed — refresh discovery";
+  }
 
   return {
     kind,
     title,
-    reportingCount: entries.length,
+    reportingCount: sorted.length,
     leftPct,
     usedPct,
+    sumLeftPct,
+    capacityPct,
     nextResetAt,
     resetCountdown,
+    hasExpiredReset,
     refreshPct,
     refreshLine,
+    entries: sorted,
   };
 }
 
@@ -153,6 +248,7 @@ function entryFromWindow(
 ): QuotaAccountEntry {
   const usedPct = clampPct(w.usedPct);
   const resetMs = parseResetMs(w.resetsAt);
+  const resetPassed = resetMs !== null && resetMs <= nowMs;
   return {
     profileId: profile.id,
     profileName: profile.name,
@@ -162,11 +258,13 @@ function entryFromWindow(
     planLabel: profile.planLabel ?? null,
     windowKind: classifyQuotaWindow({ id: w.id, label: w.label, summary: w.summary }),
     windowId: w.id,
+    windowLabel: w.label ?? null,
     usedPct,
-    leftPct: clampPct(100 - usedPct),
+    leftPct: round1(clampPct(100 - usedPct)),
     resetsAt: w.resetsAt ?? null,
     resetMs,
     countdown: formatResetCountdown(w.resetsAt, nowMs),
+    resetPassed,
     summary: w.summary ?? null,
   };
 }
@@ -178,6 +276,14 @@ export function computeAccumulatedLimits(
 ): AccumulatedLimitsResult {
   const accounts: QuotaAccountEntry[] = [];
   const reportingIds = new Set<string>();
+  const seenEntries = new Set<string>();
+
+  const pushUnique = (entry: QuotaAccountEntry) => {
+    const key = `${entry.profileId}:${entry.windowId}`;
+    if (seenEntries.has(key)) return;
+    seenEntries.add(key);
+    accounts.push(entry);
+  };
 
   for (const profile of profiles) {
     const quota = parseQuota(profile);
@@ -185,10 +291,10 @@ export function computeAccumulatedLimits(
     reportingIds.add(profile.id);
     if (quota.windows && quota.windows.length > 0) {
       for (const w of quota.windows) {
-        accounts.push(entryFromWindow(profile, w, nowMs));
+        pushUnique(entryFromWindow(profile, w, nowMs));
       }
     } else {
-      accounts.push(
+      pushUnique(
         entryFromWindow(
           profile,
           {
@@ -205,13 +311,13 @@ export function computeAccumulatedLimits(
 
   const sessionEntries = accounts.filter((a) => a.windowKind === "session");
   const weeklyEntries = accounts.filter((a) => a.windowKind === "weekly");
-  const otherEntries = accounts.filter((a) => a.windowKind === "other");
+  const otherEntries = sortWindowEntries(accounts.filter((a) => a.windowKind === "other"));
 
   return {
-    session: summarizeWindowBucket("session", "Session", sessionEntries, nowMs),
+    session: summarizeWindowBucket("session", "Session (5h)", sessionEntries, nowMs),
     weekly: summarizeWindowBucket("weekly", "Weekly", weeklyEntries, nowMs),
     otherEntries,
-    accounts,
+    accounts: sortWindowEntries(accounts),
     reportingProfileCount: reportingIds.size,
     totalProfileCount: profiles.length,
   };

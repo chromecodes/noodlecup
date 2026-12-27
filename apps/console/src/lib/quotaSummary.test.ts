@@ -3,9 +3,13 @@ import type { ProfileRecord } from "@noodlecup/domain";
 import {
   classifyQuotaWindow,
   computeAccumulatedLimits,
+  formatRemainingPct,
   formatResetCountdown,
   maskAccountLabel,
   maskSensitiveText,
+  quotaRemainingTone,
+  quotaToneBarClass,
+  quotaToneTextClass,
 } from "./quotaSummary.js";
 
 function profile(overrides: Partial<ProfileRecord> = {}): ProfileRecord {
@@ -27,13 +31,64 @@ function profile(overrides: Partial<ProfileRecord> = {}): ProfileRecord {
 }
 
 describe("classifyQuotaWindow", () => {
-  it("classifies session and weekly honestly without guessing ambiguous entries", () => {
+  it("classifies strict 5h session and weekly without falsely matching 'day' or 'daily'", () => {
     expect(classifyQuotaWindow({ id: "session_5h" })).toBe("session");
+    expect(classifyQuotaWindow({ id: "5h" })).toBe("session");
     expect(classifyQuotaWindow({ summary: "You have used some of your 5-hour limit" })).toBe("session");
-    expect(classifyQuotaWindow({ summary: "You have used some of your weekly limit" })).toBe("weekly");
+    expect(classifyQuotaWindow({ summary: "Five-hour rolling window" })).toBe("session");
+    expect(classifyQuotaWindow({ label: "Short-term session" })).toBe("session");
+
+    // Critical regression: weekly summaries containing "1 day, 18 hours" MUST stay weekly.
+    expect(
+      classifyQuotaWindow({
+        summary: "You have used some of your weekly limit, it will fully refresh in 1 day, 18 hours.",
+      }),
+    ).toBe("weekly");
     expect(classifyQuotaWindow({ id: "quota-weekly-1" })).toBe("weekly");
     expect(classifyQuotaWindow({ id: "weekly_7d" })).toBe("weekly");
+
+    // Broad tokens like "daily"/"day" must NOT falsely become "session".
+    expect(classifyQuotaWindow({ id: "daily_cap", summary: "Daily request quota" })).toBe("other");
+    expect(classifyQuotaWindow({ id: "default", summary: "Resets in 1 day" })).toBe("other");
     expect(classifyQuotaWindow({ id: "default", summary: "Quota remaining" })).toBe("other");
+  });
+});
+
+describe("quotaRemainingTone", () => {
+  it("maps 100–40 to blue, <40 to yellow, <=10 to red, and invalid to muted", () => {
+    expect(quotaRemainingTone(100)).toBe("blue");
+    expect(quotaRemainingTone(47.7)).toBe("blue");
+    expect(quotaRemainingTone(40)).toBe("blue");
+
+    expect(quotaRemainingTone(39.9)).toBe("yellow");
+    expect(quotaRemainingTone(24)).toBe("yellow");
+    expect(quotaRemainingTone(10.1)).toBe("yellow");
+
+    expect(quotaRemainingTone(10)).toBe("red");
+    expect(quotaRemainingTone(0.2)).toBe("red");
+    expect(quotaRemainingTone(0)).toBe("red");
+
+    expect(quotaRemainingTone(null)).toBe("muted");
+    expect(quotaRemainingTone(undefined)).toBe("muted");
+    expect(quotaRemainingTone(Number.NaN)).toBe("muted");
+  });
+
+  it("maps tones to strict CSS token classes only", () => {
+    expect(quotaToneBarClass("blue")).toBe("bg-[var(--primary)]");
+    expect(quotaToneBarClass("yellow")).toBe("bg-[var(--warning)]");
+    expect(quotaToneBarClass("red")).toBe("bg-[var(--destructive)]");
+    expect(quotaToneTextClass("blue")).toBe("text-[var(--primary)]");
+    expect(quotaToneTextClass("yellow")).toBe("text-[var(--warning-text)]");
+    expect(quotaToneTextClass("red")).toBe("text-[var(--destructive-text)]");
+  });
+});
+
+describe("formatRemainingPct", () => {
+  it("formats integers cleanly and preserves one decimal when fractional", () => {
+    expect(formatRemainingPct(100)).toBe("100%");
+    expect(formatRemainingPct(47.7)).toBe("47.7%");
+    expect(formatRemainingPct(0.2)).toBe("0.2%");
+    expect(formatRemainingPct(24.0)).toBe("24%");
   });
 });
 
@@ -52,67 +107,99 @@ describe("formatResetCountdown", () => {
 });
 
 describe("computeAccumulatedLimits", () => {
-  const now = Date.parse("2026-12-27T10:00:00Z");
+  const now = Date.parse("2026-12-27T16:28:49Z");
 
-  it("computes real weekly pool remaining and soonest refresh gain honestly", () => {
+  it("accumulates both real weekly accounts accurately without misclassifying '1 day' as session", () => {
     const res = computeAccumulatedLimits(
       [
         profile({
-          id: "a",
-          name: "GravityA",
+          id: "g1",
+          name: "Gravity782",
           quotaSnapshotJson: JSON.stringify({
-            usedPct: 31.7,
+            usedPct: 52.3,
             resetsAt: "2026-12-29T11:04:17Z",
-            summary: "You have used some of your weekly limit.",
+            summary: "You have used some of your weekly limit, it will fully refresh in 1 day, 18 hours.",
           }),
         }),
         profile({
-          id: "b",
-          name: "GravityB",
+          id: "g2",
+          name: "GravityUae",
           quotaSnapshotJson: JSON.stringify({
-            usedPct: 18.3,
-            resetsAt: "2026-12-27T14:27:00Z",
-            summary: "You have used some of your weekly limit.",
+            usedPct: 99.8,
+            resetsAt: "2026-12-27T20:12:49Z",
+            summary: "You have used some of your weekly limit, it will fully refresh in 3 hours, 44 minutes.",
           }),
         }),
       ],
       now,
     );
     expect(res.reportingProfileCount).toBe(2);
-    // Session was never reported by either account — stays null (never fabricated).
+    // Session (5h) was never reported by either account — stays null.
+    expect(res.session.reportingCount).toBe(0);
     expect(res.session.leftPct).toBeNull();
-    expect(res.session.refreshLine).toBeNull();
-    // Weekly: mean remaining = ((100 - 31.7) + (100 - 18.3)) / 2 = 75% left.
+    expect(res.session.entries).toEqual([]);
+    // Both accounts belong in weekly: (47.7 + 0.2) / 2 = 23.95 -> 24% left, 47.9 / 200 total.
     expect(res.weekly.reportingCount).toBe(2);
-    expect(res.weekly.leftPct).toBe(75);
-    expect(res.weekly.usedPct).toBe(25);
-    // Soonest reset is account B (18.3% used) in 4h 27m -> pool gains 18.3 / 2 = +9%.
-    expect(res.weekly.refreshPct).toBe(9);
-    expect(res.weekly.resetCountdown).toBe("4h 27m");
-    expect(res.weekly.refreshLine).toBe("↻ +9% in 4h 27m");
+    expect(res.weekly.leftPct).toBe(24);
+    expect(res.weekly.usedPct).toBe(76);
+    expect(res.weekly.sumLeftPct).toBe(47.9);
+    expect(res.weekly.capacityPct).toBe(200);
+    // Soonest reset is GravityUae (99.8% used) in 3h 44m -> pool gains 99.8 / 2 = +50%.
+    expect(res.weekly.refreshPct).toBe(50);
+    expect(res.weekly.resetCountdown).toBe("3h 44m");
+    expect(res.weekly.refreshLine).toBe("↻ +50% in 3h 44m");
+    // Entries sorted by soonest reset first (GravityUae before Gravity782).
+    expect(res.weekly.entries.map((e) => e.profileId)).toEqual(["g2", "g1"]);
   });
 
-  it("supports multi-window snapshots with both session and weekly buckets", () => {
+  it("reports expired resets honestly instead of hiding stale status", () => {
+    const res = computeAccumulatedLimits(
+      [
+        profile({
+          id: "exp",
+          name: "ExpiredAcct",
+          quotaSnapshotJson: JSON.stringify({
+            usedPct: 80,
+            resetsAt: "2026-12-27T12:00:00Z",
+            summary: "You have used some of your weekly limit.",
+          }),
+        }),
+      ],
+      now,
+    );
+    expect(res.weekly.leftPct).toBe(20);
+    expect(res.weekly.hasExpiredReset).toBe(true);
+    expect(res.weekly.refreshLine).toBe("Reset passed — refresh discovery");
+    expect(res.weekly.entries[0]?.resetPassed).toBe(true);
+  });
+
+  it("supports multi-window snapshots and deduplicates repeated window ids", () => {
     const res = computeAccumulatedLimits(
       [
         profile({
           id: "m",
           quotaSnapshotJson: JSON.stringify({
             usedPct: 49,
-            resetsAt: "2026-12-27T14:27:00Z",
+            resetsAt: "2026-12-27T20:55:49Z",
             windows: [
-              { id: "session", usedPct: 9, resetsAt: "2026-12-27T14:27:00Z", summary: "Session limit" },
-              { id: "weekly", usedPct: 49, resetsAt: "2026-12-30T10:00:00Z", summary: "Weekly limit" },
+              { id: "session", usedPct: 9, resetsAt: "2026-12-27T20:55:49Z", summary: "5h session limit" },
+              { id: "session", usedPct: 9, resetsAt: "2026-12-27T20:55:49Z", summary: "5h session limit" },
+              { id: "weekly", usedPct: 49, resetsAt: "2026-12-30T16:28:49Z", summary: "Weekly limit" },
+              { id: "bonus", usedPct: 10, summary: "Bonus quota" },
             ],
           }),
         }),
       ],
       now,
     );
+    expect(res.session.reportingCount).toBe(1);
     expect(res.session.leftPct).toBe(91);
     expect(res.session.refreshLine).toBe("↻ +9% in 4h 27m");
+    expect(res.weekly.reportingCount).toBe(1);
     expect(res.weekly.leftPct).toBe(51);
     expect(res.weekly.refreshLine).toBe("↻ +49% in 3d");
+    expect(res.otherEntries).toHaveLength(1);
+    expect(res.otherEntries[0]?.windowId).toBe("bonus");
   });
 
   it("returns empty/null summaries when no profile has valid quota data", () => {

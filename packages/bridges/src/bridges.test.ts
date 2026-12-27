@@ -915,7 +915,7 @@ if [ "$1" = "models" ]; then
 fi
 if [ "$1" = "usage" ] && [ "$2" = "--json" ]; then
   if [ "$FAKE_AGY_MODE" = "usable" ]; then
-    printf '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.8,"description":"ok","reset_time":"2026-12-22T00:00:00Z"}]}]}}}'
+    printf '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.8,"description":"ok","reset_time":"2026-12-22T00:00:00Z"},{"id":"gemini-weekly","remaining_fraction":0.8,"description":"ok","reset_time":"2026-12-22T00:00:00Z"}]},{"buckets":[{"id":"session-5h","label":"5-hour session","remaining_fraction":0.91,"description":"5h session limit","reset_time":"2026-12-22T04:00:00Z"}]}]}}}'
     exit 0
   fi
   echo "Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue." >&2
@@ -951,6 +951,11 @@ exit 1
       expect(usable.error).toBeUndefined();
       expect(usable.models.map((m) => m.id)).toEqual(["model-a", "model-b"]);
       expect(usable.quota?.usedPct).toBe(20);
+      expect(usable.quota?.windows).toHaveLength(2);
+      expect(usable.quota?.windows?.map((w) => [w.id, w.usedPct])).toEqual([
+        ["gemini-weekly", 20],
+        ["session-5h", 9],
+      ]);
     } finally {
       if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
       if (prevMode === undefined) delete process.env.FAKE_AGY_MODE; else process.env.FAKE_AGY_MODE = prevMode;

@@ -87,3 +87,36 @@ Scope: `packages/domain`, `packages/bridges`, `apps/server`, `apps/console`
 3. `pnpm -r build` and `pnpm -r typecheck` clean.
 4. Live `preview_evaluate` DOM check on `http://localhost:4317/`.
 5. Commit, push `origin/main`, and run `pnpm --filter @noodlecup/desktop run pack`.
+
+## 6. Addendum — Accumulated Limits Accuracy, Dropdown UX & Consistent 3-Tier Thresholds
+
+### Root Cause
+1. **`classifyQuotaWindow` false-positive (`day` token):** `SESSION_RE` matched `daily|day`, which falsely matched `"in 1 day, 18 hours"` inside a weekly summary string — classifying a weekly account (`47.7%` left) as `"session"` and leaving only the second weekly account (`0.2%` left) under `"weekly"`.
+2. **Antigravity multi-group parsing:** `packages/bridges/src/antigravity/index.ts` only read `groups[0].buckets` and did not deduplicate identical buckets or clamp out-of-range `remaining_fraction`.
+3. **Inconsistent bar & thresholds:** `QuotaBar` filled by `usedPct` with `>= 80` yellow / `>= 90` red instead of matching `% left` with the required 3-tier remaining thresholds.
+
+### Design
+- **`packages/bridges/src/antigravity/index.ts`:**
+  - Read buckets from all `parsed.command.data.groups[]`, clamp `remaining_fraction` to `[0, 1]`, deduplicate identical buckets, and keep top-level `usedPct` / `resetsAt` / `summary` backwards-compatible (preferring a real weekly bucket by `id`, `label`, or `description`).
+- **`apps/console/src/lib/quotaSummary.ts`:**
+  - Tighten `classifyQuotaWindow` so `"session"` strictly matches 5-hour session tokens (`session`, `5h`, `5-hour`, `five-hour`, `short-term`) — never `daily`/`day`.
+  - Add pure `quotaRemainingTone(leftPct)` + CSS-token helpers (`quotaToneBarClass`, `quotaToneTextClass`):
+    - `100` to `40` (`>= 40`) → `"blue"` (`var(--primary)`)
+    - below `40` and above `10` (`> 10 && < 40`) → `"yellow"` (`var(--warning)` / `var(--warning-text)`)
+    - `10` and below (`<= 10`) → `"red"` (`var(--destructive)` / `var(--destructive-text)`)
+    - `null` / non-finite → `"muted"`
+  - Deduplicate repeated `(profileId, windowId)` entries in `computeAccumulatedLimits`.
+  - Track `sumLeftPct`, `capacityPct`, `hasExpiredReset`, and sorted per-window `entries` on `AccumulatedWindowSummary`.
+  - For expired resets (`resetsAt <= nowMs`), report `"Reset passed — refresh discovery"` honestly instead of hiding stale status.
+  - When 0 accounts report a 5h session limit, return `null` with `"No 5h session limit reported (typically available on Pro & Ultra plans)."`.
+- **`apps/console/src/components/modules/usage/QuotaCards.tsx`:**
+  - Update `QuotaBar` to accept `leftPct`, fill width by remaining `%`, and color via `quotaRemainingTone`.
+  - Apply matching tone classes to remaining `%` labels in `QuotaCards`.
+- **`apps/console/src/components/modules/usage/AccumulatedLimitsView.tsx`:**
+  - Render **Session (5h)** and **Weekly** (plus **Other limits** when non-empty) as accessible `Collapsible` dropdown metric cards with rotating `ChevronDown`.
+  - Expanding each metric reveals only the contributing accounts for that window, sorted by soonest future reset then lowest remaining `%`.
+  - Default **Weekly** open when populated; **Session (5h)** collapsed when empty.
+  - Preserve full `hideSensitive` privacy masking.
+- **`apps/console/src/components/modules/usage/UsageKpiStrip.tsx` & `UsageView.tsx`:**
+  - Support optional `valueClassName` on `UsageKpi`.
+  - Switch the Limits KPI from `"Highest quota used"` to `"Lowest quota left"` colored with `quotaRemainingTone`.

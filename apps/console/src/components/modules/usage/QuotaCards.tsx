@@ -2,22 +2,34 @@ import type { ProfileRecord } from "@noodlecup/domain";
 import { parseQuota } from "../../../api.js";
 import { cn } from "../../../lib/cn.js";
 import {
+  formatRemainingPct,
   formatResetCountdown,
   maskAccountLabel,
   maskSensitiveText,
+  parseResetMs,
+  quotaRemainingTone,
+  quotaToneBarClass,
+  quotaToneTextClass,
 } from "../../../lib/quotaSummary.js";
 import { ProviderIcon } from "../../ProviderIcon.js";
 
-export function QuotaBar({ usedPct }: { usedPct: number }) {
-  const clamped = Math.min(100, Math.max(0, usedPct));
+/**
+ * Shared remaining-quota progress bar across ALL Limits views.
+ * Width and color both reflect `% left` using `quotaRemainingTone`:
+ * 100–40% blue (`--primary`), <40% yellow (`--warning`), <=10% red (`--destructive`).
+ */
+export function QuotaBar({ leftPct, label }: { leftPct: number; label?: string }) {
+  const clampedLeft = Math.min(100, Math.max(0, Number.isFinite(leftPct) ? leftPct : 0));
+  const tone = quotaRemainingTone(clampedLeft);
   return (
-    <div className="h-1.5 overflow-hidden rounded-full bg-[var(--surface-recessed)]" role="img" aria-label={`Quota ${Math.round(clamped)}% used`}>
+    <div
+      className="h-1.5 overflow-hidden rounded-full bg-[var(--surface-recessed)]"
+      role="img"
+      aria-label={label ?? `Quota ${formatRemainingPct(clampedLeft)} left`}
+    >
       <div
-        className={cn(
-          "h-full rounded-full transition-all",
-          clamped >= 90 ? "bg-[var(--destructive)]" : clamped >= 80 ? "bg-[var(--warning)]" : "bg-[var(--primary)]",
-        )}
-        style={{ width: `${clamped}%` }}
+        className={cn("h-full rounded-full transition-all", quotaToneBarClass(tone))}
+        style={{ width: `${clampedLeft}%` }}
       />
     </div>
   );
@@ -44,6 +56,7 @@ export function QuotaCards({
       </div>
     );
   }
+  const refNow = nowMs ?? Date.now();
   return (
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       {profiles.map((profile) => {
@@ -55,8 +68,11 @@ export function QuotaCards({
         const displaySummary = quota?.summary
           ? maskSensitiveText(quota.summary, hideSensitive)
           : null;
-        const countdown = quota?.resetsAt ? formatResetCountdown(quota.resetsAt, nowMs) : null;
-        const leftPct = quota ? Math.round(Math.min(100, Math.max(0, 100 - quota.usedPct))) : null;
+        const resetMs = quota?.resetsAt ? parseResetMs(quota.resetsAt) : null;
+        const resetPassed = resetMs !== null && resetMs <= refNow;
+        const countdown = quota?.resetsAt ? formatResetCountdown(quota.resetsAt, refNow) : null;
+        const leftPct = quota ? Math.min(100, Math.max(0, 100 - quota.usedPct)) : null;
+        const tone = quotaRemainingTone(leftPct);
         return (
           <div
             key={profile.id}
@@ -75,10 +91,12 @@ export function QuotaCards({
             {quota && leftPct !== null ? (
               <div className="mt-2.5">
                 <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
-                  <span>{countdown ? `↻ ${countdown}` : "Quota"}</span>
-                  <span className="font-mono tabular-nums">{leftPct}% left</span>
+                  <span>{resetPassed ? "Reset passed" : countdown ? `↻ ${countdown}` : "Quota"}</span>
+                  <span className={cn("font-mono font-medium tabular-nums", quotaToneTextClass(tone))}>
+                    {formatRemainingPct(leftPct)} left
+                  </span>
                 </div>
-                <QuotaBar usedPct={quota.usedPct} />
+                <QuotaBar leftPct={leftPct} />
                 {displaySummary ? (
                   <div className="mt-1 truncate text-[11px] text-[var(--subtle-foreground)]" title={displaySummary}>
                     {displaySummary}

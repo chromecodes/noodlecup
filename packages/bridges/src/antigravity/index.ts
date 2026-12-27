@@ -190,20 +190,45 @@ export class AntigravityBridge implements HarnessBridge {
     if (usageRes.code === 0) {
       try {
         const parsed = JSON.parse(usageRes.stdout);
-        const rawBuckets: any[] = parsed?.command?.data?.groups?.[0]?.buckets ?? [];
-        const windows = rawBuckets
-          .filter((b: any) => b && typeof b.remaining_fraction === "number" && Number.isFinite(b.remaining_fraction))
-          .map((b: any, index: number) => ({
-            id: typeof b.id === "string" && b.id.trim() ? b.id.trim() : `window-${index}`,
-            ...(typeof b.label === "string" && b.label.trim() ? { label: b.label.trim() } : {}),
-            usedPct: Math.round((1 - b.remaining_fraction) * 1000) / 10,
-            ...(b.reset_time ? { resetsAt: String(b.reset_time) } : {}),
-            ...(b.description ? { summary: String(b.description) } : {}),
-          }));
-        const weekly = rawBuckets.find((b: any) => String(b?.id ?? "").toLowerCase().includes("weekly")) ?? rawBuckets[0];
-        if (weekly && typeof weekly.remaining_fraction === "number" && Number.isFinite(weekly.remaining_fraction)) {
+        const groups: any[] = Array.isArray(parsed?.command?.data?.groups)
+          ? parsed.command.data.groups
+          : [];
+        const rawBuckets: any[] = [];
+        for (const group of groups) {
+          if (Array.isArray(group?.buckets)) rawBuckets.push(...group.buckets);
+        }
+        const seenKeys = new Set<string>();
+        const dedupedBuckets = rawBuckets.filter((b: any) => {
+          if (!b || typeof b.remaining_fraction !== "number" || !Number.isFinite(b.remaining_fraction)) {
+            return false;
+          }
+          const key = [
+            typeof b.id === "string" ? b.id.trim().toLowerCase() : "",
+            typeof b.label === "string" ? b.label.trim().toLowerCase() : "",
+            b.reset_time ? String(b.reset_time).trim() : "",
+            Math.round(Math.min(1, Math.max(0, b.remaining_fraction)) * 10000),
+          ].join("|");
+          if (seenKeys.has(key)) return false;
+          seenKeys.add(key);
+          return true;
+        });
+        const toUsedPct = (fraction: number) =>
+          Math.round((1 - Math.min(1, Math.max(0, fraction))) * 1000) / 10;
+        const windows = dedupedBuckets.map((b: any, index: number) => ({
+          id: typeof b.id === "string" && b.id.trim() ? b.id.trim() : `window-${index}`,
+          ...(typeof b.label === "string" && b.label.trim() ? { label: b.label.trim() } : {}),
+          usedPct: toUsedPct(b.remaining_fraction),
+          ...(b.reset_time ? { resetsAt: String(b.reset_time) } : {}),
+          ...(b.description ? { summary: String(b.description) } : {}),
+        }));
+        const isWeeklyBucket = (b: any) =>
+          /(?:^|[^a-z0-9])(week|weekly|7d|7[-_ ]?day)(?:$|[^a-z0-9])/i.test(
+            [b?.id, b?.label, b?.description].filter((v) => typeof v === "string").join(" "),
+          );
+        const weekly = dedupedBuckets.find(isWeeklyBucket) ?? dedupedBuckets[0];
+        if (weekly) {
           quota = {
-            usedPct: Math.round((1 - weekly.remaining_fraction) * 1000) / 10,
+            usedPct: toUsedPct(weekly.remaining_fraction),
             ...(weekly.reset_time ? { resetsAt: String(weekly.reset_time) } : {}),
             ...(weekly.description ? { summary: String(weekly.description) } : {}),
             ...(windows.length > 0 ? { windows } : {}),

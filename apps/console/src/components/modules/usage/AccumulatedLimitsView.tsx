@@ -1,60 +1,185 @@
 import type { ProfileRecord } from "@noodlecup/domain";
-import { useMemo } from "react";
+import { ChevronDown } from "lucide-react";
+import { useMemo, useState } from "react";
 import { cn } from "../../../lib/cn.js";
 import {
   computeAccumulatedLimits,
+  formatRemainingPct,
   maskAccountLabel,
   maskSensitiveText,
+  quotaRemainingTone,
+  quotaToneTextClass,
   type AccumulatedWindowSummary,
+  type QuotaAccountEntry,
 } from "../../../lib/quotaSummary.js";
 import { ProviderIcon } from "../../ProviderIcon.js";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../ui/collapsible.js";
 import { QuotaBar } from "./QuotaCards.js";
 
-function WindowHeroCard({
-  summary,
+function AccountRows({
+  entries,
+  hideSensitive,
+  showWindowId = false,
 }: {
-  summary: AccumulatedWindowSummary;
+  entries: readonly QuotaAccountEntry[];
+  hideSensitive: boolean;
+  showWindowId?: boolean;
 }) {
-  const hasData = summary.leftPct !== null && summary.usedPct !== null;
   return (
-    <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)] p-5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium text-[var(--foreground)]">{summary.title}</span>
-        {summary.reportingCount > 0 ? (
-          <span className="text-[11px] text-[var(--subtle-foreground)]">
-            {summary.reportingCount} {summary.reportingCount === 1 ? "account" : "accounts"}
-          </span>
-        ) : null}
-      </div>
+    <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+      {entries.map((entry) => {
+        const displayName = maskSensitiveText(entry.profileName, hideSensitive);
+        const displayAccount = entry.accountLabel
+          ? maskAccountLabel(entry.accountLabel, hideSensitive)
+          : null;
+        const displaySummary = entry.summary
+          ? maskSensitiveText(entry.summary, hideSensitive)
+          : null;
+        const tone = quotaRemainingTone(entry.leftPct);
+        return (
+          <div
+            key={`${entry.profileId}:${entry.windowId}`}
+            className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 text-xs"
+            title={displaySummary ?? undefined}
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <ProviderIcon
+                harnessId={entry.harnessId}
+                className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="truncate font-medium text-[var(--foreground)]">{displayName}</span>
+                  {showWindowId ? (
+                    <span className="shrink-0 rounded bg-[var(--surface-recessed)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--subtle-foreground)]">
+                      {entry.windowLabel ?? entry.windowId}
+                    </span>
+                  ) : null}
+                </div>
+                {displayAccount ? (
+                  <div
+                    className={cn(
+                      "truncate text-[11px] text-[var(--subtle-foreground)]",
+                      hideSensitive && "font-mono",
+                    )}
+                  >
+                    {displayAccount}
+                  </div>
+                ) : null}
+              </div>
+            </div>
 
-      {hasData ? (
-        <>
-          <div className="mt-2 font-mono text-3xl font-semibold tracking-tight tabular-nums text-[var(--foreground)]">
-            {summary.leftPct}% left
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2">
+                <div className="w-24 shrink-0">
+                  <QuotaBar leftPct={entry.leftPct} />
+                </div>
+                <span className={cn("w-16 text-right font-mono font-medium tabular-nums", quotaToneTextClass(tone))}>
+                  {formatRemainingPct(entry.leftPct)} left
+                </span>
+              </div>
+              <span className="w-20 text-right font-mono text-[11px] tabular-nums text-[var(--muted-foreground)]">
+                {entry.resetPassed ? "reset passed" : entry.countdown ? `↻ ${entry.countdown}` : "—"}
+              </span>
+            </div>
           </div>
-          <div className="mt-3">
-            <QuotaBar usedPct={summary.usedPct ?? 0} />
-          </div>
-          <div className="mt-2.5 text-xs tabular-nums text-[var(--muted-foreground)]">
-            {summary.refreshLine ?? "Reset time not reported"}
-          </div>
-        </>
-      ) : (
-        <>
-          <div className="mt-2 font-mono text-3xl font-semibold tracking-tight tabular-nums text-[var(--subtle-foreground)]">
-            —
-          </div>
-          <div className="mt-3 text-xs text-[var(--subtle-foreground)]">
-            No {summary.title.toLowerCase()} limit reported by connected harnesses.
-          </div>
-        </>
-      )}
+        );
+      })}
     </div>
   );
 }
 
+function WindowDropdownCard({
+  summary,
+  emptyNote,
+  defaultOpen,
+  hideSensitive,
+}: {
+  summary: AccumulatedWindowSummary;
+  emptyNote: string;
+  defaultOpen: boolean;
+  hideSensitive: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const hasData = summary.leftPct !== null && summary.usedPct !== null;
+  const tone = quotaRemainingTone(summary.leftPct);
+
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)]"
+    >
+      <CollapsibleTrigger className="w-full rounded-none px-4 py-3.5 hover:bg-[var(--state-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]">
+        <div className="flex w-full flex-col gap-2.5 text-left">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2">
+              <ChevronDown
+                className={cn(
+                  "h-4 w-4 shrink-0 text-[var(--muted-foreground)] transition-transform duration-150",
+                  open && "rotate-180",
+                )}
+                aria-hidden="true"
+              />
+              <span className="text-sm font-medium text-[var(--foreground)]">{summary.title}</span>
+              <span className="text-[11px] text-[var(--subtle-foreground)]">
+                {summary.reportingCount} {summary.reportingCount === 1 ? "account" : "accounts"}
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-baseline gap-2.5">
+              {hasData ? (
+                <>
+                  {summary.reportingCount > 1 && summary.sumLeftPct !== null ? (
+                    <span className="hidden font-mono text-[11px] tabular-nums text-[var(--subtle-foreground)] sm:inline">
+                      {summary.sumLeftPct.toFixed(1)}% / {summary.capacityPct}%
+                    </span>
+                  ) : null}
+                  <span className={cn("font-mono text-xl font-semibold tracking-tight tabular-nums", quotaToneTextClass(tone))}>
+                    {summary.leftPct}% left
+                  </span>
+                </>
+              ) : (
+                <span className="font-mono text-xl font-semibold tracking-tight tabular-nums text-[var(--subtle-foreground)]">
+                  —
+                </span>
+              )}
+            </div>
+          </div>
+
+          {hasData ? (
+            <>
+              <QuotaBar leftPct={summary.leftPct ?? 0} />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums text-[var(--muted-foreground)]">
+                <span>{summary.refreshLine ?? "Reset time not reported"}</span>
+                {summary.reportingCount > 1 && summary.sumLeftPct !== null ? (
+                  <span className="text-[11px] text-[var(--subtle-foreground)]">
+                    mean across {summary.reportingCount} accounts ({summary.sumLeftPct.toFixed(1)}% / {summary.capacityPct}%)
+                  </span>
+                ) : null}
+              </div>
+            </>
+          ) : (
+            <div className="text-xs text-[var(--subtle-foreground)]">{emptyNote}</div>
+          )}
+        </div>
+      </CollapsibleTrigger>
+
+      <CollapsibleContent>
+        {summary.entries.length > 0 ? (
+          <AccountRows entries={summary.entries} hideSensitive={hideSensitive} />
+        ) : (
+          <div className="border-t border-[var(--border-hairline)] px-4 py-3 text-xs text-[var(--subtle-foreground)]">
+            {emptyNote}
+          </div>
+        )}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 /**
- * Accumulated limits overview for Usage → Limits.
+ * Accumulated limits dropdown metrics for Usage → Limits.
  * Honest math: each window aggregates strictly over accounts that genuinely
  * reported it; missing windows render `—`, never fabricated percentages.
  */
@@ -68,98 +193,60 @@ export function AccumulatedLimitsView({
   nowMs: number;
 }) {
   const result = useMemo(() => computeAccumulatedLimits(profiles, nowMs), [profiles, nowMs]);
+  const [otherOpen, setOtherOpen] = useState(false);
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="grid gap-3 sm:grid-cols-2">
-        <WindowHeroCard summary={result.session} />
-        <WindowHeroCard summary={result.weekly} />
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center justify-between px-0.5 text-[11px] text-[var(--subtle-foreground)]">
+        <span>Accumulated remaining capacity · click a metric to expand accounts</span>
+        <span className="font-mono tabular-nums">
+          {result.reportingProfileCount} / {result.totalProfileCount} reporting
+        </span>
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)]">
-        <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3.5 py-2.5">
-          <span className="text-xs font-medium text-[var(--foreground)]">Included accounts</span>
-          <span className="font-mono text-[11px] tabular-nums text-[var(--subtle-foreground)]">
-            {result.reportingProfileCount} / {result.totalProfileCount} reporting
-          </span>
-        </div>
+      <WindowDropdownCard
+        summary={result.weekly}
+        emptyNote="No weekly limit reported by connected harnesses."
+        defaultOpen={result.weekly.reportingCount > 0}
+        hideSensitive={hideSensitive}
+      />
 
-        {result.accounts.length === 0 ? (
-          <div className="px-4 py-8 text-center text-xs text-[var(--muted-foreground)]">
-            No accounts have reported quota snapshots yet.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-[var(--border-hairline)] text-[11px] text-[var(--subtle-foreground)]">
-                  <th scope="col" className="px-3.5 py-2 font-medium">Account</th>
-                  <th scope="col" className="px-3.5 py-2 font-medium">Window</th>
-                  <th scope="col" className="px-3.5 py-2 font-medium">Remaining</th>
-                  <th scope="col" className="px-3.5 py-2 font-medium">Reset</th>
-                </tr>
-              </thead>
-              <tbody>
-                {result.accounts.map((entry) => {
-                  const displayName = maskSensitiveText(entry.profileName, hideSensitive);
-                  const displayAccount = entry.accountLabel
-                    ? maskAccountLabel(entry.accountLabel, hideSensitive)
-                    : null;
-                  const displaySummary = entry.summary
-                    ? maskSensitiveText(entry.summary, hideSensitive)
-                    : null;
-                  return (
-                    <tr
-                      key={`${entry.profileId}:${entry.windowId}`}
-                      className="border-b border-[var(--border-hairline)] last:border-b-0"
-                    >
-                      <td className="max-w-[260px] px-3.5 py-2.5">
-                        <div className="flex items-center gap-2">
-                          <ProviderIcon
-                            harnessId={entry.harnessId}
-                            className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]"
-                          />
-                          <div className="min-w-0">
-                            <div className="truncate font-medium text-[var(--foreground)]">
-                              {displayName}
-                            </div>
-                            {displayAccount ? (
-                              <div
-                                className={cn(
-                                  "truncate text-[11px] text-[var(--subtle-foreground)]",
-                                  hideSensitive && "font-mono",
-                                )}
-                              >
-                                {displayAccount}
-                              </div>
-                            ) : null}
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-3.5 py-2.5 capitalize text-[var(--muted-foreground)]">
-                        {entry.windowKind === "other" ? entry.windowId : entry.windowKind}
-                      </td>
-                      <td className="px-3.5 py-2.5">
-                        <div className="flex min-w-[120px] items-center gap-2">
-                          <div className="w-20 shrink-0">
-                            <QuotaBar usedPct={entry.usedPct} />
-                          </div>
-                          <span className="font-mono tabular-nums text-[var(--foreground)]">
-                            {Math.round(entry.leftPct)}% left
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-3.5 py-2.5 font-mono tabular-nums text-[var(--muted-foreground)]" title={displaySummary ?? undefined}>
-                        {entry.countdown ? `↻ ${entry.countdown}` : "—"}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+      <WindowDropdownCard
+        summary={result.session}
+        emptyNote="No 5h session limit reported (typically available on Pro & Ultra plans)."
+        defaultOpen={result.session.reportingCount > 0}
+        hideSensitive={hideSensitive}
+      />
+
+      {result.otherEntries.length > 0 ? (
+        <Collapsible
+          open={otherOpen}
+          onOpenChange={setOtherOpen}
+          className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)]"
+        >
+          <CollapsibleTrigger className="w-full rounded-none px-4 py-3 hover:bg-[var(--state-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]">
+            <div className="flex w-full items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ChevronDown
+                  className={cn(
+                    "h-4 w-4 shrink-0 text-[var(--muted-foreground)] transition-transform duration-150",
+                    otherOpen && "rotate-180",
+                  )}
+                  aria-hidden="true"
+                />
+                <span className="text-sm font-medium text-[var(--foreground)]">Other limits</span>
+                <span className="text-[11px] text-[var(--subtle-foreground)]">
+                  {result.otherEntries.length} {result.otherEntries.length === 1 ? "window" : "windows"}
+                </span>
+              </div>
+              <span className="text-[11px] text-[var(--subtle-foreground)]">Unclassified window metadata</span>
+            </div>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <AccountRows entries={result.otherEntries} hideSensitive={hideSensitive} showWindowId />
+          </CollapsibleContent>
+        </Collapsible>
+      ) : null}
     </div>
   );
 }
