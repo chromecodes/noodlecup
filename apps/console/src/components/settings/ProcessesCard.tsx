@@ -14,6 +14,7 @@ import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { Dialog, DialogContent, DialogDescription } from "../ui/dialog.js";
 import { CopyButton } from "../CopyButton.js";
+import { SettingsEmptyState, SettingsGroup } from "./SettingsPrimitives.js";
 
 /**
  * Phase T9 D7 — Processes & Memory card (Settings → Databases & Services).
@@ -87,19 +88,12 @@ export function ProcessesCard() {
   const processes = payload?.processes ?? [];
 
   return (
-    <section className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">
-            <Activity className="h-4 w-4 text-[var(--muted-foreground)]" aria-hidden="true" />
-            Processes &amp; Memory
-          </h2>
-          <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-            Managed services, detached terminals, and Noodlecup tmux sessions — recursive child-tree
-            memory, CPU, and uptime. Unreported values stay honest dashes.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <SettingsGroup
+      title="Processes & Memory"
+      description="Managed services, detached terminals, and Noodlecup tmux sessions — recursive child-tree memory, CPU, and uptime. Unreported values stay honest dashes."
+      divided={false}
+      actions={
+        <>
           {summary ? (
             <span className="font-mono text-[11px] text-[var(--muted-foreground)]" title="Active processes · RSS vs host RAM">
               {formatProcessLoadLine(summary)}
@@ -114,8 +108,10 @@ export function ProcessesCard() {
             {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
             <span>Refresh</span>
           </Button>
-        </div>
-      </div>
+        </>
+      }
+    >
+      <div className="space-y-3 p-4">
 
       {error ? (
         <Alert variant="destructive" className="text-xs">
@@ -129,14 +125,16 @@ export function ProcessesCard() {
           <span>Loading processes…</span>
         </Card>
       ) : payload === null ? (
-        <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-          <p>Not available on this server yet.</p>
-          <p className="mt-1">The process &amp; memory monitor ships with a newer Noodlecup server.</p>
-        </Card>
+        <SettingsEmptyState
+          icon={<Activity />}
+          title="Not available on this server yet."
+          description="The process & memory monitor ships with a newer Noodlecup server."
+        />
       ) : processes.length === 0 ? (
-        <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-          No background processes running.
-        </Card>
+        <SettingsEmptyState
+          icon={<Activity />}
+          title="No background processes running."
+        />
       ) : (
         <Card className="overflow-x-auto">
           <table className="w-full border-collapse text-xs">
@@ -258,6 +256,7 @@ export function ProcessesCard() {
           </div>
         </DialogContent>
       </Dialog>
-    </section>
+      </div>
+    </SettingsGroup>
   );
 }

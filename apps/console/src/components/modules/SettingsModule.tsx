@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useState, type ReactNode } from
 import { LifeBuoy, Stethoscope } from "lucide-react";
 import type { ModuleContext } from "../../modules/types.js";
 import { DEFAULT_SETTINGS_SECTION, SETTINGS_SECTIONS, type SettingsSectionId } from "../settings/sections.js";
-import { SettingsNavList, SettingsSectionContent } from "../settings/SettingsView.js";
+import { SettingsNavList, SettingsSectionContent, settingsContentWidthClass } from "../settings/SettingsView.js";
+import { SettingsPageHeader } from "../settings/SettingsPrimitives.js";
 import { CopyButton } from "../CopyButton.js";
 
 interface SettingsModuleState {
@@ -57,15 +58,8 @@ export function SettingsWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
   const activeMeta = SETTINGS_SECTIONS.find((s) => s.id === active) ?? SETTINGS_SECTIONS[0];
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className={active === "providers" ? "w-full px-6 py-5" : "mx-auto w-full max-w-3xl p-6"}>
-        <header className="mb-5">
-          <h1 className="text-lg font-semibold tracking-tight text-[var(--foreground)]">
-            {activeMeta?.label ?? "Settings"}
-          </h1>
-          {activeMeta ? (
-            <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">{activeMeta.description}</p>
-          ) : null}
-        </header>
+      <div className={settingsContentWidthClass(active)}>
+        <SettingsPageHeader title={activeMeta?.label ?? "Settings"} description={activeMeta?.description} />
         <SettingsSectionContent
           active={active}
           harnesses={ctx.harnesses ?? []}
@@ -76,6 +70,7 @@ export function SettingsWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
           onChanged={ctx.onSettingsChanged ?? (async () => { await ctx.refreshAll(); })}
           theme={ctx.theme ?? "dark"}
           onToggleTheme={ctx.onToggleTheme ?? (() => {})}
+          {...(ctx.onSetTheme ? { onSetTheme: ctx.onSetTheme } : {})}
           onNavigate={setActive}
           discoveries={ctx.discoveries}
           discoverLoading={ctx.discoverLoading}

@@ -44,6 +44,7 @@ import {
   toSelectItems,
 } from "../ui/select.js";
 import { ProcessesCard } from "./ProcessesCard.js";
+import { SettingsEmptyState, SettingsGroup } from "./SettingsPrimitives.js";
 
 const ENGINE_OPTIONS = [
   { value: "sqlite", label: "SQLite (file)" },
@@ -458,23 +459,18 @@ export function ServicesSection({ projectId = null }: { projectId?: string | nul
       ) : null}
 
       {/* ================= Read-only databases ================= */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">
-              <Database className="h-4 w-4 text-[var(--muted-foreground)]" aria-hidden="true" />
-              Read-Only Databases
-            </h2>
-            <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              Register databases for agent read-only queries. DSNs and passwords are stored write-only in
-              SecretStore — never in SQLite, never shown again.
-            </p>
-          </div>
+      <SettingsGroup
+        title="Read-Only Databases"
+        description="Register databases for agent read-only queries. DSNs and passwords are stored write-only in SecretStore — never in SQLite, never shown again."
+        divided={false}
+        actions={
           <Button variant={dbAdding ? "ghost" : "secondary"} size="sm" onClick={() => (dbAdding ? setDbAdding(false) : startDbAdd())}>
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{dbAdding ? "Cancel" : "Add database"}</span>
           </Button>
-        </div>
+        }
+      >
+        <div className="space-y-3 p-4">
 
         {dbAdding ? (
           <Card className="space-y-3 p-4">
@@ -580,14 +576,17 @@ export function ServicesSection({ projectId = null }: { projectId?: string | nul
             <span>Loading database connections…</span>
           </Card>
         ) : dbs === null ? (
-          <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-            <p>Not available on this server yet.</p>
-            <p className="mt-1">The read-only database registry ships with a newer Noodlecup server.</p>
-          </Card>
+          <SettingsEmptyState
+            icon={<Database />}
+            title="Not available on this server yet."
+            description="The read-only database registry ships with a newer Noodlecup server."
+          />
         ) : dbs.length === 0 ? (
-          <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-            No database connections registered yet.
-          </Card>
+          <SettingsEmptyState
+            icon={<Database />}
+            title="No database connections registered yet."
+            description="Add a read-only connection — credentials go straight to SecretStore."
+          />
         ) : (
           <div className="space-y-3">
             {dbs.map((db) => {
@@ -664,21 +663,16 @@ export function ServicesSection({ projectId = null }: { projectId?: string | nul
             })}
           </div>
         )}
-      </section>
+        </div>
+      </SettingsGroup>
 
       {/* ================= Managed local services ================= */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">
-              <Server className="h-4 w-4 text-[var(--muted-foreground)]" aria-hidden="true" />
-              Managed Local Services
-            </h2>
-            <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              Run dev servers and long-lived helpers as supervised child processes with bounded log capture.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
+      <SettingsGroup
+        title="Managed Local Services"
+        description="Run dev servers and long-lived helpers as supervised child processes with bounded log capture."
+        divided={false}
+        actions={
+          <>
             {/* Phase T9 D6: detect dev scripts from the active project */}
             <Button
               variant="secondary"
@@ -703,8 +697,10 @@ export function ServicesSection({ projectId = null }: { projectId?: string | nul
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{svcAdding ? "Cancel" : "Add service"}</span>
             </Button>
-          </div>
-        </div>
+          </>
+        }
+      >
+        <div className="space-y-3 p-4">
 
         {/* Phase T9 D6: detected dev scripts (never auto-executed) */}
         {devScriptsError ? (
@@ -832,14 +828,17 @@ export function ServicesSection({ projectId = null }: { projectId?: string | nul
             <span>Loading services…</span>
           </Card>
         ) : services === null ? (
-          <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-            <p>Not available on this server yet.</p>
-            <p className="mt-1">The managed service runtime ships with a newer Noodlecup server.</p>
-          </Card>
+          <SettingsEmptyState
+            icon={<Server />}
+            title="Not available on this server yet."
+            description="The managed service runtime ships with a newer Noodlecup server."
+          />
         ) : services.length === 0 ? (
-          <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-            No managed services yet.
-          </Card>
+          <SettingsEmptyState
+            icon={<Server />}
+            title="No managed services yet."
+            description="Start a dev server or long-lived helper as a supervised child process."
+          />
         ) : (
           <div className="space-y-3">
             {services.map((svc) => {
@@ -938,7 +937,8 @@ export function ServicesSection({ projectId = null }: { projectId?: string | nul
             })}
           </div>
         )}
-      </section>
+        </div>
+      </SettingsGroup>
 
       {/* ================= Phase T9 D7: Processes & Memory ================= */}
       <ProcessesCard />

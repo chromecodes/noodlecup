@@ -20,6 +20,7 @@ import type { SshConfigAlias, SshHostRecord, SshTestResult, TailscaleStatus } fr
 import { cn } from "../../lib/cn.js";
 import { MeshCard } from "./MeshCard.js";
 import { Alert } from "../ui/alert.js";
+import { SettingsEmptyState, SettingsGroup } from "./SettingsPrimitives.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
@@ -292,18 +293,12 @@ export function ConnectionsSection() {
       ) : null}
 
       {/* ================= SSH Hosts ================= */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">
-              <Server className="h-4 w-4 text-[var(--muted-foreground)]" aria-hidden="true" />
-              SSH Hosts
-            </h2>
-            <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              Uses your system ~/.ssh/config and ssh-agent; private keys never leave your machine.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
+      <SettingsGroup
+        title="SSH Hosts"
+        description="Uses your system ~/.ssh/config and ssh-agent; private keys never leave your machine."
+        divided={false}
+        actions={
+          <>
             <Button variant="secondary" size="sm" onClick={() => void openImportDialog()}>
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Import from ~/.ssh/config</span>
@@ -312,8 +307,10 @@ export function ConnectionsSection() {
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{adding ? "Cancel" : "Add host"}</span>
             </Button>
-          </div>
-        </div>
+          </>
+        }
+      >
+        <div className="space-y-3 p-4">
 
         {adding ? (
           <Card className="space-y-3 p-4">
@@ -370,14 +367,17 @@ export function ConnectionsSection() {
             <span>Loading SSH hosts…</span>
           </Card>
         ) : hosts === null ? (
-          <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-            <p>Not available on this server yet.</p>
-            <p className="mt-1">The SSH connection registry ships with a newer Noodlecup server.</p>
-          </Card>
+          <SettingsEmptyState
+            icon={<Server />}
+            title="Not available on this server yet."
+            description="The SSH connection registry ships with a newer Noodlecup server."
+          />
         ) : hosts.length === 0 ? (
-          <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-            No SSH hosts saved yet. Add one manually or import your ~/.ssh/config aliases.
-          </Card>
+          <SettingsEmptyState
+            icon={<Server />}
+            title="No SSH hosts saved yet."
+            description="Add one manually or import your ~/.ssh/config aliases."
+          />
         ) : (
           <div className="space-y-3">
             {hosts.map((host) => {
@@ -465,28 +465,25 @@ export function ConnectionsSection() {
             })}
           </div>
         )}
-      </section>
+        </div>
+      </SettingsGroup>
 
       {/* ================= Mesh (Headscale) — Phase T9.2 ================= */}
       <MeshCard />
 
       {/* ================= Tailscale ================= */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">
-              <Cable className="h-4 w-4 text-[var(--muted-foreground)]" aria-hidden="true" />
-              Tailscale
-            </h2>
-            <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              Honest tailnet status and the opt-in HTTPS MagicDNS proxy for private devices only.
-            </p>
-          </div>
+      <SettingsGroup
+        title="Tailscale"
+        description="Honest tailnet status and the opt-in HTTPS MagicDNS proxy for private devices only."
+        divided={false}
+        actions={
           <Button variant="secondary" size="sm" disabled={tsLoading} onClick={() => void loadTailscale()}>
             {tsLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
             <span>Refresh status</span>
           </Button>
-        </div>
+        }
+      >
+        <div className="space-y-3 p-4">
 
         {tsError ? (
           <Alert variant="destructive" className="text-xs">{tsError}</Alert>
@@ -496,18 +493,17 @@ export function ConnectionsSection() {
             <span>Checking Tailscale…</span>
           </Card>
         ) : tsStatus === null ? (
-          <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-            <p>Not available on this server yet.</p>
-            <p className="mt-1">Tailscale status ships with a newer Noodlecup server.</p>
-          </Card>
+          <SettingsEmptyState
+            icon={<Cable />}
+            title="Not available on this server yet."
+            description="Tailscale status ships with a newer Noodlecup server."
+          />
         ) : !tsStatus.installed ? (
-          <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-            <WifiOff className="mx-auto mb-2 h-5 w-5" aria-hidden="true" />
-            <p>
-              Tailscale is <span className="text-[var(--foreground)]">not installed</span> on this machine.
-            </p>
-            <p className="mt-1">Install it from tailscale.com to enable private-network serving.</p>
-          </Card>
+          <SettingsEmptyState
+            icon={<WifiOff />}
+            title="Tailscale is not installed on this machine."
+            description="Install it from tailscale.com to enable private-network serving."
+          />
         ) : (
           <Card className="space-y-3 p-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -584,7 +580,8 @@ export function ConnectionsSection() {
             </div>
           </Card>
         )}
-      </section>
+        </div>
+      </SettingsGroup>
 
       {/* ================= Import dialog ================= */}
       <Dialog open={importOpen} onOpenChange={setImportOpen}>

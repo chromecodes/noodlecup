@@ -1,7 +1,7 @@
 import { CircleHelp, Code, ExternalLink, FileText } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { CopyButton } from "../CopyButton.js";
-import { Card } from "../ui/card.js";
+import { SettingsGroup } from "./SettingsPrimitives.js";
 
 const REPO_URL = "https://github.com/chromecodes/noodlecup";
 const ISSUES_URL = `${REPO_URL}/issues`;
@@ -28,7 +28,7 @@ function LinkCard({
       href={href}
       target="_blank"
       rel="noreferrer"
-      className="flex items-start gap-2.5 rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-raised)] p-4 transition hover:bg-[var(--state-hover)]"
+      className="flex items-start gap-2.5 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface-raised)] p-4 transition hover:bg-[var(--state-hover)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
     >
       <Icon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--subtle-foreground)]" aria-hidden="true" />
       <div className="min-w-0 flex-1">
@@ -47,46 +47,38 @@ function LinkCard({
 export function HelpSection() {
   return (
     <div className="space-y-6">
-      <div className="space-y-3">
-        <LinkCard
-          href={REPO_URL}
-          icon={Code}
-          title="Source Repository"
-          description="Browse the source, read the docs, and follow along with development."
-        />
-        <LinkCard
-          href={ISSUES_URL}
-          icon={CircleHelp}
-          title="Report an Issue"
-          description="Found a bug or have a feature request? Open an issue on GitHub."
-        />
-      </div>
-
-      <Card className="p-4">
-        <div className="flex items-start gap-2.5">
-          <FileText className="mt-0.5 h-4 w-4 shrink-0 text-[var(--subtle-foreground)]" aria-hidden="true" />
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-medium text-[var(--foreground)]">Local Docs &amp; Handover Guide</div>
-            <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              Handover and architecture notes shipped with this checkout (paths relative to the repo root).
-            </p>
-            <div className="mt-3 space-y-2">
-              {LOCAL_DOCS.map((doc) => (
-                <div
-                  key={doc.path}
-                  className="flex items-center justify-between gap-3 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2.5 py-1.5"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate font-mono text-[11px] text-[var(--foreground)]">{doc.path}</div>
-                    <div className="text-[11px] text-[var(--subtle-foreground)]">{doc.description}</div>
-                  </div>
-                  <CopyButton text={doc.path} label={`Copy path ${doc.path}`} className="shrink-0" />
-                </div>
-              ))}
-            </div>
-          </div>
+      <SettingsGroup title="Community" description="Project home and feedback channels.">
+        <div className="space-y-3 p-4">
+          <LinkCard
+            href={REPO_URL}
+            icon={Code}
+            title="Source Repository"
+            description="Browse the source, read the docs, and follow along with development."
+          />
+          <LinkCard
+            href={ISSUES_URL}
+            icon={CircleHelp}
+            title="Report an Issue"
+            description="Found a bug or have a feature request? Open an issue on GitHub."
+          />
         </div>
-      </Card>
+      </SettingsGroup>
+
+      <SettingsGroup
+        title="Local Docs"
+        description="Handover and architecture notes shipped with this checkout (paths relative to the repo root)."
+      >
+        {LOCAL_DOCS.map((doc) => (
+          <div key={doc.path} className="flex items-center justify-between gap-3 px-4 py-3">
+            <FileText className="h-4 w-4 shrink-0 text-[var(--subtle-foreground)]" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-mono text-[11px] text-[var(--foreground)]">{doc.path}</div>
+              <div className="text-[11px] text-[var(--subtle-foreground)]">{doc.description}</div>
+            </div>
+            <CopyButton text={doc.path} label={`Copy path ${doc.path}`} className="shrink-0" />
+          </div>
+        ))}
+      </SettingsGroup>
     </div>
   );
 }

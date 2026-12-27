@@ -37,6 +37,7 @@ import {
   toSelectItems,
 } from "../ui/select.js";
 import { McpExposeCard } from "./McpExposeCard.js";
+import { SettingsEmptyState, SettingsToolbar } from "./SettingsPrimitives.js";
 import { McpImportDialog } from "./McpImportDialog.js";
 import { McpPresetDialog } from "./McpPresetDialog.js";
 import { McpServerSecretsPanel } from "./McpServerSecretsPanel.js";
@@ -293,32 +294,30 @@ export function ToolsSection() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-[var(--muted-foreground)]">
+      <SettingsToolbar className="justify-between">
+        <p className="min-w-0 flex-1 text-xs text-[var(--muted-foreground)]">
           Register an MCP server once and share it across Pi, Antigravity, and OpenCode sessions.
         </p>
-        <div className="flex items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={() => setPresetsOpen(true)}>
-            <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Browse Presets</span>
-          </Button>
-          <Button variant="secondary" size="sm" onClick={() => setImportOpen(true)}>
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Import from Host</span>
-          </Button>
-          <Button
-            variant={adding ? "ghost" : "secondary"}
-            size="sm"
-            onClick={() => {
-              if (adding) resetForm();
-              setAdding((v) => !v);
-            }}
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{adding ? "Cancel" : "Add server"}</span>
-          </Button>
-        </div>
-      </div>
+        <Button variant="secondary" size="sm" onClick={() => setPresetsOpen(true)}>
+          <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Browse Presets</span>
+        </Button>
+        <Button variant="secondary" size="sm" onClick={() => setImportOpen(true)}>
+          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Import from Host</span>
+        </Button>
+        <Button
+          variant={adding ? "ghost" : "secondary"}
+          size="sm"
+          onClick={() => {
+            if (adding) resetForm();
+            setAdding((v) => !v);
+          }}
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{adding ? "Cancel" : "Add server"}</span>
+        </Button>
+      </SettingsToolbar>
 
       {error ? (
         <Alert variant="destructive" className="text-xs">
@@ -555,9 +554,11 @@ export function ToolsSection() {
           <span>Loading MCP servers…</span>
         </Card>
       ) : servers.length === 0 ? (
-        <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-          No MCP servers registered yet. Add one manually, browse the presets, or import from a host CLI.
-        </Card>
+        <SettingsEmptyState
+          icon={<Wrench />}
+          title="No MCP servers registered yet."
+          description="Add one manually, browse the presets, or import from a host CLI."
+        />
       ) : (
         <div className="space-y-3">
           {servers.map((srv) => {

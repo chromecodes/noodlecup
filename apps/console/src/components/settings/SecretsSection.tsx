@@ -8,6 +8,7 @@ import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { Input } from "../ui/input.js";
+import { SettingsEmptyState, SettingsGroup, SettingsToolbar } from "./SettingsPrimitives.js";
 
 const SCOPE_LABELS: Record<string, string> = {
   mcp_env: "MCP env",
@@ -91,8 +92,8 @@ export function SecretsSection() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-[var(--muted-foreground)]">
+      <SettingsToolbar className="justify-between">
+        <p className="min-w-0 flex-1 text-xs text-[var(--muted-foreground)]">
           Agents that hit a missing key mid-turn raise a request here. Paste the value once — it goes
           straight to SecretStore and never enters chat, SQLite, or logs.
         </p>
@@ -100,7 +101,7 @@ export function SecretsSection() {
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
           <span>Refresh</span>
         </Button>
-      </div>
+      </SettingsToolbar>
 
       {error ? (
         <Alert variant="destructive" className="text-xs">
@@ -114,20 +115,17 @@ export function SecretsSection() {
           <span>Loading secret requests…</span>
         </Card>
       ) : requests === null ? (
-        <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-          <ShieldCheck className="mx-auto mb-2 h-5 w-5" aria-hidden="true" />
-          <p>Not available on this server yet.</p>
-          <p className="mt-1">The agent secret-request registry ships with a newer Noodlecup server.</p>
-        </Card>
+        <SettingsEmptyState
+          icon={<ShieldCheck />}
+          title="Not available on this server yet."
+          description="The agent secret-request registry ships with a newer Noodlecup server."
+        />
       ) : requests.length === 0 ? (
-        <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-          <CheckCircle2 className="mx-auto mb-2 h-5 w-5 text-[var(--success)]" aria-hidden="true" />
-          <p>No pending secret requests.</p>
-          <p className="mx-auto mt-1 max-w-md">
-            When an agent needs a missing API key, token, or password mid-turn, its request appears
-            here for you to fulfill. Values never enter chat or the database — only SecretStore.
-          </p>
-        </Card>
+        <SettingsEmptyState
+          icon={<CheckCircle2 />}
+          title="No pending secret requests."
+          description="When an agent needs a missing API key, token, or password mid-turn, its request appears here for you to fulfill. Values never enter chat or the database — only SecretStore."
+        />
       ) : (
         <div className="space-y-3">
           {requests.map((req) => {
@@ -197,9 +195,8 @@ export function SecretsSection() {
         </div>
       )}
 
-      <Card className="p-4">
-        <div className="text-xs font-medium text-[var(--foreground)]">Where secrets live</div>
-        <ul className="mt-2 space-y-1.5 text-xs text-[var(--muted-foreground)]">
+      <SettingsGroup title="Where secrets live">
+        <ul className="space-y-1.5 px-4 py-3.5 text-xs text-[var(--muted-foreground)]">
           <li>
             <span className="text-[var(--foreground)]">Provider API keys</span> — managed in{" "}
             <span className="text-[var(--foreground)]">Providers</span> (per profile, SecretStore-backed).
@@ -213,7 +210,7 @@ export function SecretsSection() {
             <span className="text-[var(--foreground)]">Databases &amp; Services</span>.
           </li>
         </ul>
-      </Card>
+      </SettingsGroup>
     </div>
   );
 }

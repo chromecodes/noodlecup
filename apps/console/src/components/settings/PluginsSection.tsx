@@ -33,6 +33,7 @@ import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { Dialog, DialogContent, DialogDescription } from "../ui/dialog.js";
 import { Input } from "../ui/input.js";
+import { SettingsToolbar } from "./SettingsPrimitives.js";
 import {
   Select,
   SelectContent,
@@ -276,8 +277,8 @@ export function PluginsSection({ insertComposerText }: { insertComposerText?: (t
   return (
     <div className="space-y-4">
       {/* Header: tabs + scaffold action */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-0.5">
+      <SettingsToolbar className="justify-between">
+        <div className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-recessed)] p-0.5">
           {(["installed", "marketplace"] as const).map((t) => (
             <button
               key={t}
@@ -316,7 +317,7 @@ export function PluginsSection({ insertComposerText }: { insertComposerText?: (t
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         </div>
-      </div>
+      </SettingsToolbar>
 
       {error ? (
         <Alert variant="destructive" className="text-xs">
@@ -442,15 +443,15 @@ export function PluginsSection({ insertComposerText }: { insertComposerText?: (t
       {/* ================= Marketplace tab ================= */}
       {tab === "marketplace" ? (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-[var(--muted-foreground)]">
+          <SettingsToolbar className="justify-between">
+            <p className="min-w-0 flex-1 text-xs text-[var(--muted-foreground)]">
               Sources are synced read-only; installing always stages first — code never auto-runs.
             </p>
             <Button variant={mpAdding ? "ghost" : "secondary"} size="sm" onClick={() => setMpAdding((v) => !v)}>
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{mpAdding ? "Cancel" : "Add source"}</span>
             </Button>
-          </div>
+          </SettingsToolbar>
 
           {mpAdding ? (
             <Card className="space-y-3 p-4">

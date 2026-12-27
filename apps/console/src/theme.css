@@ -34,12 +34,13 @@
   --state-hover: color-mix(in oklch, var(--ink) 6%, transparent);
   --state-active: color-mix(in oklch, var(--ink) 10%, transparent);
 
-  /* Borders (zinc 200) */
+  /* Borders (zinc 200) — --border-strong keeps buttons & inputs unmistakable */
   --border: oklch(0.915 0.004 286.32);
   --border-hairline: oklch(0.915 0.004 286.32);
   --border-seam: oklch(0.915 0.004 286.32);
+  --border-strong: oklch(0.78 0.005 286.1);
   --tree-guide: color-mix(in oklch, var(--subtle-foreground) 52%, transparent);
-  --input: oklch(0.915 0.004 286.32);
+  --input: oklch(0.83 0.005 286.2);
 
   /* Sidebar */
   --sidebar: oklch(0.985 0.001 286.375);
@@ -96,13 +97,15 @@
   --state-hover: color-mix(in oklch, var(--ink) 6%, transparent);
   --state-active: color-mix(in oklch, var(--ink) 10%, transparent);
 
-  /* Borders (zinc 850) */
-  --border: oklch(0.242 0.006 286.0);
-  --border-hairline: oklch(0.242 0.006 286.0);
-  --border-seam: oklch(0.242 0.006 286.0);
+  /* Borders (zinc 850, lifted one step toward zinc 800 so panels & rows
+     separate clearly; --border-strong keeps buttons & inputs unmistakable) */
+  --border: oklch(0.274 0.006 286.033);
+  --border-hairline: oklch(0.258 0.006 286.0);
+  --border-seam: oklch(0.274 0.006 286.033);
+  --border-strong: oklch(0.34 0.007 286.0);
   --tree-guide: color-mix(in oklch, var(--subtle-foreground) 48%, transparent);
-  --sidebar-border: oklch(0.242 0.006 286.0);
-  --input: oklch(0.242 0.006 286.0);
+  --sidebar-border: oklch(0.274 0.006 286.033);
+  --input: oklch(0.30 0.006 286.0);
 
   /* Accent & semantic status */
   --primary: #6e9df5;
@@ -117,6 +120,131 @@
   --attention: #f59e0b;
   --success: #22c55e;
   --success-text: #4ade80;
+}
+
+/* ------------------------------------------------------------------
+   Monochromatic themes — zero-chroma neutral graphite (C = 0 in OKLCH,
+   no hue component). Applied as `theme-mono` alongside `dark` / `light`
+   on the theme root element; every token below is pure neutral so the
+   whole UI collapses to ink, paper and crisp edges.
+   ------------------------------------------------------------------ */
+
+.light.theme-mono {
+  /* Pure neutral paper */
+  --canvas: oklch(0.97 0 0);
+  --background: oklch(0.97 0 0);
+  --ink: oklch(0.17 0 0);
+  --foreground: var(--ink);
+  --sidebar-foreground: var(--ink);
+  --muted-foreground: color-mix(in oklch, var(--ink) 70%, var(--canvas));
+  --subtle-foreground: color-mix(in oklch, var(--ink) 56%, var(--canvas));
+  --readback-foreground: color-mix(in oklch, var(--ink) 62%, var(--canvas));
+
+  /* Raised & recessed neutrals */
+  --sidebar: oklch(1 0 0);
+  --card: oklch(1 0 0);
+  --popover: oklch(1 0 0);
+  --secondary: oklch(1 0 0);
+  --accent: oklch(1 0 0);
+  --muted: oklch(1 0 0);
+  --surface-raised: oklch(1 0 0);
+  --surface-recessed: oklch(0.945 0 0);
+  --sidebar-accent: oklch(1 0 0);
+  --surface-scrim: color-mix(in oklch, var(--canvas) 88%, transparent);
+  --state-hover: color-mix(in oklch, var(--ink) 6%, transparent);
+  --state-active: color-mix(in oklch, var(--ink) 10%, transparent);
+
+  /* Crisp, unmistakable neutral borders */
+  --border: oklch(0.80 0 0);
+  --border-hairline: oklch(0.86 0 0);
+  --border-seam: oklch(0.80 0 0);
+  --border-strong: oklch(0.70 0 0);
+  --tree-guide: color-mix(in oklch, var(--subtle-foreground) 55%, transparent);
+  --sidebar-border: oklch(0.80 0 0);
+  --input: oklch(0.76 0 0);
+
+  /* High-contrast graphite ink & focus */
+  --primary: oklch(0.14 0 0);
+  --primary-foreground: oklch(0.98 0 0);
+  --ring: oklch(0.28 0 0);
+  --file-accent: oklch(0.22 0 0);
+
+  /* Subtle neutral selection with a crisp border */
+  --surface-selected: color-mix(in oklch, var(--primary) 8%, transparent);
+  --surface-selected-border: oklch(0.62 0 0);
+
+  /* Restrained, legible neutral-tinted status */
+  --destructive: oklch(0.50 0.09 25);
+  --destructive-foreground: oklch(0.98 0 0);
+  --destructive-text: oklch(0.42 0.10 25);
+  --surface-destructive: color-mix(in oklch, var(--destructive) 10%, transparent);
+  --surface-destructive-border: color-mix(in oklch, var(--destructive) 34%, transparent);
+  --warning: oklch(0.55 0.09 70);
+  --warning-text: oklch(0.44 0.08 70);
+  --surface-warning: color-mix(in oklch, var(--warning) 10%, transparent);
+  --surface-warning-border: color-mix(in oklch, var(--warning) 36%, transparent);
+  --attention: oklch(0.55 0.09 70);
+  --success: oklch(0.52 0.09 150);
+  --success-text: oklch(0.42 0.08 150);
+}
+
+.dark.theme-mono {
+  /* Deep charcoal workspace */
+  --canvas: oklch(0.125 0 0);
+  --background: oklch(0.125 0 0);
+  --ink: oklch(0.92 0 0);
+  --foreground: var(--ink);
+  --sidebar-foreground: var(--ink);
+  --muted-foreground: oklch(0.70 0 0);
+  --subtle-foreground: oklch(0.56 0 0);
+  --readback-foreground: oklch(0.64 0 0);
+
+  /* Raised & recessed neutrals */
+  --sidebar: oklch(0.175 0 0);
+  --card: oklch(0.175 0 0);
+  --popover: oklch(0.175 0 0);
+  --secondary: oklch(0.175 0 0);
+  --accent: oklch(0.175 0 0);
+  --muted: oklch(0.175 0 0);
+  --surface-raised: oklch(0.175 0 0);
+  --surface-recessed: oklch(0.145 0 0);
+  --sidebar-accent: oklch(0.175 0 0);
+  --surface-scrim: color-mix(in oklch, oklch(0.125 0 0) 88%, transparent);
+  --state-hover: color-mix(in oklch, var(--ink) 6%, transparent);
+  --state-active: color-mix(in oklch, var(--ink) 10%, transparent);
+
+  /* Crisp, unmistakable neutral borders */
+  --border: oklch(0.36 0 0);
+  --border-hairline: oklch(0.29 0 0);
+  --border-seam: oklch(0.36 0 0);
+  --border-strong: oklch(0.44 0 0);
+  --tree-guide: color-mix(in oklch, var(--subtle-foreground) 55%, transparent);
+  --sidebar-border: oklch(0.36 0 0);
+  --input: oklch(0.38 0 0);
+
+  /* High-contrast soft-white ink & focus */
+  --primary: oklch(0.93 0 0);
+  --primary-foreground: oklch(0.11 0 0);
+  --ring: oklch(0.78 0 0);
+  --file-accent: oklch(0.88 0 0);
+
+  /* Subtle neutral selection with a crisp border */
+  --surface-selected: color-mix(in oklch, var(--primary) 11%, transparent);
+  --surface-selected-border: oklch(0.48 0 0);
+
+  /* Restrained, legible neutral-tinted status */
+  --destructive: oklch(0.62 0.12 25);
+  --destructive-foreground: oklch(0.98 0 0);
+  --destructive-text: oklch(0.72 0.10 25);
+  --surface-destructive: color-mix(in oklch, var(--destructive) 14%, transparent);
+  --surface-destructive-border: color-mix(in oklch, var(--destructive) 38%, transparent);
+  --warning: oklch(0.70 0.10 70);
+  --warning-text: oklch(0.78 0.09 70);
+  --surface-warning: color-mix(in oklch, var(--warning) 14%, transparent);
+  --surface-warning-border: color-mix(in oklch, var(--warning) 40%, transparent);
+  --attention: oklch(0.70 0.10 70);
+  --success: oklch(0.66 0.10 150);
+  --success-text: oklch(0.76 0.09 150);
 }
 
 /* Font management tokens (Settings → General → Fonts).

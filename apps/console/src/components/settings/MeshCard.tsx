@@ -36,6 +36,7 @@ import {
   toSelectItems,
 } from "../ui/select.js";
 import { CopyButton } from "../CopyButton.js";
+import { SettingsEmptyState, SettingsGroup } from "./SettingsPrimitives.js";
 
 const MODE_OPTIONS = [
   { value: "local_only", label: "Local only" },
@@ -236,23 +237,18 @@ export function MeshCard() {
   const showHeadscale = form.mode === "headscale_self_hosted";
 
   return (
-    <section className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="flex items-center gap-2 text-sm font-medium text-[var(--foreground)]">
-            <Network className="h-4 w-4 text-[var(--muted-foreground)]" aria-hidden="true" />
-            Mesh (Headscale)
-          </h2>
-          <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-            Self-hosted Tailscale coordination — peer-to-peer WireGuard stays end-to-end encrypted with
-            official Tailscale clients.
-          </p>
-        </div>
+    <SettingsGroup
+      title="Mesh (Headscale)"
+      description="Self-hosted Tailscale coordination — peer-to-peer WireGuard stays end-to-end encrypted with official Tailscale clients."
+      divided={false}
+      actions={
         <Button variant="secondary" size="sm" disabled={loading} onClick={() => void load()}>
           {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
           <span>Refresh</span>
         </Button>
-      </div>
+      }
+    >
+      <div className="space-y-4 p-4">
 
       {error ? (
         <Alert variant="destructive" className="text-xs">
@@ -267,10 +263,11 @@ export function MeshCard() {
           <span>Checking mesh status…</span>
         </Card>
       ) : unavailable ? (
-        <Card className="p-6 text-center text-xs text-[var(--subtle-foreground)]">
-          <p>Not available on this server yet.</p>
-          <p className="mt-1">The mesh / Headscale runtime ships with a newer Noodlecup server.</p>
-        </Card>
+        <SettingsEmptyState
+          icon={<Network />}
+          title="Not available on this server yet."
+          description="The mesh / Headscale runtime ships with a newer Noodlecup server."
+        />
       ) : (
         <Card className="space-y-4 p-4">
           {/* Mode + honest status badges */}
@@ -647,6 +644,7 @@ export function MeshCard() {
           )}
         </DialogContent>
       </Dialog>
-    </section>
+      </div>
+    </SettingsGroup>
   );
 }
