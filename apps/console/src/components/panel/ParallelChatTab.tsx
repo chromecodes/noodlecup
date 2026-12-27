@@ -168,6 +168,10 @@ export function ParallelChatTab({
           items={session.timeline}
           recordsLength={session.recordsLength}
           isRunning={session.isRunning}
+          hasMoreEarlier={session.hasMoreEarlier}
+          loadingEarlier={session.loadingEarlier}
+          lazyNotice={session.lazyNotice}
+          onLoadEarlier={session.loadEarlier}
           onPermission={async (reqId, decision) => { await session.respondPermission(reqId, decision); }}
           onAskAI={(prompt) => setComposer(prompt)}
           projectRootPath={project?.rootPath ?? null}

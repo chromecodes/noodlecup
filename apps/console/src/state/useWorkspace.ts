@@ -13,6 +13,12 @@ import { defaultThreadSettings } from "@noodlecup/domain";
 import { api, wsUrl, type HarnessInfo, type ThreadContext } from "../api.js";
 import { foldTimeline } from "../lib/timeline.js";
 import {
+  DEFAULT_LAZY_RESPONSES,
+  formatLazyContextNotice,
+  mergeOlderEventPage,
+  type LazyEventsMeta,
+} from "../lib/timelineWindow.js";
+import {
   computeReadTarget,
   reconcileThreadsWithPending,
   resolvePendingOnPatchError,
@@ -32,6 +38,8 @@ export function useWorkspace() {
   const [harnesses, setHarnesses] = useState<HarnessInfo[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [records, setRecords] = useState<ThreadEventRecord[]>([]);
+  const [lazyMeta, setLazyMeta] = useState<LazyEventsMeta | null>(null);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [discoveries, setDiscoveries] = useState<Record<string, ProfileDiscovery>>({});
   const [discoverLoading, setDiscoverLoading] = useState<Set<string>>(() => new Set());
   const [wsState, setWsState] = useState<WsState>("connecting");
@@ -108,28 +116,65 @@ export function useWorkspace() {
     } catch { /* context endpoint is best-effort */ }
   }, []);
 
-  // Initial + afterSeq replay load when active thread changes
+  // Initial adaptive lazy load when active thread changes (≤3 latest responses or 1 loop).
   useEffect(() => {
     if (!activeThreadId) {
       setRecords([]);
+      setLazyMeta(null);
+      setLoadingEarlier(false);
       setThreadContext(null);
       lastSeqRef.current = 0;
       return;
     }
     let cancelled = false;
     setRecords([]);
+    setLazyMeta(null);
+    setLoadingEarlier(false);
     setThreadContext(null);
     lastSeqRef.current = 0;
-    void api.events(activeThreadId, 0).then((evs) => {
+    void api.eventsPage(activeThreadId, { maxResponses: DEFAULT_LAZY_RESPONSES }).then((page) => {
       if (cancelled) return;
-      setRecords(evs);
-      lastSeqRef.current = evs[evs.length - 1]?.seq ?? 0;
+      setRecords(page.events);
+      setLazyMeta({
+        hasMore: page.hasMore,
+        oldestSeq: page.oldestSeq,
+        totalCount: page.totalCount,
+        loadedResponses: page.loadedResponses,
+        loadedBytes: page.loadedBytes,
+        mode: page.mode,
+      });
+      lastSeqRef.current = page.newestSeq ?? page.events[page.events.length - 1]?.seq ?? 0;
     }).catch((e: unknown) => {
       if (!cancelled) setError(e instanceof Error ? e.message : String(e));
     });
     void refreshThreadContext(activeThreadId);
     return () => { cancelled = true; };
   }, [activeThreadId, refreshThreadContext]);
+
+  const loadEarlierEvents = useCallback(async () => {
+    if (!activeThreadId || !lazyMeta?.hasMore || !lazyMeta.oldestSeq || loadingEarlier) return;
+    setLoadingEarlier(true);
+    try {
+      const nextResponses = lazyMeta.mode === "single_loop" ? 1 : DEFAULT_LAZY_RESPONSES;
+      const page = await api.eventsPage(activeThreadId, {
+        beforeSeq: lazyMeta.oldestSeq,
+        maxResponses: nextResponses,
+      });
+      setRecords((cur) => mergeOlderEventPage(cur, page.events));
+      setLazyMeta((prev) => ({
+        hasMore: page.hasMore,
+        oldestSeq: page.oldestSeq,
+        totalCount: page.totalCount,
+        loadedResponses: (prev?.loadedResponses ?? 0) + page.loadedResponses,
+        loadedBytes: (prev?.loadedBytes ?? 0) + page.loadedBytes,
+        mode: page.mode === "single_loop" || prev?.mode === "single_loop" ? "single_loop" : "responses",
+      }));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }, [activeThreadId, lazyMeta, loadingEarlier]);
 
   // WebSocket subscribe with reconnect + afterSeq replay handled server-side.
   useEffect(() => {
@@ -424,6 +469,10 @@ export function useWorkspace() {
     refreshThreadContext,
     error,
     setError,
+    hasMoreEarlier: Boolean(lazyMeta?.hasMore),
+    loadingEarlier,
+    lazyNotice: lazyMeta?.hasMore ? formatLazyContextNotice(lazyMeta, records.length) : null,
+    loadEarlierEvents,
     refreshAll,
     patchThread,
     markThreadRead,

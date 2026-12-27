@@ -99,6 +99,7 @@ export function ThreadImportSection({
   const [includeSubagents, setIncludeSubagents] = useState(true);
   const [forkMode, setForkMode] = useState(true);
   const [importing, setImporting] = useState(false);
+  const [syncingKey, setSyncingKey] = useState<string | null>(null);
   const [result, setResult] = useState<SessionImportResponse | null>(null);
   const [lastSyncedThreadId, setLastSyncedThreadId] = useState<string | null>(null);
 
@@ -241,6 +242,9 @@ export function ThreadImportSection({
   }, [selectedItems, targetProjectId, targetProfileId, includeSubagents, forkMode, runScan, onDataChanged]);
 
   const syncSubagentsForRow = useCallback(async (row: DiscoveredSessionRow) => {
+    const rowKey = selectionKey(row.source, row.id);
+    if (syncingKey === rowKey || importing) return;
+    setSyncingKey(rowKey);
     setImporting(true);
     setScanError(null);
     setResult(null);
@@ -254,14 +258,18 @@ export function ThreadImportSection({
       });
       setResult(res);
       setLastSyncedThreadId(importedThreadByKey.get(`import:${row.source}:${row.id}`) ?? null);
-      await runScan({ preserveResult: true });
-      if ((res.threadIds.length > 0 || (res.backfilledSubagents ?? 0) > 0 || (res.repairedImports ?? 0) > 0) && onDataChanged) await onDataChanged();
+      const changed = res.imported > 0 || (res.backfilledSubagents ?? 0) > 0 || (res.repairedImports ?? 0) > 0;
+      if (changed) {
+        await runScan({ preserveResult: true });
+        if (onDataChanged) await onDataChanged();
+      }
     } catch (e) {
       setScanError(e instanceof Error ? e.message : "Subagent sync failed");
     } finally {
       setImporting(false);
+      setSyncingKey(null);
     }
-  }, [targetProjectId, targetProfileId, forkMode, importedThreadByKey, runScan, onDataChanged]);
+  }, [syncingKey, importing, targetProjectId, targetProfileId, forkMode, importedThreadByKey, runScan, onDataChanged]);
 
   const statusCounts = useMemo(() => {
     if (!scan) return { unimported: 0, all: 0, imported: 0 };
@@ -574,7 +582,7 @@ export function ThreadImportSection({
                             title="Backfill any missing subagent threads for this imported thread"
                           >
                             <GitBranch className="h-3 w-3" aria-hidden="true" />
-                            <span>{importing ? "Syncing…" : "Sync subagents"}</span>
+                            <span>{syncingKey === selectionKey(row.source, row.id) ? "Syncing…" : "Sync subagents"}</span>
                           </Button>
                         ) : null}
                         <Button

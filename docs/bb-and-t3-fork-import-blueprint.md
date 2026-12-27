@@ -188,3 +188,20 @@ Status: **In progress on branch `t3/fix-lossless-thread-import-bb-t3-code`**
 2. Parser tests for `bb`, `t3`, `pi`, `antigravity`, plus OpenCode coverage and `importer.test.ts`: every real type mapped, counts/order/caps/redaction, partial-thread repair without touching post-import live events or subagent summary links, idempotent re-import.
 3. Read-only dry-run against real `~/.bb/bb.db` (`thr_py3i8kdrkf`) comparing before/after per-type counts (never mutating `~/.noodlecup/noodlecup.db`); source SHA-256 unchanged.
 4. `pnpm -r build`, `pnpm -r typecheck`, `pnpm test` all green; static audit for hardcoded colors, native `<select>`, `window.confirm`, SQL outside `packages/db/`; commit cleanly on branch `t3/fix-lossless-thread-import-bb-t3-code`.
+
+## 9. Addendum — Non-Blocking Subagent Sync & Adaptive Lazy Response/Loop Loading
+
+### Root Causes Diagnosed (Live Read-Only Inspection)
+1. **Sync subagents stalls the event loop:** On `thr_py3i8kdrkf` (7,373 raw events + 9 subagents totaling 92,837 raw events), `repairExistingThread()` ran `loadParsed()`, `buildImportedBatch()` (synchronous `redactNormalizedEvent()` loop), `fingerprintImportedEvents()`, and `replaceImportedEvents()` without yielding for the root and every already-imported child. `replaceImportedEvents()` also recomputed the fresh batch SHA-256 fingerprint twice, `scanLocalSessions()` scanned 419 sessions synchronously, and repeated **Sync subagents** clicks could run overlapping imports.
+2. **Full-history eager load spikes renderer memory:** `useWorkspace` and `useThreadSession` loaded `GET /api/threads/:id/events?afterSeq=0` (1,000+ raw events, multi-MB on imported subagents such as `33566eb4` at 9.5 MB / 3,640 events) into JS memory and folded everything at once, driving the desktop renderer to ~587 MB RAM and sustained CPU usage even though `Timeline` only displayed the latest 200 items.
+
+### Design
+- **Non-blocking, deduplicated `importSessions` & `scanLocalSessionsAsync`:**
+  - `packages/db/src/repositories.ts`: `replaceImportedEvents()` accepts optional `precomputedFreshFingerprint?: string`.
+  - `apps/server/src/runtime/session-import/importer.ts`: `buildImportedBatchAsync()` yields every 250 events; `repairExistingThread()` is async with yields before `loadParsed`, redaction, and DB compare/replace; yields before root load and every child; `scanLocalSessionsAsync()` yields between Pi/Antigravity files (every 10 files) and sources.
+  - `apps/server/src/app.ts`: `GET /api/sessions/import/scan` awaits `scanLocalSessionsAsync()`; `POST /api/sessions/import` guards against duplicate concurrent runs per `{source}:{id}` (`409 Conflict`).
+  - `apps/console/src/components/settings/threads/ThreadImportSection.tsx`: per-row `syncingKey` prevents duplicate clicks and skips unnecessary full re-scan when nothing changed (`imported === 0 && backfilledSubagents === 0 && repairedImports === 0`).
+- **Adaptive backward-cursor lazy loading (`packages/db`, `apps/server`, `apps/console`):**
+  - `threadEvents.listTailByResponses(threadId, opts)` walks backward from `beforeSeq` in indexed 64-row chunks (`WHERE thread_id=? AND seq<? ORDER BY seq DESC LIMIT 64`). Targets up to `maxResponses = 3` latest responses within `maxBytes = 512 KB` and `maxEvents = 240`. When a single response exceeds budget, switches to `mode: "single_loop"` and stops cleanly at a tool/thinking loop boundary (always guaranteeing ≥1 event of forward progress). Returns ascending `events`, `hasMore`, `oldestSeq`, `newestSeq`, `totalCount`, `loadedResponses`, `loadedBytes`, and `mode`.
+  - `GET /api/threads/:id/events`: unchanged raw array when `lazy` is absent; returns `ThreadEventsPage` when `lazy=1` is passed.
+  - `api.eventsPage()`, `lib/timelineWindow.ts` (`mergeOlderEventPage`, `formatLazyContextNotice`), `useThreadSession.ts`, `useWorkspace.ts`, `Timeline.tsx`, and `ParallelChatTab.tsx`: initial load fetches ≤3 latest responses (or 1 loop if too large), steps `maxResponses: 1` when in `single_loop` mode, preserves live WS append via `lastSeqRef`, and leaves `App.tsx` untouched for zero overlap with parallel icon-themes work.

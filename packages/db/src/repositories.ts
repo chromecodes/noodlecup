@@ -830,6 +830,7 @@ export class ThreadEventsRepository {
     actorId: string,
     events: readonly ImportBatchEvent[],
     importedAt: number,
+    precomputedFreshFingerprint?: string,
   ): {
     replaced: boolean;
     beforeImported: number;
@@ -865,7 +866,7 @@ export class ThreadEventsRepository {
           updateFingerprintHash(existingHash, Number(row.created_at), `raw:${row.payload_json}`);
         }
       }
-      const freshFingerprint = fingerprintImportEvents(events);
+      const freshFingerprint = precomputedFreshFingerprint ?? fingerprintImportEvents(events);
       const existingFingerprint = existingHash.digest("hex");
       if (existingFingerprint === freshFingerprint && existingCount === events.length) {
         this.db.exec("COMMIT");
@@ -923,6 +924,134 @@ export class ThreadEventsRepository {
   }
   listAfterSeq(threadId: string, afterSeq = 0, limit = 1000): ThreadEventRecord[] {
     return (this.db.prepare(`SELECT * FROM thread_events WHERE thread_id=? AND seq>? ORDER BY seq ASC LIMIT ?`).all(threadId, afterSeq, limit) as any[]).map(toEvent);
+  }
+  /**
+   * Adaptive backward-cursor page loader for large threads.
+   *
+   * Walks backward from `beforeSeq` (or the latest event) in indexed 64-row
+   * chunks — never loading the full thread into memory. Aims to return up to
+   * `maxResponses` (default 3) latest response turns within `maxBytes`
+   * (default 512 KB) and `maxEvents` (default 240). When even a single
+   * response turn exceeds budget, falls back to `mode: "single_loop"` and
+   * stops at the nearest tool/thinking loop boundary while guaranteeing ≥1
+   * event of forward progress so `oldestSeq` strictly decreases.
+   */
+  listTailByResponses(
+    threadId: string,
+    opts: {
+      beforeSeq?: number | null;
+      maxResponses?: number;
+      maxBytes?: number;
+      maxEvents?: number;
+    } = {},
+  ): {
+    events: ThreadEventRecord[];
+    hasMore: boolean;
+    oldestSeq: number | null;
+    newestSeq: number | null;
+    totalCount: number;
+    loadedResponses: number;
+    loadedBytes: number;
+    mode: "responses" | "single_loop";
+  } {
+    const maxResponses = Math.max(1, Math.min(20, Math.floor(opts.maxResponses ?? 3)));
+    const maxBytes = Math.max(32 * 1024, Math.min(4 * 1024 * 1024, Math.floor(opts.maxBytes ?? 512 * 1024)));
+    const maxEvents = Math.max(20, Math.min(1000, Math.floor(opts.maxEvents ?? 240)));
+    const totalCount = this.countByThread(threadId);
+    const hasCursor = typeof opts.beforeSeq === "number" && Number.isFinite(opts.beforeSeq) && opts.beforeSeq > 0;
+    let cursor = hasCursor ? Math.floor(opts.beforeSeq!) : Number.MAX_SAFE_INTEGER;
+    const chunkSize = 64;
+    const LOOP_TYPES = new Set(["tool_call", "tool_result", "thinking"]);
+
+    const stmt = this.db.prepare(
+      `SELECT * FROM thread_events WHERE thread_id=? AND seq<? ORDER BY seq DESC LIMIT ?`,
+    );
+    const collected: any[] = [];
+    let loadedBytes = 0;
+    let responsesSeen = 0;
+    let mode: "responses" | "single_loop" = "responses";
+    let inLoopCluster = false;
+    let sawNonLoopAfterLoop = false;
+    let exhausted = false;
+    let stop = false;
+
+    while (!stop && !exhausted) {
+      const rows = stmt.all(threadId, cursor, chunkSize) as any[];
+      if (rows.length === 0) {
+        exhausted = true;
+        break;
+      }
+      for (const row of rows) {
+        const rowType = String(row.type ?? "");
+        const rowBytes = typeof row.payload_json === "string" ? row.payload_json.length : 0;
+        const isLoopEvent = LOOP_TYPES.has(rowType);
+
+        // If we already hit budget while walking backward inside the FIRST response turn,
+        // stop cleanly at the loop boundary so only one loop loads at a time.
+        if (collected.length > 0 && (loadedBytes + rowBytes > maxBytes || collected.length >= maxEvents)) {
+          if (responsesSeen === 0) {
+            mode = "single_loop";
+            if (!isLoopEvent || (!inLoopCluster && sawNonLoopAfterLoop)) {
+              stop = true;
+              break;
+            }
+            // Even inside one huge loop, cap hard at maxEvents * 1.25 / maxBytes * 1.25 so memory stays bounded.
+            if (collected.length >= Math.ceil(maxEvents * 1.25) || loadedBytes >= Math.ceil(maxBytes * 1.25)) {
+              stop = true;
+              break;
+            }
+          } else {
+            stop = true;
+            break;
+          }
+        }
+
+        collected.push(row);
+        loadedBytes += rowBytes;
+        cursor = Number(row.seq);
+
+        if (isLoopEvent) {
+          inLoopCluster = true;
+        } else if (inLoopCluster) {
+          inLoopCluster = false;
+          sawNonLoopAfterLoop = true;
+        }
+
+        if (rowType === "user_message") {
+          responsesSeen += 1;
+          if (responsesSeen >= maxResponses) {
+            stop = true;
+            break;
+          }
+        }
+      }
+      if (rows.length < chunkSize) {
+        exhausted = true;
+      }
+    }
+
+    collected.reverse();
+    const events = collected.map(toEvent);
+    const oldestSeq = events.length > 0 ? events[0]!.seq : null;
+    const newestSeq = events.length > 0 ? events[events.length - 1]!.seq : null;
+    let hasMore = false;
+    if (oldestSeq !== null) {
+      const earlier = this.db
+        .prepare(`SELECT 1 AS found FROM thread_events WHERE thread_id=? AND seq<? LIMIT 1`)
+        .get(threadId, oldestSeq) as { found?: number } | undefined;
+      hasMore = Boolean(earlier?.found);
+    }
+
+    return {
+      events,
+      hasMore,
+      oldestSeq,
+      newestSeq,
+      totalCount,
+      loadedResponses: responsesSeen,
+      loadedBytes,
+      mode,
+    };
   }
   listByThread(threadId: string, limit = 1000): ThreadEventRecord[] { return this.listAfterSeq(threadId, 0, limit); }
   maxSeq(threadId: string): number {

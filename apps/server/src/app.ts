@@ -119,7 +119,7 @@ import { createSecretStore, type SecretStore } from "./secrets/store.js";
 import { installHttpGuards, SlidingWindowRateLimiter } from "./security/http-guards.js";
 import { safeErrorResponse } from "./security/redact.js";
 import { auditLog } from "./security/audit.js";
-import { importSessions, previewLocalSession, scanLocalSessions } from "./runtime/session-import/importer.js";
+import { importSessions, previewLocalSession, scanLocalSessionsAsync } from "./runtime/session-import/importer.js";
 import { mergeUsageSummaries, scanLocalUsage } from "./runtime/session-import/usage-scan.js";
 import {
   SessionImportInputSchema,
@@ -1587,11 +1587,12 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   // Read-only scans + idempotent imports of local Pi/OpenCode/Antigravity
   // sessions. Callers only pass { source, id }; the importer re-resolves ids
   // inside allowlisted roots — arbitrary paths are never accepted.
+  const activeSessionImports = new Set<string>();
   app.get("/api/sessions/import/scan", async (req, reply) => {
     const p = parse(SessionImportScanQuerySchema, req.query ?? {});
     if (!p.success) return reply.code(400).send(bad(400, "invalid scan query"));
     try {
-      return scanLocalSessions({ repos, source: p.data!.source, limit: p.data!.limit });
+      return await scanLocalSessionsAsync({ repos, source: p.data!.source, limit: p.data!.limit });
     } catch (e) {
       return reply.code(500).send(bad(500, safeErrorResponse(e).error));
     }
@@ -1611,14 +1612,25 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const p = parse(SessionImportInputSchema, req.body ?? {});
     if (!p.success) return reply.code(400).send(bad(400, "invalid import payload"));
     const body = p.data!;
-    const result = await importSessions({
-      repos,
-      items: body.items,
-      projectId: body.projectId ?? null,
-      profileId: body.profileId ?? null,
-      includeSubagents: body.includeSubagents,
-      forkMode: body.forkMode,
-    });
+    const itemKeys = body.items.map((item) => `${item.source}:${item.id}`);
+    const busyKey = itemKeys.find((k) => activeSessionImports.has(k));
+    if (busyKey) {
+      return reply.code(409).send(bad(409, "import or subagent sync already running for this thread"));
+    }
+    for (const k of itemKeys) activeSessionImports.add(k);
+    let result;
+    try {
+      result = await importSessions({
+        repos,
+        items: body.items,
+        projectId: body.projectId ?? null,
+        profileId: body.profileId ?? null,
+        includeSubagents: body.includeSubagents,
+        forkMode: body.forkMode,
+      });
+    } finally {
+      for (const k of itemKeys) activeSessionImports.delete(k);
+    }
     // Audit: counts only — never message bodies (blueprint §3.3).
     auditLog(repos, req, "session.import", { type: "thread", id: result.threadIds[0] ?? null }, result.failed === 0 ? "ok" : "error", {
       requested: body.items.length,
@@ -2068,8 +2080,29 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
   app.get("/api/threads/:id/events", async (req, reply) => {
     const { id } = req.params as { id: string };
-    const q = req.query as { afterSeq?: string; limit?: string };
+    const q = req.query as {
+      afterSeq?: string;
+      limit?: string;
+      lazy?: string;
+      beforeSeq?: string;
+      maxResponses?: string;
+      maxBytes?: string;
+      maxEvents?: string;
+    };
     if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    if (q.lazy === "1" || q.lazy === "true") {
+      const numOrUndef = (raw: string | undefined): number | undefined => {
+        if (raw === undefined || raw === "") return undefined;
+        const n = Number(raw);
+        return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+      };
+      return repos.threadEvents.listTailByResponses(id, {
+        beforeSeq: numOrUndef(q.beforeSeq) ?? null,
+        ...(numOrUndef(q.maxResponses) !== undefined ? { maxResponses: numOrUndef(q.maxResponses)! } : {}),
+        ...(numOrUndef(q.maxBytes) !== undefined ? { maxBytes: numOrUndef(q.maxBytes)! } : {}),
+        ...(numOrUndef(q.maxEvents) !== undefined ? { maxEvents: numOrUndef(q.maxEvents)! } : {}),
+      });
+    }
     const parsedLimit = Number(q.limit);
     const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(Math.floor(parsedLimit), 20_000) : 1000;
     return repos.threadEvents.listAfterSeq(id, Number(q.afterSeq ?? 0) || 0, limit);

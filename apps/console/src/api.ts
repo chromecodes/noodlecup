@@ -262,6 +262,17 @@ export interface HarnessUpdateResult {
   error: string | null;
 }
 
+export interface ThreadEventsPage {
+  events: ThreadEventRecord[];
+  hasMore: boolean;
+  oldestSeq: number | null;
+  newestSeq: number | null;
+  totalCount: number;
+  loadedResponses: number;
+  loadedBytes: number;
+  mode: "responses" | "single_loop";
+}
+
 export interface HarnessBatchUpdateResult {
   ok: boolean;
   results: HarnessUpdateResult[];
@@ -344,6 +355,17 @@ export const api = {
     return optionalReq<UsageSummary>("GET", `/api/usage/summary?${params.toString()}`);
   },
   events: (threadId: string, afterSeq = 0) => req<ThreadEventRecord[]>("GET", `/api/threads/${threadId}/events?afterSeq=${afterSeq}`),
+  eventsPage: (
+    threadId: string,
+    opts: { beforeSeq?: number | null; maxResponses?: number; maxBytes?: number; maxEvents?: number } = {},
+  ) => {
+    const params = new URLSearchParams({ lazy: "1" });
+    if (opts.beforeSeq && opts.beforeSeq > 0) params.set("beforeSeq", String(opts.beforeSeq));
+    if (opts.maxResponses && opts.maxResponses > 0) params.set("maxResponses", String(opts.maxResponses));
+    if (opts.maxBytes && opts.maxBytes > 0) params.set("maxBytes", String(opts.maxBytes));
+    if (opts.maxEvents && opts.maxEvents > 0) params.set("maxEvents", String(opts.maxEvents));
+    return req<ThreadEventsPage>("GET", `/api/threads/${threadId}/events?${params.toString()}`);
+  },
   sendMessage: (threadId: string, text: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/messages`, { text }),
   cancel: (threadId: string) => req<{ ok: true }>("POST", `/api/threads/${threadId}/cancel`, {}),
   permission: (threadId: string, reqId: string, decision: "allow" | "deny") =>

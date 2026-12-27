@@ -258,6 +258,10 @@ export function Timeline({
   onOpenFileInPanel,
   onOpenFileReference,
   onOpenThread,
+  hasMoreEarlier = false,
+  loadingEarlier = false,
+  lazyNotice = null,
+  onLoadEarlier,
 }: {
   threadId?: string | null;
   /** Thread's `lastReadAt` captured on open BEFORE `markThreadRead` advances it. `null` = already read. */
@@ -278,6 +282,11 @@ export function Timeline({
   onRetry?: () => void;
   /** Increment to open the in-thread search bar (Ctrl+K palette action). */
   openSearchRequest?: number;
+  /** Lazy server-backed pagination for long threads (≤3 latest responses or 1 loop). */
+  hasMoreEarlier?: boolean;
+  loadingEarlier?: boolean;
+  lazyNotice?: string | null;
+  onLoadEarlier?: () => void | Promise<void>;
   /** Thread name shown in the floating TTS player. */
   threadTitle?: string;
   /** Active project root path (resolves `file://` links to relative paths). */
@@ -489,6 +498,21 @@ export function Timeline({
             {items.length === 0 ? (
               <div className="py-12 text-center text-sm text-[var(--subtle-foreground)]">
                 No messages yet. Send the first prompt below.
+              </div>
+            ) : null}
+            {hasMoreEarlier && onLoadEarlier ? (
+              <div className="flex flex-col items-center gap-1.5 pb-2">
+                {lazyNotice ? (
+                  <span className="text-[11px] text-[var(--subtle-foreground)]">{lazyNotice}</span>
+                ) : null}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={loadingEarlier}
+                  onClick={() => void onLoadEarlier()}
+                >
+                  {loadingEarlier ? "Loading earlier…" : "Load earlier responses"}
+                </Button>
               </div>
             ) : null}
             {windowed.hiddenCount > 0 ? (

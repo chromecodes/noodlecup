@@ -1206,4 +1206,83 @@ describe("phase T4-T7 repositories and migrations", () => {
     expect(repos2.harnessUpdateNotices.list().map((n) => n.harnessId)).toEqual(["opencode"]);
     db2.close();
   });
+
+  it("lazy-loads up to 3 latest responses and falls back to single_loop on oversized turns", () => {
+    const db = openDb(dbPath);
+    const repos = createRepositories(db);
+    const profile = repos.profiles.create({ name: "p", harnessId: "mock", authMethod: "api_key" });
+    const thread = repos.threads.create({ actorId: "u", profileId: profile.id, projectId: null, title: "lazy" });
+
+    // 5 normal turns (user + assistant)
+    for (let i = 1; i <= 5; i++) {
+      repos.threadEvents.append(thread.id, "u", { type: "user_message", text: `turn ${i}` });
+      repos.threadEvents.append(thread.id, profile.id, { type: "assistant_message", text: `reply ${i}` });
+    }
+    const page1 = repos.threadEvents.listTailByResponses(thread.id, { maxResponses: 3, maxBytes: 512 * 1024 });
+    expect(page1.mode).toBe("responses");
+    expect(page1.loadedResponses).toBe(3);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.events.map((e) => (JSON.parse(e.payloadJson) as { text: string }).text)).toEqual([
+      "turn 3",
+      "reply 3",
+      "turn 4",
+      "reply 4",
+      "turn 5",
+      "reply 5",
+    ]);
+
+    const page2 = repos.threadEvents.listTailByResponses(thread.id, {
+      beforeSeq: page1.oldestSeq,
+      maxResponses: 3,
+      maxBytes: 512 * 1024,
+    });
+    expect(page2.hasMore).toBe(false);
+    expect(page2.loadedResponses).toBe(2);
+    expect(page2.events.map((e) => (JSON.parse(e.payloadJson) as { text: string }).text)).toEqual([
+      "turn 1",
+      "reply 1",
+      "turn 2",
+      "reply 2",
+    ]);
+
+    // Oversized single turn with multiple tool loops triggers single_loop fallback.
+    const bigThread = repos.threads.create({ actorId: "u", profileId: profile.id, projectId: null, title: "big" });
+    repos.threadEvents.append(bigThread.id, "u", { type: "user_message", text: "huge task" });
+    for (let i = 1; i <= 6; i++) {
+      repos.threadEvents.append(bigThread.id, profile.id, {
+        type: "tool_call",
+        toolCallId: `tc-${i}`,
+        name: "read",
+        input: { path: `file-${i}.ts` },
+      });
+      repos.threadEvents.append(bigThread.id, profile.id, {
+        type: "tool_result",
+        toolCallId: `tc-${i}`,
+        name: "read",
+        output: "x".repeat(12_000),
+      });
+      repos.threadEvents.append(bigThread.id, profile.id, {
+        type: "assistant_message",
+        text: `checkpoint ${i}`,
+      });
+    }
+    const big1 = repos.threadEvents.listTailByResponses(bigThread.id, {
+      maxResponses: 3,
+      maxBytes: 32 * 1024,
+      maxEvents: 20,
+    });
+    expect(big1.mode).toBe("single_loop");
+    expect(big1.hasMore).toBe(true);
+    expect(big1.oldestSeq).toBeGreaterThan(1);
+    expect(big1.events.length).toBeLessThan(19);
+
+    const big2 = repos.threadEvents.listTailByResponses(bigThread.id, {
+      beforeSeq: big1.oldestSeq,
+      maxResponses: 1,
+      maxBytes: 32 * 1024,
+      maxEvents: 20,
+    });
+    expect(big2.oldestSeq!).toBeLessThan(big1.oldestSeq!);
+    db.close();
+  });
 });

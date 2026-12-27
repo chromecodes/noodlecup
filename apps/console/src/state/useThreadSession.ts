@@ -2,6 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PatchThreadInput, ThreadEventRecord, ThreadRecord } from "@noodlecup/domain";
 import { api, wsUrl } from "../api.js";
 import { foldTimeline, type TimelineItem } from "../lib/timeline.js";
+import {
+  DEFAULT_LAZY_RESPONSES,
+  formatLazyContextNotice,
+  mergeOlderEventPage,
+  type LazyEventsMeta,
+} from "../lib/timelineWindow.js";
 import type { WsState } from "./useWorkspace.js";
 
 export interface ThreadSession {
@@ -10,6 +16,10 @@ export interface ThreadSession {
   recordsLength: number;
   isRunning: boolean;
   wsState: WsState;
+  hasMoreEarlier: boolean;
+  loadingEarlier: boolean;
+  lazyNotice: string | null;
+  loadEarlier: () => Promise<void>;
   /** Post a message; stream events arrive via the session WebSocket. */
   send: (text: string) => Promise<void>;
   cancel: () => Promise<void>;
@@ -31,6 +41,8 @@ export function useThreadSession(threadId: string | null, onError?: (message: st
   const [thread, setThread] = useState<ThreadRecord | null>(null);
   const [records, setRecords] = useState<ThreadEventRecord[]>([]);
   const [wsState, setWsState] = useState<WsState>("connecting");
+  const [lazyMeta, setLazyMeta] = useState<LazyEventsMeta | null>(null);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const lastSeqRef = useRef(0);
   const onErrorRef = useRef(onError);
@@ -54,31 +66,69 @@ export function useThreadSession(threadId: string | null, onError?: (message: st
     }
   }, [threadId]);
 
-  // Initial replay load whenever the panel switches threads.
+  // Initial adaptive lazy load whenever the panel switches threads.
+  // Loads up to 3 latest responses (or 1 loop at a time when a turn is huge).
   useEffect(() => {
     if (!threadId) {
       setThread(null);
       setRecords([]);
+      setLazyMeta(null);
+      setLoadingEarlier(false);
       lastSeqRef.current = 0;
       return;
     }
     let cancelled = false;
     setThread(null);
     setRecords([]);
+    setLazyMeta(null);
+    setLoadingEarlier(false);
     lastSeqRef.current = 0;
     void refreshThreadRecord();
     void api
-      .events(threadId, 0)
-      .then((evs) => {
+      .eventsPage(threadId, { maxResponses: DEFAULT_LAZY_RESPONSES })
+      .then((page) => {
         if (cancelled) return;
-        setRecords(evs);
-        lastSeqRef.current = evs[evs.length - 1]?.seq ?? 0;
+        setRecords(page.events);
+        setLazyMeta({
+          hasMore: page.hasMore,
+          oldestSeq: page.oldestSeq,
+          totalCount: page.totalCount,
+          loadedResponses: page.loadedResponses,
+          loadedBytes: page.loadedBytes,
+          mode: page.mode,
+        });
+        lastSeqRef.current = page.newestSeq ?? page.events[page.events.length - 1]?.seq ?? 0;
       })
       .catch((e: unknown) => {
         if (!cancelled) reportError(e instanceof Error ? e.message : String(e));
       });
     return () => { cancelled = true; };
   }, [threadId, refreshThreadRecord, reportError]);
+
+  const loadEarlier = useCallback(async () => {
+    if (!threadId || !lazyMeta?.hasMore || !lazyMeta.oldestSeq || loadingEarlier) return;
+    setLoadingEarlier(true);
+    try {
+      const nextResponses = lazyMeta.mode === "single_loop" ? 1 : DEFAULT_LAZY_RESPONSES;
+      const page = await api.eventsPage(threadId, {
+        beforeSeq: lazyMeta.oldestSeq,
+        maxResponses: nextResponses,
+      });
+      setRecords((cur) => mergeOlderEventPage(cur, page.events));
+      setLazyMeta((prev) => ({
+        hasMore: page.hasMore,
+        oldestSeq: page.oldestSeq,
+        totalCount: page.totalCount,
+        loadedResponses: (prev?.loadedResponses ?? 0) + page.loadedResponses,
+        loadedBytes: (prev?.loadedBytes ?? 0) + page.loadedBytes,
+        mode: page.mode === "single_loop" || prev?.mode === "single_loop" ? "single_loop" : "responses",
+      }));
+    } catch (e: unknown) {
+      reportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }, [threadId, lazyMeta, loadingEarlier, reportError]);
 
   // WebSocket subscribe with reconnect; the server replays from afterSeq.
   useEffect(() => {
@@ -166,5 +216,22 @@ export function useThreadSession(threadId: string | null, onError?: (message: st
     } catch { /* best-effort */ }
   }, [threadId, refreshThreadRecord]);
 
-  return { thread, timeline, recordsLength: records.length, isRunning, wsState, send, cancel, respondPermission, patch, refresh, onError: reportError };
+  const lazyNotice = lazyMeta?.hasMore ? formatLazyContextNotice(lazyMeta, records.length) : null;
+  return {
+    thread,
+    timeline,
+    recordsLength: records.length,
+    isRunning,
+    wsState,
+    hasMoreEarlier: Boolean(lazyMeta?.hasMore),
+    loadingEarlier,
+    lazyNotice,
+    loadEarlier,
+    send,
+    cancel,
+    respondPermission,
+    patch,
+    refresh,
+    onError: reportError,
+  };
 }

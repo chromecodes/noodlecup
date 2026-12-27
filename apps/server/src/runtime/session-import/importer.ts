@@ -350,6 +350,164 @@ export function scanLocalSessions(input: {
   return { sources, sessions };
 }
 
+/**
+ * Non-blocking async scan yielding to the Node event loop every few files
+ * and between sources so Electron/HTTP/WS stay responsive during rescans.
+ */
+export async function scanLocalSessionsAsync(input: {
+  repos: Repositories;
+  source?: ImportSource | "all";
+  limit?: number;
+  roots?: SessionImportRoots;
+}): Promise<SessionScanResult> {
+  const roots = input.roots ?? defaultSessionImportRoots();
+  const limit = Math.max(1, input.limit ?? 200);
+  const wanted: ImportSource[] = input.source && input.source !== "all" ? [input.source] : [...IMPORT_SOURCES];
+  const sources = {} as Record<ImportSource, SourceScanStatus>;
+  for (const s of IMPORT_SOURCES) {
+    if (!wanted.includes(s)) sources[s] = { available: false, root: null, sessionCount: 0, error: null };
+  }
+  const sessions: DiscoveredSession[] = [];
+
+  const markImported = (list: DiscoveredSession[]): void => {
+    for (const s of list) {
+      s.alreadyImported = isAlreadyImported(input.repos, importKey(s.source, s.id));
+    }
+  };
+
+  if (wanted.includes("pi")) {
+    const { files, error } = discoverPiSessionFiles(roots.piSessionsDir, { limit: limit + 1 });
+    const truncated = files.length > limit;
+    const bounded = truncated ? files.slice(0, limit) : files;
+    const list: DiscoveredSession[] = [];
+    for (let i = 0; i < bounded.length; i++) {
+      if (i > 0 && i % 10 === 0) await yieldToEventLoop();
+      const f = bounded[i]!;
+      const parsed = parsePiSessionFile(f.path);
+      const id = parsed.id || f.id;
+      list.push({
+        source: "pi",
+        id,
+        title: fallbackTitle("pi", parsed),
+        subtitle: parsed.subtitle,
+        model: parsed.model,
+        createdAt: parsed.createdAt,
+        updatedAt: parsed.updatedAt,
+        messageCount: parsed.messages.length,
+        subagentCount: 0,
+        alreadyImported: false,
+      });
+    }
+    markImported(list);
+    sessions.push(...list);
+    const piRootExists = existsSync(roots.piSessionsDir);
+    sources.pi = statusFor(piRootExists ? roots.piSessionsDir : null, piRootExists, list.length, error, truncated);
+    await yieldToEventLoop();
+  }
+
+  if (wanted.includes("opencode")) {
+    const dbExists = existsSync(roots.opencodeDbPath);
+    const metas = dbExists ? scanOpencode(roots.opencodeDbPath, limit + 1) : [];
+    const truncated = metas.length > limit;
+    const bounded = truncated ? metas.slice(0, limit) : metas;
+    const list: DiscoveredSession[] = bounded.map((m) => ({
+      source: "opencode" as const,
+      id: m.id,
+      title: m.title ? truncateTitle(m.title) : `OpenCode session ${m.id.slice(0, 8)}`,
+      subtitle: m.directory,
+      model: m.model,
+      createdAt: m.createdAt,
+      updatedAt: m.updatedAt,
+      messageCount: m.messageCount,
+      subagentCount: 0,
+      alreadyImported: false,
+    }));
+    markImported(list);
+    sessions.push(...list);
+    sources.opencode = statusFor(dbExists ? roots.opencodeDbPath : null, dbExists, list.length, null, truncated);
+    await yieldToEventLoop();
+  }
+
+  if (wanted.includes("antigravity")) {
+    const { files, error } = discoverAntigravityTranscripts(roots.antigravityBrainDirs, { limit: limit + 1 });
+    const truncated = files.length > limit;
+    const bounded = truncated ? files.slice(0, limit) : files;
+    const list: DiscoveredSession[] = [];
+    for (let i = 0; i < bounded.length; i++) {
+      if (i > 0 && i % 10 === 0) await yieldToEventLoop();
+      const f = bounded[i]!;
+      const parsed = parseAntigravityTranscriptFile(f.path, f.id);
+      list.push({
+        source: "antigravity",
+        id: f.id,
+        title: fallbackTitle("antigravity", parsed),
+        subtitle: null,
+        model: parsed.model,
+        createdAt: parsed.createdAt,
+        updatedAt: parsed.updatedAt,
+        messageCount: parsed.messages.length,
+        subagentCount: 0,
+        alreadyImported: false,
+      });
+    }
+    markImported(list);
+    sessions.push(...list);
+    const anyRoot = roots.antigravityBrainDirs.find((d) => existsSync(d)) ?? null;
+    sources.antigravity = statusFor(anyRoot, anyRoot !== null, list.length, error, truncated);
+    await yieldToEventLoop();
+  }
+
+  if (wanted.includes("bb")) {
+    const dbPath = roots.bbDbPath ?? "";
+    const dbExists = Boolean(dbPath) && existsSync(dbPath);
+    const metas = dbExists ? scanBb(dbPath, limit + 1) : [];
+    const truncated = metas.length > limit;
+    const bounded = truncated ? metas.slice(0, limit) : metas;
+    const list: DiscoveredSession[] = bounded.map((m) => ({
+      source: "bb" as const,
+      id: m.id,
+      title: m.title ? truncateTitle(m.title) : `bb thread ${m.id.slice(0, 8)}`,
+      subtitle: m.cwd,
+      model: m.model,
+      createdAt: m.createdAt,
+      updatedAt: m.updatedAt,
+      messageCount: m.messageCount,
+      subagentCount: m.subagentCount,
+      alreadyImported: false,
+    }));
+    markImported(list);
+    sessions.push(...list);
+    sources.bb = statusFor(dbExists ? dbPath : null, dbExists, list.length, null, truncated);
+    await yieldToEventLoop();
+  }
+
+  if (wanted.includes("t3")) {
+    const dbPath = roots.t3DbPath ?? "";
+    const dbExists = Boolean(dbPath) && existsSync(dbPath);
+    const metas = dbExists ? scanT3(dbPath, limit + 1) : [];
+    const truncated = metas.length > limit;
+    const bounded = truncated ? metas.slice(0, limit) : metas;
+    const list: DiscoveredSession[] = bounded.map((m) => ({
+      source: "t3" as const,
+      id: m.id,
+      title: m.title ? truncateTitle(m.title) : `T3 Code thread ${m.id.slice(0, 8)}`,
+      subtitle: m.cwd,
+      model: m.model,
+      createdAt: m.createdAt,
+      updatedAt: m.updatedAt,
+      messageCount: m.messageCount,
+      subagentCount: m.subagentCount,
+      alreadyImported: false,
+    }));
+    markImported(list);
+    sessions.push(...list);
+    sources.t3 = statusFor(dbExists ? dbPath : null, dbExists, list.length, null, truncated);
+  }
+
+  sessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  return { sources, sessions };
+}
+
 /** Redact every text surface of a parsed message (Rule 5 / blueprint §3.3). */
 function redactMessage(msg: ImportedMessage): ImportedMessage {
   return {
@@ -476,14 +634,20 @@ function redactNormalizedEvent(event: NormalizedEvent): NormalizedEvent {
 }
 
 /**
- * Build the chronological persisted batch for one parsed session. Prefers the
- * lossless `events` stream when the parser emits one; falls back to the legacy
- * per-message mapping for parsers/sessions without it.
+ * Build the chronological persisted batch for one parsed session without
+ * blocking the Node event loop: yields every `chunkSize` events during secret
+ * redaction so large imports never freeze HTTP/WS/Electron UI responsiveness.
  */
-function buildImportedBatch(parsed: ParsedExternalSession, fallbackTimestamp: number): ImportBatchEvent[] {
+async function buildImportedBatchAsync(
+  parsed: ParsedExternalSession,
+  fallbackTimestamp: number,
+  chunkSize = 250,
+): Promise<ImportBatchEvent[]> {
   const batch: ImportBatchEvent[] = [];
   if (parsed.events !== undefined) {
-    for (const parsedEvent of parsed.events) {
+    for (let i = 0; i < parsed.events.length; i++) {
+      if (i > 0 && i % chunkSize === 0) await yieldToEventLoop();
+      const parsedEvent = parsed.events[i]!;
       batch.push({
         event: redactNormalizedEvent(parsedEvent.event),
         createdAt: parsedEvent.createdAt ?? fallbackTimestamp,
@@ -492,7 +656,9 @@ function buildImportedBatch(parsed: ParsedExternalSession, fallbackTimestamp: nu
     return batch;
   }
   let seqFallback = fallbackTimestamp;
-  for (const msg of parsed.messages) {
+  for (let i = 0; i < parsed.messages.length; i++) {
+    if (i > 0 && i % Math.max(25, Math.floor(chunkSize / 4)) === 0) await yieldToEventLoop();
+    const msg = parsed.messages[i]!;
     const at = msg.createdAt ?? seqFallback;
     seqFallback = at;
     for (const event of messagesToEvents(msg)) {
@@ -501,7 +667,6 @@ function buildImportedBatch(parsed: ParsedExternalSession, fallbackTimestamp: nu
   }
   return batch;
 }
-
 /** Extract real `importedAt` from `fork_source_json`, or `null` when absent/invalid. */
 function importedAtFromForkSource(forkSourceJson: string | null | undefined): number | null {
   if (!forkSourceJson) return null;
@@ -585,28 +750,38 @@ export async function importSessions(input: {
    * persisted thread. When they differ, atomically replace only imported rows
    * (post-import live events and subagent summary links are preserved).
    */
-  const repairExistingThread = (opts: {
+  const repairExistingThread = async (opts: {
     source: ImportSource;
     externalId: string;
     thread: { id: string; updatedAt: number; forkSourceJson?: string | null };
-  }): void => {
+  }): Promise<void> => {
+    await yieldToEventLoop();
     const parsed = loadParsed(opts.source, { source: opts.source, id: opts.externalId }, roots);
     if (!parsed) return;
     const importedAt = importedAtFromForkSource(opts.thread.forkSourceJson) ?? opts.thread.updatedAt;
-    const batch = buildImportedBatch(parsed, parsed.updatedAt ?? parsed.createdAt ?? 0);
+    const batch = await buildImportedBatchAsync(parsed, parsed.updatedAt ?? parsed.createdAt ?? 0);
     if (batch.length === 0) return;
+    await yieldToEventLoop();
+    const freshFingerprint = fingerprintImportEvents(batch);
     const existing = repos.threadEvents.fingerprintImportedEvents(opts.thread.id, importedAt);
-    if (existing.fingerprint === fingerprintImportEvents(batch) && existing.importedCount === batch.length) {
+    if (existing.fingerprint === freshFingerprint && existing.importedCount === batch.length) {
       return;
     }
-    const result = repos.threadEvents.replaceImportedEvents(opts.thread.id, IMPORT_ACTOR, batch, importedAt);
+    await yieldToEventLoop();
+    const result = repos.threadEvents.replaceImportedEvents(
+      opts.thread.id,
+      IMPORT_ACTOR,
+      batch,
+      importedAt,
+      freshFingerprint,
+    );
     if (result.replaced) {
       outcome.repairedImports += 1;
       outcome.repairedEvents += result.afterImported;
     }
   };
 
-  const persistParsedThread = (opts: {
+  const persistParsedThread = async (opts: {
     source: ImportSource;
     externalId: string;
     parsed: ParsedExternalSession;
@@ -645,8 +820,9 @@ export async function importSessions(input: {
       // Legacy archive mode: non-resumable `import:` marker in thread_sessions.
       repos.threadSessions.upsert({ threadId: thread.id, profileId: profileId!, harnessSessionId: key });
     }
-    const batch = buildImportedBatch(opts.parsed, updatedAt);
+    const batch = await buildImportedBatchAsync(opts.parsed, updatedAt);
     if (batch.length > 0) {
+      await yieldToEventLoop();
       repos.threadEvents.appendImportedBatch(thread.id, IMPORT_ACTOR, batch);
     }
     return thread;
@@ -672,20 +848,19 @@ export async function importSessions(input: {
       visited.add(child.id);
       const childKey = importKey(opts.source, child.id);
       const existingChild = findExistingThread(repos, childKey);
+      // Yield before each child so HTTP/WS/Electron stay responsive on huge trees.
+      await yieldToEventLoop();
       if (existingChild) {
         importedIdByExternal.set(child.id, existingChild.id);
-        repairExistingThread({ source: opts.source, externalId: child.id, thread: existingChild });
+        await repairExistingThread({ source: opts.source, externalId: child.id, thread: existingChild });
         outcome.skippedAlreadyImported += 1;
         continue;
       }
 
-      // Yield before each child so HTTP/WS/Electron stay responsive on huge trees.
-      await yieldToEventLoop();
-
       const childParsed = loadParsed(opts.source, { source: opts.source, id: child.id }, roots);
       if (!childParsed) continue;
       const mappedParentId = importedIdByExternal.get(child.parentId) ?? opts.rootThreadId;
-      const childThread = persistParsedThread({
+      const childThread = await persistParsedThread({
         source: opts.source,
         externalId: child.id,
         parsed: childParsed,
@@ -731,7 +906,7 @@ export async function importSessions(input: {
       const existingRoot = findExistingThread(repos, key);
       if (existingRoot) {
         outcome.skippedAlreadyImported += 1;
-        repairExistingThread({ source: item.source, externalId: item.id, thread: existingRoot });
+        await repairExistingThread({ source: item.source, externalId: item.id, thread: existingRoot });
         if (includeSubagents && (item.source === "bb" || item.source === "t3")) {
           await importChildrenForRoot({
             source: item.source,
@@ -744,6 +919,7 @@ export async function importSessions(input: {
         }
         continue;
       }
+      await yieldToEventLoop();
       const parsed = loadParsed(item.source, item, roots);
       if (!parsed) {
         outcome.failed += 1;
@@ -754,7 +930,7 @@ export async function importSessions(input: {
         includeSubagents && (item.source === "bb" || item.source === "t3")
           ? loadChildrenForSource(item.source, item.id, roots).length
           : 0;
-      const rootThread = persistParsedThread({
+      const rootThread = await persistParsedThread({
         source: item.source,
         externalId: item.id,
         parsed,

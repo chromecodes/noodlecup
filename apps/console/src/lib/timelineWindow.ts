@@ -8,6 +8,41 @@
 
 export const DEFAULT_TIMELINE_WINDOW = 200;
 export const TIMELINE_WINDOW_STEP = 200;
+export const DEFAULT_LAZY_RESPONSES = 3;
+export const DEFAULT_LAZY_MAX_BYTES = 512 * 1024;
+
+export interface LazyEventsMeta {
+  hasMore: boolean;
+  oldestSeq: number | null;
+  totalCount: number;
+  loadedResponses: number;
+  loadedBytes: number;
+  mode: "responses" | "single_loop";
+}
+
+/** Merge an older lazy page ahead of current records without duplicating seqs. */
+export function mergeOlderEventPage<T extends { seq: number }>(
+  current: readonly T[],
+  older: readonly T[],
+): T[] {
+  if (older.length === 0) return [...current];
+  const seen = new Set(current.map((r) => r.seq));
+  const prepended = older.filter((r) => !seen.has(r.seq));
+  if (prepended.length === 0) return [...current];
+  return [...prepended, ...current].sort((a, b) => a.seq - b.seq);
+}
+
+/** Honest compact status label for lazy-loaded response/loop history. */
+export function formatLazyContextNotice(meta: LazyEventsMeta, loadedEventsCount: number): string {
+  const kb = Math.max(1, Math.round(meta.loadedBytes / 1024));
+  if (meta.mode === "single_loop") {
+    return `Large turn · loaded 1 loop (${kb} KB · ${loadedEventsCount}/${meta.totalCount} events)`;
+  }
+  const turnsLabel = meta.loadedResponses > 0
+    ? `${meta.loadedResponses} latest ${meta.loadedResponses === 1 ? "response" : "responses"}`
+    : `${loadedEventsCount} events`;
+  return `Showing ${turnsLabel} (${kb} KB · ${loadedEventsCount}/${meta.totalCount} events)`;
+}
 
 export interface TimelineWindowResult<T> {
   visible: T[];
