@@ -1,5 +1,6 @@
 import type { UsageBucket } from "@noodlecup/domain";
 import { formatCostUsd, formatTokens } from "../../../lib/format.js";
+import { formatCostTooltip } from "../../../lib/usageAnalytics.js";
 import { useRechartsLib } from "./useRechartsLib.js";
 
 const compactNum = (v: unknown): string => {
@@ -17,10 +18,10 @@ function ChartPlaceholder({ label }: { label: string }) {
 }
 
 /**
- * Token Usage Trend (Tokens tab): stacked Input vs Output areas over the
- * selected timeline. Real buckets only — a bucket whose field was never
- * reported renders as an honest gap, never a fabricated zero-height value.
- * All colors are CSS tokens (zero hardcoded hex).
+ * Token Usage Trend (Tokens tab): stacked Input vs Output bars over the
+ * selected timeline. Using BarChart guarantees even a single non-null bucket
+ * renders clearly (unlike an AreaChart with dot={false}). Missing buckets
+ * stay `null` — never fabricated as zeros. All colors are CSS tokens.
  */
 export function UsageTrendChart({ buckets, height = 220 }: { buckets: readonly UsageBucket[]; height?: number }) {
   const lib = useRechartsLib();
@@ -31,13 +32,13 @@ export function UsageTrendChart({ buckets, height = 220 }: { buckets: readonly U
       </div>
     );
   }
-  const { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip } = lib as any;
+  const { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip } = lib as any;
   const data = buckets.map((b) => ({ label: b.label, input: b.inputTokens, output: b.outputTokens }));
 
   return (
     <div className="w-full" style={{ height }}>
       <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
+        <BarChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }} barCategoryGap="24%">
           <CartesianGrid vertical={false} stroke="var(--border-hairline)" strokeDasharray="3 6" />
           <XAxis
             dataKey="label"
@@ -55,7 +56,7 @@ export function UsageTrendChart({ buckets, height = 220 }: { buckets: readonly U
             tickFormatter={compactNum}
           />
           <Tooltip
-            cursor={{ stroke: "var(--border-hairline)", strokeDasharray: "3 3" }}
+            cursor={{ fill: "var(--state-hover)" }}
             contentStyle={{
               background: "var(--popover)",
               border: "1px solid var(--border-hairline)",
@@ -68,31 +69,25 @@ export function UsageTrendChart({ buckets, height = 220 }: { buckets: readonly U
             labelStyle={{ color: "var(--muted-foreground)", fontSize: 11 }}
             formatter={(value: unknown, name: unknown) => [formatTokens(value as number | null), String(name)]}
           />
-          <Area
-            type="monotone"
+          <Bar
             dataKey="input"
             name="Input"
-            stroke="var(--primary)"
+            stackId="tokens"
             fill="var(--primary)"
-            fillOpacity={0.18}
-            strokeWidth={2}
-            dot={false}
-            activeDot={{ r: 3.5 }}
+            maxBarSize={42}
+            radius={[0, 0, 0, 0]}
             isAnimationActive={false}
           />
-          <Area
-            type="monotone"
+          <Bar
             dataKey="output"
             name="Output"
-            stroke="var(--success)"
+            stackId="tokens"
             fill="var(--success)"
-            fillOpacity={0.16}
-            strokeWidth={2}
-            dot={false}
-            activeDot={{ r: 3.5 }}
+            maxBarSize={42}
+            radius={[4, 4, 0, 0]}
             isAnimationActive={false}
           />
-        </AreaChart>
+        </BarChart>
       </ResponsiveContainer>
     </div>
   );
@@ -146,7 +141,7 @@ export function UsageCostChart({ buckets, height = 220 }: { buckets: readonly Us
             }}
             itemStyle={{ color: "var(--foreground)" }}
             labelStyle={{ color: "var(--muted-foreground)", fontSize: 11 }}
-            formatter={(value: unknown) => [formatCostUsd(value as number | null), "Cost"]}
+            formatter={(value: unknown) => [formatCostTooltip(value as number | null), "Cost"]}
           />
           <Bar dataKey="cost" name="Cost" fill="var(--warning)" radius={[4, 4, 0, 0]} maxBarSize={38} isAnimationActive={false} />
         </BarChart>

@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BarChart3, RefreshCw } from "lucide-react";
-import type { BrowserUsageSummary, ProfileRecord, ThreadRecord, UsageRange, UsageSummary } from "@noodlecup/domain";
+import type { BrowserUsageSummary, ProfileRecord, ThreadRecord, UsageRange, UsageSourceFilter, UsageSummary } from "@noodlecup/domain";
 import { api, parseQuota, type ThreadContext } from "../../api.js";
 import { formatCostUsd, formatTokens } from "../../lib/format.js";
 import { cn } from "../../lib/cn.js";
 import {
   USAGE_RANGE_METAS,
+  USAGE_SOURCE_METAS,
   averageOf,
   countReportingCost,
   hasUsageData,
+  probeRangeTargets,
   usageRangeMeta,
 } from "../../lib/usageAnalytics.js";
+import { BlockErrorBoundary } from "../markdown/BlockErrorBoundary.js";
 import { Button } from "../ui/button.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "../ui/select.js";
 import { UsageTabs } from "./usage/UsageTabs.js";
@@ -87,8 +90,9 @@ export function UsageView({
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
 
-  // ---- timeline + tab state ----
+  // ---- timeline + source + tab state ----
   const [range, setRange] = useState<UsageRange>("7d");
+  const [source, setSource] = useState<UsageSourceFilter>("all");
   const [tab, setTab] = useState<UsageTabId>("tokens");
   const [providerFilter, setProviderFilter] = useState<string | null>(null);
 
@@ -105,10 +109,10 @@ export function UsageView({
   /** Minutes east of UTC for calendar-day alignment (JS convention). */
   const tzEast = useMemo(() => -new Date().getTimezoneOffset(), []);
 
-  const loadSummary = useCallback(async () => {
+  const loadSummary = useCallback(async (forceRefresh = false) => {
     setSummaryState("loading");
     try {
-      const res = await api.usageSummary(range, tzEast);
+      const res = await api.usageSummary(range, tzEast, { source, refresh: forceRefresh });
       if (res.ok) {
         setSummary(res.data);
         setSummaryState("ready");
@@ -121,22 +125,22 @@ export function UsageView({
       setSummaryState("error");
       onErrorRef.current?.(e instanceof Error ? e.message : String(e));
     }
-  }, [range, tzEast]);
+  }, [range, tzEast, source]);
 
   useEffect(() => {
-    void loadSummary();
+    void loadSummary(false);
   }, [loadSummary]);
 
   // Empty-window probe: offer jump buttons only where data actually exists.
   useEffect(() => {
     if (summaryState !== "ready" || !summary || hasUsageData(summary)) return;
-    const targets = (["7d", "30d"] as UsageRange[]).filter((r) => r !== range);
+    const targets = probeRangeTargets(range);
     if (targets.length === 0) return;
     let cancelled = false;
-    void Promise.allSettled(targets.map((r) => api.usageSummary(r, tzEast))).then((results) => {
+    void Promise.allSettled(targets.map((r) => api.usageSummary(r, tzEast, { source }))).then((results) => {
       if (cancelled) return;
       setProbe((cur) => {
-        const next = { ...cur };
+        const next: Partial<Record<UsageRange, boolean>> = { ...cur };
         targets.forEach((r, i) => {
           const res = results[i];
           next[r] = res !== undefined && res.status === "fulfilled" && res.value.ok ? hasUsageData(res.value.data) : false;
@@ -145,7 +149,7 @@ export function UsageView({
       });
     });
     return () => { cancelled = true; };
-  }, [summary, summaryState, range, tzEast]);
+  }, [summary, summaryState, range, tzEast, source]);
 
   // Lightweight browser-agent counters (current server process only).
   const loadBrowserUsage = useCallback(() => {
@@ -208,7 +212,7 @@ export function UsageView({
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await Promise.allSettled([loadSummary(), loadContexts(), Promise.resolve(loadBrowserUsage()), Promise.resolve(refreshAll?.())]);
+      await Promise.allSettled([loadSummary(true), loadContexts(), Promise.resolve(loadBrowserUsage()), Promise.resolve(refreshAll?.())]);
     } finally {
       setRefreshing(false);
     }
@@ -328,10 +332,36 @@ export function UsageView({
           <div>
             <h1 className="text-lg font-semibold tracking-tight text-[var(--foreground)]">Usage</h1>
             <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
-              Persisted harness session metrics — real events from SQLite, never estimates.
+              Real harness metrics — Noodlecup SQLite plus read-only local Pi, OpenCode &amp; Antigravity history (deduplicated).
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-0.5"
+              role="group"
+              aria-label="Usage source"
+            >
+              {USAGE_SOURCE_METAS.map((meta) => (
+                <button
+                  key={meta.id}
+                  type="button"
+                  title={meta.tooltip}
+                  aria-pressed={source === meta.id}
+                  onClick={() => {
+                    setProbe({});
+                    setSource(meta.id);
+                  }}
+                  className={cn(
+                    "cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                    source === meta.id
+                      ? "bg-[var(--surface-raised)] text-[var(--foreground)] shadow-[0_0_0_1px_var(--border-hairline)]"
+                      : "text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+                  )}
+                >
+                  {meta.label}
+                </button>
+              ))}
+            </div>
             <div
               className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-0.5"
               role="group"
@@ -393,6 +423,7 @@ export function UsageView({
 
         {/* ---- Tokens tab ---- */}
         {tab === "tokens" ? (
+          <BlockErrorBoundary key={`tokens:${range}:${source}`} label="Could not render Tokens usage view">
           <div role="tabpanel" id="usage-panel-tokens" aria-labelledby="usage-tab-tokens" className="flex flex-col gap-5">
             {summaryState === "loading" && !summary ? (
               <LoadingBlocks label="Aggregating persisted usage events…" />
@@ -456,10 +487,12 @@ export function UsageView({
               </>
             ) : null}
           </div>
+          </BlockErrorBoundary>
         ) : null}
 
         {/* ---- Cost tab ---- */}
         {tab === "cost" ? (
+          <BlockErrorBoundary key={`cost:${range}:${source}`} label="Could not render Cost usage view">
           <div role="tabpanel" id="usage-panel-cost" aria-labelledby="usage-tab-cost" className="flex flex-col gap-5">
             {summaryState === "loading" && !summary ? (
               <LoadingBlocks label="Aggregating persisted usage events…" />
@@ -523,10 +556,12 @@ export function UsageView({
               </>
             ) : null}
           </div>
+          </BlockErrorBoundary>
         ) : null}
 
         {/* ---- Limits tab ---- */}
         {tab === "limits" ? (
+          <BlockErrorBoundary key="limits" label="Could not render Limits usage view">
           <div role="tabpanel" id="usage-panel-limits" aria-labelledby="usage-tab-limits" className="flex flex-col gap-5">
             <UsageKpiStrip items={limitsKpis} />
             <section aria-label="Provider accounts and quotas">
@@ -550,6 +585,7 @@ export function UsageView({
               </div>
             </section>
           </div>
+          </BlockErrorBoundary>
         ) : null}
       </div>
     </div>

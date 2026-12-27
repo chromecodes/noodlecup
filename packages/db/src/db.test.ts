@@ -197,17 +197,35 @@ describe("db repositories", () => {
     expect(sum7.overall.inputTokens).toBe(307);
     expect(sum7.buckets).toHaveLength(7);
     expect(sum7.granularity).toBe("day");
+    expect(sum7.heatmap.rows).toHaveLength(7);
+    expect(sum7.heatmap.cells.reduce((a, c) => a + c.eventCount, 0)).toBe(4);
+    expect(sum7.heatmap.cells.reduce((a, c) => a + (c.inputTokens ?? 0), 0)).toBe(307);
     const sum30 = repos.threadEvents.summarizeUsage({ ...computeUsageWindow("30d", now, 0), range: "30d", tzOffsetMin: 0 });
     expect(sum30.overall.eventCount).toBe(5); // + the 10-day-old event
     expect(sum30.overall.inputTokens).toBe(1307);
     expect(sum30.buckets).toHaveLength(30);
+    expect(sum30.heatmap.rows).toHaveLength(30);
+    expect(sum30.heatmap.cells.reduce((a, c) => a + c.eventCount, 0)).toBe(5);
+    expect(sum30.heatmap.cells.reduce((a, c) => a + (c.inputTokens ?? 0), 0)).toBe(1307);
 
-    // ---- 3d daily buckets + tzOffsetMin alignment ----
+    // ---- 3d daily buckets + full heatmap day-row padding + tzOffsetMin alignment ----
     const sum3 = repos.threadEvents.summarizeUsage({ ...computeUsageWindow("3d", now, 0), range: "3d", tzOffsetMin: 0 });
     expect(sum3.buckets).toHaveLength(3);
+    expect(sum3.heatmap.rows).toHaveLength(3);
+    expect(sum3.heatmap.cells.reduce((a, c) => a + c.eventCount, 0)).toBe(sum3.overall.eventCount);
     const sum3tz = repos.threadEvents.summarizeUsage({ ...computeUsageWindow("3d", now, -600), range: "3d", tzOffsetMin: -600 });
     expect(sum3tz.tzOffsetMin).toBe(-600);
     expect(sum3tz.buckets).toHaveLength(3);
+    expect(sum3tz.heatmap.rows).toHaveLength(3);
+
+    // ---- threads.listImportedSessionKeys returns only import:* keys ----
+    const imp = repos.threads.create({ projectId: proj.id, profileId: profA.id, title: "Imported" });
+    repos.threads.patch(imp.id, { harnessSessionId: "import:pi:abc-123" });
+    const native = repos.threads.create({ projectId: proj.id, profileId: profA.id, title: "Native" });
+    repos.threads.patch(native.id, { harnessSessionId: "native-sess-1" });
+    const keys = repos.threads.listImportedSessionKeys();
+    expect(keys.has("import:pi:abc-123")).toBe(true);
+    expect(keys.has("native-sess-1")).toBe(false);
 
     // ---- empty window: honest nulls, no fabricated rows ----
     const empty = repos.threadEvents.summarizeUsage({ sinceMs: now + 1000, untilMs: now + 2000, range: "24h", tzOffsetMin: 0 });

@@ -255,11 +255,12 @@ describe("server API + WS (mock bridge)", () => {
       addUsage({ type: "usage", inputTokens: 120, outputTokens: 60, costUsd: 0.03 }, now - 60_000);
       addUsage({ type: "usage", inputTokens: 30 }, now - 10 * 60_000); // costUsd absent → honest null
 
-      // 24h is deterministic: both events sit inside the rolling last 24h.
-      const r24 = await j("GET", "/api/usage/summary?range=24h");
+      // 24h is deterministic (source=noodlecup isolates SQLite rows from host sessions).
+      const r24 = await j("GET", "/api/usage/summary?range=24h&source=noodlecup");
       expect(r24.status).toBe(200);
       const s = r24.json;
       expect(s.range).toBe("24h");
+      expect(s.source).toBe("noodlecup");
       expect(s.granularity).toBe("hour");
       expect(s.overall).toMatchObject({ inputTokens: 150, outputTokens: 60, eventCount: 2, threadCount: 1, providerCount: 1 });
       expect(s.overall.costUsd).toBeCloseTo(0.03, 10);
@@ -269,15 +270,17 @@ describe("server API + WS (mock bridge)", () => {
       expect(s.heatmap.cells.reduce((a: number, c: any) => a + c.eventCount, 0)).toBe(2);
       expect(s.byProvider).toHaveLength(1);
       expect(s.byProvider[0].profileId).toBe(profileId);
+      expect(s.byProvider[0].origin).toBe("noodlecup");
       expect(s.byModel).toHaveLength(1);
       expect(s.byModel[0].model).toBeNull(); // thread model unset → honest null
       expect(s.byThread[0].threadId).toBe(t.id);
       expect(s.byThread[0].title).toBe("UsageSummary");
+      expect(s.byThread[0].origin).toBe("noodlecup");
 
       // Every range answers 200 with the exact structure; bucket + heatmap
       // counts always reconcile with overall.eventCount.
       for (const range of ["1d", "3d", "7d", "30d"]) {
-        const res = await j("GET", `/api/usage/summary?range=${range}`);
+        const res = await j("GET", `/api/usage/summary?range=${range}&source=noodlecup`);
         expect(res.status).toBe(200);
         expect(res.json.range).toBe(range);
         expect(Array.isArray(res.json.buckets)).toBe(true);
@@ -285,25 +288,39 @@ describe("server API + WS (mock bridge)", () => {
         expect(res.json.heatmap.cells.reduce((a: number, c: any) => a + c.eventCount, 0)).toBe(res.json.overall.eventCount);
       }
 
+      // source=local and source=all both return 200 with source + localScan metadata.
+      const rLocal = await j("GET", "/api/usage/summary?range=7d&source=local");
+      expect(rLocal.status).toBe(200);
+      expect(rLocal.json.source).toBe("local");
+      expect(rLocal.json.localScan).toBeDefined();
+      expect(rLocal.json.byThread.every((r: any) => r.origin === "local")).toBe(true);
+
+      const rAll = await j("GET", "/api/usage/summary?range=7d&source=all");
+      expect(rAll.status).toBe(200);
+      expect(rAll.json.source).toBe("all");
+      expect(rAll.json.localScan).toBeDefined();
+      expect(rAll.json.overall.eventCount).toBeGreaterThanOrEqual(2);
+
       // 1d counts exactly the events at/after local midnight (server tz default).
       const day1Start = computeUsageWindow("1d", Date.now(), -new Date().getTimezoneOffset()).sinceMs;
       const expected1d = [now - 60_000, now - 10 * 60_000].filter((ts) => ts >= day1Start).length;
-      const r1 = await j("GET", "/api/usage/summary?range=1d");
+      const r1 = await j("GET", "/api/usage/summary?range=1d&source=noodlecup");
       expect(r1.json.overall.eventCount).toBe(expected1d);
 
-      // tzOffsetMin is honoured; invalid range/tz answer 400.
-      const rtz = await j("GET", "/api/usage/summary?range=7d&tzOffsetMin=330");
+      // tzOffsetMin is honoured; invalid range/tz/source answer 400.
+      const rtz = await j("GET", "/api/usage/summary?range=7d&tzOffsetMin=330&source=noodlecup");
       expect(rtz.status).toBe(200);
       expect(rtz.json.tzOffsetMin).toBe(330);
       expect((await j("GET", "/api/usage/summary?range=5d")).status).toBe(400);
       expect((await j("GET", "/api/usage/summary")).status).toBe(400);
       expect((await j("GET", "/api/usage/summary?range=7d&tzOffsetMin=abc")).status).toBe(400);
       expect((await j("GET", "/api/usage/summary?range=7d&tzOffsetMin=9999")).status).toBe(400);
+      expect((await j("GET", "/api/usage/summary?range=7d&source=invalid")).status).toBe(400);
     } finally {
       db2.close();
       await j("DELETE", `/api/threads/${t.id}`);
     }
-  });
+  }, 20_000);
 
   it("PATCH /api/threads/:id round-trips pinnedAt/archivedAt/lastReadAt/notificationLevel", async () => {
     const t = (await j("POST", "/api/threads", { projectId, profileId, title: "PatchFlags" })).json;

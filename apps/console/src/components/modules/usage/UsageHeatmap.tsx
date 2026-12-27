@@ -65,7 +65,7 @@ export function UsageHeatmap({
           No {metricLabel} reported by harnesses in this window — activity exists but {metricLabel} totals stay blank.
         </div>
       ) : null}
-      <div className="overflow-x-auto pb-1">
+      <div className={cn("overflow-x-auto pb-1", heatmap.rows.length > 10 && "max-h-[240px] overflow-y-auto pr-1")}>
         <div className="min-w-[560px]">
           {/* Hour header */}
           <div
@@ -106,7 +106,10 @@ export function UsageHeatmap({
                       key={hour}
                       role="img"
                       aria-label={ariaLabel}
-                      className="h-3.5 cursor-default rounded-[3px] transition-transform hover:scale-110"
+                      className={cn(
+                        "cursor-default rounded-[3px] transition-transform hover:scale-110",
+                        heatmap.rows.length > 14 ? "h-2.5" : "h-3.5",
+                      )}
                       style={{ background }}
                       onMouseEnter={(e) => {
                         if (cell) showTip(cell, row.label, row.weekday, e.currentTarget);
@@ -126,6 +129,26 @@ export function UsageHeatmap({
           ) : null}
         </div>
       </div>
+      {/* Intensity legend (zero hardcoded hex) */}
+      {heatmap.rows.length > 0 ? (
+        <div className="mt-2 flex items-center justify-end gap-1.5 text-[10px] text-[var(--subtle-foreground)]">
+          <span>Less</span>
+          {[0, 1, 2, 3, 4].map((tier) => (
+            <span
+              key={tier}
+              aria-hidden
+              className="inline-block h-2.5 w-2.5 rounded-[2px]"
+              style={{
+                background:
+                  tier === 0
+                    ? "var(--surface-recessed)"
+                    : `color-mix(in oklch, var(--primary) ${TIER_MIX[tier]}, transparent)`,
+              }}
+            />
+          ))}
+          <span>More</span>
+        </div>
+      ) : null}
       {/* Hover tooltip: exact date/hour, turns, tokens, cost */}
       {hover ? (
         <div

@@ -5,7 +5,7 @@ import { formatCostUsd, formatTokens } from "../../../lib/format.js";
 import { cn } from "../../../lib/cn.js";
 import { ProviderIcon } from "../../ProviderIcon.js";
 import { Input } from "../../ui/input.js";
-import { filterBreakdownRows, sortBreakdownRows, type UsageMetric } from "../../../lib/usageAnalytics.js";
+import { filterBreakdownRows, isLocalUsageThread, sortBreakdownRows, type UsageMetric } from "../../../lib/usageAnalytics.js";
 
 type SubTab = "thread" | "model" | "provider";
 
@@ -200,7 +200,8 @@ export function UsageBreakdownTable({
               rows.map((row, index) => {
                 const r = row as any;
                 const key = subTab === "thread" ? r.threadId : subTab === "model" ? `${r.model ?? "unknown"}:${r.harnessId}` : r.profileId;
-                const clickable = subTab === "thread";
+                const isLocal = subTab === "thread" ? isLocalUsageThread(r) : subTab === "provider" ? r.origin === "local" : false;
+                const clickable = subTab === "thread" && !isLocal;
                 return (
                   <tr
                     key={`${key}:${index}`}
@@ -209,14 +210,24 @@ export function UsageBreakdownTable({
                       "border-b border-[var(--border-hairline)] transition last:border-b-0",
                       clickable && "cursor-pointer hover:bg-[var(--state-hover)]",
                     )}
-                    title={clickable ? `Open thread: ${r.title}` : undefined}
+                    title={clickable ? `Open thread: ${r.title}` : isLocal ? "Read-only local session (not imported into Noodlecup)" : undefined}
                   >
                     {subTab === "thread" ? (
                       <>
-                        <td className="max-w-[220px] px-3 py-2">
+                        <td className="max-w-[260px] px-3 py-2">
                           <span className="flex items-center gap-1.5">
                             <ProviderIcon harnessId={r.harnessId} className="h-3 w-3 shrink-0 text-[var(--subtle-foreground)]" />
                             <span className="min-w-0 truncate font-medium text-[var(--foreground)]">{r.title}</span>
+                            <span
+                              className={cn(
+                                "shrink-0 rounded border px-1 py-0 text-[9px] font-medium uppercase tracking-wide",
+                                isLocal
+                                  ? "border-[var(--border-hairline)] bg-[var(--surface-recessed)] text-[var(--subtle-foreground)]"
+                                  : "border-[var(--border-hairline)] text-[var(--muted-foreground)]",
+                              )}
+                            >
+                              {isLocal ? "local" : "app"}
+                            </span>
                           </span>
                         </td>
                         <td className="hidden max-w-[140px] truncate px-3 py-2 text-[var(--muted-foreground)] md:table-cell">{r.modelLabel}</td>
@@ -234,10 +245,22 @@ export function UsageBreakdownTable({
                       </>
                     ) : (
                       <>
-                        <td className="max-w-[160px] px-3 py-2">
+                        <td className="max-w-[200px] px-3 py-2">
                           <span className="flex items-center gap-1.5">
                             <ProviderIcon harnessId={r.harnessId} className="h-3 w-3 shrink-0 text-[var(--subtle-foreground)]" />
                             <span className="min-w-0 truncate font-medium text-[var(--foreground)]">{r.profileName}</span>
+                            {r.origin ? (
+                              <span
+                                className={cn(
+                                  "shrink-0 rounded border px-1 py-0 text-[9px] font-medium uppercase tracking-wide",
+                                  isLocal
+                                    ? "border-[var(--border-hairline)] bg-[var(--surface-recessed)] text-[var(--subtle-foreground)]"
+                                    : "border-[var(--border-hairline)] text-[var(--muted-foreground)]",
+                                )}
+                              >
+                                {isLocal ? "local" : "app"}
+                              </span>
+                            ) : null}
                           </span>
                         </td>
                         <td className="px-3 py-2 text-[var(--muted-foreground)]">{r.harnessId}</td>
