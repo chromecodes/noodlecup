@@ -45,6 +45,11 @@ Scope: `packages/domain`, `packages/db`, `apps/server`, `apps/console`
 - Each discovered `bb` / `t3` root row includes real `subagentCount` (computed from the live DB) and `cwd` (from `project_sources` / `projection_projects`).
 - `POST /api/sessions/import` accepts optional `{ includeSubagents?: boolean, forkMode?: boolean }` (default `true`): returns `{ imported, skipped, failed, threadIds, subagentThreadIds, failures }`.
 - `ThreadImportSection` defaults status filter to `"all"` (showing live counts per status) and exposes a direct **`Sync subagents`** button on any already-imported row with `subagentCount > 0` (both on the row and inside the preview dialog), refreshing the workspace whenever `backfilledSubagents > 0`.
+
+## 7.1 Post-Merge Fixes (Tree Branch Visibility & Subagent Refresh Loop)
+
+1. **Subagent thread constantly refreshing:** `App.tsx` passed inline `onError` arrows into `RightPanelDeps`, changing `reportError` identity in `useThreadSession` on every parent render and re-firing the replay `useEffect` (wiping `thread`/`records` and refetching all events continuously). Fixed by holding `onError` in a ref inside `useThreadSession` (and stabilizing `App.tsx` callbacks) so the replay effect depends solely on `threadId`.
+2. **Invisible tree branch lines in thread nav view:** `--border-hairline` (`oklch(0.242)`) had only `~0.03` lightness delta against `--sidebar` (`oklch(0.210)`), and `Sidebar` drew only a bare `border-l` with no L/T elbows. Added `--tree-guide: color-mix(in oklch, var(--subtle-foreground) 48%, transparent)` in `theme.css`, extracted shared `TreeGuideCells` from `SubagentTree.tsx`, and reused it in `Sidebar.tsx` with `isLast` / `ancestorContinues` connectors.
 - `GET /api/sessions/import/preview?source=bb|t3&id=...` returns redacted timeline snippet + real child subagent tree list before importing.
 - In **Settings → Threads → Import** (`ThreadImportSection.tsx`):
   - Dynamic source pills automatically include `BB` and `T3 Code`.

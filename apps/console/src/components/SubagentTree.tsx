@@ -11,8 +11,39 @@ import { cn } from "../lib/cn.js";
 import { ProviderIcon } from "./ProviderIcon.js";
 import { Badge } from "./ui/badge.js";
 
-/** Hairline color token for the 1px connector segments (blueprint §7.3). */
-const GUIDE_LINE = "bg-[var(--border-hairline)]";
+/** Visible subtle zinc guide token for 1px tree connectors (blueprint §7.1). */
+export const GUIDE_LINE = "bg-[var(--tree-guide)]";
+
+/** Shared vertical + L/T elbow connector cells for recursive thread/subagent trees. */
+export function TreeGuideCells({
+  depth,
+  isLast,
+  ancestorContinues,
+}: {
+  depth: number;
+  isLast: boolean;
+  ancestorContinues: readonly boolean[];
+}) {
+  return (
+    <>
+      {ancestorContinues.map((continues, level) => (
+        <span key={level} aria-hidden className="relative w-4 shrink-0">
+          {continues ? <span className={cn("absolute inset-y-0 left-1/2 w-px", GUIDE_LINE)} /> : null}
+        </span>
+      ))}
+      {depth > 0 ? (
+        <span aria-hidden className="relative w-4 shrink-0">
+          {isLast ? (
+            <span className={cn("absolute left-1/2 top-0 h-1/2 w-px", GUIDE_LINE)} />
+          ) : (
+            <span className={cn("absolute inset-y-0 left-1/2 w-px", GUIDE_LINE)} />
+          )}
+          <span className={cn("absolute left-1/2 top-1/2 h-px w-1/2", GUIDE_LINE)} />
+        </span>
+      ) : null}
+    </>
+  );
+}
 
 /** Status → token dot class (pulsing when running) — shared across subagent UIs. */
 export function subagentStatusDotClass(status: string): string {
@@ -133,23 +164,7 @@ export function SubagentTree({
           const forkLabel = subagentForkSourceLabel(item.forkSourceJson);
           return (
             <div key={item.id} className="group/row flex items-stretch">
-              {/* Vertical guide cells: one per ancestor level (§7.2 metadata) */}
-              {ancestorContinues.map((continues, level) => (
-                <span key={level} aria-hidden className="relative w-4 shrink-0">
-                  {continues ? <span className={cn("absolute inset-y-0 left-1/2 w-px", GUIDE_LINE)} /> : null}
-                </span>
-              ))}
-              {/* Elbow cell connecting this row to its parent's guide */}
-              {depth > 0 ? (
-                <span aria-hidden className="relative w-4 shrink-0">
-                  {isLast ? (
-                    <span className={cn("absolute left-1/2 top-0 h-1/2 w-px", GUIDE_LINE)} />
-                  ) : (
-                    <span className={cn("absolute inset-y-0 left-1/2 w-px", GUIDE_LINE)} />
-                  )}
-                  <span className={cn("absolute left-1/2 top-1/2 h-px w-1/2", GUIDE_LINE)} />
-                </span>
-              ) : null}
+              <TreeGuideCells depth={depth} isLast={isLast} ancestorContinues={ancestorContinues} />
               {/* Chevron only on expandable rows; spacer keeps siblings aligned */}
               {node.hasChildren ? (
                 <button

@@ -32,6 +32,7 @@ import {
   type GroupActivity,
   type SidebarFilters,
 } from "../lib/sidebar.js";
+import { TreeGuideCells } from "./SubagentTree.js";
 import {
   filterThreads,
   hasActiveThreadFilter,
@@ -423,42 +424,50 @@ export function Sidebar({
 
   const renderThreadTreeList = (list: readonly ThreadRecord[]) => {
     const { roots, childrenByParent } = buildThreadTree(list);
-    const renderNode = (node: ThreadRecord, visited: Set<string>): ReactNode => {
+    const renderNode = (
+      node: ThreadRecord,
+      visited: Set<string>,
+      depth: number,
+      isLast: boolean,
+      ancestorContinues: boolean[],
+    ): ReactNode => {
       if (visited.has(node.id)) return null;
       visited.add(node.id);
       const kids = childrenByParent.get(node.id) ?? [];
       const expanded = expandedParents.has(node.id);
+      const nextAncestorContinues = depth > 0 ? [...ancestorContinues, !isLast] : ancestorContinues;
       return (
         <div key={node.id}>
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-stretch gap-0.5">
+            <TreeGuideCells depth={depth} isLast={isLast} ancestorContinues={ancestorContinues} />
             {kids.length > 0 ? (
               <button
                 type="button"
                 onClick={() => toggleParent(node.id)}
                 aria-expanded={expanded}
                 aria-label={`${expanded ? "Collapse" : "Expand"} ${kids.length} subagent thread${kids.length === 1 ? "" : "s"}`}
-                className="inline-flex h-5 w-4 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--subtle-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
+                className="inline-flex w-4 shrink-0 cursor-pointer items-center justify-center self-center rounded py-1 text-[var(--subtle-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]"
               >
                 {expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
               </button>
             ) : (
               // Childless nodes keep a chevron-sized spacer so siblings align.
-              <span aria-hidden className="h-5 w-4 shrink-0" />
+              <span aria-hidden className="w-4 shrink-0" />
             )}
             <div className="min-w-0 flex-1">{renderThreadRow(node)}</div>
           </div>
           {kids.length > 0 && expanded ? (
-            // Per-level vertical guide starts under the chevron center
-            // (chevron w-4 → ml-2), matching the SubagentTree connectors.
-            <div className="ml-2 mt-0.5 space-y-0.5 border-l border-[var(--border-hairline)] pl-1">
-              {kids.map((child) => renderNode(child, visited))}
+            <div>
+              {kids.map((child, idx) =>
+                renderNode(child, visited, depth + 1, idx === kids.length - 1, nextAncestorContinues),
+              )}
             </div>
           ) : null}
         </div>
       );
     };
     const visited = new Set<string>();
-    return roots.map((r) => renderNode(r, visited));
+    return roots.map((r, idx) => renderNode(r, visited, 0, idx === roots.length - 1, []));
   };
 
   if (collapsed) {

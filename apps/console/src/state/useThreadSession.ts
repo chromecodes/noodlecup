@@ -33,13 +33,14 @@ export function useThreadSession(threadId: string | null, onError?: (message: st
   const [wsState, setWsState] = useState<WsState>("connecting");
   const wsRef = useRef<WebSocket | null>(null);
   const lastSeqRef = useRef(0);
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
 
-  const reportError = useCallback(
-    (message: string) => {
-      if (onError) onError(message);
-    },
-    [onError],
-  );
+  // Keep reportError referentially stable so parent re-renders (inline onError
+  // arrows, polls, WS ticks) never wipe and re-fetch the focused subagent thread.
+  const reportError = useCallback((message: string) => {
+    onErrorRef.current?.(message);
+  }, []);
 
   const isRunning = thread?.status === "running";
   const timeline = useMemo(() => foldTimeline(records, isRunning), [records, isRunning]);

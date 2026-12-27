@@ -38,6 +38,7 @@
   --border: oklch(0.915 0.004 286.32);
   --border-hairline: oklch(0.915 0.004 286.32);
   --border-seam: oklch(0.915 0.004 286.32);
+  --tree-guide: color-mix(in oklch, var(--subtle-foreground) 52%, transparent);
   --input: oklch(0.915 0.004 286.32);
 
   /* Sidebar */
@@ -99,6 +100,7 @@
   --border: oklch(0.242 0.006 286.0);
   --border-hairline: oklch(0.242 0.006 286.0);
   --border-seam: oklch(0.242 0.006 286.0);
+  --tree-guide: color-mix(in oklch, var(--subtle-foreground) 48%, transparent);
   --sidebar-border: oklch(0.242 0.006 286.0);
   --input: oklch(0.242 0.006 286.0);
 
