@@ -326,7 +326,7 @@ export function pickVariantIconFile(
   if (!bodies || bodies.size === 0) return iconFile;
   const stem = iconFile.replace(/\.svg$/, "");
   const match = TYPE_STEM_RE.exec(stem);
-  if (!match) return iconFile;
+  if (!match || !match[1] || !match[2]) return iconFile;
   const kind = match[1];
   const rest = match[2];
   const isLight = rest.startsWith("light_");
