@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type WheelEvent as ReactWheelEvent } from "react";
-import { AlertTriangle, ArrowDown, ArrowLeftRight, Check, Code2, Loader2, PencilLine, RotateCcw, ShieldAlert, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeftRight, Check, Code2, Info, Loader2, PencilLine, RotateCcw, ShieldAlert, X } from "lucide-react";
 import type { ThreadEventRecord } from "@noodlecup/domain";
 import { groupTimelineForDisplay, type DisplayTimelineItem, type TimelineItem } from "../lib/timeline.js";
 import {
@@ -56,6 +56,8 @@ function itemSearchText(item: DisplayTimelineItem): string {
       return `context compaction ${item.status}`;
     case "handoff":
       return `handoff to ${item.profileName}`;
+    case "notice":
+      return item.text;
     case "process_loop":
       return item.steps
         .map((step) => {
@@ -281,6 +283,7 @@ export function Timeline({
   onOpenFileReference,
   onOpenThread,
   onOpenUrl,
+  threadError,
   hasMoreEarlier = false,
   loadingEarlier = false,
   lazyNotice = null,
@@ -324,6 +327,8 @@ export function Timeline({
   onOpenThread?: (threadId: string) => void;
   /** Opens clicked `http(s)` / `//` links in the right-panel in-app Browser tab. */
   onOpenUrl?: (url: string) => void;
+  /** Fallback error message from `thread.lastError` when status is `error`. */
+  threadError?: string | null;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const displayItems = useMemo(() => groupTimelineForDisplay(items), [items]);
@@ -980,11 +985,34 @@ export function Timeline({
                         return <CompactionRow item={item} />;
                       case "handoff":
                         return <HandoffRow item={item} />;
+                      case "notice":
+                        return (
+                          <div className="flex items-center gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-xs text-[var(--muted-foreground)]">
+                            {item.status === "error" ? (
+                              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--destructive-text)]" aria-hidden />
+                            ) : (
+                              <Info className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                            )}
+                            <span>{item.text}</span>
+                          </div>
+                        );
                     }
                   })()}
                 </div>
               );
             })}
+            {threadError && !visibleItems.some((it) => it.kind === "error" && it.message === threadError) ? (
+              <Alert variant="destructive" className="text-sm">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  <FileReferenceText
+                    text={threadError}
+                    {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
+                    {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
+                  />
+                </span>
+              </Alert>
+            ) : null}
             {showRetry ? (
               <div className="flex justify-center pt-1">
                 <Button variant="secondary" size="sm" onClick={() => onRetry?.()}>

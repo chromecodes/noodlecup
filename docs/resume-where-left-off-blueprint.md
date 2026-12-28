@@ -36,3 +36,16 @@ Status: **Implemented**
   - `apps/console/src/lib/workspacePrefs.test.ts` (storage read/write, corrupt/unavailable storage, deleted-thread fallback).
   - `apps/server/src/runtime/session-manager.test.ts` (or dedicated test in `apps/server/src/runtime/session-resume.test.ts`) verifying parent-before-subagent resume order, skipping archived/snoozed/already-live threads, and honest `idle` downgrade on `needs_auth` profiles.
 - Full verification: `pnpm -r build && pnpm -r typecheck && pnpm test && pnpm --filter @noodlecup/desktop run pack`.
+
+## 4. Addendum — Shutdown Status Wipe & Invisible Status/Error Notices
+Live inspection of `~/.noodlecup/noodlecup.db` (`5e9373fc`, `PI782`, `18:31:30–18:31:35`) revealed three root causes:
+1. **`closeAll()` wiped `status: "running"` → `"idle"` on shutdown:**
+   - Killing child processes during `SessionManager.closeAll()` resolved `sendMessage()`, whose `finally` block patched `threads.status` to `"idle"` before exit — so `resumeRunningThreads()` saw zero running threads on the next launch.
+   - Fix: set `shuttingDown = true` at the start of `closeAll()`, suppress teardown `"error"`/`"status"` writes in `handleEvent()`, and skip the `status: "idle"` patch in `sendMessage()`'s `finally` block while `shuttingDown` is true.
+2. **Silent error swallowing in `resumeRunningThreads()`:**
+   - A thrown `sendMessage` inside `resumeRunningThreads()` was caught with an empty `catch {}`.
+   - Fix: append an honest `{ type: "error", message: ... }` event, patch `status: "error", lastError`, and emit `onThreadUpdated`.
+3. **Invisible `status.detail` notices and missing `lastError` fallback:**
+   - `NormalizedEventSchema`'s `status` variant lacked optional `detail?: string`, and `foldTimeline()` discarded every `status` event's `detail`.
+   - `Timeline.tsx` did not display `activeThread.lastError` if the corresponding `error` event was outside the lazy window or absent.
+   - Fix: add optional `detail` to `status` schema, emit a `notice` `TimelineItem` when `status.detail` is present, render it cleanly in `Timeline.tsx`, and render a fallback destructive `Alert` for `threadError` when not already shown by the last `error` row.

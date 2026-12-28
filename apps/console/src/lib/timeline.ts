@@ -10,6 +10,7 @@ export type TimelineItem =
   | { kind: "error"; key: string; message: string }
   | { kind: "compaction"; key: string; compactionId?: string; status: "started" | "in_progress" | "completed" | "failed" | "cancelled"; error?: string }
   | { kind: "handoff"; key: string; profileName: string }
+  | { kind: "notice"; key: string; text: string; status: "idle" | "running" | "error"; seq?: number; at?: number }
   /** Phase T9.1 — sandboxed HTML artifact rendered by `HtmlArtifactCard`. */
   | { kind: "html_artifact"; key: string; artifactId: string; title: string; previewUrl: string; heightPx?: number | null; seq?: number; at?: number };
 
@@ -202,6 +203,16 @@ export function foldTimeline(records: ThreadEventRecord[], isRunning: boolean): 
         if (e.status !== "running") {
           settleThinking();
           settleAssistant();
+        }
+        if (typeof e.detail === "string" && e.detail.trim().length > 0) {
+          items.push({
+            kind: "notice",
+            key: `s${r.seq}`,
+            text: e.detail.trim(),
+            status: e.status,
+            seq: r.seq,
+            at: r.createdAt,
+          });
         }
         break;
       case "context_usage":

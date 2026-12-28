@@ -102,4 +102,78 @@ describe("SessionManager.resumeRunningThreads", () => {
     await manager.closeAll();
     db.close();
   });
+
+  it("preserves status=running across closeAll() shutdown so the next boot can resume", async () => {
+    const db = openDb(":memory:");
+    const repos = createRepositories(db);
+    const profile = repos.profiles.create({ name: "OK", harnessId: "mock", authMethod: "api_key" });
+    repos.profiles.patch(profile.id, { status: "ready" });
+    const thread = repos.threads.create({ profileId: profile.id, title: "Long Turn" });
+
+    let releaseTurn!: () => void;
+    const bridge: HarnessBridge = {
+      harnessId: "mock",
+      displayName: "Mock",
+      capabilities: () => ({ manualCompaction: false, contextUsage: false, fork: false, editMessage: false }),
+      authMethods: () => [],
+      startLogin() { throw new Error("not used"); },
+      async discover() { return { installed: true, authenticated: true, models: [], efforts: [], quota: null, checkedAt: Date.now() }; },
+      async openSession() {
+        const listeners = new Set<(ev: NormalizedEvent) => void>();
+        return {
+          sessionId: "sess_shutdown",
+          onEvent(cb) { listeners.add(cb); return () => listeners.delete(cb); },
+          async sendMessage() {
+            await new Promise<void>((resolve) => { releaseTurn = resolve; });
+          },
+          async cancel() {},
+          async respondPermission() {},
+          async close() {
+            // Simulate harness emitting idle/error while being torn down.
+            for (const cb of listeners) cb({ type: "status", status: "idle" });
+            releaseTurn?.();
+          },
+        };
+      },
+    };
+
+    const manager = new SessionManager(repos, () => bridge, () => ({}), () => {});
+    await manager.sendMessage(thread.id, "working...");
+    expect(repos.threads.get(thread.id)?.status).toBe("running");
+
+    await manager.closeAll();
+    // Wait a microtask so sendMessage's finally block completes.
+    await new Promise((r) => setTimeout(r, 10));
+    expect(repos.threads.get(thread.id)?.status).toBe("running");
+    db.close();
+  });
+
+  it("records a visible error event when resumeRunningThreads fails to launch a session", async () => {
+    const db = openDb(":memory:");
+    const repos = createRepositories(db);
+    const profile = repos.profiles.create({ name: "Flaky", harnessId: "mock", authMethod: "api_key" });
+    repos.profiles.patch(profile.id, { status: "ready" });
+    const thread = repos.threads.create({ profileId: profile.id, title: "Fail Resume" });
+    repos.threads.patch(thread.id, { status: "running" });
+
+    const failingBridge: HarnessBridge = {
+      harnessId: "mock",
+      displayName: "Mock",
+      capabilities: () => ({ manualCompaction: false, contextUsage: false, fork: false, editMessage: false }),
+      authMethods: () => [],
+      startLogin() { throw new Error("not used"); },
+      async discover() { return { installed: true, authenticated: true, models: [], efforts: [], quota: null, checkedAt: Date.now() }; },
+      async openSession() { throw new Error("boom on reopen"); },
+    };
+
+    const manager = new SessionManager(repos, () => failingBridge, () => ({}), () => {});
+    const res = await manager.resumeRunningThreads({ forceInTest: true });
+    expect(res.failed).toEqual([thread.id]);
+    expect(repos.threads.get(thread.id)?.status).toBe("error");
+    expect(repos.threads.get(thread.id)?.lastError).toContain("boom on reopen");
+    const events = repos.threadEvents.listByThread(thread.id);
+    expect(events.some((e) => e.type === "error" && e.payloadJson.includes("boom on reopen"))).toBe(true);
+    await manager.closeAll();
+    db.close();
+  });
 });

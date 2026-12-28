@@ -182,6 +182,7 @@ export function ParallelChatTab({
           {...(handleOpenFileReference ? { onOpenFileReference: handleOpenFileReference } : {})}
           {...(onOpenThread ? { onOpenThread } : {})}
           {...(onOpenUrl ? { onOpenUrl } : {})}
+          threadError={session.thread?.status === "error" ? session.thread.lastError : null}
         />
         {session.thread ? (
           <>

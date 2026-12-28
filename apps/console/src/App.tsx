@@ -1142,6 +1142,7 @@ export function App() {
             onOpenFileReference={handleOpenFileReference}
             onOpenThread={handleSelectThread}
             onOpenUrl={handleOpenUrlInBrowser}
+            threadError={ws.activeThread.status === "error" ? ws.activeThread.lastError : null}
           />
         </BlockErrorBoundary>
         <MessageQueueBar

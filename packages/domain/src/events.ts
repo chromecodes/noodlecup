@@ -36,6 +36,7 @@ export const NormalizedEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("status"),
     status: z.enum(["idle", "running", "error"]),
+    detail: z.string().optional(),
   }),
   /**
    * Calm compaction lifecycle row (blueprint §3B). Bridges must NEVER surface

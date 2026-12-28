@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupTimelineForDisplay, type TimelineItem } from "./timeline.js";
+import { foldTimeline, groupTimelineForDisplay, type TimelineItem } from "./timeline.js";
 
 const user = (key: string): Extract<TimelineItem, { kind: "user" }> => ({ kind: "user", key, text: "hi" });
 const assistant = (key: string): Extract<TimelineItem, { kind: "assistant" }> => ({ kind: "assistant", key, text: "answer", streaming: false });
@@ -119,5 +119,43 @@ describe("groupTimelineForDisplay", () => {
     const out = groupTimelineForDisplay([thinking("s1"), tool("s2"), decidedPermission("s3", "allow")]);
     const loop = out[0] as Extract<(typeof out)[number], { kind: "process_loop" }>;
     expect(loop.streaming).toBe(false);
+  });
+});
+
+describe("foldTimeline status notices", () => {
+  it("surfaces status events with detail text as visible notice rows and skips bare status", () => {
+    const items = foldTimeline(
+      [
+        {
+          id: "e1",
+          threadId: "t1",
+          seq: 1,
+          actorId: "system",
+          type: "status",
+          payloadJson: JSON.stringify({ type: "status", status: "running" }),
+          createdAt: 100,
+        },
+        {
+          id: "e2",
+          threadId: "t1",
+          seq: 2,
+          actorId: "system",
+          type: "status",
+          payloadJson: JSON.stringify({
+            type: "status",
+            status: "running",
+            detail: "App restarted — auto-resuming interrupted turn.",
+          }),
+          createdAt: 200,
+        },
+      ],
+      true,
+    );
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      kind: "notice",
+      text: "App restarted — auto-resuming interrupted turn.",
+      status: "running",
+    });
   });
 });

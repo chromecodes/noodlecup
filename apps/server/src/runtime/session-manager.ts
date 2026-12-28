@@ -78,6 +78,8 @@ interface LiveSession {
 export class SessionManager {
   private sessions = new Map<string, LiveSession>();
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  /** True once `closeAll()` begins so teardown never overwrites `running` status in SQLite. */
+  private shuttingDown = false;
 
   constructor(
     private repos: Repositories,
@@ -228,6 +230,7 @@ export class SessionManager {
       return;
     }
     if (event.type === "status") {
+      if (this.shuttingDown && event.status !== "running") return;
       if (event.status === "running") {
         live.errored = false;
         live.cancelled = false;
@@ -242,6 +245,7 @@ export class SessionManager {
       live.running = event.status === "running";
     }
     if (event.type === "error") {
+      if (this.shuttingDown) return;
       live.errored = true;
       this.repos.threads.patch(threadId, { status: "error", lastError: event.message });
     }
@@ -559,7 +563,9 @@ export class SessionManager {
         live.running = false;
         live.lastActivityAt = Date.now();
         const t = this.repos.threads.get(threadId);
-        if (t && t.status === "running" && !live.errored) {
+        // Preserve `status: "running"` during intentional shutdown so the next
+        // launch's `resumeRunningThreads()` finds and resumes this turn.
+        if (!this.shuttingDown && t && t.status === "running" && !live.errored) {
           this.repos.threads.patch(threadId, { status: "idle" });
         }
         try {
@@ -820,6 +826,7 @@ export class SessionManager {
   }
 
   async closeAll(): Promise<void> {
+    this.shuttingDown = true;
     if (this.sweepTimer) { clearInterval(this.sweepTimer); this.sweepTimer = null; }
     for (const threadId of [...this.sessions.keys()]) await this.close(threadId);
   }
@@ -881,11 +888,16 @@ export class SessionManager {
           type: "status",
           status: "running",
           detail: "App restarted — auto-resuming interrupted turn.",
-        } as unknown as NormalizedEvent);
+        });
         this.onPersisted(ev);
         await this.sendMessage(thread.id, AUTO_RESTART_RESUME_PROMPT);
         resumed.push(thread.id);
-      } catch {
+      } catch (e) {
+        const msg = `Auto-resume failed: ${e instanceof Error ? e.message : String(e)}`;
+        const errRec = this.repos.threadEvents.append(thread.id, "system", { type: "error", message: msg });
+        this.onPersisted(errRec);
+        const patched = this.repos.threads.patch(thread.id, { status: "error", lastError: msg });
+        this.emitThreadUpdated(patched);
         failed.push(thread.id);
       }
     }
