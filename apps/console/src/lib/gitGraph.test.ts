@@ -3,20 +3,28 @@ import type { GitCommitNode, GitRef, GitStatus, GitWorktreeInfo, ProjectRecord }
 import {
   assignGitGraphLanes,
   authorInitials,
+  buildWorktreeOverlay,
   filterCommits,
   filterGitProjects,
+  formatAheadBehind,
   formatRelativeTime,
   GRAPH_LANE_COLOR_VARS,
   groupWorktreesByBranch,
   laneColorVar,
   matchWorktreeProject,
+  mergeFlowLabel,
+  orderBranchLegendBranches,
   partitionGitProjects,
   pinnedBranchesKey,
+  pullRequestForBranch,
+  pullRequestForMergeCommit,
   readGitGraphStyle,
   readPinnedBranches,
   simplifyGitGraphRows,
   sortBranchesPinnedFirst,
   splitUnifiedPatchByFile,
+  traceBranchLineage,
+  worktreeBasename,
   writeGitGraphStyle,
   writePinnedBranches,
   type GitGraphStorage,
@@ -470,5 +478,139 @@ describe("splitUnifiedPatchByFile + authorInitials", () => {
     expect(authorInitials("ada byron lovelace")).toBe("AL");
     expect(authorInitials("  Bob ")).toBe("BO");
     expect(authorInitials("")).toBe("?");
+  });
+});
+
+// ---- Addendum §3: ahead/behind, lineage, merge labels, worktree overlay ----
+
+describe("formatAheadBehind", () => {
+  it("formats ahead-only, behind-only, both, and even", () => {
+    expect(formatAheadBehind(3, 0)).toBe("↑3");
+    expect(formatAheadBehind(0, 2)).toBe("↓2");
+    expect(formatAheadBehind(3, 2)).toBe("↑3 ↓2");
+    expect(formatAheadBehind(0, 0)).toBe("=");
+  });
+
+  it("sanitizes negative, fractional, and non-finite counts", () => {
+    expect(formatAheadBehind(-1, 0)).toBe("=");
+    expect(formatAheadBehind(2.9, 0)).toBe("↑2");
+    expect(formatAheadBehind(Number.NaN, Number.POSITIVE_INFINITY)).toBe("=");
+  });
+});
+
+describe("traceBranchLineage", () => {
+  it("traces an unmerged branch back to its fork point on the base spine", () => {
+    const commits = [
+      makeCommit("f2", ["f1"], [{ kind: "branch", name: "feature" }], { subject: "feat 2" }),
+      makeCommit("m2", ["a"], [{ kind: "branch", name: "main" }], { subject: "main 2" }),
+      makeCommit("f1", ["a"], [], { subject: "feat 1" }),
+      makeCommit("a", ["p"], [], { subject: "fork point" }),
+      makeCommit("p", [], [], { subject: "root" }),
+    ];
+    const lineage = traceBranchLineage(commits, "feature", { baseBranch: "main" });
+    expect([...lineage.commitHashes].sort()).toEqual(["a", "f1", "f2"]);
+    expect(lineage.edgeKeys).toContain("f2->f1");
+    expect(lineage.edgeKeys).toContain("f1->a");
+    expect(lineage.edgeKeys.has("a->p")).toBe(false); // base spine beyond the fork stays dim
+    expect(lineage.commitHashes.has("m2")).toBe(false);
+  });
+
+  it("includes the merge-back commit for an already-merged branch", () => {
+    const commits = [
+      makeCommit("M", ["A", "B"], [{ kind: "branch", name: "main" }], { subject: "merge feature" }),
+      makeCommit("B", ["A"], [{ kind: "branch", name: "feature" }], { subject: "feature work" }),
+      makeCommit("A", ["P"], [], { subject: "main work" }),
+      makeCommit("P", [], [], { subject: "root" }),
+    ];
+    const lineage = traceBranchLineage(commits, "feature", { baseBranch: "main" });
+    expect(lineage.commitHashes.has("B")).toBe(true);
+    expect(lineage.commitHashes.has("M")).toBe(true); // merged back in here
+    expect(lineage.edgeKeys).toContain("M->B");
+    expect(lineage.edgeKeys).toContain("B->A");
+    expect(lineage.commitHashes.has("P")).toBe(false);
+  });
+
+  it("follows the first-parent spine when the base branch itself is focused", () => {
+    const commits = [
+      makeCommit("M", ["A", "B"], [{ kind: "branch", name: "main" }]),
+      makeCommit("B", ["A"], [{ kind: "branch", name: "feature" }]),
+      makeCommit("A", ["P"]),
+      makeCommit("P", []),
+    ];
+    const lineage = traceBranchLineage(commits, "main", { baseBranch: "main" });
+    expect([...lineage.commitHashes].sort()).toEqual(["A", "M", "P"]);
+    expect(lineage.edgeKeys).toContain("M->A");
+    expect(lineage.edgeKeys.has("M->B")).toBe(false);
+  });
+
+  it("returns empty sets for unknown refs and empty input", () => {
+    expect(traceBranchLineage([], "feature").commitHashes.size).toBe(0);
+    const lineage = traceBranchLineage([makeCommit("a", [])], "nope");
+    expect(lineage.commitHashes.size).toBe(0);
+    expect(lineage.edgeKeys.size).toBe(0);
+  });
+});
+
+describe("mergeFlowLabel", () => {
+  it("names source and target refs when both are derivable", () => {
+    const commits = [
+      makeCommit("M", ["A", "B"], [{ kind: "branch", name: "main" }]),
+      makeCommit("B", ["A"], [{ kind: "branch", name: "feature" }]),
+      makeCommit("A", ["P"]),
+      makeCommit("P", []),
+    ];
+    expect(mergeFlowLabel(commits[0]!, commits)).toBe("merged feature → main");
+  });
+
+  it("falls back to real parent hashes when refs are unknown", () => {
+    const merge = { parents: ["aaaaaaa1111", "bbbbbbb2222"], refs: [] };
+    expect(mergeFlowLabel(merge)).toBe("2 parents: aaaaaaa + bbbbbbb");
+  });
+
+  it("returns null for non-merge commits", () => {
+    expect(mergeFlowLabel({ parents: ["a"], refs: [] })).toBeNull();
+    expect(mergeFlowLabel({ parents: [], refs: [] })).toBeNull();
+  });
+});
+
+describe("buildWorktreeOverlay + worktreeBasename", () => {
+  it("maps each worktree to its lane color, short SHA, and state", () => {
+    const worktrees = [
+      makeWorktree({ path: "/repos/main", branch: "main", isMain: true }),
+      makeWorktree({ path: "/repos/wt-feature", branch: "feature", isMain: false, locked: true, lockReason: "busy" }),
+      makeWorktree({ path: "/repos/detached", branch: null, detached: true, isMain: false, prunable: true }),
+    ];
+    const overlay = buildWorktreeOverlay(worktrees, ["main", "feature"], new Map([["feature", "var(--chart-success)"]]));
+    expect(overlay[0]).toMatchObject({ branch: "main", kind: "main", isMain: true, shortHead: "aaaaaaa" });
+    expect(overlay[1]).toMatchObject({ branch: "feature", kind: "linked", colorVar: "var(--chart-success)", locked: true, lockReason: "busy" });
+    expect(overlay[2]).toMatchObject({ branch: null, kind: "linked", prunable: true, detached: true });
+    expect(worktreeBasename("/repos/wt-feature")).toBe("wt-feature");
+    expect(worktreeBasename("/repos/wt-feature/")).toBe("wt-feature");
+    expect(worktreeBasename("/")).toBe("/");
+  });
+});
+
+describe("orderBranchLegendBranches + PR matching helpers", () => {
+  it("orders HEAD/base first, then pinned, then worktree branches", () => {
+    const ordered = orderBranchLegendBranches(["dev", "feature", "main", "spike"], {
+      currentBranch: "dev",
+      baseBranch: "main",
+      pinnedBranches: ["spike"],
+      worktreeBranches: ["feature"],
+    });
+    expect(ordered).toEqual(["dev", "main", "spike", "feature"]);
+    expect(orderBranchLegendBranches(["a", "a", "b"], {})).toEqual(["a", "b"]);
+  });
+
+  it("prefers OPEN PRs for a branch and matches merge commits by OID", () => {
+    const prs = [
+      { number: 7, title: "t", state: "MERGED" as const, isDraft: false, headRefName: "feature", baseRefName: "main", url: null, mergeCommitOid: "abc1234deadbeef", author: null, updatedAt: null },
+      { number: 9, title: "u", state: "OPEN" as const, isDraft: false, headRefName: "feature", baseRefName: "main", url: null, mergeCommitOid: null, author: null, updatedAt: null },
+    ];
+    expect(pullRequestForBranch(prs, "feature")?.number).toBe(9);
+    expect(pullRequestForBranch(prs, "other")).toBeNull();
+    expect(pullRequestForBranch(null, "feature")).toBeNull();
+    expect(pullRequestForMergeCommit(prs, "ABC1234DEADBEEF")?.number).toBe(7);
+    expect(pullRequestForMergeCommit(prs, "zzz")).toBeNull();
   });
 });

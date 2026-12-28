@@ -164,6 +164,7 @@ import {
   getProjectGitInfo,
   isCleanWorkingTree,
   listProjectGitBranches,
+  listProjectPullRequests,
   pushBranch,
   stagePaths,
   unstagePaths,
@@ -1230,6 +1231,20 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     });
     if (!result.ok) return reply.code(400).send(bad(400, result.error));
     return result.graph;
+  });
+
+  // Pull requests for a project root (read-only `gh pr list`, 60s cache):
+  // honest `{ available: false, reason }` when gh is missing/unauthenticated
+  // or the repo is not on GitHub — PRs are never fabricated.
+  app.get("/api/projects/:id/git/prs", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const query = req.query as { refresh?: string };
+    if (query.refresh !== undefined && query.refresh !== "" && query.refresh !== "0" && query.refresh !== "1") {
+      return reply.code(400).send(bad(400, "invalid refresh: use 0 or 1"));
+    }
+    return listProjectPullRequests(project.rootPath, { refresh: query.refresh === "1" });
   });
 
   // Single-commit detail: metadata, refs, changed files, bounded patch.

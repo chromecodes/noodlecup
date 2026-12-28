@@ -1,4 +1,4 @@
-import type { GitCommitNode, GitStatus, GitWorktreeInfo, ProjectRecord } from "@noodlecup/domain";
+import type { GitCommitNode, GitPullRequest, GitStatus, GitWorktreeInfo, ProjectRecord } from "@noodlecup/domain";
 
 /**
  * Pure, React-free helpers for the Git module's nav filtering and history
@@ -474,4 +474,284 @@ export function authorInitials(name: string): string {
   if (parts.length === 0) return "?";
   if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
   return `${parts[0]!.charAt(0)}${parts[parts.length - 1]!.charAt(0)}`.toUpperCase();
+}
+
+// ---- Branch legend, lineage, merges, worktrees & PRs (Addendum §3) ----
+
+function sanitizeCount(value: number): number {
+  return Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+}
+
+/**
+ * Compact honest ahead/behind label vs the base branch: `↑3`, `↓2`,
+ * `↑3 ↓2`, or `=` when even. Non-finite/negative counts sanitize to 0.
+ */
+export function formatAheadBehind(ahead: number, behind: number): string {
+  const a = sanitizeCount(ahead);
+  const b = sanitizeCount(behind);
+  if (a === 0 && b === 0) return "=";
+  const parts: string[] = [];
+  if (a > 0) parts.push(`↑${a}`);
+  if (b > 0) parts.push(`↓${b}`);
+  return parts.join(" ");
+}
+
+/** Branch name → lane color var, from the first graph row carrying that ref. */
+export function branchLaneColors(rows: readonly GitGraphRow[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const row of rows) {
+    for (const ref of row.commit.refs) {
+      if ((ref.kind === "branch" || ref.kind === "remote") && !map.has(ref.name)) map.set(ref.name, row.colorVar);
+    }
+  }
+  return map;
+}
+
+/**
+ * Legend ordering: HEAD/default first, then pinned, then branches checked
+ * out in a worktree, then the rest — stable within each group, de-duplicated.
+ */
+export function orderBranchLegendBranches(
+  activeBranches: readonly string[],
+  opts: {
+    currentBranch?: string | null;
+    baseBranch?: string | null;
+    pinnedBranches?: readonly string[];
+    worktreeBranches?: readonly string[];
+  } = {},
+): string[] {
+  const pinned = new Set(opts.pinnedBranches ?? []);
+  const withWorktree = new Set(opts.worktreeBranches ?? []);
+  const rank = (name: string): number => {
+    if (name === opts.baseBranch || name === opts.currentBranch) return 0;
+    if (pinned.has(name)) return 1;
+    if (withWorktree.has(name)) return 2;
+    return 3;
+  };
+  const seen = new Set<string>();
+  const deduped = activeBranches.filter((name) => {
+    if (!name || seen.has(name)) return false;
+    seen.add(name);
+    return true;
+  });
+  return deduped
+    .map((name, index) => ({ name, index }))
+    .sort((a, b) => rank(a.name) - rank(b.name) || a.index - b.index)
+    .map((entry) => entry.name);
+}
+
+export interface BranchLineage {
+  commitHashes: Set<string>;
+  /** `${childHash}->${parentHash}` for every highlighted parent edge. */
+  edgeKeys: Set<string>;
+}
+
+function reachableFrom(commitsByHash: ReadonlyMap<string, GitCommitNode>, startHash: string): Set<string> {
+  const seen = new Set<string>();
+  const queue = [startHash];
+  while (queue.length > 0) {
+    const hash = queue.shift()!;
+    if (seen.has(hash)) continue;
+    const commit = commitsByHash.get(hash);
+    if (!commit) continue;
+    seen.add(hash);
+    for (const parent of commit.parents) {
+      if (!seen.has(parent)) queue.push(parent);
+    }
+  }
+  return seen;
+}
+
+/**
+ * Trace the real lineage starting at `startHash` (usually a branch tip or a
+ * merge commit's source parent) back to where it forks from the base spine,
+ * plus any merge commit that merged this lineage back in. Bounded and
+ * cycle-safe. Boundary rule: with a base branch, commits reachable from the
+ * base tip are included once as the fork point and not expanded; without
+ * one, the first multi-child (fork) commit is the boundary. Focusing the
+ * base branch itself follows its first-parent spine.
+ */
+export function traceCommitLineage(
+  commits: readonly GitCommitNode[],
+  startHash: string,
+  opts: { baseBranch?: string | null; focusedRefName?: string | null } = {},
+): BranchLineage {
+  const empty: BranchLineage = { commitHashes: new Set(), edgeKeys: new Set() };
+  const byHash = new Map(commits.map((c) => [c.hash, c] as const));
+  if (!byHash.has(startHash)) return empty;
+
+  const baseBranch = opts.baseBranch ?? null;
+  const baseTip = baseBranch
+    ? commits.find((c) => c.refs.some((r) => (r.kind === "branch" || r.kind === "remote") && r.name === baseBranch))
+    : undefined;
+  const baseAncestors = baseTip ? reachableFrom(byHash, baseTip.hash) : new Set<string>();
+  const childCount = new Map<string, number>();
+  for (const commit of commits) {
+    for (const parent of commit.parents) childCount.set(parent, (childCount.get(parent) ?? 0) + 1);
+  }
+  const focusedIsBase =
+    baseBranch !== null && opts.focusedRefName != null && String(opts.focusedRefName) === baseBranch;
+
+  const lineage = new Set<string>();
+  const queue = [startHash];
+  while (queue.length > 0) {
+    const hash = queue.shift()!;
+    if (lineage.has(hash)) continue;
+    const commit = byHash.get(hash);
+    if (!commit) continue;
+    lineage.add(hash);
+    if (hash !== startHash && !focusedIsBase) {
+      const isBoundary = baseAncestors.size > 0 ? baseAncestors.has(hash) : (childCount.get(hash) ?? 0) > 1;
+      if (isBoundary) continue;
+    }
+    const parentsToFollow = focusedIsBase ? commit.parents.slice(0, 1) : commit.parents;
+    for (const parent of parentsToFollow) {
+      if (!lineage.has(parent)) queue.push(parent);
+    }
+  }
+
+  // Merge-back: real merge commits that took this lineage in as a parent.
+  for (const commit of commits) {
+    if (lineage.has(commit.hash)) continue;
+    if (commit.parents.length >= 2 && commit.parents.some((p) => lineage.has(p))) lineage.add(commit.hash);
+  }
+
+  const edgeKeys = new Set<string>();
+  for (const hash of lineage) {
+    for (const parent of byHash.get(hash)?.parents ?? []) {
+      if (lineage.has(parent)) edgeKeys.add(`${hash}->${parent}`);
+    }
+  }
+  return { commitHashes: lineage, edgeKeys };
+}
+
+/**
+ * Lineage of a branch ref (local or remote name): finds the branch tip in
+ * `commits` and traces it to the fork point, including the merge-back
+ * commit when the branch was merged. Unknown refs yield empty sets.
+ */
+export function traceBranchLineage(
+  commits: readonly GitCommitNode[],
+  refName: string,
+  opts: { baseBranch?: string | null } = {},
+): BranchLineage {
+  const tip =
+    commits.find((c) => c.refs.some((r) => (r.kind === "branch" || r.kind === "remote") && r.name === refName)) ??
+    commits.find((c) => c.refs.some((r) => r.name === refName));
+  if (!tip) return { commitHashes: new Set(), edgeKeys: new Set() };
+  return traceCommitLineage(commits, tip.hash, { baseBranch: opts.baseBranch ?? null, focusedRefName: refName });
+}
+
+/**
+ * Honest merge-flow label from real parents + refs only: `merged <source> →
+ * <target>` when both ref names are derivable, `merged <source>` with just
+ * the source, else `N parents: <short> + <short>`. `null` for non-merges.
+ */
+export function mergeFlowLabel(
+  commit: Pick<GitCommitNode, "parents" | "refs">,
+  commits?: readonly GitCommitNode[],
+  opts: { targetRef?: string | null; sourceRef?: string | null } = {},
+): string | null {
+  if (commit.parents.length < 2) return null;
+  const byHash = commits ? new Map(commits.map((c) => [c.hash, c] as const)) : null;
+  const targetRef =
+    opts.targetRef ??
+    commit.refs.find((r) => r.kind === "branch")?.name ??
+    null;
+  const secondParent = commit.parents[1]!;
+  const sourceRef =
+    opts.sourceRef ??
+    byHash?.get(secondParent)?.refs.find((r) => r.kind === "branch" || r.kind === "remote")?.name ??
+    null;
+  if (sourceRef && targetRef && sourceRef !== targetRef) return `merged ${sourceRef} → ${targetRef}`;
+  if (sourceRef) return `merged ${sourceRef}`;
+  return `${commit.parents.length} parents: ${commit.parents.map((p) => p.slice(0, 7)).join(" + ")}`;
+}
+
+/** Display basename of a worktree path (`/a/b/wt-x` → `wt-x`); `/` stays `/`. */
+export function worktreeBasename(path: string): string {
+  const trimmed = path.replace(/\/+$/, "");
+  if (trimmed.length === 0) return "/";
+  const idx = trimmed.lastIndexOf("/");
+  return idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+}
+
+export interface WorktreeOverlayEntry {
+  worktree: GitWorktreeInfo;
+  branch: string | null;
+  /** Exact lane color for the checked-out branch (falls back to a stable lane). */
+  colorVar: string;
+  head: string | null;
+  shortHead: string | null;
+  isMain: boolean;
+  kind: "main" | "linked";
+  locked: boolean;
+  lockReason: string | null;
+  prunable: boolean;
+  detached: boolean;
+  bare: boolean;
+}
+
+/**
+ * Map each real worktree onto its branch lane color, HEAD SHA, and
+ * locked/prunable state. `laneColorByBranch` accepts a `Map` or a record.
+ */
+export function buildWorktreeOverlay(
+  worktrees: readonly GitWorktreeInfo[],
+  branches: readonly string[],
+  laneColorByBranch: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): WorktreeOverlayEntry[] {
+  const colorFor = (branch: string | null, index: number): string => {
+    if (branch) {
+      const fromMap =
+        laneColorByBranch instanceof Map
+          ? laneColorByBranch.get(branch)
+          : (laneColorByBranch as Readonly<Record<string, string>>)[branch];
+      if (fromMap) return fromMap;
+      const branchIndex = branches.indexOf(branch);
+      if (branchIndex >= 0) return laneColorVar(branchIndex);
+    }
+    return laneColorVar(index);
+  };
+  return worktrees.map((worktree, index) => ({
+    worktree,
+    branch: worktree.branch,
+    colorVar: colorFor(worktree.branch, index),
+    head: worktree.head,
+    shortHead: worktree.head ? worktree.head.slice(0, 7) : null,
+    isMain: worktree.isMain,
+    kind: worktree.isMain ? "main" : "linked",
+    locked: worktree.locked,
+    lockReason: worktree.lockReason,
+    prunable: worktree.prunable,
+    detached: worktree.detached,
+    bare: worktree.bare,
+  }));
+}
+
+/** Best PR for a branch head: an OPEN one wins, then MERGED, then CLOSED. */
+export function pullRequestForBranch(
+  prs: readonly GitPullRequest[] | null | undefined,
+  branch: string | null | undefined,
+): GitPullRequest | null {
+  if (!prs || !branch) return null;
+  const matches = prs.filter((pr) => pr.headRefName === branch);
+  if (matches.length === 0) return null;
+  return matches.find((pr) => pr.state === "OPEN") ?? matches.find((pr) => pr.state === "MERGED") ?? matches[0] ?? null;
+}
+
+/** PR whose real merge-commit OID names this commit (exact or prefix match). */
+export function pullRequestForMergeCommit(
+  prs: readonly GitPullRequest[] | null | undefined,
+  commitHash: string,
+): GitPullRequest | null {
+  if (!prs || !commitHash) return null;
+  const hash = commitHash.toLowerCase();
+  return (
+    prs.find((pr) => {
+      if (!pr.mergeCommitOid) return false;
+      const oid = pr.mergeCommitOid.toLowerCase();
+      return oid === hash || oid.startsWith(hash) || hash.startsWith(oid);
+    }) ?? null
+  );
 }

@@ -4,16 +4,20 @@ import type { GitStatus, ProjectGitGraph, ProjectRecord } from "@noodlecup/domai
 import { api, ApiError } from "../../../api.js";
 import {
   assignGitGraphLanes,
+  branchLaneColors,
   groupWorktreesByBranch,
   laneColorVar,
+  pullRequestForBranch,
   readPinnedBranches,
   sortBranchesPinnedFirst,
+  worktreeBasename,
   writePinnedBranches,
 } from "../../../lib/gitGraph.js";
 import { cn } from "../../../lib/cn.js";
 import { Badge } from "../../ui/badge.js";
 import { Button } from "../../ui/button.js";
 import { GitBranchSelector } from "../../GitBranchSelector.js";
+import { AheadBehindBadge } from "./GitGraphPanel.js";
 import { useGitModule } from "./GitModuleContext.js";
 
 const errText = (e: unknown): string => {
@@ -40,7 +44,7 @@ export function GitBranchesPanel({
   graph: ProjectGitGraph | null;
   loading: boolean;
 }) {
-  const { applyStatus, onError, loadingStatuses, setGraphBranch, setView, refresh } = useGitModule();
+  const { applyStatus, onError, loadingStatuses, setGraphBranch, setView, refresh, prs } = useGitModule();
   const [pinnedBranches, setPinnedBranches] = useState<string[]>(() => readPinnedBranches(project.id));
 
   useEffect(() => {
@@ -52,16 +56,18 @@ export function GitBranchesPanel({
     [graph?.worktrees],
   );
 
-  const laneColorByBranch = useMemo(() => {
-    const map = new Map<string, string>();
-    if (!graph) return map;
-    for (const row of assignGitGraphLanes(graph.commits, pinnedBranches)) {
-      for (const ref of row.commit.refs) {
-        if (ref.kind === "branch" && !map.has(ref.name)) map.set(ref.name, row.colorVar);
-      }
-    }
+  const laneColorByBranch = useMemo(
+    () => (graph ? branchLaneColors(assignGitGraphLanes(graph.commits, pinnedBranches)) : new Map<string, string>()),
+    [graph, pinnedBranches],
+  );
+
+  const comparisonByBranch = useMemo(() => {
+    const map = new Map<string, { ahead: number; behind: number; baseBranch: string }>();
+    for (const comparison of graph?.branchComparisons ?? []) map.set(comparison.branch, comparison);
     return map;
-  }, [graph, pinnedBranches]);
+  }, [graph?.branchComparisons]);
+
+  const worktreeByBranch = useMemo(() => groupWorktreesByBranch(graph?.worktrees ?? []), [graph?.worktrees]);
 
   const branches = graph?.branches ?? [];
   const currentBranch = graph?.currentBranch ?? null;
@@ -116,6 +122,9 @@ export function GitBranchesPanel({
     const isCurrent = branch === currentBranch;
     const pinned = pinnedSet.has(branch);
     const checkedOutSomewhere = worktreeBranches.has(branch);
+    const comparison = comparisonByBranch.get(branch);
+    const branchPr = pullRequestForBranch(prs?.prs, branch);
+    const checkoutEntry = worktreeByBranch.get(branch)?.[0] ?? null;
     return (
       <li
         key={branch}
@@ -143,8 +152,28 @@ export function GitBranchesPanel({
           </Badge>
         ) : null}
         {checkedOutSomewhere ? (
-          <Badge variant="muted" className="shrink-0 px-1.5 py-0 text-[10px]">
-            worktree
+          <Badge
+            variant="muted"
+            className="shrink-0 px-1.5 py-0 text-[10px]"
+            title={checkoutEntry ? `Checked out in ${checkoutEntry.path}` : "Checked out in a worktree"}
+          >
+            {checkoutEntry ? `wt: ${worktreeBasename(checkoutEntry.path)}` : "worktree"}
+          </Badge>
+        ) : null}
+        {comparison ? (
+          <span className="inline-flex shrink-0 items-center gap-1">
+            <AheadBehindBadge ahead={comparison.ahead} behind={comparison.behind} baseBranch={comparison.baseBranch} />
+            <span className="font-mono text-[10px] text-[var(--subtle-foreground)]">vs {comparison.baseBranch}</span>
+          </span>
+        ) : null}
+        {branchPr ? (
+          <Badge
+            variant={branchPr.state === "OPEN" ? "success" : branchPr.state === "MERGED" ? "accent" : "muted"}
+            className="shrink-0 px-1.5 py-0 font-mono text-[10px]"
+            title={`PR #${branchPr.number}: ${branchPr.title} (${branchPr.headRefName} → ${branchPr.baseRefName})`}
+          >
+            PR #{branchPr.number}
+            {branchPr.isDraft ? " draft" : ""}
           </Badge>
         ) : null}
         <Button

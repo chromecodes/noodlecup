@@ -84,7 +84,10 @@ export const PR_WATCH_MAX_POLL_MS = 180_000;
 
 const GH_PR_FIELDS = "number,state,title,url,mergeable,statusCheckRollup,reviews,comments,mergedAt";
 
-function runGhDefault(args: string[], opts: { cwd: string; env?: NodeJS.ProcessEnv }): ReturnType<GhRunner> {
+export function runGhDefault(
+  args: string[],
+  opts: { cwd: string; env?: NodeJS.ProcessEnv; timeoutMs?: number },
+): ReturnType<GhRunner> {
   return new Promise((resolveDone) => {
     let stdout = "";
     let stderr = "";
@@ -97,7 +100,7 @@ function runGhDefault(args: string[], opts: { cwd: string; env?: NodeJS.ProcessE
     });
     const timer = setTimeout(() => {
       try { child.kill("SIGTERM"); } catch { /* already gone */ }
-    }, 20_000);
+    }, opts.timeoutMs ?? 20_000);
     timer.unref?.();
     const finish = (result: { ok: true; stdout: string } | { ok: false; error: string }) => {
       if (settled) return;

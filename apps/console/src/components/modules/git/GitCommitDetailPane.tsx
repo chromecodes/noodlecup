@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { X } from "lucide-react";
-import type { GitCommitDetail, GitCommitFileChange } from "@noodlecup/domain";
+import type { GitCommitDetail, GitCommitFileChange, GitCommitNode, GitPullRequest } from "@noodlecup/domain";
 import { api } from "../../../api.js";
 import { buildFileTree, type FileTreeNode } from "../../../lib/fileTree.js";
-import { splitUnifiedPatchByFile } from "../../../lib/gitGraph.js";
+import { mergeFlowLabel, pullRequestForMergeCommit, splitUnifiedPatchByFile } from "../../../lib/gitGraph.js";
+import { openExternalUrl } from "../../../lib/desktopBridge.js";
 import { cn } from "../../../lib/cn.js";
 import { CopyButton } from "../../CopyButton.js";
 import { Badge } from "../../ui/badge.js";
@@ -144,11 +145,17 @@ function TreeRows({
 export function GitCommitDetailPane({
   projectId,
   hash,
+  commits,
+  prs,
   onClose,
   onSelectCommit,
 }: {
   projectId: string;
   hash: string | null;
+  /** Loaded graph commits (for honest merge-flow labels from real refs). */
+  commits?: readonly GitCommitNode[];
+  /** Real PRs (for the clickable `PR #N merged` badge on merge commits). */
+  prs?: readonly GitPullRequest[];
   onClose: () => void;
   onSelectCommit: (hash: string) => void;
 }) {
@@ -267,6 +274,32 @@ export function GitCommitDetailPane({
               ) : (
                 <p className="mt-1.5 text-[10px] text-[var(--subtle-foreground)]">Root commit (no parents)</p>
               )}
+              {detail.parents.length >= 2 ? (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <Badge variant="muted" className="px-1.5 py-0 text-[10px]">
+                    Merge
+                  </Badge>
+                  <span className="font-mono text-[11px] text-[var(--muted-foreground)]">
+                    {mergeFlowLabel({ parents: detail.parents, refs: detail.refs }, commits) ??
+                      `${detail.parents.length} parents: ${detail.parents.map((p) => p.slice(0, 7)).join(" + ")}`}
+                  </span>
+                  {(() => {
+                    const mergedPr = pullRequestForMergeCommit(prs, detail.hash);
+                    return mergedPr && mergedPr.state === "MERGED" ? (
+                      <button
+                        type="button"
+                        title={mergedPr.url ? `Open PR #${mergedPr.number}: ${mergedPr.title}` : `PR #${mergedPr.number} merged`}
+                        onClick={() => {
+                          if (mergedPr.url) void openExternalUrl(mergedPr.url);
+                        }}
+                        className="inline-flex shrink-0 cursor-pointer items-center rounded-full bg-[color-mix(in_oklch,var(--success)_16%,transparent)] px-1.5 py-px text-[10px] font-semibold text-[var(--success)] transition outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                      >
+                        PR #{mergedPr.number} merged
+                      </button>
+                    ) : null;
+                  })()}
+                </div>
+              ) : null}
               {detail.body.trim() ? (
                 <pre className="mt-2 font-sans text-[12px] leading-relaxed whitespace-pre-wrap text-[var(--foreground)]">{detail.body.trim()}</pre>
               ) : null}
