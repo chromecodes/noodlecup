@@ -44,10 +44,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelect
 import { GitCommitDetailPane } from "./GitCommitDetailPane.js";
 import { useGitModule } from "./GitModuleContext.js";
 
-const LANE_WIDTH = 22;
+const LANE_WIDTH = 14;
 const LANE_PAD = 10;
 const ROW_HEIGHT = 28;
-const DOT_RADIUS = 4;
+const DOT_RADIUS = 3.5;
 
 const errText = (e: unknown): string => {
   if (e instanceof ApiError) {
@@ -56,6 +56,26 @@ const errText = (e: unknown): string => {
   }
   return e instanceof Error ? e.message : String(e);
 };
+
+/**
+ * Rounded bracket curve (Addendum §5, matching the reference screenshot).
+ * Both kinds end vertical at `(x2, height)`, aligning exactly with the next
+ * row's `y=0` rail at the same x. `merge` exits horizontally from the merge
+ * ring with a tight quarter-corner into the side lane; `fork` drops
+ * vertically from the branch dot through a smooth cubic S into the parent
+ * lane (its color is the branch's own — see `segment.colorVar`).
+ */
+function roundedPath(kind: "fork" | "merge", x1: number, x2: number, midY: number, height: number): string {
+  if (x1 === x2) return `M ${x1} ${midY} L ${x1} ${height}`;
+  if (kind === "merge") {
+    const dx = x2 - x1;
+    const sign = dx >= 0 ? 1 : -1;
+    const r = Math.min(8, Math.abs(dx), height - midY);
+    return `M ${x1} ${midY} L ${x2 - sign * r} ${midY} Q ${x2} ${midY} ${x2} ${midY + r} L ${x2} ${height}`;
+  }
+  const drop = height - midY;
+  return `M ${x1} ${midY} C ${x1} ${midY + drop / 2}, ${x2} ${midY + drop / 2}, ${x2} ${height}`;
+}
 
 /** Angular rail: vertical stub, 45° chamfer, horizontal run, vertical into the lane. */
 function angularPath(x1: number, x2: number, midY: number, height: number): string {
@@ -70,13 +90,18 @@ function angularPath(x1: number, x2: number, midY: number, height: number): stri
 
 /**
  * One commit row's lane cell: rails, curves, and the dot, drawn as SVG.
- * Under lineage focus, segments on the focused lineage illuminate
- * (strokeWidth 2.5) and unrelated segments dim to 0.25 opacity. Merge
- * commits get a double-ring node (outer + inner ring in the lane color).
+ * Segments are drawn underneath (always `stroke={segment.colorVar}` — its
+ * owning lineage's exact color, Addendum §5), dots/rings on top. Under
+ * lineage focus, segments on the focused lineage illuminate (strokeWidth
+ * 2.5) and unrelated segments dim to 0.25 opacity (base strokeWidth 2).
+ * Merge commits get a clean double-ring node (outer ring r=5 + inner dot
+ * r=2 in the spine/branch color). Width hugs the row's active lanes in
+ * `compact` (Brackets) mode; `separate` uses the global `maxLanes`.
  */
 function LaneCell({
   row,
   style,
+  laneMode,
   isHead,
   isMerge,
   focused = false,
@@ -86,6 +111,7 @@ function LaneCell({
 }: {
   row: GitGraphRow;
   style: GitGraphStyle;
+  laneMode: GitGraphLaneMode;
   isHead: boolean;
   isMerge: boolean;
   focused?: boolean;
@@ -94,23 +120,24 @@ function LaneCell({
   laneLabels?: ReadonlyMap<number, string>;
 }) {
   const height = ROW_HEIGHT;
-  const width = LANE_PAD + row.maxLanes * LANE_WIDTH;
+  const widthLanes = laneMode === "compact" ? (row.activeWidthLanes ?? row.maxLanes) : row.maxLanes;
+  const width = LANE_PAD + Math.max(1, widthLanes) * LANE_WIDTH;
   const x = (l: number) => LANE_PAD + l * LANE_WIDTH;
   const midY = height / 2;
   const segStyle = (segment: GitGraphRow["segments"][number]): { strokeWidth: number; opacity: number } => {
-    if (dimmed) return { strokeWidth: 1.5, opacity: 0.25 };
+    if (dimmed) return { strokeWidth: 2, opacity: 0.25 };
     // Exact lineage membership (Addendum §4): curves by their traced parent
     // edge, pass/in rails by the commit they land on — never by lane number.
-    if (lineage) return segmentOnLineage(segment, lineage) ? { strokeWidth: 2.5, opacity: 1 } : { strokeWidth: 1.5, opacity: 0.25 };
-    if (!focused) return { strokeWidth: 1.5, opacity: 1 };
+    if (lineage) return segmentOnLineage(segment, lineage) ? { strokeWidth: 2.5, opacity: 1 } : { strokeWidth: 2, opacity: 0.25 };
+    if (!focused) return { strokeWidth: 2, opacity: 1 };
     const onLineage =
       segment.kind === "pass" || segment.kind === "in"
         ? segment.lane === row.lane
         : segment.fromLane === row.lane;
-    return onLineage ? { strokeWidth: 2.5, opacity: 1 } : { strokeWidth: 1.5, opacity: 0.25 };
+    return onLineage ? { strokeWidth: 2.5, opacity: 1 } : { strokeWidth: 2, opacity: 0.25 };
   };
   const dotOpacity = dimmed ? 0.25 : 1;
-  const laneLabel = laneLabels?.get(row.lane) ?? row.branchName ?? undefined;
+  const laneLabel = row.branchName ?? laneLabels?.get(row.lane) ?? undefined;
   const segmentLabel = (segment: GitGraphRow["segments"][number]): string | undefined =>
     segment.branchName ?? laneLabels?.get(segment.lane) ?? undefined;
   return (
@@ -135,6 +162,7 @@ function LaneCell({
               y2={segment.kind === "pass" ? height : midY}
               stroke={segment.colorVar}
               strokeWidth={s.strokeWidth}
+              strokeLinecap="round"
               opacity={s.opacity}
             >
               {label ? <title>{label}</title> : null}
@@ -144,32 +172,39 @@ function LaneCell({
         const x1 = x(segment.fromLane);
         const x2 = x(segment.lane);
         const d =
-          style === "angular"
-            ? angularPath(x1, x2, midY, height)
-            : `M ${x1} ${midY} C ${x1} ${midY + height / 4}, ${x2} ${midY + height / 4}, ${x2} ${height}`;
+          style === "angular" ? angularPath(x1, x2, midY, height) : roundedPath(segment.kind, x1, x2, midY, height);
         return (
-          <path key={i} d={d} fill="none" stroke={segment.colorVar} strokeWidth={s.strokeWidth} opacity={s.opacity}>
+          <path
+            key={i}
+            d={d}
+            fill="none"
+            stroke={segment.colorVar}
+            strokeWidth={s.strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            opacity={s.opacity}
+          >
             {label ? <title>{label}</title> : null}
           </path>
         );
       })}
-      {isMerge ? (
+      {isMerge || isHead ? (
         <>
-          <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS + 2.5} fill="var(--background)" stroke={row.colorVar} strokeWidth={1.5} opacity={dotOpacity} />
-          <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill="var(--background)" stroke={row.colorVar} strokeWidth={2} opacity={dotOpacity}>
+          <circle cx={x(row.lane)} cy={midY} r={5} fill="var(--background)" stroke={row.colorVar} strokeWidth={2} opacity={dotOpacity}>
             {laneLabel ? <title>{laneLabel}</title> : null}
           </circle>
-          <circle cx={x(row.lane)} cy={midY} r={1.4} fill={row.colorVar} opacity={dotOpacity} />
-        </>
-      ) : isHead ? (
-        <>
-          <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill="var(--background)" stroke={row.colorVar} strokeWidth={2} opacity={dotOpacity}>
-            {laneLabel ? <title>{laneLabel}</title> : null}
-          </circle>
-          <circle cx={x(row.lane)} cy={midY} r={1.4} fill={row.colorVar} opacity={dotOpacity} />
+          <circle cx={x(row.lane)} cy={midY} r={2} fill={row.colorVar} opacity={dotOpacity} />
         </>
       ) : (
-        <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill={row.colorVar} opacity={dotOpacity}>
+        <circle
+          cx={x(row.lane)}
+          cy={midY}
+          r={DOT_RADIUS}
+          fill={row.colorVar}
+          stroke="var(--background)"
+          strokeWidth={1.5}
+          opacity={dotOpacity}
+        >
           {laneLabel ? <title>{laneLabel}</title> : null}
         </circle>
       )}
@@ -184,7 +219,7 @@ function UncommittedCell({ lane, colorVar, width }: { lane: number; colorVar: st
   const midY = height / 2;
   return (
     <svg aria-hidden className="shrink-0 self-stretch" width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
-      <line x1={x} y1={0} x2={x} y2={height} stroke={colorVar} strokeWidth={1.5} strokeDasharray="3 3" />
+      <line x1={x} y1={0} x2={x} y2={height} stroke={colorVar} strokeWidth={2} strokeLinecap="round" strokeDasharray="3 3" />
       <circle cx={x} cy={midY} r={DOT_RADIUS} fill="var(--background)" stroke={colorVar} strokeWidth={2} strokeDasharray="2.5 1.8" />
     </svg>
   );
@@ -518,14 +553,22 @@ export function GitGraphPanel({
     return items;
   }, [graph?.branches]);
 
-  // maxLanes is now the final global span on every row (Addendum §4), so this
-  // one width sizes the header, the uncommitted cell, and every lane SVG alike.
+  // maxLanes is the final global span on every row (Addendum §4), so this
+  // global width sizes the sticky header and the scroll min-width. Individual
+  // LaneCells hug per-row `activeWidthLanes` in compact (Brackets) mode (§5);
+  // the flex-1 Description absorbs the slack so Date/Author/Commit stay
+  // flush-right at the same positions on every row.
   const graphColWidth = LANE_PAD + Math.max(1, rows[0]?.maxLanes ?? 1) * LANE_WIDTH;
   // Bounded horizontal scroll: text columns keep their widths
   // (Description ≥180, Date 92, Author 150, Commit 84) and scroll instead
   // of crushing when a dense repo needs 30+ separate lanes.
   const graphMinWidth = graphColWidth + 180 + 92 + 150 + 84;
   const headRow = rows[0] ?? null;
+  const uncommittedWidth = headRow
+    ? laneMode === "compact"
+      ? LANE_PAD + Math.max(1, headRow.activeWidthLanes ?? headRow.maxLanes) * LANE_WIDTH
+      : graphColWidth
+    : graphColWidth;
 
   const togglePin = (branch: string) => {
     setPinnedBranches((cur) => {
@@ -689,18 +732,23 @@ export function GitGraphPanel({
           className="inline-flex overflow-hidden rounded-md border border-[var(--border-hairline)]"
           role="group"
           aria-label="Graph lane layout"
-          title="Separate: every branch gets its own lane. Compact: reuse lanes to stay narrow."
+          title="Brackets: tight stacking with a fresh color per branch. Separate: every branch gets its own lane."
         >
-          {(["separate", "compact"] as const).map((m) => (
+          {(
+            [
+              ["compact", "Brackets"],
+              ["separate", "Separate"],
+            ] as const
+          ).map(([m, label]) => (
             <Button
               key={m}
               variant={laneMode === m ? "secondary" : "ghost"}
               size="xs"
-              className={cn("rounded-none border-0 capitalize", laneMode === m && "bg-[var(--surface-selected)]")}
+              className={cn("rounded-none border-0", laneMode === m && "bg-[var(--surface-selected)]")}
               aria-pressed={laneMode === m}
               onClick={() => changeLaneMode(m)}
             >
-              <span>{m}</span>
+              <span>{label}</span>
             </Button>
           ))}
         </span>
@@ -870,7 +918,7 @@ export function GitGraphPanel({
               workingDiffOpen ? "bg-[var(--surface-selected)]" : "hover:bg-[var(--state-hover)]",
             )}
           >
-            <UncommittedCell lane={headRow?.lane ?? 0} colorVar={headRow?.colorVar ?? "var(--chart-primary)"} width={graphColWidth} />
+            <UncommittedCell lane={headRow?.lane ?? 0} colorVar={headRow?.colorVar ?? "var(--chart-primary)"} width={uncommittedWidth} />
             <span className="flex min-w-0 flex-1 items-center gap-2 px-2 text-[12px] text-[var(--muted-foreground)] italic">
               Uncommitted changes ({status?.changedCount ?? 0})
             </span>
@@ -925,6 +973,7 @@ export function GitGraphPanel({
                   <LaneCell
                     row={row}
                     style={style}
+                    laneMode={laneMode}
                     isHead={isHead}
                     isMerge={isMerge}
                     focused={inLineage}
@@ -964,7 +1013,14 @@ export function GitGraphPanel({
                     {rowWorktrees.map((entry) => (
                       <WorktreePill key={entry.worktree.path} entry={entry} />
                     ))}
-                    <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--foreground)]">{row.commit.subject}</span>
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 truncate text-[12px] text-[var(--foreground)]",
+                        isHead && "font-semibold",
+                      )}
+                    >
+                      {row.commit.subject}
+                    </span>
                   </span>
                   <span className="flex w-[92px] shrink-0 items-center justify-end px-2 text-[11px] text-[var(--muted-foreground)]" title={row.commit.authorDate}>
                     {formatRelativeTime(row.commit.authorDate)}

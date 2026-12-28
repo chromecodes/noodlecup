@@ -265,3 +265,103 @@ defaults to `separate`. Then `pnpm -r build`, `pnpm -r typecheck`, `pnpm vitest 
 `window.confirm`, SQL, `--force`, `reset --hard`), clean commit on the worktree branch.
 Visual/screenshot check: none planned (text-only task, consistent with §1) unless stated
 otherwise in the final report.
+
+## Addendum §5 — Reference-matched brackets: side-branch curve color, monotonic colors, tight hugging (2026-12-28)
+
+User report (base on `main`, reference screenshot = Noodlecup's own history):
+"i haven't seen any visual changes in the git graph" — the Addendum §4 graph rendered
+but did not match the reference: fork-in curves were painted in the parent spine's blue,
+reused lanes repeated colors (`lane % N`), lanes were wide (`LANE_WIDTH=22`), and every
+row reserved the global width, leaving a barren staircase beside lane 0. This addendum
+matches the reference pixel grammar exactly (all data still real, all code fresh).
+
+### Reference grammar (top→bottom in the screenshot)
+
+- Lane-0 spine stays blue (`--chart-branch-1`): straight rail, solid dots, and hollow
+  double-ring merge nodes (outer ring `r=5` filled `--background` stroked spine color
+  `strokeWidth=2`, inner solid dot `r=2`).
+- Each side branch is one closed colored bracket in its **own** color: the top
+  merge-out curve exits horizontally from the blue merge ring to the side lane, the
+  vertical rail + solid dot(s) carry that color, and the bottom fork-in curve carries
+  that same color back into the blue parent dot. Brackets read top→bottom
+  yellow → pink → orange → teal → purple → yellow … with **zero adjacent repeats**.
+- Concurrent branches occupy adjacent lanes in distinct colors while active; a closed
+  lane column is immediately reusable by the next bracket.
+- Commit text hugs the rails: rows with only lane 0 active start text beside lane 0;
+  only rows with active side lanes indent. `HEAD` subject is bold.
+
+### Root causes verified in code (`lib/gitGraph.ts`, pre-§5)
+
+1. **Fork-in painted blue:** the `existing >= 0` curve branch used
+   `laneColorVar(existing)` for both `fork` and `merge`. For a fork-in
+   (`parentIdx === 0`, parent tracked on lane 0) `existing` is the spine lane, so the
+   bottom half of every bracket rendered blue instead of the side branch's color.
+2. **Color tied to lane index:** every segment/row used `laneColorVar(lane)`, so in
+   `compact` mode a recycled lane repeated the same color for unrelated branches.
+3. **Uniform row width:** `LaneCell` always sized `LANE_PAD + maxLanes * LANE_WIDTH`
+   (global max), so text never hugged lane 0 and dead separate-mode columns wasted
+   horizontal space on every row.
+4. **Bloat geometry:** `LANE_WIDTH=22`, `strokeWidth=1.5`, merge nodes were a triple
+   ring (`r=6.5` + `r=4` + `r=1.4`), dots had no halo, and rounded curves were a loose
+   S departing the merge ring vertically along the spine.
+
+### Design (pure helpers in `lib/gitGraph.ts`, rendering in `GitGraphPanel.tsx`)
+
+- **Monotonic per-branch colors:** lane state gains a parallel `laneColorIndex[lane]`
+  (color index of the lineage currently occupying the lane) plus a
+  `nextColorIndex` counter starting at `reservedCount`. Every fresh allocation
+  (new branch tip, untracked merge parent, compact lane reuse) claims the next index;
+  priority (current → base → pinned) branches claim their reserved lane index.
+  Continuations (inbound tip → first parent, curves into a tracked lane) keep the
+  occupying lineage's index. Colors are `laneColorVar(colorIndex)` over the existing
+  12-token `--chart-branch-*` palette — zero hex, all four themes.
+- **Curve coloring rule:** a `fork` segment is painted with the **committing**
+  lineage's color (`fromLane`); a `merge` segment with the **target** side lineage's
+  color (`lane` — fresh monotonic or the tracked lane's current index); `pass`/`in`
+  rails with their lane's current lineage color; row dots with their lineage color.
+  Only the lane-0 spine lineage stays `--chart-branch-1`. `branchLaneColors(rows)`
+  keeps mapping each branch ref to its row dot color, so legend / Branches /
+  Worktrees / PRs dots match brackets 1:1 (monotonic-aware, no `lane % N`).
+- **`activeWidthLanes`:** new `GitGraphRow.activeWidthLanes` = max lane index actually
+  drawn on that row (row lane + every segment lane) + 1, min 1. `row.maxLanes` stays
+  the **true global** maximum stamped on every row (Addendum §4 invariant, unchanged).
+- **Modes & persistence:** `GitGraphLaneMode` values unchanged (`"compact"` |
+  `"separate"`); the persisted default flips to the reference bracket layout.
+  Storage key bumps to `noodlecup:git-graph-lane-mode:v2` defaulting to `"compact"`
+  (a stale `"separate"` under the old key is ignored, so existing users see brackets
+  immediately); toolbar labels become **Brackets | Separate**. `assignGitGraphLanes`
+  default mode becomes `"compact"` to match the UI default (explicit opts unchanged).
+  `separate` keeps Addendum §4 dedicated never-reused columns, sized by global
+  `maxLanes`; `compact` sizes each row by `activeWidthLanes`.
+- **Geometry (`GitGraphPanel.tsx`):** `LANE_WIDTH=14`, `LANE_PAD=10`, `ROW_HEIGHT=28`
+  (matches the `h-7` rows), base `strokeWidth=2` (lineage-lit `2.5`, dim `0.25`),
+  `strokeLinecap/Linejoin="round"`. Regular dot `r=3.5` filled branch color with
+  `var(--background)` halo `strokeWidth=1.5` (rail breaks cleanly); merge/HEAD node =
+  outer ring `r=5` + inner dot `r=2` (no triple ring). Rounded paths: `merge` exits
+  horizontally from the ring with a quarter-corner
+  (`M x1 midY L x2−sign·r midY Q x2 midY x2 (midY+r) L x2 height`,
+  `r=min(8,|dx|,height−midY)`); `fork` drops vertically from the branch dot through a
+  smooth cubic S to a vertical arrival at `(x2, height)`. Both end vertical at
+  `y=height`, aligning exactly with the next row's `y=0` rail at the same `x` — no
+  gaps/kinks. Angular style unchanged in spirit (chamfered). Draw order: segments
+  (`pass`/`in`/`fork`/`merge`, always `stroke={segment.colorVar}`) under dots/rings.
+- **Per-row hugging:** `LaneCell` width = `LANE_PAD + activeWidthLanes·LANE_WIDTH` in
+  `compact`, `LANE_PAD + maxLanes·LANE_WIDTH` in `separate`. The sticky header and
+  `min-width` keep the global width so Date/Author/Commit stay flush-right while
+  Description text starts right after that row's active rails. `HEAD` subject renders
+  `font-semibold`. All §2–§4 features kept (legend, ↑/↓, Merge/PR badges, `wt:` pills,
+  lineage focus, Simplify, search, detail drawer, PRs/Worktrees/Branches tabs).
+
+### Verification plan
+
+Unit tests (`gitGraph.test.ts` Addendum §5): both merge-out and fork-in curves carry
+the side branch's own color (never spine blue); sequential non-overlapping branches
+reusing one lane in `compact` get consecutive distinct monotonic colors
+(yellow→pink→orange→teal… palette order) with matching merge/fork curves;
+`maxLanes` identical globally while `activeWidthLanes` hugs per row;
+`noodlecup:git-graph-lane-mode:v2` defaults to `"compact"` even with old-key
+`"separate"` present; `branchLaneColors` exactly matches bracket colors.
+Then `pnpm -r build`, `pnpm -r typecheck`, `pnpm vitest run` (report counts),
+static grep audits (hex/rgb/hsl, `<select`, `window.confirm`, SQL, `--force`,
+`reset --hard`), clean commit on the worktree branch. Visual check: static
+geometry audit against the §5 reference grammar (no screenshot tooling claimed).
