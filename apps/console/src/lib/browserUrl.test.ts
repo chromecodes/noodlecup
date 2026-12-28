@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizePreviewUrl } from "./browserUrl.js";
+import { normalizePreviewUrl, resolveInAppBrowserUrl } from "./browserUrl.js";
 
 describe("normalizePreviewUrl — allowed schemes", () => {
   it("passes http and https URLs through", () => {
@@ -80,5 +80,34 @@ describe("normalizePreviewUrl — rejections", () => {
     expect(normalizePreviewUrl("https://")).toMatchObject({ ok: false });
     expect(normalizePreviewUrl("http://[")).toMatchObject({ ok: false });
     expect(normalizePreviewUrl("https://host:port/x")).toMatchObject({ ok: false });
+  });
+});
+
+describe("resolveInAppBrowserUrl", () => {
+  it("normalizes http, https, and protocol-relative links", () => {
+    expect(resolveInAppBrowserUrl("https://example.com/path?a=1#top")).toBe("https://example.com/path?a=1#top");
+    expect(resolveInAppBrowserUrl("http://localhost:5173/dashboard")).toBe("http://localhost:5173/dashboard");
+    expect(resolveInAppBrowserUrl("//docs.example.com/guide")).toBe("https://docs.example.com/guide");
+    expect(resolveInAppBrowserUrl("  HTTPS://Example.COM  ")).toBe("https://example.com/");
+  });
+
+  it("returns null for non-web, relative, unsafe, or invalid hrefs", () => {
+    for (const raw of [
+      undefined,
+      "",
+      "   ",
+      "#heading",
+      "/relative/path",
+      "src/app.ts",
+      "mailto:dev@example.com",
+      "javascript:alert(1)",
+      "data:text/html,hi",
+      "file:///tmp/a.txt",
+      "noodlecup-file://open?path=a",
+      "https://exa\nmple.com",
+      "https://",
+    ]) {
+      expect(resolveInAppBrowserUrl(raw), String(raw)).toBeNull();
+    }
   });
 });

@@ -41,3 +41,18 @@ export function normalizePreviewUrl(raw: string): NormalizedUrl {
   if (!parsed.hostname) return { ok: false, error: "That does not look like a valid URL." };
   return { ok: true, url: parsed.toString() };
 }
+
+/**
+ * Resolve a markdown link `href` for the in-app Browser panel tab.
+ * Only `http://`, `https://`, and protocol-relative `//host` URLs qualify;
+ * everything else (`mailto:`, `javascript:`, `file:`, relative paths, `#hash`,
+ * empty/invalid) returns `null` so the caller leaves it alone.
+ */
+export function resolveInAppBrowserUrl(href: string | undefined): string | null {
+  if (typeof href !== "string") return null;
+  const trimmed = href.trim();
+  if (!/^(https?:)?\/\//i.test(trimmed)) return null;
+  const candidate = trimmed.startsWith("//") ? `https:${trimmed}` : trimmed;
+  const normalized = normalizePreviewUrl(candidate);
+  return normalized.ok ? normalized.url : null;
+}

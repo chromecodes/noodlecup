@@ -34,7 +34,7 @@ import {
   type RightPanelTabKind,
 } from "../lib/rightPanelPrefs.js";
 import { ApiTab } from "./panel/ApiTab.js";
-import { BrowserTab } from "./panel/BrowserTab.js";
+import { BrowserTab, type BrowserOpenRequest } from "./panel/BrowserTab.js";
 import { DbTab } from "./panel/DbTab.js";
 import type { OpenFileInPanelHandler, OpenInAppHandler } from "./FileReferenceLink.js";
 import { FilesTab, type FileOpenRequest } from "./panel/FilesTab.js";
@@ -66,6 +66,8 @@ export interface RightPanelDeps {
   gitDiffTick: number;
   /** Transient request to open a file directly in the Files tab File Manager. */
   fileOpenRequest?: FileOpenRequest | null;
+  /** Transient request to navigate the Browser tab to a clicked thread link. */
+  browserOpenRequest?: BrowserOpenRequest | null;
   ensureAllDiscovered: () => void;
   /** Shell creates a fresh thread and opens it in a new chat tab; resolves its id. */
   createParallelThread: () => Promise<string | null>;
@@ -85,6 +87,8 @@ export interface RightPanelDeps {
   onOpenFileInPanel?: OpenFileInPanelHandler;
   /** Fallback IDE launcher for out-of-project file mentions inside panel tabs. */
   onOpenFileReference?: OpenInAppHandler;
+  /** Opens `http(s)` / `//` links from Parallel Chat / Subagents inside the Browser tab. */
+  onOpenUrl?: (url: string) => void;
   /**
    * Phase T9 D3: the Element Picker attaches a structured UI-context chip to
    * the composer draft (removable visual chip instead of raw text dump).
@@ -239,6 +243,7 @@ export function RightPanel({
             viewId={`${deps.thread?.id ?? "global"}:${tab.id}`}
             active={tab.id === state.activeTabId}
             initialUrl={tab.url}
+            openUrlRequest={deps.browserOpenRequest ?? null}
             onUrlChange={(url) => {
               if (tab.url !== url) onChange(updatePanelTab(state, tab.id, { url }));
             }}
@@ -287,6 +292,7 @@ export function RightPanel({
             {...(deps.onOpenFileInPanel ? { onOpenFileInPanel: deps.onOpenFileInPanel } : {})}
             {...(deps.onOpenFileReference ? { onOpenFileReference: deps.onOpenFileReference } : {})}
             {...(deps.openThread ? { onOpenThread: deps.openThread } : {})}
+            {...(deps.onOpenUrl ? { onOpenUrl: deps.onOpenUrl } : {})}
           />
         );
       case "subagents":
@@ -307,6 +313,7 @@ export function RightPanel({
             onError={deps.onError}
             {...(deps.onOpenFileInPanel ? { onOpenFileInPanel: deps.onOpenFileInPanel } : {})}
             {...(deps.onOpenFileReference ? { onOpenFileReference: deps.onOpenFileReference } : {})}
+            {...(deps.onOpenUrl ? { onOpenUrl: deps.onOpenUrl } : {})}
           />
         );
       case "module":

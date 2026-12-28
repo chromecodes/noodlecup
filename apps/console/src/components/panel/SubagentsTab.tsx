@@ -52,6 +52,7 @@ export interface SubagentsTabProps {
   onError: (message: string) => void;
   onOpenFileInPanel?: OpenFileInPanelHandler;
   onOpenFileReference?: OpenInAppHandler;
+  onOpenUrl?: (url: string) => void;
 }
 
 /**
@@ -77,6 +78,7 @@ export function SubagentsTab({
   onError,
   onOpenFileInPanel,
   onOpenFileReference,
+  onOpenUrl,
 }: SubagentsTabProps) {
   const [summary, setSummary] = useState<ThreadSubagentsResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -221,6 +223,7 @@ export function SubagentsTab({
             {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
             {...(onOpenFileReference ? { onOpenFileReference } : {})}
             {...(openThread ? { onOpenThread: openThread } : {})}
+            {...(onOpenUrl ? { onOpenUrl } : {})}
           />
         </div>
       </div>

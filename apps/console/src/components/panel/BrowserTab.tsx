@@ -124,10 +124,17 @@ function saveMode(mode: ViewMode): void {
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
+/** Transient request that navigates the in-app Browser tab to a clicked link. */
+export interface BrowserOpenRequest {
+  url: string;
+  nonce: number;
+}
+
 export function BrowserTab({
   viewId,
   active = true,
   initialUrl,
+  openUrlRequest,
   onUrlChange,
   projectId,
   onInsertComposerText,
@@ -138,6 +145,8 @@ export function BrowserTab({
   /** False while another panel tab is active (immediately hides native view). */
   active?: boolean;
   initialUrl?: string;
+  /** One-shot navigation request (monotonic `nonce`) from thread workspace links. */
+  openUrlRequest?: BrowserOpenRequest | null;
   /** Remember the last navigated URL on the tab (persisted prefs). */
   onUrlChange?: (url: string) => void;
   /** Project scope for the saved-recipes drawer. */
@@ -183,16 +192,27 @@ export function BrowserTab({
             viewId={viewId ?? "global:browser"}
             active={active}
             initialUrl={initialUrl}
+            openUrlRequest={openUrlRequest ?? null}
             onUrlChange={onUrlChange}
             projectId={projectId}
             onInsertComposerText={onInsertComposerText}
             {...(onAttachUiContextChip ? { onAttachUiContextChip } : {})}
           />
         ) : (
-          <LiveAgentBrowser initialUrl={initialUrl} onUrlChange={onUrlChange} projectId={projectId} onInsertComposerText={onInsertComposerText} />
+          <LiveAgentBrowser
+            initialUrl={initialUrl}
+            openUrlRequest={openUrlRequest ?? null}
+            onUrlChange={onUrlChange}
+            projectId={projectId}
+            onInsertComposerText={onInsertComposerText}
+          />
         )
       ) : (
-        <SimplePreviewBrowser initialUrl={initialUrl} onUrlChange={onUrlChange} />
+        <SimplePreviewBrowser
+          initialUrl={initialUrl}
+          openUrlRequest={openUrlRequest ?? null}
+          onUrlChange={onUrlChange}
+        />
       )}
     </div>
   );
@@ -323,6 +343,7 @@ function NativeAgentBrowser({
   viewId,
   active = true,
   initialUrl,
+  openUrlRequest,
   onUrlChange,
   projectId,
   onInsertComposerText,
@@ -332,6 +353,7 @@ function NativeAgentBrowser({
   viewId: string;
   active?: boolean;
   initialUrl?: string;
+  openUrlRequest?: BrowserOpenRequest | null;
   onUrlChange?: (url: string) => void;
   projectId?: string | null;
   onInsertComposerText?: (text: string) => void;
@@ -354,6 +376,7 @@ function NativeAgentBrowser({
   partitionRef.current = partition;
   const visibleRef = useRef(false);
   const autoTried = useRef(false);
+  const lastOpenNonce = useRef<number | null>(null);
   const lastReportedUrl = useRef<string | null>(null);
   const hasView = viewState !== null;
 
@@ -422,6 +445,14 @@ function NativeAgentBrowser({
     autoTried.current = true;
     ensureView(initialUrl);
   }, [initialUrl, viewState, ensureView]);
+
+  // Explicit link click from the thread workspace: create or navigate warm view.
+  useEffect(() => {
+    if (!openUrlRequest || openUrlRequest.nonce === lastOpenNonce.current) return;
+    lastOpenNonce.current = openUrlRequest.nonce;
+    autoTried.current = true;
+    ensureView(openUrlRequest.url);
+  }, [openUrlRequest, ensureView]);
 
   // Keep URL draft + persisted tab URL in sync with the native view state.
   useEffect(() => {
@@ -779,11 +810,13 @@ interface ScreencastFrame {
 
 function LiveAgentBrowser({
   initialUrl,
+  openUrlRequest,
   onUrlChange,
   projectId,
   onInsertComposerText,
 }: {
   initialUrl?: string;
+  openUrlRequest?: BrowserOpenRequest | null;
   onUrlChange?: (url: string) => void;
   projectId?: string | null;
   onInsertComposerText?: (text: string) => void;
@@ -806,6 +839,7 @@ function LiveAgentBrowser({
   const frameRef = useRef<ScreencastFrame | null>(null);
   frameRef.current = frame;
   const lastReportedUrl = useRef<string | null>(null);
+  const lastOpenNonce = useRef<number | null>(null);
   const autoOpenTries = useRef(0);
 
   const paused = state?.paused ?? false;
@@ -902,6 +936,20 @@ function LiveAgentBrowser({
       .browserOpen(initialUrl, BROWSER_SESSION)
       .catch((e: unknown) => setHint(errText(e)));
   }, [initialUrl, state]);
+
+  // Explicit link click from the thread workspace: open or navigate active tab.
+  useEffect(() => {
+    if (!openUrlRequest || openUrlRequest.nonce === lastOpenNonce.current) return;
+    if (!state) return;
+    lastOpenNonce.current = openUrlRequest.nonce;
+    autoOpenTries.current = 2;
+    setDraft(openUrlRequest.url);
+    const req =
+      state.tabs.length > 0
+        ? api.browserNavigate({ session: BROWSER_SESSION, url: openUrlRequest.url })
+        : api.browserOpen(openUrlRequest.url, BROWSER_SESSION);
+    void req.catch((e: unknown) => setHint(errText(e)));
+  }, [openUrlRequest, state]);
 
   // Keep the URL draft + persisted tab URL in sync with the active tab.
   useEffect(() => {
@@ -1618,9 +1666,11 @@ function PolicyPopover({ onSaved }: { onSaved: () => void }) {
  */
 function SimplePreviewBrowser({
   initialUrl,
+  openUrlRequest,
   onUrlChange,
 }: {
   initialUrl?: string;
+  openUrlRequest?: BrowserOpenRequest | null;
   onUrlChange?: (url: string) => void;
 }) {
   const [history, setHistory] = useState<string[]>(initialUrl ? [initialUrl] : []);
@@ -1628,6 +1678,7 @@ function SimplePreviewBrowser({
   const [draft, setDraft] = useState(initialUrl ?? "");
   const [error, setError] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const lastOpenNonce = useRef<number | null>(null);
   const [frameKey, setFrameKey] = useState(0);
 
   const current = index >= 0 ? (history[index] ?? null) : null;
@@ -1657,6 +1708,13 @@ function SimplePreviewBrowser({
     setDraft(current ?? "");
     setError(null);
   }, [current]);
+
+  // Explicit link click from the thread workspace.
+  useEffect(() => {
+    if (!openUrlRequest || openUrlRequest.nonce === lastOpenNonce.current) return;
+    lastOpenNonce.current = openUrlRequest.nonce;
+    navigate(openUrlRequest.url);
+  }, [openUrlRequest, navigate]);
 
   const go = (delta: number) => {
     setIndex((cur) => {

@@ -27,6 +27,7 @@ import {
   shouldPreserveLinkHref,
 } from "../../lib/fileLinks.js";
 import { THREAD_LINK_SCHEME, parseThreadLinkHref } from "../../lib/subagents.js";
+import { resolveInAppBrowserUrl } from "../../lib/browserUrl.js";
 import { decorateProseText } from "../../lib/markdownDecorators.js";
 
 /**
@@ -52,6 +53,8 @@ export interface MarkdownRendererProps {
   onOpenFileReference?: OpenInAppHandler;
   /** Opens `noodlecup-thread://<id>` links inside the active workspace. */
   onOpenThread?: (threadId: string) => void;
+  /** Opens `http(s)` / `//` links inside the right-panel in-app Browser tab. */
+  onOpenUrl?: (url: string) => void;
 }
 
 /** Decorate only direct string children inside prose elements (never touches code/links/math). */
@@ -156,11 +159,218 @@ interface ContentProps {
   streaming: boolean;
 }
 
+interface MarkdownRenderCtx {
+  deferFence: boolean;
+  deferMath: boolean;
+  streaming: boolean;
+  projectRootPath?: string | null;
+  onOpenFileInPanel?: OpenFileInPanelHandler;
+  onOpenFileReference?: OpenInAppHandler;
+  onOpenThread?: (threadId: string) => void;
+  onOpenUrl?: (url: string) => void;
+}
+
+const MarkdownRenderContext = createContext<MarkdownRenderCtx>({
+  deferFence: false,
+  deferMath: false,
+  streaming: false,
+});
+
 /**
- * Inner markdown rendering. The `components` map is memoized on the defer
- * flags only — a fresh map every render would remount visual blocks
- * (mermaid/chart/math) on each streaming frame and cause flicker.
+ * Module-level component map for `react-markdown`: NEVER recreated on render
+ * or callback-identity churn. Dynamic flags and handlers are read through
+ * `MarkdownRenderContext`, so `<MermaidBlock>`, `<ChartBlock>`, `<MathBlock>`,
+ * and `<RichCodeBlock>` reconcile in place instead of unmounting/remounting.
  */
+const MARKDOWN_COMPONENTS: Components = {
+  pre: function PreBlock({ children }) {
+    const ctx = useContext(MarkdownRenderContext);
+    const codeEl = Children.toArray(children)[0];
+    const className = isValidElement(codeEl) ? String((codeEl.props as { className?: string }).className ?? "") : "";
+    const lang = fenceLang(className);
+    const code = nodeText(children).replace(/\n$/, "");
+
+    if (lang === "mermaid") {
+      return <BlockErrorBoundary label="Invalid diagram source" fallback={<RichCodeBlock code={code} lang={lang} />}><MermaidBlock code={code} defer={ctx.deferFence} /></BlockErrorBoundary>;
+    }
+    if (lang === "chart") {
+      return <BlockErrorBoundary label="Invalid chart spec" fallback={<RichCodeBlock code={code} lang={lang} />}><ChartBlock code={code} defer={ctx.deferFence} /></BlockErrorBoundary>;
+    }
+    if (lang === "math") {
+      return <BlockErrorBoundary><MathBlock tex={code} display defer={ctx.deferFence} /></BlockErrorBoundary>;
+    }
+    if (lang === "html-artifact") {
+      // Phase T9.1: inline HTML artifact — sandboxed iframe (no
+      // allow-same-origin), copy + fullscreen in the card header.
+      return (
+        <BlockErrorBoundary label="Invalid HTML artifact" fallback={<RichCodeBlock code={code} lang="html" />}>
+          <HtmlArtifactCard html={code} title="HTML artifact" />
+        </BlockErrorBoundary>
+      );
+    }
+    if (lang.startsWith("callout-")) {
+      const kind = lang.slice("callout-".length) as CalloutKind;
+      const parsed = parseCallout(`[!${kind.toUpperCase()}] ${code}`);
+      const nl = code.indexOf("\n");
+      const titleLine = nl >= 0 ? code.slice(0, nl).trim() : "";
+      const bodyText = nl >= 0 ? code.slice(nl + 1) : code;
+      const title = titleLine || parsed?.title || kind;
+      return (
+        <BlockErrorBoundary>
+          <CalloutBlock kind={kind} title={title} raw={code}>
+            <MarkdownContent
+              text={transformCallouts(bodyText)}
+              deferFence={ctx.deferFence}
+              deferMath={ctx.deferMath}
+              streaming={ctx.streaming}
+              projectRootPath={ctx.projectRootPath}
+              {...(ctx.onOpenFileInPanel ? { onOpenFileInPanel: ctx.onOpenFileInPanel } : {})}
+              {...(ctx.onOpenFileReference ? { onOpenFileReference: ctx.onOpenFileReference } : {})}
+              {...(ctx.onOpenThread ? { onOpenThread: ctx.onOpenThread } : {})}
+              {...(ctx.onOpenUrl ? { onOpenUrl: ctx.onOpenUrl } : {})}
+            />
+          </CalloutBlock>
+        </BlockErrorBoundary>
+      );
+    }
+    return (
+      <RichCodeBlock code={code} lang={lang || undefined}>
+        <pre>
+          <InPreContext.Provider value={true}>{children}</InPreContext.Provider>
+        </pre>
+      </RichCodeBlock>
+    );
+  },
+  code: function CodeSpan({ className: codeClassName, children: codeChildren }) {
+    const inPre = useContext(InPreContext);
+    const ctx = useContext(MarkdownRenderContext);
+    // Inline `path/to/file.ts` spans render as file pills (with the
+    // active theme's file icon) even in read-only scopes that have no
+    // open handlers — FileReferenceLink degrades to a static pill.
+    if (!inPre) {
+      const raw = nodeText(codeChildren);
+      const ref = parseInlineCodeFileReference(raw, ctx.projectRootPath);
+      if (ref) {
+        return (
+          <FileReferenceLink
+            reference={ref}
+            displayLabel={raw.trim()}
+            {...(ctx.onOpenFileInPanel ? { onOpenFile: ctx.onOpenFileInPanel } : {})}
+            {...(ctx.onOpenFileReference ? { onOpenInApp: ctx.onOpenFileReference } : {})}
+          />
+        );
+      }
+    }
+    return <code className={codeClassName}>{codeChildren}</code>;
+  },
+  table: ({ children }) => {
+    const rows = extractRows(children);
+    return <RichTable rows={rows}>{children}</RichTable>;
+  },
+  p: ({ children }) => <p>{decorateChildren(children)}</p>,
+  li: ({ children }) => <li>{decorateChildren(children)}</li>,
+  td: ({ children }) => <td>{decorateChildren(children)}</td>,
+  th: ({ children }) => <th>{decorateChildren(children)}</th>,
+  blockquote: ({ children }) => <blockquote>{children}</blockquote>,
+  a: function AnchorLink({ href, children }) {
+    const ctx = useContext(MarkdownRenderContext);
+    // `noodlecup-thread://` links open cloned subagent or parent threads directly.
+    if (href !== undefined && href.startsWith(`${THREAD_LINK_SCHEME}://`)) {
+      const targetThreadId = parseThreadLinkHref(href);
+      if (targetThreadId && ctx.onOpenThread) {
+        return (
+          <button
+            type="button"
+            onClick={() => ctx.onOpenThread?.(targetThreadId)}
+            className="inline cursor-pointer font-medium text-[var(--primary)] underline decoration-[var(--border)] underline-offset-2 transition hover:decoration-[var(--primary)]"
+          >
+            {children}
+          </button>
+        );
+      }
+    }
+    // `noodlecup-file://` links from linkifyFileReferences open in Files tab (or IDE menu).
+    if (href !== undefined && href.startsWith(`${FILE_LINK_SCHEME}://`)) {
+      const ref = parseFileLinkHref(href);
+      if (ref) {
+        return (
+          <FileReferenceLink
+            reference={ref}
+            {...(ctx.onOpenFileInPanel ? { onOpenFile: ctx.onOpenFileInPanel } : {})}
+            {...(ctx.onOpenFileReference ? { onOpenInApp: ctx.onOpenFileReference } : {})}
+          />
+        );
+      }
+    }
+    // Local file links (`file://`, plain absolute `/path/to/file.ts:42`,
+    // or relative `src/app.ts:42`) render with a file-type icon and open
+    // in the right-panel Files tab (or IDE menu when outside project).
+    const fileRef = parseMarkdownFileHref(href, ctx.projectRootPath);
+    if (fileRef) {
+      const childText = nodeText(children).trim();
+      const label = childText || fileBasename(fileRef.path);
+      return (
+        <FileReferenceLink
+          reference={fileRef}
+          displayLabel={label}
+          {...(ctx.onOpenFileInPanel ? { onOpenFile: ctx.onOpenFileInPanel } : {})}
+          {...(ctx.onOpenFileReference ? { onOpenInApp: ctx.onOpenFileReference } : {})}
+        />
+      );
+    }
+    const externalUrl = resolveInAppBrowserUrl(href);
+    if (externalUrl) {
+      return (
+        <a
+          href={externalUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(e) => {
+            if (!ctx.onOpenUrl) return;
+            // Preserve modifier-clicks and middle-click for opening externally.
+            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            ctx.onOpenUrl(externalUrl);
+          }}
+        >
+          {children}
+        </a>
+      );
+    }
+    return (
+      <a
+        href={href}
+        onClick={(e) => {
+          // Never allow non-http(s) / unrecognized links in chat markdown to trigger a full app reload.
+          if (!href || !href.startsWith("#")) e.preventDefault();
+        }}
+      >
+        {children}
+      </a>
+    );
+  },
+  span: function MathSpan({ className, children }) {
+    const ctx = useContext(MarkdownRenderContext);
+    if (className && /(^|\s)math(\s|$)/.test(className) && !className.includes("math-display")) {
+      return <BlockErrorBoundary><MathBlock tex={nodeText(children)} defer={ctx.streaming} /></BlockErrorBoundary>;
+    }
+    return <span className={className}>{children}</span>;
+  },
+  div: function MathDiv({ className, children, node: _node, ...rest }) {
+    const ctx = useContext(MarkdownRenderContext);
+    if (className && className.includes("math-display")) {
+      return <BlockErrorBoundary><MathBlock tex={nodeText(children)} display defer={ctx.deferMath} /></BlockErrorBoundary>;
+    }
+    return <div className={cn(className)} {...rest}>{children}</div>;
+  },
+  input: ({ type, checked, disabled }) => {
+    if (type === "checkbox") {
+      return <input type="checkbox" checked={!!checked} disabled={disabled ?? true} readOnly={!disabled} className="mr-1.5 align-middle accent-[var(--primary)]" />;
+    }
+    return <input type={type} checked={checked} disabled={disabled} />;
+  },
+};
+
 function MarkdownContent({
   text,
   deferFence,
@@ -170,189 +380,39 @@ function MarkdownContent({
   onOpenFileInPanel,
   onOpenFileReference,
   onOpenThread,
+  onOpenUrl,
 }: ContentProps & {
   projectRootPath?: string | null;
   onOpenFileInPanel?: OpenFileInPanelHandler;
   onOpenFileReference?: OpenInAppHandler;
   onOpenThread?: (threadId: string) => void;
+  onOpenUrl?: (url: string) => void;
 }) {
-  const components = useMemo<Components>(() => ({
-        pre: ({ children }) => {
-          const codeEl = Children.toArray(children)[0];
-          const className = isValidElement(codeEl) ? String((codeEl.props as { className?: string }).className ?? "") : "";
-          const lang = fenceLang(className);
-          const code = nodeText(children).replace(/\n$/, "");
-
-          if (lang === "mermaid") {
-            return <BlockErrorBoundary label="Invalid diagram source" fallback={<RichCodeBlock code={code} lang={lang} />}><MermaidBlock code={code} defer={deferFence} /></BlockErrorBoundary>;
-          }
-          if (lang === "chart") {
-            return <BlockErrorBoundary label="Invalid chart spec" fallback={<RichCodeBlock code={code} lang={lang} />}><ChartBlock code={code} defer={deferFence} /></BlockErrorBoundary>;
-          }
-          if (lang === "math") {
-            return <BlockErrorBoundary><MathBlock tex={code} display defer={deferFence} /></BlockErrorBoundary>;
-          }
-          if (lang === "html-artifact") {
-            // Phase T9.1: inline HTML artifact — sandboxed iframe (no
-            // allow-same-origin), copy + fullscreen in the card header.
-            return (
-              <BlockErrorBoundary label="Invalid HTML artifact" fallback={<RichCodeBlock code={code} lang="html" />}>
-                <HtmlArtifactCard html={code} title="HTML artifact" />
-              </BlockErrorBoundary>
-            );
-          }
-          if (lang.startsWith("callout-")) {
-            const kind = lang.slice("callout-".length) as CalloutKind;
-            const parsed = parseCallout(`[!${kind.toUpperCase()}] ${code}`);
-            const nl = code.indexOf("\n");
-            const titleLine = nl >= 0 ? code.slice(0, nl).trim() : "";
-            const bodyText = nl >= 0 ? code.slice(nl + 1) : code;
-            const title = titleLine || parsed?.title || kind;
-            return (
-              <BlockErrorBoundary>
-                <CalloutBlock kind={kind} title={title} raw={code}>
-                  <MarkdownContent
-                    text={transformCallouts(bodyText)}
-                    deferFence={deferFence}
-                    deferMath={deferMath}
-                    streaming={streaming}
-                    projectRootPath={projectRootPath}
-                    {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
-                    {...(onOpenFileReference ? { onOpenFileReference } : {})}
-                    {...(onOpenThread ? { onOpenThread } : {})}
-                  />
-                </CalloutBlock>
-              </BlockErrorBoundary>
-            );
-          }
-          return (
-            <RichCodeBlock code={code} lang={lang || undefined}>
-              <pre>
-                <InPreContext.Provider value={true}>{children}</InPreContext.Provider>
-              </pre>
-            </RichCodeBlock>
-          );
-        },
-        code: function CodeSpan({ className: codeClassName, children: codeChildren }) {
-          const inPre = useContext(InPreContext);
-          // Inline `path/to/file.ts` spans render as file pills (with the
-          // active theme's file icon) even in read-only scopes that have no
-          // open handlers — FileReferenceLink degrades to a static pill.
-          if (!inPre) {
-            const raw = nodeText(codeChildren);
-            const ref = parseInlineCodeFileReference(raw, projectRootPath);
-            if (ref) {
-              return (
-                <FileReferenceLink
-                  reference={ref}
-                  displayLabel={raw.trim()}
-                  {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
-                  {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
-                />
-              );
-            }
-          }
-          return <code className={codeClassName}>{codeChildren}</code>;
-        },
-        table: ({ children }) => {
-          const rows = extractRows(children);
-          return <RichTable rows={rows}>{children}</RichTable>;
-        },
-        p: ({ children }) => <p>{decorateChildren(children)}</p>,
-        li: ({ children }) => <li>{decorateChildren(children)}</li>,
-        td: ({ children }) => <td>{decorateChildren(children)}</td>,
-        th: ({ children }) => <th>{decorateChildren(children)}</th>,
-        blockquote: ({ children }) => <blockquote>{children}</blockquote>,
-        a: ({ href, children }) => {
-          // `noodlecup-thread://` links open cloned subagent or parent threads directly.
-          if (href !== undefined && href.startsWith(`${THREAD_LINK_SCHEME}://`)) {
-            const targetThreadId = parseThreadLinkHref(href);
-            if (targetThreadId && onOpenThread) {
-              return (
-                <button
-                  type="button"
-                  onClick={() => onOpenThread(targetThreadId)}
-                  className="inline cursor-pointer font-medium text-[var(--primary)] underline decoration-[var(--border)] underline-offset-2 transition hover:decoration-[var(--primary)]"
-                >
-                  {children}
-                </button>
-              );
-            }
-          }
-          // `noodlecup-file://` links from linkifyFileReferences open in Files tab (or IDE menu).
-          if (href !== undefined && href.startsWith(`${FILE_LINK_SCHEME}://`)) {
-            const ref = parseFileLinkHref(href);
-            if (ref) {
-              return (
-                <FileReferenceLink
-                  reference={ref}
-                  {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
-                  {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
-                />
-              );
-            }
-          }
-          // Local file links (`file://`, plain absolute `/path/to/file.ts:42`,
-          // or relative `src/app.ts:42`) render with a file-type icon and open
-          // in the right-panel Files tab (or IDE menu when outside project).
-          const fileRef = parseMarkdownFileHref(href, projectRootPath);
-          if (fileRef) {
-            const childText = nodeText(children).trim();
-            const label = childText || fileBasename(fileRef.path);
-            return (
-              <FileReferenceLink
-                reference={fileRef}
-                displayLabel={label}
-                {...(onOpenFileInPanel ? { onOpenFile: onOpenFileInPanel } : {})}
-                {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
-              />
-            );
-          }
-          const external = href !== undefined && /^(https?:)?\/\//.test(href);
-          if (external) {
-            return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
-          }
-          return (
-            <a
-              href={href}
-              onClick={(e) => {
-                // Never allow non-http(s) / unrecognized links in chat markdown to trigger a full app reload.
-                if (!href || !href.startsWith("#")) e.preventDefault();
-              }}
-            >
-              {children}
-            </a>
-          );
-        },
-        span: ({ className, children }) => {
-          if (className && /(^|\s)math(\s|$)/.test(className) && !className.includes("math-display")) {
-            return <BlockErrorBoundary><MathBlock tex={nodeText(children)} defer={streaming} /></BlockErrorBoundary>;
-          }
-          return <span className={className}>{children}</span>;
-        },
-        div: ({ className, children, node: _node, ...rest }) => {
-          if (className && className.includes("math-display")) {
-            return <BlockErrorBoundary><MathBlock tex={nodeText(children)} display defer={deferMath} /></BlockErrorBoundary>;
-          }
-          return <div className={cn(className)} {...rest}>{children}</div>;
-        },
-        input: ({ type, checked, disabled }) => {
-          if (type === "checkbox") {
-            return <input type="checkbox" checked={!!checked} disabled={disabled ?? true} readOnly={!disabled} className="mr-1.5 align-middle accent-[var(--primary)]" />;
-          }
-          return <input type={type} checked={checked} disabled={disabled} />;
-        },
-      }), [deferFence, deferMath, streaming, projectRootPath, onOpenFileInPanel, onOpenFileReference, onOpenThread]);
+  const ctx = useMemo<MarkdownRenderCtx>(
+    () => ({
+      deferFence,
+      deferMath,
+      streaming,
+      projectRootPath,
+      onOpenFileInPanel,
+      onOpenFileReference,
+      onOpenThread,
+      onOpenUrl,
+    }),
+    [deferFence, deferMath, streaming, projectRootPath, onOpenFileInPanel, onOpenFileReference, onOpenThread, onOpenUrl],
+  );
 
   return (
-    <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkMath]}
-      rehypePlugins={[rehypeHighlight]}
-      urlTransform={markdownUrlTransform}
-      components={components}
-    >
-      {text}
-    </ReactMarkdown>
+    <MarkdownRenderContext.Provider value={ctx}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeHighlight]}
+        urlTransform={markdownUrlTransform}
+        components={MARKDOWN_COMPONENTS}
+      >
+        {text}
+      </ReactMarkdown>
+    </MarkdownRenderContext.Provider>
   );
 }
 
@@ -363,6 +423,7 @@ export function MarkdownRenderer({
   onOpenFileInPanel,
   onOpenFileReference,
   onOpenThread,
+  onOpenUrl,
 }: MarkdownRendererProps) {
   const fenceCount = (text.match(/```/g) ?? []).length;
   const deferFence = streaming && fenceCount % 2 === 1;
@@ -381,6 +442,7 @@ export function MarkdownRenderer({
       {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
       {...(onOpenFileReference ? { onOpenFileReference } : {})}
       {...(onOpenThread ? { onOpenThread } : {})}
+      {...(onOpenUrl ? { onOpenUrl } : {})}
     />
   );
 }

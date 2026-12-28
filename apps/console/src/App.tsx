@@ -17,6 +17,7 @@ import { NewThreadView, type NewThreadDraft } from "./components/NewThreadView.j
 import { RightPanel, UniversalSubActions, type RightPanelDeps } from "./components/RightPanel.js";
 import type { FileLinkContext } from "./components/FileReferenceLink.js";
 import { FileIconThemeProvider } from "./components/FileIconThemeProvider.js";
+import type { BrowserOpenRequest } from "./components/panel/BrowserTab.js";
 import type { FileOpenRequest } from "./components/panel/FilesTab.js";
 import { FourColumnShell } from "./components/shell/FourColumnShell.js";
 import { BlockErrorBoundary } from "./components/markdown/BlockErrorBoundary.js";
@@ -27,6 +28,7 @@ import type { ThreadSubagentsResponse } from "./lib/subagents.js";
 import { WorkspaceTopBar } from "./components/WorkspaceTopBar.js";
 import { Button } from "./components/ui/button.js";
 import { formatMessageWithAttachments, type DraftAttachment } from "./lib/attachments.js";
+import { resolveInAppBrowserUrl } from "./lib/browserUrl.js";
 import { getDesktopBridge } from "./lib/desktopBridge.js";
 import { buildOpenInPayload, type FileReference } from "./lib/fileLinks.js";
 import { formatUiContextPrompt, type AttachedUiContextChip } from "./lib/uiContextChip.js";
@@ -161,6 +163,9 @@ export function App() {
   /** Transient request that opens a clicked chat file link directly in the Files tab. */
   const [fileOpenRequest, setFileOpenRequest] = useState<FileOpenRequest | null>(null);
   const fileOpenTokenRef = useRef(0);
+  /** Transient request that opens a clicked web link inside the Browser tab. */
+  const [browserOpenRequest, setBrowserOpenRequest] = useState<BrowserOpenRequest | null>(null);
+  const browserOpenTokenRef = useRef(0);
 
   // --- Per-thread composer draft persistence (blueprint §4.2.1) ---
   // Restore on thread switch, debounced save on change, clear on send. The
@@ -255,13 +260,32 @@ export function App() {
     applyRightPanel({ ...cur, open: true, tabs, activeTabId });
   }, [applyRightPanel]);
 
+  /**
+   * Open an `http(s)` / `//` link clicked inside the thread workspace in the
+   * Right Panel in-app Browser tab (reusing an existing browser tab when present).
+   */
+  const handleOpenUrlInBrowser = useCallback((rawUrl: string) => {
+    const url = resolveInAppBrowserUrl(rawUrl);
+    if (!url) return;
+    const cur = rightPanelRef.current;
+    const existing = cur.tabs.find((t) => t.kind === "browser");
+    const tabs = existing
+      ? cur.tabs.map((t) => (t.id === existing.id ? { ...t, url } : t))
+      : [...cur.tabs, { id: newTabId(), kind: "browser" as const, title: "Browser", url }];
+    const activeTabId = existing ? existing.id : tabs[tabs.length - 1]?.id ?? null;
+    browserOpenTokenRef.current += 1;
+    setBrowserOpenRequest({ url, nonce: browserOpenTokenRef.current });
+    applyRightPanel({ ...cur, open: true, tabs, activeTabId });
+  }, [applyRightPanel]);
+
   // Thread switch: immediately resolve that thread's preserved panel layout
   // (or the default on first open). The <RightPanel key={threadId}> remount
   // swaps all tab contents with it.
   useEffect(() => {
-    // A pending file-open request belongs to the previous thread's panel; drop
-    // it so the newly keyed FilesTab never re-applies a stale cross-project open.
+    // A pending file-open / browser-open request belongs to the previous
+    // thread's panel; drop both so newly keyed tabs never replay stale opens.
     setFileOpenRequest(null);
+    setBrowserOpenRequest(null);
     setRightPanel(resolveThreadPanelState(ws.activeThreadId, globalPanelRef.current, perThreadPanelsRef.current));
   }, [ws.activeThreadId]);
 
@@ -1117,6 +1141,7 @@ export function App() {
             onOpenFileInPanel={handleOpenFileInPanel}
             onOpenFileReference={handleOpenFileReference}
             onOpenThread={handleSelectThread}
+            onOpenUrl={handleOpenUrlInBrowser}
           />
         </BlockErrorBoundary>
         <MessageQueueBar
@@ -1267,6 +1292,7 @@ export function App() {
     gitStatuses,
     gitDiffTick: ws.gitDiffTick,
     fileOpenRequest,
+    browserOpenRequest,
     ensureAllDiscovered: () => { void ws.ensureAllDiscovered(); },
     createParallelThread,
     activeModuleId,
@@ -1285,6 +1311,7 @@ export function App() {
     openSubagentInPanel,
     onOpenFileInPanel: handleOpenFileInPanel,
     onOpenFileReference: handleOpenFileReference,
+    onOpenUrl: handleOpenUrlInBrowser,
   };
 
   // Ctrl+K palette entries: threads, modules, and shell actions (blueprint §4.6).

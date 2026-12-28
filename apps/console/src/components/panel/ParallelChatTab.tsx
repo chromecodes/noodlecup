@@ -40,6 +40,7 @@ export function ParallelChatTab({
   onOpenFileInPanel,
   onOpenFileReference,
   onOpenThread,
+  onOpenUrl,
 }: {
   threadId: string | null;
   threads: ThreadRecord[];
@@ -57,6 +58,7 @@ export function ParallelChatTab({
   onOpenFileInPanel?: OpenFileInPanelHandler;
   onOpenFileReference?: OpenInAppHandler;
   onOpenThread?: (threadId: string) => void;
+  onOpenUrl?: (url: string) => void;
 }) {
   const session = useThreadSession(threadId, onError);
   const [composer, setComposer] = useState("");
@@ -179,6 +181,7 @@ export function ParallelChatTab({
           {...(handleOpenFileInPanel ? { onOpenFileInPanel: handleOpenFileInPanel } : {})}
           {...(handleOpenFileReference ? { onOpenFileReference: handleOpenFileReference } : {})}
           {...(onOpenThread ? { onOpenThread } : {})}
+          {...(onOpenUrl ? { onOpenUrl } : {})}
         />
         {session.thread ? (
           <>

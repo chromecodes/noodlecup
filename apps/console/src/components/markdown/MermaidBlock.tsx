@@ -3,7 +3,16 @@ import { ArrowDown, ArrowRight, Maximize2, Minus, Plus, Scan, X } from "lucide-r
 import { CopyButton } from "../CopyButton.js";
 import { RichCodeBlock } from "./RichCodeBlock.js";
 import { parseMermaidDirection, withMermaidDirection, type MermaidDirection } from "./mermaidDirection.js";
+import { sharedMermaidSvgCache, type MermaidThemeKey } from "./mermaidCache.js";
 import { cn } from "../../lib/cn.js";
+
+function readDocumentTheme(): MermaidThemeKey {
+  return typeof document !== "undefined" && document.documentElement.classList.contains("dark")
+    ? "dark"
+    : "light";
+}
+
+let lastInitializedTheme: MermaidThemeKey | null = null;
 
 export interface MermaidBlockProps {
   code: string;
@@ -54,8 +63,23 @@ export const MermaidBlock = memo(function MermaidBlock({ code, defer = false }: 
     [code, effectiveDir],
   );
 
-  const [rendered, setRendered] = useState<{ code: string; svg: string } | null>(null);
-  const [failedCode, setFailedCode] = useState<string | null>(null);
+  const [theme, setTheme] = useState<MermaidThemeKey>(readDocumentTheme);
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(() => {
+      const next = readDocumentTheme();
+      setTheme((cur) => (cur === next ? cur : next));
+    });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    return () => observer.disconnect();
+  }, []);
+
+  const cacheKey = `${theme}:${effectiveCode}`;
+  const [rendered, setRendered] = useState<{ key: string; code: string; svg: string } | null>(() => {
+    const hit = sharedMermaidSvgCache.get(theme, effectiveCode);
+    return hit ? { key: cacheKey, code: effectiveCode, svg: hit } : null;
+  });
+  const [failedKey, setFailedKey] = useState<string | null>(null);
   const [tab, setTab] = useState<"preview" | "source">("preview");
   const [expanded, setExpanded] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -63,58 +87,73 @@ export const MermaidBlock = memo(function MermaidBlock({ code, defer = false }: 
 
   useEffect(() => {
     if (defer) return;
+    const cached = sharedMermaidSvgCache.get(theme, effectiveCode);
+    if (cached !== null) {
+      setRendered((prev) =>
+        prev && prev.key === cacheKey && prev.svg === cached ? prev : { key: cacheKey, code: effectiveCode, svg: cached },
+      );
+      setFailedKey((prev) => (prev === cacheKey ? null : prev));
+      return;
+    }
     let cancelled = false;
     // Never hang forever on a pending placeholder: fall back to source.
-    const timer = setTimeout(() => { if (!cancelled) setFailedCode(effectiveCode); }, 15000);
+    const timer = setTimeout(() => { if (!cancelled) setFailedKey(cacheKey); }, 15000);
     void import("mermaid")
       .then(async (mod) => {
         if (cancelled) return;
         const mermaid = mod.default;
-        const dark = typeof document !== "undefined" && document.documentElement.classList.contains("dark");
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: "base",
-          // Clean BB monochrome zinc: transparent node fills, hairline borders.
-          // rgb() values (mermaid's parser rejects CSS var()/oklch); no hex.
-          // Author classDef fills are overridden by .mermaid-svg CSS in index.css.
-          themeVariables: dark
-            ? {
-                background: "transparent",
-                primaryColor: "rgba(0,0,0,0)",
-                secondaryColor: "rgba(0,0,0,0)",
-                tertiaryColor: "rgba(0,0,0,0)",
-                primaryBorderColor: "rgb(63,63,70)",
-                nodeBorder: "rgb(63,63,70)",
-                primaryTextColor: "rgb(228,228,231)",
-                textColor: "rgb(228,228,231)",
-                lineColor: "rgb(161,161,170)",
-                edgeLabelBackground: "rgba(0,0,0,0)",
-                clusterBkg: "rgba(0,0,0,0)",
-                clusterBorder: "rgb(63,63,70)",
-              }
-            : {
-                background: "transparent",
-                primaryColor: "rgba(0,0,0,0)",
-                secondaryColor: "rgba(0,0,0,0)",
-                tertiaryColor: "rgba(0,0,0,0)",
-                primaryBorderColor: "rgb(212,212,216)",
-                nodeBorder: "rgb(212,212,216)",
-                primaryTextColor: "rgb(24,24,27)",
-                textColor: "rgb(24,24,27)",
-                lineColor: "rgb(113,113,122)",
-                edgeLabelBackground: "rgba(0,0,0,0)",
-                clusterBkg: "rgba(0,0,0,0)",
-                clusterBorder: "rgb(212,212,216)",
-              },
-        });
+        if (lastInitializedTheme !== theme) {
+          lastInitializedTheme = theme;
+          mermaid.initialize({
+            startOnLoad: false,
+            theme: "base",
+            // Clean BB monochrome zinc: transparent node fills, hairline borders.
+            // rgb() values (mermaid's parser rejects CSS var()/oklch); no hex.
+            // Author classDef fills are overridden by .mermaid-svg CSS in index.css.
+            themeVariables:
+              theme === "dark"
+                ? {
+                    background: "transparent",
+                    primaryColor: "rgba(0,0,0,0)",
+                    secondaryColor: "rgba(0,0,0,0)",
+                    tertiaryColor: "rgba(0,0,0,0)",
+                    primaryBorderColor: "rgb(63,63,70)",
+                    nodeBorder: "rgb(63,63,70)",
+                    primaryTextColor: "rgb(228,228,231)",
+                    textColor: "rgb(228,228,231)",
+                    lineColor: "rgb(161,161,170)",
+                    edgeLabelBackground: "rgba(0,0,0,0)",
+                    clusterBkg: "rgba(0,0,0,0)",
+                    clusterBorder: "rgb(63,63,70)",
+                  }
+                : {
+                    background: "transparent",
+                    primaryColor: "rgba(0,0,0,0)",
+                    secondaryColor: "rgba(0,0,0,0)",
+                    tertiaryColor: "rgba(0,0,0,0)",
+                    primaryBorderColor: "rgb(212,212,216)",
+                    nodeBorder: "rgb(212,212,216)",
+                    primaryTextColor: "rgb(24,24,27)",
+                    textColor: "rgb(24,24,27)",
+                    lineColor: "rgb(113,113,122)",
+                    edgeLabelBackground: "rgba(0,0,0,0)",
+                    clusterBkg: "rgba(0,0,0,0)",
+                    clusterBorder: "rgb(212,212,216)",
+                  },
+          });
+        }
         try {
           const out = await mermaid.render(`mermaid-${rawId}`, effectiveCode);
-          if (!cancelled) { clearTimeout(timer); setRendered({ code: effectiveCode, svg: out.svg }); }
-        } catch { if (!cancelled) { clearTimeout(timer); setFailedCode(effectiveCode); } }
+          if (!cancelled) {
+            clearTimeout(timer);
+            sharedMermaidSvgCache.set(theme, effectiveCode, out.svg);
+            setRendered({ key: cacheKey, code: effectiveCode, svg: out.svg });
+          }
+        } catch { if (!cancelled) { clearTimeout(timer); setFailedKey(cacheKey); } }
       })
-      .catch(() => { if (!cancelled) { clearTimeout(timer); setFailedCode(effectiveCode); } });
+      .catch(() => { if (!cancelled) { clearTimeout(timer); setFailedKey(cacheKey); } });
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [effectiveCode, defer, rawId]);
+  }, [effectiveCode, theme, cacheKey, defer, rawId]);
 
   // Esc closes the fullscreen viewer.
   useEffect(() => {
@@ -124,9 +163,9 @@ export const MermaidBlock = memo(function MermaidBlock({ code, defer = false }: 
     return () => window.removeEventListener("keydown", onKey);
   }, [expanded]);
 
-  const failed = failedCode === effectiveCode;
+  const failed = failedKey === cacheKey;
   const svg = rendered?.svg ?? null;
-  const swapping = rendered !== null && rendered.code !== effectiveCode;
+  const swapping = rendered !== null && rendered.key !== cacheKey;
 
   if (defer) {
     return (

@@ -83,6 +83,7 @@ function AssistantMessage({
   onOpenFileInPanel,
   onOpenFileReference,
   onOpenThread,
+  onOpenUrl,
 }: {
   item: Extract<TimelineItem, { kind: "assistant" }>;
   onAdvance: () => void;
@@ -97,6 +98,8 @@ function AssistantMessage({
   onOpenFileReference?: OpenInAppHandler;
   /** Clickable `noodlecup-thread://<id>` links navigate directly to subagent threads. */
   onOpenThread?: (threadId: string) => void;
+  /** Opens `http(s)` / `//` links inside the right-panel in-app Browser tab. */
+  onOpenUrl?: (url: string) => void;
 }) {
   const { displayed, animating } = useSmoothStream(item.text, item.streaming);
   const renderedText =
@@ -122,6 +125,7 @@ function AssistantMessage({
           {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
           {...(onOpenFileReference ? { onOpenFileReference } : {})}
           {...(onOpenThread ? { onOpenThread } : {})}
+          {...(onOpenUrl ? { onOpenUrl } : {})}
         />
       </div>
       {item.streaming || animating ? (
@@ -276,6 +280,7 @@ export function Timeline({
   onOpenFileInPanel,
   onOpenFileReference,
   onOpenThread,
+  onOpenUrl,
   hasMoreEarlier = false,
   loadingEarlier = false,
   lazyNotice = null,
@@ -317,6 +322,8 @@ export function Timeline({
   onOpenFileReference?: OpenInAppHandler;
   /** Opens clicked `noodlecup-thread://<id>` links directly in the workspace. */
   onOpenThread?: (threadId: string) => void;
+  /** Opens clicked `http(s)` / `//` links in the right-panel in-app Browser tab. */
+  onOpenUrl?: (url: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const displayItems = useMemo(() => groupTimelineForDisplay(items), [items]);
@@ -932,6 +939,7 @@ export function Timeline({
                             {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
                             {...(onOpenFileReference ? { onOpenFileReference } : {})}
                             {...(onOpenThread ? { onOpenThread } : {})}
+                            {...(onOpenUrl ? { onOpenUrl } : {})}
                           />
                         );
                       }
