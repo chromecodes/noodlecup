@@ -157,6 +157,7 @@ import {
   checkoutBranch,
   commitStagedWithStatus,
   createBranch,
+  getCommitDetail,
   getGitStatus,
   getProjectGitDiff,
   getProjectGitGraph,
@@ -1229,6 +1230,20 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     });
     if (!result.ok) return reply.code(400).send(bad(400, result.error));
     return result.graph;
+  });
+
+  // Single-commit detail: metadata, refs, changed files, bounded patch.
+  // Invalid (non-hex) hashes are 400 before any git call; unknown commits 404.
+  app.get("/api/projects/:id/git/commits/:hash", async (req, reply) => {
+    const { id, hash } = req.params as { id: string; hash: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const result = await getCommitDetail(project.rootPath, hash);
+    if (!result.ok) {
+      const status = result.code === "invalid_hash" ? 400 : result.code === "not_found" ? 404 : 400;
+      return reply.code(status).send(bad(status, result.error));
+    }
+    return result.detail;
   });
 
   // Launch an external app (VS Code / Cursor / Zed / OS file manager) on the

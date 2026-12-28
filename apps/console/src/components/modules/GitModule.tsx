@@ -40,7 +40,16 @@ export function GitModuleProvider({ children, ctx }: { children: ReactNode; ctx:
   const [view, setView] = useState<GitPanelId>("graph");
   const [graph, setGraph] = useState<ProjectGitGraph | null>(null);
   const [graphLoading, setGraphLoading] = useState(false);
-  const [graphBranch, setGraphBranch] = useState("");
+  const [graphBranch, setGraphBranchState] = useState("");
+  const [graphLimit, setGraphLimit] = useState(80);
+
+  const setGraphBranch = useCallback((branch: string) => {
+    setGraphBranchState(branch);
+    setGraphLimit(80);
+  }, []);
+  const loadMoreGraph = useCallback(() => {
+    setGraphLimit((cur) => Math.min(500, cur + 80));
+  }, []);
 
   const onErrorRef = useRef(ctx.onError);
   onErrorRef.current = ctx.onError;
@@ -113,6 +122,7 @@ export function GitModuleProvider({ children, ctx }: { children: ReactNode; ctx:
     void (async () => {
       try {
         const result = await api.projectGitGraph(selectedProjectId, {
+          limit: graphLimit,
           branch: graphBranch.length > 0 ? graphBranch : undefined,
         });
         if (!cancelled) setGraph(result);
@@ -128,7 +138,7 @@ export function GitModuleProvider({ children, ctx }: { children: ReactNode; ctx:
     return () => {
       cancelled = true;
     };
-  }, [selectedProjectId, graphBranch]);
+  }, [selectedProjectId, graphBranch, graphLimit]);
 
   const refresh = useCallback(async () => {
     const projects = projectsRef.current;
@@ -142,6 +152,7 @@ export function GitModuleProvider({ children, ctx }: { children: ReactNode; ctx:
       if (selectedProjectId !== null) {
         setGraph(
           await api.projectGitGraph(selectedProjectId, {
+            limit: graphLimit,
             branch: graphBranch.length > 0 ? graphBranch : undefined,
           }),
         );
@@ -151,11 +162,12 @@ export function GitModuleProvider({ children, ctx }: { children: ReactNode; ctx:
     } finally {
       setLoadingStatuses(false);
     }
-  }, [selectedProjectId, graphBranch]);
+  }, [selectedProjectId, graphBranch, graphLimit]);
 
   const selectProject = useCallback((id: string) => {
     setSelectedProjectId(id);
-    setGraphBranch("");
+    setGraphBranchState("");
+    setGraphLimit(80);
   }, []);
 
   const state: GitModuleState = useMemo(
@@ -173,6 +185,8 @@ export function GitModuleProvider({ children, ctx }: { children: ReactNode; ctx:
       graphLoading,
       graphBranch,
       setGraphBranch,
+      graphLimit,
+      loadMoreGraph,
       applyStatus,
       startNewThread: ctx.startNewThread,
       onError: ctx.onError,
@@ -191,6 +205,9 @@ export function GitModuleProvider({ children, ctx }: { children: ReactNode; ctx:
       graph,
       graphLoading,
       graphBranch,
+      setGraphBranch,
+      graphLimit,
+      loadMoreGraph,
       applyStatus,
       refresh,
     ],

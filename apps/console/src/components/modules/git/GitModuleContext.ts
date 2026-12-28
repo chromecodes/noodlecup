@@ -33,6 +33,10 @@ export interface GitModuleState {
   /** `""` = all branches. */
   graphBranch: string;
   setGraphBranch: (b: string) => void;
+  /** Commits requested from the server (grows by 80 per on-scroll page, max 500). */
+  graphLimit: number;
+  /** Fetch the next larger graph page (no-op at the 500 cap). */
+  loadMoreGraph: () => void;
   /** Fold a freshly fetched status into module state + the shell seam. */
   applyStatus: (projectId: string, status: GitStatus) => void;
   startNewThread: GitModuleCtx["startNewThread"];

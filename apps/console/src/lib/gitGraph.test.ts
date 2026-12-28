@@ -2,13 +2,24 @@ import { describe, expect, it } from "vitest";
 import type { GitCommitNode, GitRef, GitStatus, GitWorktreeInfo, ProjectRecord } from "@noodlecup/domain";
 import {
   assignGitGraphLanes,
+  authorInitials,
   filterCommits,
   filterGitProjects,
   formatRelativeTime,
   GRAPH_LANE_COLOR_VARS,
   groupWorktreesByBranch,
+  laneColorVar,
   matchWorktreeProject,
   partitionGitProjects,
+  pinnedBranchesKey,
+  readGitGraphStyle,
+  readPinnedBranches,
+  simplifyGitGraphRows,
+  sortBranchesPinnedFirst,
+  splitUnifiedPatchByFile,
+  writeGitGraphStyle,
+  writePinnedBranches,
+  type GitGraphStorage,
 } from "./gitGraph.js";
 
 function makeProject(id: string, name: string, rootPath = `/repos/${name}`): ProjectRecord {
@@ -107,8 +118,18 @@ describe("assignGitGraphLanes", () => {
     expect(lanesOf(rows)).toEqual([0, 0, 0]);
     expect(rows.every((row) => row.maxLanes === 1)).toBe(true);
     // Middle rows carry a straight pass; the root connects up via an "in" stub.
-    expect(rows[0]!.segments).toContainEqual({ kind: "pass", lane: 0, fromLane: 0 });
-    expect(rows[2]!.segments).toContainEqual({ kind: "in", lane: 0, fromLane: 0 });
+    expect(rows[0]!.segments).toContainEqual({
+      kind: "pass",
+      lane: 0,
+      fromLane: 0,
+      colorVar: GRAPH_LANE_COLOR_VARS[0],
+    });
+    expect(rows[2]!.segments).toContainEqual({
+      kind: "in",
+      lane: 0,
+      fromLane: 0,
+      colorVar: GRAPH_LANE_COLOR_VARS[0],
+    });
     expect(rows[2]!.segments.some((s) => s.kind === "pass")).toBe(false);
   });
 
@@ -121,12 +142,36 @@ describe("assignGitGraphLanes", () => {
     ]);
     expect(lanesOf(rows)).toEqual([0, 1, 0, 0]);
     expect(rows.every((row) => row.maxLanes === 2)).toBe(true);
-    // M's second parent opens a merge curve into lane 1.
-    expect(rows[0]!.segments).toContainEqual({ kind: "merge", lane: 1, fromLane: 0 });
-    // B's first parent is already tracked in lane 0 → fork curve back.
-    expect(rows[1]!.segments).toContainEqual({ kind: "fork", lane: 0, fromLane: 1 });
+    // M's second parent opens a merge curve into lane 1, in lane 1's color.
+    expect(rows[0]!.segments).toContainEqual({
+      kind: "merge",
+      lane: 1,
+      fromLane: 0,
+      colorVar: GRAPH_LANE_COLOR_VARS[1],
+    });
+    // B's first parent is already tracked in lane 0 → fork curve back, lane 0's color.
+    expect(rows[1]!.segments).toContainEqual({
+      kind: "fork",
+      lane: 0,
+      fromLane: 1,
+      colorVar: GRAPH_LANE_COLOR_VARS[0],
+    });
     // B's lane no longer continues, so the arriving rail gets an "in" stub.
-    expect(rows[1]!.segments).toContainEqual({ kind: "in", lane: 1, fromLane: 1 });
+    expect(rows[1]!.segments).toContainEqual({
+      kind: "in",
+      lane: 1,
+      fromLane: 1,
+      colorVar: GRAPH_LANE_COLOR_VARS[1],
+    });
+    // Every segment carries its OWN lane color, never the row dot's color:
+    // lane 1's pass-through on M's row differs from M's lane-0 dot color.
+    expect(rows[0]!.colorVar).toBe(GRAPH_LANE_COLOR_VARS[0]);
+    expect(rows[0]!.segments).toContainEqual({
+      kind: "pass",
+      lane: 1,
+      fromLane: 1,
+      colorVar: GRAPH_LANE_COLOR_VARS[1],
+    });
     expect(rows[1]!.activeLanesBefore).toBe(2);
     expect(rows[1]!.activeLanesAfter).toBe(1);
   });
@@ -138,9 +183,21 @@ describe("assignGitGraphLanes", () => {
       makeCommit("root", []),
     ]);
     expect(lanesOf(rows)).toEqual([0, 1, 0]);
-    expect(rows[1]!.segments).toContainEqual({ kind: "fork", lane: 0, fromLane: 1 });
-    // While a1 sits on lane 1, lane 0's rail passes straight through its row.
-    expect(rows[1]!.segments).toContainEqual({ kind: "pass", lane: 0, fromLane: 0 });
+    expect(rows[1]!.segments).toContainEqual({
+      kind: "fork",
+      lane: 0,
+      fromLane: 1,
+      colorVar: GRAPH_LANE_COLOR_VARS[0],
+    });
+    // While a1 sits on lane 1, lane 0's rail passes straight through its row —
+    // painted in lane 0's color, not a1's lane-1 dot color.
+    expect(rows[1]!.segments).toContainEqual({
+      kind: "pass",
+      lane: 0,
+      fromLane: 0,
+      colorVar: GRAPH_LANE_COLOR_VARS[0],
+    });
+    expect(rows[1]!.colorVar).toBe(GRAPH_LANE_COLOR_VARS[1]);
   });
 
   it("places orphan roots in free lanes without loops", () => {
@@ -266,5 +323,152 @@ describe("filterCommits", () => {
     expect(filterCommits(commits, "ada")).toHaveLength(1);
     expect(filterCommits(commits, "v1.2")).toHaveLength(1);
     expect(filterCommits(commits, "zzz")).toEqual([]);
+  });
+});
+
+// ---- Git Graph+ addendum: pinned lanes, simplify, persistence ----
+
+describe("assignGitGraphLanes with pinned branches", () => {
+  const commits = () => [
+    makeCommit("m2", ["m1"], [{ kind: "branch", name: "main" }]),
+    makeCommit("p1", ["p0"], [{ kind: "branch", name: "feature-pinned" }]),
+    makeCommit("m1", ["root"]),
+    makeCommit("p0", ["root"]),
+    makeCommit("root", []),
+  ];
+
+  it("leaves the classic layout untouched without pinned branches", () => {
+    expect(lanesOf(assignGitGraphLanes(commits()))).toEqual([0, 1, 0, 1, 0]);
+    expect(lanesOf(assignGitGraphLanes(commits(), []))).toEqual([0, 1, 0, 1, 0]);
+  });
+
+  it("floats the pinned branch tip into the leftmost lane", () => {
+    const rows = assignGitGraphLanes(commits(), ["feature-pinned"]);
+    // Root lands in lane 1: p0 forked into m1's lane there, freeing lane 0.
+    expect(lanesOf(rows)).toEqual([1, 0, 1, 0, 1]);
+    expect(rows[3]!.segments).toContainEqual({
+      kind: "fork",
+      lane: 1,
+      fromLane: 0,
+      colorVar: GRAPH_LANE_COLOR_VARS[1],
+    });
+    // The pinned branch keeps lane 0's color all the way down its rail.
+    expect(rows[1]!.colorVar).toBe(GRAPH_LANE_COLOR_VARS[0]);
+    expect(rows[1]!.segments).toContainEqual({
+      kind: "pass",
+      lane: 0,
+      fromLane: 0,
+      colorVar: GRAPH_LANE_COLOR_VARS[0],
+    });
+  });
+
+  it("exposes per-lane colors via laneColorVar (cycling, negative-safe)", () => {
+    expect(laneColorVar(0)).toBe(GRAPH_LANE_COLOR_VARS[0]);
+    expect(laneColorVar(GRAPH_LANE_COLOR_VARS.length)).toBe(GRAPH_LANE_COLOR_VARS[0]);
+    expect(laneColorVar(-1)).toBe(GRAPH_LANE_COLOR_VARS[GRAPH_LANE_COLOR_VARS.length - 1]);
+  });
+});
+
+describe("simplifyGitGraphRows", () => {
+  it("collapses straight pass-throughs, preserving tips, refs, and roots", () => {
+    const commits = [
+      makeCommit("c5", ["c4"], [{ kind: "branch", name: "main" }]),
+      makeCommit("c4", ["c3"]),
+      makeCommit("c3", ["c2"]),
+      makeCommit("c2", ["c1"]),
+      makeCommit("c1", [], [{ kind: "tag", name: "v1" }]),
+    ];
+    expect(simplifyGitGraphRows(commits).map((c) => c.hash)).toEqual(["c5", "c1"]);
+  });
+
+  it("preserves merges, branch forks, and merge targets in a diamond", () => {
+    const commits = [
+      makeCommit("M", ["A", "B"], [{ kind: "head", name: "HEAD" }]),
+      makeCommit("B", ["A"]),
+      makeCommit("A", ["P"]),
+      makeCommit("P", []),
+    ];
+    expect(simplifyGitGraphRows(commits).map((c) => c.hash)).toEqual(["M", "B", "A", "P"]);
+  });
+
+  it("returns short inputs unchanged", () => {
+    expect(simplifyGitGraphRows([])).toEqual([]);
+    expect(simplifyGitGraphRows([makeCommit("a", [])]).map((c) => c.hash)).toEqual(["a"]);
+  });
+});
+
+function fakeStorage(initial: Record<string, string> = {}): GitGraphStorage & { map: Map<string, string> } {
+  const map = new Map(Object.entries(initial));
+  return {
+    map,
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => {
+      map.set(key, value);
+    },
+  };
+}
+
+describe("pinned branch persistence", () => {
+  it("round-trips per-project pins under the documented key", () => {
+    const storage = fakeStorage();
+    writePinnedBranches("proj-1", ["main", "dev"], storage);
+    expect(storage.map.get(pinnedBranchesKey("proj-1"))).toBe(JSON.stringify(["main", "dev"]));
+    expect(readPinnedBranches("proj-1", storage)).toEqual(["main", "dev"]);
+    expect(readPinnedBranches("other", storage)).toEqual([]);
+  });
+
+  it("degrades corrupt or malformed storage to []", () => {
+    expect(readPinnedBranches("p", fakeStorage({ [pinnedBranchesKey("p")]: "{nope" }))).toEqual([]);
+    expect(readPinnedBranches("p", fakeStorage({ [pinnedBranchesKey("p")]: JSON.stringify({ a: 1 }) }))).toEqual([]);
+    expect(readPinnedBranches("p", fakeStorage({ [pinnedBranchesKey("p")]: JSON.stringify(["ok", 7, null, "ok", ""]) }))).toEqual(["ok"]);
+    expect(readPinnedBranches("p", null)).toEqual([]);
+  });
+
+  it("sorts pinned branches first, stably", () => {
+    expect(sortBranchesPinnedFirst(["main", "dev", "feat"], ["feat", "main"])).toEqual(["main", "feat", "dev"]);
+    expect(sortBranchesPinnedFirst(["a"], [])).toEqual(["a"]);
+  });
+});
+
+describe("graph style persistence", () => {
+  it("defaults to rounded and round-trips angular", () => {
+    const storage = fakeStorage();
+    expect(readGitGraphStyle(storage)).toBe("rounded");
+    writeGitGraphStyle("angular", storage);
+    expect(readGitGraphStyle(storage)).toBe("angular");
+    writeGitGraphStyle("rounded", storage);
+    expect(readGitGraphStyle(storage)).toBe("rounded");
+  });
+
+  it("falls back to rounded on corrupt values or missing storage", () => {
+    expect(readGitGraphStyle(fakeStorage({ "noodlecup:git-graph-style": "wobbly" }))).toBe("rounded");
+    expect(readGitGraphStyle(null)).toBe("rounded");
+  });
+});
+
+describe("splitUnifiedPatchByFile + authorInitials", () => {
+  it("splits a two-file patch by destination path", () => {
+    const patch = [
+      "diff --git a/a.txt b/a.txt",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "+one",
+      "diff --git a/dir/b.txt b/dir/b.txt",
+      "--- a/dir/b.txt",
+      "+++ b/dir/b.txt",
+      "+two",
+    ].join("\n");
+    const byPath = splitUnifiedPatchByFile(patch);
+    expect([...byPath.keys()]).toEqual(["a.txt", "dir/b.txt"]);
+    expect(byPath.get("a.txt")).toContain("+one");
+    expect(byPath.get("dir/b.txt")).toContain("+two");
+    expect(splitUnifiedPatchByFile("garbage\n").size).toBe(0);
+  });
+
+  it("derives one/two-letter author initials honestly", () => {
+    expect(authorInitials("Ada Lovelace")).toBe("AL");
+    expect(authorInitials("ada byron lovelace")).toBe("AL");
+    expect(authorInitials("  Bob ")).toBe("BO");
+    expect(authorInitials("")).toBe("?");
   });
 });

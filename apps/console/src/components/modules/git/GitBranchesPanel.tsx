@@ -1,17 +1,33 @@
-import { useMemo } from "react";
-import { GitBranch } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { GitBranch, Pin, PinOff } from "lucide-react";
 import type { GitStatus, ProjectGitGraph, ProjectRecord } from "@noodlecup/domain";
-import { groupWorktreesByBranch } from "../../../lib/gitGraph.js";
+import { api, ApiError } from "../../../api.js";
+import {
+  assignGitGraphLanes,
+  groupWorktreesByBranch,
+  laneColorVar,
+  readPinnedBranches,
+  sortBranchesPinnedFirst,
+  writePinnedBranches,
+} from "../../../lib/gitGraph.js";
 import { cn } from "../../../lib/cn.js";
 import { Badge } from "../../ui/badge.js";
+import { Button } from "../../ui/button.js";
 import { GitBranchSelector } from "../../GitBranchSelector.js";
 import { useGitModule } from "./GitModuleContext.js";
 
+const errText = (e: unknown): string => {
+  if (e instanceof ApiError) {
+    const fromJson = e.json?.error;
+    return (typeof fromJson === "string" && fromJson) || e.bodyText || `Request failed (${e.status})`;
+  }
+  return e instanceof Error ? e.message : String(e);
+};
+
 /**
- * Branches panel (blueprint §4): every branch reported by the project's
- * fetched graph, marked for HEAD, tags, and which worktree (if any) has it
- * checked out. Checkout runs through the shared `GitBranchSelector` in the
- * header — this panel stays read-only over server data.
+ * Branches panel (Git Graph+ polish): pinned branches float first with lane
+ * color dots, HEAD/worktree badges, and per-row Checkout / Filter / Pin
+ * actions over the same server data as the graph.
  */
 export function GitBranchesPanel({
   project,
@@ -24,16 +40,60 @@ export function GitBranchesPanel({
   graph: ProjectGitGraph | null;
   loading: boolean;
 }) {
-  const { applyStatus, onError, loadingStatuses } = useGitModule();
+  const { applyStatus, onError, loadingStatuses, setGraphBranch, setView, refresh } = useGitModule();
+  const [pinnedBranches, setPinnedBranches] = useState<string[]>(() => readPinnedBranches(project.id));
 
-  // Branch -> worktrees checked out on it (from the same graph payload).
+  useEffect(() => {
+    setPinnedBranches(readPinnedBranches(project.id));
+  }, [project.id]);
+
   const worktreeBranches = useMemo(
     () => new Set(groupWorktreesByBranch(graph?.worktrees ?? []).keys()),
     [graph?.worktrees],
   );
 
+  const laneColorByBranch = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!graph) return map;
+    for (const row of assignGitGraphLanes(graph.commits, pinnedBranches)) {
+      for (const ref of row.commit.refs) {
+        if (ref.kind === "branch" && !map.has(ref.name)) map.set(ref.name, row.colorVar);
+      }
+    }
+    return map;
+  }, [graph, pinnedBranches]);
+
   const branches = graph?.branches ?? [];
   const currentBranch = graph?.currentBranch ?? null;
+  const pinnedSet = useMemo(() => new Set(pinnedBranches), [pinnedBranches]);
+  const sorted = useMemo(() => sortBranchesPinnedFirst(branches, pinnedBranches), [branches, pinnedBranches]);
+  const pinnedList = sorted.filter((b) => pinnedSet.has(b));
+  const restList = sorted.filter((b) => !pinnedSet.has(b));
+
+  const togglePin = (branch: string) => {
+    setPinnedBranches((cur) => {
+      const next = cur.includes(branch) ? cur.filter((b) => b !== branch) : [...cur, branch];
+      writePinnedBranches(project.id, next);
+      return next;
+    });
+  };
+
+  const checkout = (branch: string) => {
+    void (async () => {
+      try {
+        const next = await api.checkoutProjectBranch(project.id, branch);
+        applyStatus(project.id, next);
+        await refresh();
+      } catch (e) {
+        onError?.(errText(e));
+      }
+    })();
+  };
+
+  const filterToBranch = (branch: string) => {
+    setGraphBranch(branch);
+    setView("graph");
+  };
 
   if (loading && !graph) {
     return (
@@ -52,6 +112,61 @@ export function GitBranchesPanel({
     );
   }
 
+  const renderRow = (branch: string, index: number) => {
+    const isCurrent = branch === currentBranch;
+    const pinned = pinnedSet.has(branch);
+    const checkedOutSomewhere = worktreeBranches.has(branch);
+    return (
+      <li
+        key={branch}
+        className={cn(
+          "flex items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-1.5 last:border-b-0",
+          isCurrent && "bg-[var(--surface-selected)]",
+        )}
+      >
+        <span
+          className="h-2 w-2 shrink-0 rounded-full"
+          style={{ backgroundColor: laneColorByBranch.get(branch) ?? laneColorVar(index) }}
+          aria-hidden
+        />
+        <GitBranch
+          className={cn("h-3.5 w-3.5 shrink-0", isCurrent ? "text-[var(--primary)]" : "text-[var(--subtle-foreground)]")}
+          aria-hidden
+        />
+        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--foreground)]" title={branch}>
+          {branch}
+        </span>
+        {pinned ? <Pin className="h-3 w-3 shrink-0 text-[var(--subtle-foreground)]" aria-hidden /> : null}
+        {isCurrent ? (
+          <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">
+            HEAD
+          </Badge>
+        ) : null}
+        {checkedOutSomewhere ? (
+          <Badge variant="muted" className="shrink-0 px-1.5 py-0 text-[10px]">
+            worktree
+          </Badge>
+        ) : null}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="shrink-0"
+          aria-label={pinned ? `Unpin ${branch}` : `Pin ${branch}`}
+          title={pinned ? "Unpin branch" : "Pin branch"}
+          onClick={() => togglePin(branch)}
+        >
+          {pinned ? <PinOff className="h-3.5 w-3.5" aria-hidden /> : <Pin className="h-3.5 w-3.5" aria-hidden />}
+        </Button>
+        <Button variant="ghost" size="xs" className="shrink-0" onClick={() => filterToBranch(branch)} title={`Filter graph to ${branch}`}>
+          <span>Filter</span>
+        </Button>
+        <Button variant="secondary" size="xs" className="shrink-0" disabled={isCurrent} onClick={() => checkout(branch)}>
+          <span>{isCurrent ? "Current" : "Checkout"}</span>
+        </Button>
+      </li>
+    );
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
@@ -65,45 +180,25 @@ export function GitBranchesPanel({
         />
         <span className="ml-auto font-mono text-[11px] text-[var(--subtle-foreground)]">
           {branches.length} branch{branches.length === 1 ? "" : "es"}
+          {pinnedList.length > 0 ? ` · ${pinnedList.length} pinned` : ""}
         </span>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {branches.length === 0 ? (
           <p className="px-4 py-6 text-center text-xs text-[var(--muted-foreground)]">No branches reported.</p>
+        ) : pinnedList.length > 0 ? (
+          <>
+            <h3 className="sticky top-0 z-10 border-b border-[var(--border-hairline)] bg-[var(--background)] px-3 py-1.5 text-[10px] font-medium tracking-wide text-[var(--subtle-foreground)] uppercase">
+              Pinned
+            </h3>
+            <ul>{pinnedList.map((b, i) => renderRow(b, i))}</ul>
+            <h3 className="sticky top-0 z-10 border-b border-[var(--border-hairline)] bg-[var(--background)] px-3 py-1.5 text-[10px] font-medium tracking-wide text-[var(--subtle-foreground)] uppercase">
+              All branches
+            </h3>
+            <ul>{restList.map((b, i) => renderRow(b, i + pinnedList.length))}</ul>
+          </>
         ) : (
-          <ul>
-            {branches.map((branch) => {
-              const isCurrent = branch === currentBranch;
-              const checkedOutSomewhere = worktreeBranches.has(branch);
-              return (
-                <li
-                  key={branch}
-                  className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-2 last:border-b-0"
-                >
-                  <GitBranch
-                    className={cn(
-                      "h-3.5 w-3.5 shrink-0",
-                      isCurrent ? "text-[var(--primary)]" : "text-[var(--subtle-foreground)]",
-                    )}
-                    aria-hidden
-                  />
-                  <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-[var(--foreground)]" title={branch}>
-                    {branch}
-                  </span>
-                  {isCurrent ? (
-                    <Badge variant="accent" className="shrink-0 px-1.5 py-0 text-[10px]">
-                      HEAD
-                    </Badge>
-                  ) : null}
-                  {checkedOutSomewhere ? (
-                    <Badge variant="muted" className="shrink-0 px-1.5 py-0 text-[10px]">
-                      worktree
-                    </Badge>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
+          <ul>{sorted.map((b, i) => renderRow(b, i))}</ul>
         )}
       </div>
       {graph.detachedHead ? (

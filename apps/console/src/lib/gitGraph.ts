@@ -77,6 +77,12 @@ export const GRAPH_LANE_COLOR_VARS = [
   "var(--chart-file-accent)",
 ] as const;
 
+/** Theme-isolated color var for a lane index (cycles the palette). */
+export function laneColorVar(lane: number): string {
+  const size = GRAPH_LANE_COLOR_VARS.length;
+  return GRAPH_LANE_COLOR_VARS[((lane % size) + size) % size]!;
+}
+
 /** One drawable piece of the graph on a single commit row. */
 export interface GitGraphSegment {
   /** `pass`: straight rail through the row. `fork`/`merge`: curve from the commit's dot into a parent lane. `in`: stub connecting the dot up to an arriving rail. */
@@ -85,6 +91,12 @@ export interface GitGraphSegment {
   lane: number;
   /** Starting lane for curves (`fork`/`merge`): the commit dot's lane. */
   fromLane: number;
+  /**
+   * The segment's OWN lane color (`laneColorVar(lane)`), never the row dot's
+   * color: every branch line keeps its exact consistent color continuously
+   * down the graph, including fork/merge curves landing in their lane.
+   */
+  colorVar: string;
 }
 
 export interface GitGraphRow {
@@ -110,11 +122,28 @@ export interface GitGraphRow {
  * another lane produce fork curves; free lanes are reused before new ones open.
  * Orphan roots, octopus merges, and empty input are all safe — one pass, no loops.
  */
-export function assignGitGraphLanes(commits: readonly GitCommitNode[]): GitGraphRow[] {
+export function assignGitGraphLanes(
+  commits: readonly GitCommitNode[],
+  pinnedBranches?: readonly string[],
+): GitGraphRow[] {
   const rows: GitGraphRow[] = [];
   // Lane -> hash of the commit expected next in this lane, or null (free).
   const tips: (string | null)[] = [];
   let maxLanes = 0;
+
+  // Pinned-branch tips (commits carrying a pinned local-branch ref) get
+  // leftmost-lane priority: while any pinned tip is still unplaced, brand-new
+  // non-pinned tips skip lane 0 so the pinned branch lands there when it
+  // appears. With no pinned branches the layout is exactly the classic one.
+  const pinnedSet = new Set(pinnedBranches ?? []);
+  const remainingPinnedTips = new Set<string>();
+  if (pinnedSet.size > 0) {
+    for (const commit of commits) {
+      if (commit.refs.some((ref) => ref.kind === "branch" && pinnedSet.has(ref.name))) {
+        remainingPinnedTips.add(commit.hash);
+      }
+    }
+  }
 
   const countActive = (): number => tips.reduce((n, tip) => (tip !== null ? n + 1 : n), 0);
 
@@ -126,9 +155,22 @@ export function assignGitGraphLanes(commits: readonly GitCommitNode[]): GitGraph
     return tips.length - 1;
   };
 
+  /** First free lane other than `skip` (used to reserve lane 0 for pinned tips). */
+  const allocateFreeLaneSkipping = (skip: number): number => {
+    for (let i = 0; i < tips.length; i += 1) {
+      if (i !== skip && tips[i] === null) return i;
+    }
+    while (tips.length <= skip) tips.push(null);
+    tips.push(null);
+    return tips.length - 1;
+  };
+
   for (const commit of commits) {
     const activeLanesBefore = countActive();
     const segments: GitGraphSegment[] = [];
+    const isPinnedTip =
+      pinnedSet.size > 0 && commit.refs.some((ref) => ref.kind === "branch" && pinnedSet.has(ref.name));
+    remainingPinnedTips.delete(commit.hash);
 
     // Inbound lanes: every lane whose tip points at this commit. The first
     // becomes the commit's lane; extras (defensive — the layout only ever
@@ -137,19 +179,34 @@ export function assignGitGraphLanes(commits: readonly GitCommitNode[]): GitGraph
     for (let i = 0; i < tips.length; i += 1) {
       if (tips[i] === commit.hash) inbound.push(i);
     }
-    const lane = inbound.length > 0 ? inbound[0]! : allocateFreeLane();
+    let lane: number;
+    if (inbound.length > 0) {
+      lane = inbound[0]!;
+    } else if (!isPinnedTip && remainingPinnedTips.size > 0) {
+      // Reserve the leftmost lane for the upcoming pinned branch tip.
+      lane = allocateFreeLaneSkipping(0);
+    } else {
+      lane = allocateFreeLane();
+    }
     for (const idx of inbound) tips[idx] = null;
 
     // Parents in order: first parent continues the commit's lane when
     // untracked; any parent already tracked elsewhere draws a curve; further
-    // parents open merge curves into free or new lanes.
+    // parents open merge curves into free or new lanes. Every curve/pass
+    // carries its OWN landing lane's color so lines stay continuous.
     let firstParentLane: number | null = null;
     commit.parents.forEach((parentHash, parentIdx) => {
       const existing = tips.findIndex((tip) => tip === parentHash);
       if (existing >= 0) {
-        // Already expected in `existing`: connect the dot to that lane.
+        // Already expected in `existing`: connect the dot to that lane,
+        // painted in that lane's color (the branch lane being joined).
         if (existing !== lane) {
-          segments.push({ kind: parentIdx === 0 ? "fork" : "merge", lane: existing, fromLane: lane });
+          segments.push({
+            kind: parentIdx === 0 ? "fork" : "merge",
+            lane: existing,
+            fromLane: lane,
+            colorVar: laneColorVar(existing),
+          });
         }
         if (parentIdx === 0) firstParentLane = existing;
         return;
@@ -162,20 +219,21 @@ export function assignGitGraphLanes(commits: readonly GitCommitNode[]): GitGraph
       }
       const target = allocateFreeLane();
       tips[target] = parentHash;
-      segments.push({ kind: "merge", lane: target, fromLane: lane });
+      segments.push({ kind: "merge", lane: target, fromLane: lane, colorVar: laneColorVar(target) });
     });
     // First parent already tracked elsewhere: the commit's lane dies here.
     if (firstParentLane !== null && firstParentLane !== lane) tips[lane] = null;
 
-    // Straight rails for lanes that stay occupied through this row.
+    // Straight rails for lanes that stay occupied through this row, each in
+    // its own lane's persistent color.
     for (let i = 0; i < tips.length; i += 1) {
-      if (tips[i] !== null) segments.push({ kind: "pass", lane: i, fromLane: i });
+      if (tips[i] !== null) segments.push({ kind: "pass", lane: i, fromLane: i, colorVar: laneColorVar(i) });
     }
     // The dot connects up to an arriving rail only when its lane does not
     // continue downward (otherwise the pass already covers the full row).
     const laneContinues = firstParentLane === lane;
     if (inbound.length > 0 && !laneContinues) {
-      segments.push({ kind: "in", lane, fromLane: lane });
+      segments.push({ kind: "in", lane, fromLane: lane, colorVar: laneColorVar(lane) });
     }
 
     const activeLanesAfter = countActive();
@@ -183,7 +241,7 @@ export function assignGitGraphLanes(commits: readonly GitCommitNode[]): GitGraph
     rows.push({
       commit,
       lane,
-      colorVar: GRAPH_LANE_COLOR_VARS[lane % GRAPH_LANE_COLOR_VARS.length]!,
+      colorVar: laneColorVar(lane),
       segments,
       activeLanesBefore,
       activeLanesAfter,
@@ -266,4 +324,154 @@ export function filterCommits(commits: readonly GitCommitNode[], query: string):
     if (commit.author.toLowerCase().includes(q)) return true;
     return commit.refs.some((ref) => ref.name.toLowerCase().includes(q));
   });
+}
+
+// ---- Graph simplification (Git Graph+ addendum) ----
+
+/**
+ * Collapse intermediate straight pass-through commits, preserving every
+ * graph-meaningful node: the newest commit (HEAD area), any commit carrying
+ * refs, merges, roots, fork points (multiple children), merge targets, and
+ * the oldest shown commit (its parent is outside the loaded window). Pure.
+ */
+export function simplifyGitGraphRows(commits: readonly GitCommitNode[]): GitCommitNode[] {
+  if (commits.length <= 2) return [...commits];
+  const byHash = new Map(commits.map((c) => [c.hash, c] as const));
+  const childCount = new Map<string, number>();
+  for (const commit of commits) {
+    for (const parent of commit.parents) {
+      childCount.set(parent, (childCount.get(parent) ?? 0) + 1);
+    }
+  }
+  return commits.filter((commit, index) => {
+    if (index === 0) return true;
+    if (commit.refs.length > 0) return true;
+    if (commit.parents.length !== 1) return true; // root or merge
+    if ((childCount.get(commit.hash) ?? 0) !== 1) return true; // fork point / tip
+    const parentHash = commit.parents[0]!;
+    if (!byHash.has(parentHash)) return true; // oldest shown in window
+    // The single child: if it is a merge landing here, keep the junction.
+    const child = commits.find((c) => c.parents.includes(commit.hash));
+    if (child && child.parents.length !== 1) return true;
+    return false;
+  });
+}
+
+// ---- Pinned branches + graph style persistence (Git Graph+ addendum) ----
+
+/** Minimal storage seam so the helpers stay unit-testable without a DOM. */
+export interface GitGraphStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+function defaultGitGraphStorage(): GitGraphStorage | null {
+  try {
+    const storage = (globalThis as { localStorage?: GitGraphStorage }).localStorage;
+    return storage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Per-project pinned-branch storage key. */
+export function pinnedBranchesKey(projectId: string): string {
+  return `noodlecup:git-pinned-branches:${projectId}`;
+}
+
+/**
+ * Pinned branch names for a project. Corrupt storage, non-array payloads,
+ * and non-string entries degrade to `[]` (entries filtered + de-duplicated).
+ */
+export function readPinnedBranches(projectId: string, storage?: GitGraphStorage | null): string[] {
+  const store = storage === undefined ? defaultGitGraphStorage() : storage;
+  if (!store || !projectId) return [];
+  try {
+    const raw = store.getItem(pinnedBranchesKey(projectId));
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    for (const entry of parsed) {
+      if (typeof entry === "string" && entry.length > 0) seen.add(entry);
+    }
+    return [...seen];
+  } catch {
+    return [];
+  }
+}
+
+/** Persist pinned branch names for a project; storage failures are swallowed. */
+export function writePinnedBranches(projectId: string, branches: readonly string[], storage?: GitGraphStorage | null): void {
+  const store = storage === undefined ? defaultGitGraphStorage() : storage;
+  if (!store || !projectId) return;
+  try {
+    store.setItem(pinnedBranchesKey(projectId), JSON.stringify([...branches]));
+  } catch {
+    /* storage unavailable (private mode / quota) — pins simply do not persist */
+  }
+}
+
+/** Branches with pinned ones first (stable within each group). Pure. */
+export function sortBranchesPinnedFirst(branches: readonly string[], pinned: readonly string[]): string[] {
+  const pinnedSet = new Set(pinned);
+  const pinnedOnes = branches.filter((b) => pinnedSet.has(b));
+  const rest = branches.filter((b) => !pinnedSet.has(b));
+  return [...pinnedOnes, ...rest];
+}
+
+export type GitGraphStyle = "rounded" | "angular";
+
+/** Global graph rail style storage key. */
+export const GIT_GRAPH_STYLE_KEY = "noodlecup:git-graph-style";
+
+/** Persisted rail style; missing/corrupt values fall back to `"rounded"`. */
+export function readGitGraphStyle(storage?: GitGraphStorage | null): GitGraphStyle {
+  const store = storage === undefined ? defaultGitGraphStorage() : storage;
+  if (!store) return "rounded";
+  try {
+    return store.getItem(GIT_GRAPH_STYLE_KEY) === "angular" ? "angular" : "rounded";
+  } catch {
+    return "rounded";
+  }
+}
+
+/** Persist the rail style; storage failures are swallowed. */
+export function writeGitGraphStyle(style: GitGraphStyle, storage?: GitGraphStorage | null): void {
+  const store = storage === undefined ? defaultGitGraphStorage() : storage;
+  if (!store) return;
+  try {
+    store.setItem(GIT_GRAPH_STYLE_KEY, style);
+  } catch {
+    /* storage unavailable — style simply does not persist */
+  }
+}
+
+/**
+ * Split a whole-commit unified patch into per-file patch texts keyed by the
+ * destination path from each `diff --git a/x b/y` header. Pure; preamble
+ * before the first header is dropped and garbage yields an empty map.
+ */
+export function splitUnifiedPatchByFile(patch: string): Map<string, string> {
+  const byPath = new Map<string, string[]>();
+  let currentPath: string | null = null;
+  for (const line of patch.split("\n")) {
+    const header = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
+    if (header) {
+      currentPath = (header[2] ?? "").trim() || null;
+      if (currentPath && !byPath.has(currentPath)) byPath.set(currentPath, []);
+    }
+    if (currentPath) byPath.get(currentPath)?.push(line);
+  }
+  const out = new Map<string, string>();
+  for (const [path, lines] of byPath) out.set(path, lines.join("\n"));
+  return out;
+}
+
+/** Up to two-letter author initials for the graph's author column chip. */
+export function authorInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter((p) => p.length > 0);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return `${parts[0]!.charAt(0)}${parts[parts.length - 1]!.charAt(0)}`.toUpperCase();
 }

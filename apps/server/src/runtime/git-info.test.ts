@@ -768,6 +768,153 @@ describe("getProjectGitGraph", () => {
   it("exposes the documented limit bounds", () => {
     expect(GIT_GRAPH_DEFAULT_LIMIT).toBe(80);
     expect(GIT_GRAPH_MIN_LIMIT).toBe(10);
-    expect(GIT_GRAPH_MAX_LIMIT).toBe(200);
+    expect(GIT_GRAPH_MAX_LIMIT).toBe(500);
+  });
+
+  it("serves up to the 500-commit cap without truncation on smaller repos", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    for (let i = 0; i < 15; i += 1) {
+      writeFileSync(join(repo, `s${i}.txt`), `${i}\n`);
+      git(repo, "add", ".");
+      git(repo, "commit", "--quiet", "-m", `spike ${i}`);
+    }
+    const result = await getProjectGitGraph(repo, { limit: 500 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.graph.commits).toHaveLength(16);
+    expect(result.graph.truncated).toBe(false);
+  });
+});
+
+// ---- Single-commit detail (Git Graph+ addendum) ----
+
+import {
+  getCommitDetail,
+  isValidCommitHash,
+  parseCommitNameStatus,
+  parseCommitNumstat,
+} from "./git-info.js";
+
+describe("commit detail parsers", () => {
+  it("parses name-status rows, keeping the destination path for renames", () => {
+    expect(parseCommitNameStatus("M\tsrc/a.ts\nA\tnew.txt\nR100\told.txt\tnew-name.txt\n\n")).toEqual([
+      { path: "src/a.ts", status: "M" },
+      { path: "new.txt", status: "A" },
+      { path: "new-name.txt", status: "R" },
+    ]);
+    expect(parseCommitNameStatus("")).toEqual([]);
+  });
+
+  it("parses numstat counts, with binary rows as honest nulls", () => {
+    const counts = parseCommitNumstat("3\t1\tsrc/a.ts\n-\t-\tblob.bin\n2\t0\told.txt => renamed.txt\n");
+    expect(counts.get("src/a.ts")).toEqual({ additions: 3, deletions: 1 });
+    expect(counts.get("blob.bin")).toEqual({ additions: null, deletions: null });
+    expect(counts.get("renamed.txt")).toEqual({ additions: 2, deletions: 0 });
+  });
+
+  it("accepts only strict 7-40 char hex SHAs", () => {
+    expect(isValidCommitHash("abc1234")).toBe(true);
+    expect(isValidCommitHash("a".repeat(40))).toBe(true);
+    expect(isValidCommitHash("ABCDEF1")).toBe(true);
+    for (const bad of ["", "abc12", "a".repeat(41), "zzzzzzz", "abc1234;rm -rf", "-evil", "HEAD", "abc 1234"]) {
+      expect(isValidCommitHash(bad), bad).toBe(false);
+    }
+  });
+});
+
+describe("getCommitDetail", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  it("returns metadata, root-commit files, counts, and patch for a normal commit", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    const head = git(repo, "rev-parse", "HEAD");
+    const result = await getCommitDetail(repo, head);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.detail.hash).toBe(head);
+    expect(result.detail.shortHash).toBe(head.slice(0, 7));
+    expect(result.detail.parents).toEqual([]);
+    expect(result.detail.author).toBe("Test");
+    expect(result.detail.authorEmail).toBe("test@test.local");
+    expect(result.detail.subject).toBe("init");
+    expect(result.detail.files).toEqual([{ path: "file.txt", status: "A", additions: 1, deletions: 0 }]);
+    expect(result.detail.patch).toContain("+hello");
+    expect(result.detail.patchTruncated).toBe(false);
+  });
+
+  it("reports modifications with parents and commit body", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    const first = git(repo, "rev-parse", "HEAD");
+    writeFileSync(join(repo, "file.txt"), "hello world\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "second subject", "-m", "body line one\nbody line two");
+    const head = git(repo, "rev-parse", "HEAD");
+
+    const result = await getCommitDetail(repo, head);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.detail.subject).toBe("second subject");
+    expect(result.detail.body).toContain("body line one");
+    expect(result.detail.body).toContain("body line two");
+    expect(result.detail.parents).toEqual([first]);
+    expect(result.detail.files).toEqual([{ path: "file.txt", status: "M", additions: 1, deletions: 1 }]);
+    expect(result.detail.patch).toContain("+hello world");
+    // Short hashes resolve too.
+    const byShort = await getCommitDetail(repo, head.slice(0, 7));
+    expect(byShort.ok).toBe(true);
+    if (byShort.ok) expect(byShort.detail.hash).toBe(head);
+  });
+
+  it("reports binary files with null counts", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    writeFileSync(join(repo, "blob.bin"), Buffer.from([0, 1, 2, 0, 3]));
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "add binary");
+    const head = git(repo, "rev-parse", "HEAD");
+
+    const result = await getCommitDetail(repo, head);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.detail.files).toEqual([{ path: "blob.bin", status: "A", additions: null, deletions: null }]);
+  });
+
+  it("details a merge commit against its first parent", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    git(repo, "checkout", "--quiet", "-b", "feature");
+    writeFileSync(join(repo, "f.txt"), "feature\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "feature work");
+    const featureSha = git(repo, "rev-parse", "HEAD");
+    git(repo, "checkout", "--quiet", "main");
+    writeFileSync(join(repo, "m.txt"), "main\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "main work");
+    git(repo, "merge", "--quiet", "--no-ff", "-m", "merge feature", featureSha);
+    const head = git(repo, "rev-parse", "HEAD");
+
+    const result = await getCommitDetail(repo, head);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.detail.parents).toHaveLength(2);
+    expect(result.detail.parents[1]).toBe(featureSha);
+    expect(result.detail.files.map((f) => f.path)).toContain("f.txt");
+    expect(result.detail.refs.some((r) => r.kind === "branch" && r.name === "main")).toBe(true);
+  });
+
+  it("rejects invalid hashes before any git call and 404s unknown hex", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    for (const bad of ["", "abc12", "not-a-sha", "abc1234;rm", "-evil", "HEAD"]) {
+      const result = await getCommitDetail(repo, bad);
+      expect(result.ok, bad).toBe(false);
+      if (!result.ok) expect(result.code).toBe("invalid_hash");
+    }
+    const missing = await getCommitDetail(repo, "deadbeef");
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.code).toBe("not_found");
+    const noRepo = await getCommitDetail(join(repo, "missing-dir"), "deadbeef");
+    expect(noRepo.ok).toBe(false);
   });
 });
