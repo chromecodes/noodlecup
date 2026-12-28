@@ -1,9 +1,12 @@
 import { describe, it, expect } from "vitest";
 import {
   DEFAULT_TIMELINE_WINDOW,
+  TIMELINE_WINDOW_STEP,
+  computePrependScrollTop,
   expandWindowForIndex,
   formatLazyContextNotice,
   mergeOlderEventPage,
+  shouldAutoLoadEarlier,
   sliceTimelineWindow,
 } from "./timelineWindow.js";
 
@@ -53,5 +56,30 @@ describe("timelineWindow helpers", () => {
         40,
       ),
     ).toBe("Large turn · loaded 1 loop (586 KB · 40/500 events)");
+  });
+
+  it("decides scroll-driven auto-load cleanly and prefers local slice before server", () => {
+    const base = {
+      scrollTop: 40,
+      scrollHeight: 1200,
+      clientHeight: 600,
+      initialScrollDone: true,
+      loadingEarlier: false,
+      hasHiddenLocal: true,
+      hasMoreServer: true,
+    };
+    expect(shouldAutoLoadEarlier(base)).toBe("local");
+    expect(shouldAutoLoadEarlier({ ...base, hasHiddenLocal: false })).toBe("server");
+    expect(shouldAutoLoadEarlier({ ...base, hasHiddenLocal: false, hasMoreServer: false })).toBeNull();
+    expect(shouldAutoLoadEarlier({ ...base, scrollTop: 300 })).toBeNull();
+    expect(shouldAutoLoadEarlier({ ...base, initialScrollDone: false })).toBeNull();
+    expect(shouldAutoLoadEarlier({ ...base, loadingEarlier: true })).toBeNull();
+    expect(shouldAutoLoadEarlier({ ...base, scrollHeight: 500 })).toBeNull();
+    expect(shouldAutoLoadEarlier({ ...base, scrollHeight: 500, allowNonOverflow: true })).toBe("local");
+  });
+
+  it("computes scrollTop preserving the viewport anchor on prepend", () => {
+    expect(computePrependScrollTop({ prevScrollHeight: 1000, prevScrollTop: 80, nextScrollHeight: 1600 })).toBe(680);
+    expect(computePrependScrollTop({ prevScrollHeight: 1000, prevScrollTop: 0, nextScrollHeight: 900 })).toBe(0);
   });
 });

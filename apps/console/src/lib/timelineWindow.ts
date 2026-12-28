@@ -10,6 +10,43 @@ export const DEFAULT_TIMELINE_WINDOW = 200;
 export const TIMELINE_WINDOW_STEP = 200;
 export const DEFAULT_LAZY_RESPONSES = 3;
 export const DEFAULT_LAZY_MAX_BYTES = 512 * 1024;
+export const TOP_LOAD_THRESHOLD_PX = 160;
+
+export type AutoLoadTarget = "local" | "server" | null;
+
+/**
+ * Decide whether scrolling near the top of the timeline should expand the local
+ * display slice first or fetch the next older page from the server.
+ */
+export function shouldAutoLoadEarlier(opts: {
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  initialScrollDone: boolean;
+  loadingEarlier: boolean;
+  hasHiddenLocal: boolean;
+  hasMoreServer: boolean;
+  allowNonOverflow?: boolean;
+  thresholdPx?: number;
+}): AutoLoadTarget {
+  if (!opts.initialScrollDone || opts.loadingEarlier) return null;
+  if (!opts.allowNonOverflow && opts.scrollHeight <= opts.clientHeight) return null;
+  const threshold = opts.thresholdPx ?? TOP_LOAD_THRESHOLD_PX;
+  if (opts.scrollTop > threshold) return null;
+  if (opts.hasHiddenLocal) return "local";
+  if (opts.hasMoreServer) return "server";
+  return null;
+}
+
+/** Preserve the visible message position when older events are prepended above it. */
+export function computePrependScrollTop(opts: {
+  prevScrollHeight: number;
+  prevScrollTop: number;
+  nextScrollHeight: number;
+}): number {
+  const delta = opts.nextScrollHeight - opts.prevScrollHeight;
+  return Math.max(0, opts.prevScrollTop + delta);
+}
 
 export interface LazyEventsMeta {
   hasMore: boolean;

@@ -205,3 +205,12 @@ Status: **In progress on branch `t3/fix-lossless-thread-import-bb-t3-code`**
   - `threadEvents.listTailByResponses(threadId, opts)` walks backward from `beforeSeq` in indexed 64-row chunks (`WHERE thread_id=? AND seq<? ORDER BY seq DESC LIMIT 64`). Targets up to `maxResponses = 3` latest responses within `maxBytes = 512 KB` and `maxEvents = 240`. When a single response exceeds budget, switches to `mode: "single_loop"` and stops cleanly at a tool/thinking loop boundary (always guaranteeing ≥1 event of forward progress). Returns ascending `events`, `hasMore`, `oldestSeq`, `newestSeq`, `totalCount`, `loadedResponses`, `loadedBytes`, and `mode`.
   - `GET /api/threads/:id/events`: unchanged raw array when `lazy` is absent; returns `ThreadEventsPage` when `lazy=1` is passed.
   - `api.eventsPage()`, `lib/timelineWindow.ts` (`mergeOlderEventPage`, `formatLazyContextNotice`), `useThreadSession.ts`, `useWorkspace.ts`, `Timeline.tsx`, and `ParallelChatTab.tsx`: initial load fetches ≤3 latest responses (or 1 loop if too large), steps `maxResponses: 1` when in `single_loop` mode, preserves live WS append via `lastSeqRef`, and leaves `App.tsx` untouched for zero overlap with parallel icon-themes work.
+
+## 10. Addendum — Scroll-Driven Earlier History Loading (No Load Button)
+
+### Changes
+- Removed the manual **"Load earlier responses"** and **"Show earlier events"** buttons from `apps/console/src/components/Timeline.tsx`.
+- Added pure helpers in `apps/console/src/lib/timelineWindow.ts` (+ unit tests):
+  - `shouldAutoLoadEarlier(...)`: triggers `"local"` (expand `windowSize` when `hiddenCount > 0`) or `"server"` (call `onLoadEarlier()` when `hasMoreEarlier`) after initial scroll completes and the user scrolls near the top (`scrollTop <= 160px`), guarding against duplicate in-flight loads.
+  - `computePrependScrollTop(...)`: preserves viewport scroll anchor across prepended history (`nextScrollHeight - prevScrollHeight + prevScrollTop`).
+- `Timeline.tsx` triggers auto-load on `onScroll` (overflowing threads) and upward `onWheel` at the top edge (handles short initial pages gracefully), anchors scroll position inside `useLayoutEffect`, and renders only a quiet loading spinner while fetching (zero buttons).

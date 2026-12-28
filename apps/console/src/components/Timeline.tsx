@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type WheelEvent as ReactWheelEvent } from "react";
 import { AlertTriangle, ArrowDown, ArrowLeftRight, Check, Loader2, PencilLine, RotateCcw, ShieldAlert, X } from "lucide-react";
 import { groupTimelineForDisplay, type DisplayTimelineItem, type TimelineItem } from "../lib/timeline.js";
 import { resolveThreadScrollTarget } from "../lib/threadScrollTarget.js";
@@ -8,7 +8,9 @@ import { linkifyThreadReferences } from "../lib/subagents.js";
 import {
   DEFAULT_TIMELINE_WINDOW,
   TIMELINE_WINDOW_STEP,
+  computePrependScrollTop,
   expandWindowForIndex,
+  shouldAutoLoadEarlier,
   sliceTimelineWindow,
 } from "../lib/timelineWindow.js";
 import { nextHitIndex, prevHitIndex, searchTimeline } from "../lib/timelineSearch.js";
@@ -464,16 +466,73 @@ export function Timeline({
 
   const activeHitKey = searchActive >= 0 && searchActive < searchHits.length ? searchHits[searchActive]!.itemKey : null;
 
-  // --- Floating Jump-to-Bottom button (blueprint §4.4.2) ---
+  // --- Floating Jump-to-Bottom button + scroll-driven history loading ---
   const [showJump, setShowJump] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
+  const loadingEarlierRef = useRef(false);
+  loadingEarlierRef.current = loadingEarlier;
+  const prependAnchorRef = useRef<{ scrollHeight: number; scrollTop: number; itemCount: number } | null>(null);
+
+  useEffect(() => {
+    prependAnchorRef.current = null;
+  }, [threadId]);
+
+  useLayoutEffect(() => {
+    const anchor = prependAnchorRef.current;
+    const el = scrollRef.current;
+    if (!anchor || !el) return;
+    if (visibleItems.length === anchor.itemCount && el.scrollHeight === anchor.scrollHeight) return;
+    el.scrollTop = computePrependScrollTop({
+      prevScrollHeight: anchor.scrollHeight,
+      prevScrollTop: anchor.scrollTop,
+      nextScrollHeight: el.scrollHeight,
+    });
+    prependAnchorRef.current = null;
+  }, [visibleItems.length, recordsLength]);
+
+  const maybeLoadEarlier = useCallback((allowNonOverflow: boolean) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const action = shouldAutoLoadEarlier({
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      initialScrollDone: initialScrollDoneForRef.current === (threadId ?? "__none__"),
+      loadingEarlier: loadingEarlierRef.current,
+      hasHiddenLocal: windowed.hiddenCount > 0,
+      hasMoreServer: hasMoreEarlier && Boolean(onLoadEarlier),
+      allowNonOverflow,
+    });
+    if (!action) return;
+    prependAnchorRef.current = {
+      scrollHeight: el.scrollHeight,
+      scrollTop: el.scrollTop,
+      itemCount: visibleItems.length,
+    };
+    if (action === "local") {
+      setWindowSize((cur) => cur + TIMELINE_WINDOW_STEP);
+      return;
+    }
+    if (onLoadEarlier) {
+      loadingEarlierRef.current = true;
+      void Promise.resolve(onLoadEarlier()).finally(() => {
+        loadingEarlierRef.current = false;
+      });
+    }
+  }, [threadId, windowed.hiddenCount, hasMoreEarlier, onLoadEarlier, visibleItems.length]);
+
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     setAtBottom(distance < 24);
     setShowJump(distance > 160);
-  }, []);
+    maybeLoadEarlier(false);
+  }, [maybeLoadEarlier]);
+
+  const handleWheel = useCallback((e: ReactWheelEvent<HTMLDivElement>) => {
+    if (e.deltaY < 0) maybeLoadEarlier(true);
+  }, [maybeLoadEarlier]);
   const scrollToBottom = useCallback(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, []);
@@ -495,37 +554,21 @@ export function Timeline({
         />
       ) : null}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <div ref={scrollRef} onScroll={handleScroll} className="flex-1 overflow-y-auto px-4 py-6">
+        <div ref={scrollRef} onScroll={handleScroll} onWheel={handleWheel} className="flex-1 overflow-y-auto px-4 py-6">
           <div className="mx-auto max-w-3xl space-y-3.5 nc-workbench-font">
             {items.length === 0 ? (
               <div className="py-12 text-center text-sm text-[var(--subtle-foreground)]">
                 No messages yet. Send the first prompt below.
               </div>
             ) : null}
-            {hasMoreEarlier && onLoadEarlier ? (
-              <div className="flex flex-col items-center gap-1.5 pb-2">
-                {lazyNotice ? (
-                  <span className="text-[11px] text-[var(--subtle-foreground)]">{lazyNotice}</span>
-                ) : null}
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={loadingEarlier}
-                  onClick={() => void onLoadEarlier()}
-                >
-                  {loadingEarlier ? "Loading earlier…" : "Load earlier responses"}
-                </Button>
+            {loadingEarlier ? (
+              <div className="flex items-center justify-center gap-1.5 pb-2 text-[11px] text-[var(--subtle-foreground)]" aria-live="polite">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <span>Loading earlier history…</span>
               </div>
-            ) : null}
-            {windowed.hiddenCount > 0 ? (
-              <div className="flex justify-center pb-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setWindowSize((cur) => cur + TIMELINE_WINDOW_STEP)}
-                >
-                  Show earlier events ({windowed.hiddenCount.toLocaleString()} remaining)
-                </Button>
+            ) : hasMoreEarlier && lazyNotice ? (
+              <div className="pb-2 text-center text-[11px] text-[var(--subtle-foreground)]" aria-live="polite">
+                {lazyNotice}
               </div>
             ) : null}
             {visibleItems.map((item, idx) => {
