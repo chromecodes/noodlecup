@@ -102,6 +102,8 @@ import type {
   ProjectGitInfo,
   ProjectGitBranches,
   PatchCalendarEventInput,
+  ProjectGraph,
+  ProjectGraphContext,
   ProjectMemoryRecord,
   ProjectRecord,
   SkillRecord,
@@ -758,6 +760,24 @@ export const api = {
     if (!res.ok) return res;
     return { ok: true, data: normalizeProjectFilesResponse(res.data) };
   },
+
+  /** Project file graph (Vault Cluster Map / Graph RAG phase 1). */
+  projectGraph: (projectId: string, opts: { maxFiles?: number; refresh?: boolean } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.maxFiles !== undefined) params.set("maxFiles", String(opts.maxFiles));
+    if (opts.refresh) params.set("refresh", "1");
+    const qs = params.toString();
+    return optionalReq<ProjectGraph>(
+      "GET",
+      `/api/projects/${encodeURIComponent(projectId)}/graph${qs ? `?${qs}` : ""}`,
+    );
+  },
+  /** N-hop ego-graph neighborhood of one file (local-search seam). */
+  projectGraphContext: (projectId: string, path: string, hops: number) =>
+    optionalReq<ProjectGraphContext>(
+      "GET",
+      `/api/projects/${encodeURIComponent(projectId)}/graph/context?path=${encodeURIComponent(path)}&hops=${hops}`,
+    ),
 
   // ---- Git write actions (Track A; hidden quietly until the server supports them) ----
   gitStage: (projectId: string, paths: string[]) =>
