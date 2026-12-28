@@ -22,3 +22,11 @@ Give the user a 1-click testing toggle inside the thread timeline to turn thread
   - Keeps scroll-driven lazy loading working in both modes.
   - Forwarded from `App.tsx` (main thread) and `ParallelChatTab.tsx` (panel/subagent threads).
 - **Compliance:** Zero hardcoded hex/rgb/hsl, zero native `<select>`, zero `window.confirm`, zero SQL outside `packages/db/`, zero overlap with parallel Git Graph+ worktree.
+
+## Addendum §2 — Pi-Style Linear Transcript View (Replacing Full Raw JSON Wall)
+
+Instead of dumping every raw `ThreadEventRecord` JSON envelope by default, toggling UI processing off now renders a clean **Pi-style linear transcript**:
+- **Coalesced streaming deltas** (`assistant_delta` runs merged into one readable block; consecutive `thinking` runs merged cleanly) via pure `coalescePiTranscript(records)` in `apps/console/src/lib/rawEventsInspector.ts`.
+- **Clean unboxed chronological blocks:** user prompt (`you`), muted `thinking`, concise tool calls (`formatPiToolArgs` — command/path/compact args), tool results (truncated >20 lines with inline expand toggle), assistant prose, errors, honest `usage` lines (`formatPiUsageLine` — real fields only), and compact lifecycle lines.
+- **Per-entry `{}` JSON peek:** click on any row to expand that single event's raw JSON payload on demand (zero wall of JSON clutter).
+- Keeps `all` / dynamic event-type filter pills, `Copy JSON`, scroll-driven lazy loading, and `noodlecup:timeline-raw-mode` persistence.

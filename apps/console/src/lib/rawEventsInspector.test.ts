@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { ThreadEventRecord } from "@noodlecup/domain";
 import {
+  coalescePiTranscript,
   countRawEventTypes,
   filterRawEvents,
+  formatPiToolArgs,
+  formatPiUsageLine,
   formatRawPayload,
+  previewLines,
   serializeRawEventsJson,
 } from "./rawEventsInspector.js";
 
@@ -56,5 +60,23 @@ describe("rawEventsInspector helpers", () => {
     const parsed = JSON.parse(out) as Array<{ seq: number; payload: unknown }>;
     expect(parsed[0]?.payload).toEqual({ text: "hello" });
     expect(parsed[1]?.payload).toBe("raw-text");
+  });
+
+  it("coalesces consecutive assistant_delta and thinking chunks into clean Pi blocks", () => {
+    const records = [
+      makeRecord({ seq: 1, type: "user_message", payloadJson: '{"text":"hi"}' }),
+      makeRecord({ seq: 2, actorId: "a", type: "thinking", payloadJson: '{"text":"let "}' }),
+      makeRecord({ seq: 3, actorId: "a", type: "thinking", payloadJson: '{"text":"me check"}' }),
+      makeRecord({ seq: 4, actorId: "a", type: "tool_call", payloadJson: '{"name":"bash","input":{"command":"ls -la"}}' }),
+      makeRecord({ seq: 5, actorId: "a", type: "assistant_delta", payloadJson: '{"text":"Done"}' }),
+      makeRecord({ seq: 6, actorId: "a", type: "assistant_delta", payloadJson: '{"text":"!"}' }),
+    ];
+    const transcript = coalescePiTranscript(records);
+    expect(transcript).toHaveLength(4);
+    expect(transcript[1]).toMatchObject({ type: "thinking", text: "let me check", mergedCount: 2, seq: 2, endSeq: 3 });
+    expect(transcript[3]).toMatchObject({ type: "assistant_delta", text: "Done!", mergedCount: 2, seq: 5, endSeq: 6 });
+    expect(formatPiToolArgs({ command: "pnpm test" })).toBe("pnpm test");
+    expect(formatPiUsageLine({ inputTokens: 1200, outputTokens: 300, costUsd: null })).toBe("in 1,200 · out 300");
+    expect(previewLines("a\nb\nc\nd", 2)).toEqual({ shown: "a\nb", hiddenLines: 2 });
   });
 });

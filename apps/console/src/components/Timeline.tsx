@@ -3,9 +3,13 @@ import { AlertTriangle, ArrowDown, ArrowLeftRight, Check, Code2, Loader2, Pencil
 import type { ThreadEventRecord } from "@noodlecup/domain";
 import { groupTimelineForDisplay, type DisplayTimelineItem, type TimelineItem } from "../lib/timeline.js";
 import {
+  coalescePiTranscript,
   countRawEventTypes,
   filterRawEvents,
+  formatPiToolArgs,
+  formatPiUsageLine,
   formatRawPayload,
+  previewLines,
   readRawModePref,
   serializeRawEventsJson,
   writeRawModePref,
@@ -421,6 +425,8 @@ export function Timeline({
   const [searchOpen, setSearchOpen] = useState(false);
   const [rawMode, setRawMode] = useState<boolean>(() => readRawModePref());
   const [rawTypeFilter, setRawTypeFilter] = useState<string>("all");
+  const [expandedJsonKeys, setExpandedJsonKeys] = useState<ReadonlySet<string>>(new Set());
+  const [expandedResultKeys, setExpandedResultKeys] = useState<ReadonlySet<string>>(new Set());
   const toggleRawMode = useCallback(() => {
     setRawMode((prev) => {
       const next = !prev;
@@ -428,6 +434,17 @@ export function Timeline({
       return next;
     });
   }, []);
+  const toggleKeyIn = (
+    setter: React.Dispatch<React.SetStateAction<ReadonlySet<string>>>,
+    key: string,
+  ) => {
+    setter((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
   const rawTypeCounts = useMemo(
     () => (rawMode && rawEvents ? countRawEventTypes(rawEvents) : []),
     [rawMode, rawEvents],
@@ -435,6 +452,10 @@ export function Timeline({
   const visibleRawEvents = useMemo(
     () => (rawMode && rawEvents ? filterRawEvents(rawEvents, rawTypeFilter) : []),
     [rawMode, rawEvents, rawTypeFilter],
+  );
+  const piEntries = useMemo(
+    () => (rawMode ? coalescePiTranscript(visibleRawEvents) : []),
+    [rawMode, visibleRawEvents],
   );
   const rawCopyJson = useMemo(
     () => (rawMode && visibleRawEvents.length > 0 ? serializeRawEventsJson(visibleRawEvents) : ""),
@@ -595,8 +616,8 @@ export function Timeline({
               onClick={toggleRawMode}
               title={
                 rawMode
-                  ? "Turn thread UI processing back on (render formatted messages)"
-                  : "Turn off thread UI processing to inspect raw response events"
+                  ? "Turn thread UI processing back on (render formatted view)"
+                  : "Switch to linear Pi-style transcript view"
               }
               className={cn(
                 "pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium backdrop-blur-sm transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
@@ -606,7 +627,7 @@ export function Timeline({
               )}
             >
               <Code2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>{rawMode ? "UI: Off (Raw)" : "Raw"}</span>
+              <span>{rawMode ? "UI: Pi View" : "Pi View"}</span>
             </button>
           </div>
         ) : null}
@@ -656,39 +677,175 @@ export function Timeline({
                 ) : hasMoreEarlier && lazyNotice ? (
                   <div className="text-center text-[11px] text-[var(--subtle-foreground)]">{lazyNotice}</div>
                 ) : null}
-                {visibleRawEvents.length === 0 ? (
+                {piEntries.length === 0 ? (
                   <div className="py-10 text-center text-xs text-[var(--subtle-foreground)]">
-                    No raw events loaded for this filter.
+                    No events loaded for this filter.
                   </div>
                 ) : (
-                  <div className="space-y-2">
-                    {visibleRawEvents.map((rec) => {
-                      const { formatted, validJson } = formatRawPayload(rec.payloadJson);
-                      return (
-                        <div
-                          key={`${rec.id}:${rec.seq}`}
-                          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-raised)]"
+                  <div className="space-y-2.5 font-mono text-[12px] leading-relaxed">
+                    {piEntries.map((entry) => {
+                      const jsonOpen = expandedJsonKeys.has(entry.key);
+                      const resultOpen = expandedResultKeys.has(entry.key);
+                      const p = entry.payload;
+                      const jsonToggle = (
+                        <button
+                          type="button"
+                          onClick={() => toggleKeyIn(setExpandedJsonKeys, entry.key)}
+                          className="ml-auto shrink-0 cursor-pointer rounded border border-transparent px-1 py-0 text-[10px] text-[var(--subtle-foreground)] opacity-0 transition group-hover:opacity-100 hover:border-[var(--border)] hover:text-[var(--foreground)] focus-visible:opacity-100"
+                          title="Inspect raw event JSON"
+                          aria-expanded={jsonOpen}
                         >
-                          <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-1.5 font-mono text-[11px]">
-                            <span className="text-[var(--subtle-foreground)]">#{rec.seq}</span>
-                            <span className="rounded bg-[var(--surface-recessed)] px-1.5 py-0.5 text-[var(--foreground)]">
-                              {rec.type}
-                            </span>
-                            <span className="text-[var(--muted-foreground)]">{rec.actorId}</span>
-                            <span className="text-[var(--subtle-foreground)]">
-                              {rec.payloadJson.length.toLocaleString()} B
-                            </span>
-                            {!validJson ? (
-                              <span className="text-[var(--warning-text)]">invalid JSON</span>
-                            ) : null}
-                            <span className="ml-auto text-[10.5px] text-[var(--subtle-foreground)]">
-                              {new Date(rec.createdAt).toLocaleString()}
-                            </span>
-                            <CopyButton text={formatted} label={`Copy event #${rec.seq}`} />
+                          {jsonOpen ? "{×}" : "{}"}
+                        </button>
+                      );
+                      const seqTag = (
+                        <span className="shrink-0 text-[10px] text-[var(--subtle-foreground)]">
+                          {entry.mergedCount > 1 ? `#${entry.seq}–${entry.endSeq}` : `#${entry.seq}`}
+                        </span>
+                      );
+
+                      let body: React.ReactNode;
+                      if (entry.type === "user_message") {
+                        body = (
+                          <div className="rounded-md border border-[var(--border)] bg-[var(--surface-recessed)] px-3 py-2">
+                            <div className="mb-1 flex items-center gap-2 text-[10.5px] text-[var(--muted-foreground)]">
+                              <span className="font-semibold text-[var(--foreground)]">› you</span>
+                              {seqTag}
+                              {jsonToggle}
+                            </div>
+                            <div className="whitespace-pre-wrap break-words text-[var(--foreground)]">{entry.text}</div>
                           </div>
-                          <pre className="max-h-96 overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed text-[var(--foreground)]">
-                            {formatted}
-                          </pre>
+                        );
+                      } else if (entry.type === "thinking") {
+                        body = (
+                          <div className="border-l-2 border-[var(--border)] pl-3 text-[11.5px] text-[var(--subtle-foreground)]">
+                            <div className="mb-0.5 flex items-center gap-2 text-[10px]">
+                              <span className="italic">thinking</span>
+                              {seqTag}
+                              {jsonToggle}
+                            </div>
+                            <div className="whitespace-pre-wrap break-words italic">{entry.text}</div>
+                          </div>
+                        );
+                      } else if (entry.type === "assistant_message" || entry.type === "assistant_delta") {
+                        body = (
+                          <div className="px-1 py-0.5">
+                            <div className="mb-0.5 flex items-center gap-2 text-[10px] text-[var(--subtle-foreground)]">
+                              <span className="font-medium text-[var(--muted-foreground)]">assistant</span>
+                              {entry.mergedCount > 1 ? <span>({entry.mergedCount} chunks)</span> : null}
+                              {seqTag}
+                              {jsonToggle}
+                            </div>
+                            <div className="whitespace-pre-wrap break-words text-[var(--foreground)]">{entry.text}</div>
+                          </div>
+                        );
+                      } else if (entry.type === "tool_call") {
+                        const toolName = typeof p?.name === "string" ? p.name : "tool";
+                        const argsText = formatPiToolArgs(p?.input);
+                        body = (
+                          <div className="flex items-start gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-recessed)] px-2.5 py-1.5 text-[11.5px]">
+                            <span className="shrink-0 font-semibold text-[var(--primary)]">{toolName}</span>
+                            {argsText ? (
+                              <span className="min-w-0 flex-1 truncate text-[var(--muted-foreground)]" title={argsText}>
+                                {argsText}
+                              </span>
+                            ) : (
+                              <span className="flex-1" />
+                            )}
+                            {seqTag}
+                            {jsonToggle}
+                          </div>
+                        );
+                      } else if (entry.type === "tool_result") {
+                        const isError = p?.isError === true || typeof p?.error === "string";
+                        const outText =
+                          typeof p?.error === "string"
+                            ? p.error
+                            : typeof p?.output === "string"
+                              ? p.output
+                              : p?.output !== undefined
+                                ? JSON.stringify(p.output, null, 2)
+                                : "";
+                        const preview = resultOpen ? { shown: outText, hiddenLines: 0 } : previewLines(outText, 18);
+                        body = (
+                          <div className="ml-3 border-l-2 border-[var(--border-hairline)] pl-3">
+                            <div className="mb-0.5 flex items-center gap-2 text-[10px]">
+                              <span className={isError ? "text-[var(--destructive-text)]" : "text-[var(--subtle-foreground)]"}>
+                                {isError ? "error output" : "output"}
+                                {typeof p?.name === "string" ? ` · ${p.name}` : ""}
+                              </span>
+                              {seqTag}
+                              {jsonToggle}
+                            </div>
+                            {outText ? (
+                              <pre
+                                className={cn(
+                                  "overflow-x-auto whitespace-pre-wrap break-words text-[11px]",
+                                  isError ? "text-[var(--destructive-text)]" : "text-[var(--muted-foreground)]",
+                                )}
+                              >
+                                {preview.shown}
+                              </pre>
+                            ) : (
+                              <span className="text-[11px] text-[var(--subtle-foreground)]">(empty)</span>
+                            )}
+                            {preview.hiddenLines > 0 || (resultOpen && outText.split("\n").length > 18) ? (
+                              <button
+                                type="button"
+                                onClick={() => toggleKeyIn(setExpandedResultKeys, entry.key)}
+                                className="mt-0.5 cursor-pointer text-[10.5px] text-[var(--file-accent)] hover:underline"
+                              >
+                                {resultOpen ? "Collapse output" : `… ${preview.hiddenLines} more lines`}
+                              </button>
+                            ) : null}
+                          </div>
+                        );
+                      } else if (entry.type === "error") {
+                        body = (
+                          <div className="flex items-start gap-2 rounded-md border border-[var(--destructive)] bg-[var(--surface-raised)] px-3 py-1.5 text-[11.5px] text-[var(--destructive-text)]">
+                            <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                              error: {entry.text || entry.rawPayloadJson}
+                            </span>
+                            {seqTag}
+                            {jsonToggle}
+                          </div>
+                        );
+                      } else if (entry.type === "usage") {
+                        body = (
+                          <div className="flex items-center gap-2 px-1 text-[10.5px] text-[var(--subtle-foreground)]">
+                            <span>{formatPiUsageLine(p)}</span>
+                            {seqTag}
+                            {jsonToggle}
+                          </div>
+                        );
+                      } else {
+                        body = (
+                          <div className="flex items-center gap-2 px-1 text-[10.5px] text-[var(--subtle-foreground)]">
+                            <span className="rounded bg-[var(--surface-recessed)] px-1.5 py-0.5 text-[var(--muted-foreground)]">
+                              {entry.type}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">
+                              {entry.text ||
+                                (typeof p?.status === "string"
+                                  ? p.status
+                                  : typeof p?.profileName === "string"
+                                    ? p.profileName
+                                    : "")}
+                            </span>
+                            {seqTag}
+                            {jsonToggle}
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div key={entry.key} className="group space-y-1">
+                          {body}
+                          {jsonOpen ? (
+                            <pre className="max-h-72 overflow-auto rounded-md border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-3 py-2 text-[10.5px] text-[var(--muted-foreground)]">
+                              {formatRawPayload(entry.rawPayloadJson).formatted}
+                            </pre>
+                          ) : null}
                         </div>
                       );
                     })}
