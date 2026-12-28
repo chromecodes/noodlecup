@@ -105,8 +105,8 @@ export const FONT_SCOPES: readonly FontScope[] = ["app", "workbench"];
 
 /** Per-scope slider bounds (blueprint §2). */
 export const FONT_SIZE_LIMITS: Record<FontScope, { min: number; max: number }> = {
-  app: { min: 11, max: 18 },
-  workbench: { min: 11, max: 22 },
+  app: { min: 8, max: 20 },
+  workbench: { min: 8, max: 20 },
 };
 
 /** Per-scope default sizes (blueprint §1 token table). */

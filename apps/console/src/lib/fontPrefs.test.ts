@@ -154,14 +154,14 @@ describe("color validation", () => {
 
 describe("clampFontSize", () => {
   const cases: [FontScope, number, number][] = [
-    ["app", 5, 11],
-    ["app", 25, 18],
+    ["app", 5, 8],
+    ["app", 25, 20],
     ["app", 13, 13],
     ["app", 12.6, 13],
-    ["workbench", 5, 11],
-    ["workbench", 30, 22],
+    ["workbench", 5, 8],
+    ["workbench", 30, 20],
     ["workbench", 14, 14],
-    ["workbench", 22.4, 22],
+    ["workbench", 20.4, 20],
   ];
   it.each(cases)("clamps %s %dpx to %d", (scope, input, expected) => {
     expect(clampFontSize(scope, input)).toBe(expected);
@@ -173,8 +173,8 @@ describe("clampFontSize", () => {
   });
 
   it("exposes the blueprint bounds", () => {
-    expect(FONT_SIZE_LIMITS.app).toEqual({ min: 11, max: 18 });
-    expect(FONT_SIZE_LIMITS.workbench).toEqual({ min: 11, max: 22 });
+    expect(FONT_SIZE_LIMITS.app).toEqual({ min: 8, max: 20 });
+    expect(FONT_SIZE_LIMITS.workbench).toEqual({ min: 8, max: 20 });
   });
 });
 
@@ -224,7 +224,7 @@ describe("defaults and normalization", () => {
       app: { family: "not-a-preset", customFamily: "  ", sizePx: 99, color: "red" },
       workbench: { family: "custom", customFamily: 'Bad; "Font"', sizePx: "14", color: "#A1B2C3" },
     });
-    expect(normalized.app).toEqual({ family: "system", customFamily: "", sizePx: 18, color: null });
+    expect(normalized.app).toEqual({ family: "system", customFamily: "", sizePx: 20, color: null });
     expect(normalized.workbench).toEqual({
       family: "custom",
       customFamily: 'Bad "Font"',
@@ -281,7 +281,7 @@ describe("readFontPrefs / writeFontPrefs storage seam", () => {
     expect(writeFontPrefs(prefs, storage)).toBe(true);
     expect(readFontPrefs(storage)).toEqual({
       version: 1,
-      app: { family: "inter", customFamily: "", sizePx: 18, color: null },
+      app: { family: "inter", customFamily: "", sizePx: 20, color: null },
       workbench: defaultFontScopePrefs("workbench"),
     });
   });

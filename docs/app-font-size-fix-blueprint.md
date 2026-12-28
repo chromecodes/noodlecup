@@ -19,3 +19,7 @@ Status: **Implemented**
 ## 3. Verification
 - Unit tests in `apps/console/src/lib/fontPrefs.test.ts` verifying `--nc-app-font-scale` and `--text-xs`/`--text-sm` are applied proportionally when non-default and cleanly removed on reset.
 - `pnpm --filter @noodlecup/console typecheck && pnpm vitest run apps/console/src/lib/fontPrefs.test.ts && pnpm --filter @noodlecup/console build && pnpm --filter @noodlecup/desktop run pack`.
+
+## 4. Addendum — Font Size Range (`8px–20px`)
+- Update `FONT_SIZE_LIMITS` in `apps/console/src/lib/fontPrefs.ts` for both `app` and `workbench` scopes to `{ min: 8, max: 20 }` (defaults unchanged: `app: 13px`, `workbench: 14px`).
+- `FontSettingsSection.tsx` already reads `FONT_SIZE_LIMITS[scope]` dynamically.
