@@ -134,7 +134,12 @@ import {
   startMcpOauthFlow,
   validateOauthUrl,
 } from "./runtime/mcp-oauth.js";
-import { ConflictError, SessionManager, UnsupportedError } from "./runtime/session-manager.js";
+import {
+  ConflictError,
+  SessionManager,
+  UnsupportedError,
+  buildNoodlecupEnvironmentContext,
+} from "./runtime/session-manager.js";
 import {
   createDbNoticeStore,
   findHarnessUpdateSpec,
@@ -647,6 +652,15 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     afterTurn: (threadId, cwd) => afterTurnHandler(threadId, cwd),
     onThreadUpdated: (thread) => broadcastAll({ type: "thread_updated", thread }),
     resolveSecretsAsync,
+    formatEnvironmentContext: (thread, attachedMcpServers) => {
+      const project = thread.projectId ? repos.projects.get(thread.projectId) : null;
+      return buildNoodlecupEnvironmentContext({
+        projectName: project?.name ?? null,
+        projectId: project?.id ?? thread.projectId ?? null,
+        rootPath: project?.rootPath ?? null,
+        attachedMcpServers,
+      });
+    },
     onHarnessOutputLine: (harnessId, line) => {
       // Only scans real child process stderr; writes to SQLite strictly on explicit update banners.
       recordHarnessUpdateNotice(harnessId, line, null, harnessNoticeStore, Date.now(), "session");

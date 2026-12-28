@@ -14,6 +14,7 @@ import type {
 } from "@noodlecup/domain";
 import type { Repositories } from "@noodlecup/db";
 import type { SecretStore } from "../secrets/store.js";
+import { preferUnpackedAsarPath } from "./terminal-manager.js";
 
 export const BUILTIN_BROWSER_MCP_ID = "noodlecup-browser";
 export const BUILTIN_ORCHESTRATION_MCP_ID = "noodlecup-orchestration";
@@ -21,21 +22,35 @@ export const BUILTIN_DEVTOOLS_MCP_ID = "noodlecup-devtools";
 
 const DEFAULT_TEST_TIMEOUT_MS = 10_000;
 
+function resolveFirstExisting(candidates: readonly string[]): string {
+  for (const raw of candidates) {
+    const candidate = preferUnpackedAsarPath(raw);
+    if (existsSync(candidate)) return candidate;
+  }
+  return preferUnpackedAsarPath(candidates[0]!);
+}
+
 export function defaultBrowserMcpCliPath(): string {
-  return fileURLToPath(new URL("../../../../packages/browser/dist/cli.js", import.meta.url));
+  return resolveFirstExisting([
+    fileURLToPath(new URL("./browser-mcp-cli.js", import.meta.url)),
+    fileURLToPath(new URL("../../../../packages/browser/dist/cli.js", import.meta.url)),
+  ]);
 }
 
 export function defaultOrchestrationMcpCliPath(): string {
-  const sibling = fileURLToPath(new URL("./orchestration/mcp-server.js", import.meta.url));
-  if (existsSync(sibling)) return sibling;
-  // When running from TypeScript source under Vitest, resolve the built dist CLI.
-  return fileURLToPath(new URL("../../dist/runtime/orchestration/mcp-server.js", import.meta.url));
+  return resolveFirstExisting([
+    fileURLToPath(new URL("./orchestration-mcp-server.js", import.meta.url)),
+    fileURLToPath(new URL("./orchestration/mcp-server.js", import.meta.url)),
+    // When running from TypeScript source under Vitest, resolve the built dist CLI.
+    fileURLToPath(new URL("../../dist/runtime/orchestration/mcp-server.js", import.meta.url)),
+  ]);
 }
 
 export function defaultDevtoolsMcpCliPath(): string {
-  const sibling = fileURLToPath(new URL("./devtools-mcp-server.js", import.meta.url));
-  if (existsSync(sibling)) return sibling;
-  return fileURLToPath(new URL("../../dist/runtime/devtools-mcp-server.js", import.meta.url));
+  return resolveFirstExisting([
+    fileURLToPath(new URL("./devtools-mcp-server.js", import.meta.url)),
+    fileURLToPath(new URL("../../dist/runtime/devtools-mcp-server.js", import.meta.url)),
+  ]);
 }
 
 export function mcpEnvSecretRef(serverId: string, envName: string): string {
@@ -510,11 +525,15 @@ export class McpGateway {
     return out;
   }
 
-  /** Non-secret orchestration env vars so spawned orchestration MCP hits the exact DB. */
-  private orchestrationEnv(): Record<string, string> {
+  /** Non-secret orchestration/devtools env vars so spawned MCP servers hit the exact DB & active project. */
+  private orchestrationEnv(thread?: ThreadRecord): Record<string, string> {
     return {
       NOODLECUP_HOME: this.home,
       ...(this.dbPath ? { NOODLECUP_DB: this.dbPath } : {}),
+      ...(thread?.projectId ? { NOODLECUP_PROJECT_ID: thread.projectId } : {}),
+      ...(thread?.id ? { NOODLECUP_THREAD_ID: thread.id } : {}),
+      // Inside Electron, `process.execPath` is the GUI binary; run as plain Node stdio.
+      ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
     };
   }
 
@@ -537,7 +556,8 @@ export class McpGateway {
         const spec = this.findBuiltinSpec(server.builtinId);
         if (!spec || !existsSync(spec.cliPath)) continue; // CLI not built: omit gracefully
         const args = [spec.cliPath, "--profile", profile, ...(spec.extraArgs ?? [])];
-        mcpServers[server.name] = { command: process.execPath, args };
+        const env = process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : undefined;
+        mcpServers[server.name] = { command: process.execPath, args, ...(env ? { env } : {}) };
         continue;
       }
       if (server.builtinId === BUILTIN_ORCHESTRATION_MCP_ID || server.builtinId === BUILTIN_DEVTOOLS_MCP_ID) {
@@ -546,7 +566,7 @@ export class McpGateway {
         mcpServers[server.name] = {
           command: process.execPath,
           args: [spec.cliPath],
-          env: this.orchestrationEnv(),
+          env: this.orchestrationEnv(thread),
         };
         continue;
       }

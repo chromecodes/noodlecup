@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createRepositories, openDb } from "@noodlecup/db";
 import type { HarnessBridge, HarnessSession, NormalizedEvent } from "@noodlecup/domain";
-import { AUTO_RESTART_RESUME_PROMPT, SessionManager } from "./session-manager.js";
+import { AUTO_RESTART_RESUME_PROMPT, SessionManager, buildNoodlecupEnvironmentContext } from "./session-manager.js";
 
 function createRecordingBridge(started: Array<{ prompt: string; title: string | undefined }>): HarnessBridge {
   return {
@@ -223,5 +223,29 @@ describe("SessionManager.resumeRunningThreads", () => {
     expect(receivedKeys).toEqual(["NVIDIA_API_KEY"]);
     await manager.closeAll();
     db.close();
+  });
+
+  it("buildNoodlecupEnvironmentContext reports only actually attached MCP servers", () => {
+    const withDevtools = buildNoodlecupEnvironmentContext({
+      projectName: "MyApp",
+      projectId: "proj_1",
+      rootPath: "/repo/myapp",
+      attachedMcpServers: ["noodlecup-devtools", "noodlecup-browser"],
+    });
+    expect(withDevtools).toContain("Noodlecup");
+    expect(withDevtools).toContain("MyApp (proj_1)");
+    expect(withDevtools).toContain("graph_overview");
+    expect(withDevtools).toContain("graph_context");
+    expect(withDevtools).toContain("noodlecup-browser");
+
+    const withoutMcp = buildNoodlecupEnvironmentContext({
+      projectName: null,
+      projectId: null,
+      rootPath: null,
+      attachedMcpServers: [],
+    });
+    expect(withoutMcp).toContain("Noodlecup");
+    expect(withoutMcp).not.toContain("graph_overview");
+    expect(withoutMcp).not.toContain("Attached MCP servers");
   });
 });

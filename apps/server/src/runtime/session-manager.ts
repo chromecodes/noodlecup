@@ -62,6 +62,42 @@ interface LiveSession {
   lastPersistedUsage: string | null;
   /** In-flight turn promise (used by orchestrator dispatch / retry guards). */
   currentTurn: Promise<void> | null;
+  /** Real MCP server names attached to this session (data-driven product awareness). */
+  attachedMcpServers: readonly string[];
+  /** True after the one-shot environment preamble has been sent on this session. */
+  sentEnvironmentContext: boolean;
+}
+
+/**
+ * Build a concise, strictly data-driven product-awareness line telling the
+ * agent what Noodlecup environment & MCP servers are actually attached.
+ * Never claims a tool is present when its server is absent.
+ */
+export function buildNoodlecupEnvironmentContext(params: {
+  projectName?: string | null;
+  projectId?: string | null;
+  rootPath?: string | null;
+  attachedMcpServers: readonly string[];
+}): string {
+  const parts: string[] = ["You are running inside Noodlecup."];
+  if (params.projectName || params.projectId) {
+    const label = params.projectName
+      ? `${params.projectName}${params.projectId ? ` (${params.projectId})` : ""}`
+      : String(params.projectId);
+    parts.push(`Active project: ${label}${params.rootPath ? ` at ${params.rootPath}` : ""}.`);
+  }
+  if (params.attachedMcpServers.length > 0) {
+    parts.push(`Attached MCP servers: ${params.attachedMcpServers.join(", ")}.`);
+    if (params.attachedMcpServers.includes("noodlecup-devtools")) {
+      parts.push(
+        "Use noodlecup-devtools MCP tools for project GraphRAG (graph_overview, graph_context), memory (memory_search/get/save), time/calendar (time_now, calendar_*), read-only DB (db_schema, db_query_readonly), services, docker, k8s, http_request, git_pr, and html_preview/html_render.",
+      );
+    }
+    if (params.attachedMcpServers.includes("noodlecup-browser")) {
+      parts.push("Use noodlecup-browser MCP tools for live browser inspection and automation.");
+    }
+  }
+  return `[Noodlecup context] ${parts.join(" ")}`;
 }
 
 /**
@@ -114,6 +150,11 @@ export class SessionManager {
        * event shown in the timeline always keeps the clean user text.
        */
       formatTimeContext?: () => string | null;
+      /**
+       * Optional transport-only Noodlecup environment/product-awareness line
+       * sent once per live session (never persisted to timeline).
+       */
+      formatEnvironmentContext?: (thread: ThreadRecord, attachedMcpServers: readonly string[]) => string | null;
     } = {},
   ) {
     const idleMs = opts.idleMs ?? 10 * 60_000;
@@ -139,12 +180,13 @@ export class SessionManager {
    * Builds the merged per-thread MCP gateway config (built-in browser &
    * orchestration servers + enabled user servers) and returns its file path.
    */
-  private buildMcpConfig(thread: ThreadRecord): string | null {
-    if (!this.opts.mcpGateway) return null;
+  private buildMcpConfig(thread: ThreadRecord): { mcpConfigPath: string | null; serverNames: string[] } {
+    if (!this.opts.mcpGateway) return { mcpConfigPath: null, serverNames: [] };
     try {
-      return this.opts.mcpGateway.buildSessionConfig(thread).mcpConfigPath;
+      const built = this.opts.mcpGateway.buildSessionConfig(thread);
+      return { mcpConfigPath: built.mcpConfigPath, serverNames: built.serverNames };
     } catch {
-      return null;
+      return { mcpConfigPath: null, serverNames: [] };
     }
   }
 
@@ -349,7 +391,7 @@ export class SessionManager {
     const cwd = this.cwdFor(thread);
     const bridge = this.resolveBridge(profile.harnessId);
     const resumeSessionId = this.resumeSessionIdFor(thread);
-    const mcpConfigPath = this.buildMcpConfig(thread);
+    const { mcpConfigPath, serverNames: attachedMcpServers } = this.buildMcpConfig(thread);
     const profileSecrets = this.opts.resolveSecretsAsync
       ? await this.opts.resolveSecretsAsync(profile)
       : this.resolveSecrets(profile.id);
@@ -376,7 +418,7 @@ export class SessionManager {
       cancelled: false, errored: false,
       deltaBuffer: "", deltaTimer: null, thinkingBuffer: "", thinkingTimer: null, turnHadDelta: false,
       unsubscribe: () => {}, unsubSessionId: null, unsubStderr: null, pendingHandoff: modelSwitchHandoff, lastPersistedUsage: null,
-      currentTurn: null,
+      currentTurn: null, attachedMcpServers, sentEnvironmentContext: false,
     };
     live.unsubscribe = session.onEvent((e) => this.handleEvent(threadId, live, e));
     // Handoff decision happens BEFORE the session row exists: once this
@@ -542,10 +584,15 @@ export class SessionManager {
     live.cancelled = false;
     live.errored = false;
     live.lastActivityAt = Date.now();
-    // Transport-only time context (never persisted — see opts.formatTimeContext).
+    // Transport-only time & product-awareness context (never persisted).
     let payload = text;
     const timeContext = this.opts.formatTimeContext ? this.opts.formatTimeContext() : null;
     if (timeContext) payload = `${timeContext}\n${payload}`;
+    if (!live.sentEnvironmentContext && this.opts.formatEnvironmentContext) {
+      const envContext = this.opts.formatEnvironmentContext(thread, live.attachedMcpServers);
+      if (envContext) payload = `${envContext}\n${payload}`;
+      live.sentEnvironmentContext = true;
+    }
     // Prepend a one-shot bounded handoff summary when this profile takes over
     // a thread that already has history (blueprint §6).
     if (live.pendingHandoff) {

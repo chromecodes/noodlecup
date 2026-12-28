@@ -1940,6 +1940,8 @@ export class DevtoolsMcpHandler {
 export function serveDevtoolsMcpStdio(opts: {
   repos: Repositories;
   defaultDbPath: string;
+  projectId?: string;
+  defaultCwd?: string;
   input?: NodeJS.ReadableStream;
   output?: NodeJS.WritableStream;
   /** Optional runtime services wired into the handler (standalone CLI main). */
@@ -1951,6 +1953,8 @@ export function serveDevtoolsMcpStdio(opts: {
     ...(opts.context ?? {}),
     repos: opts.repos,
     defaultDbPath: opts.defaultDbPath,
+    ...(opts.projectId ? { projectId: opts.projectId } : {}),
+    ...(opts.defaultCwd ? { defaultCwd: opts.defaultCwd } : {}),
   });
   let buffer = "";
   let chain: Promise<void> = Promise.resolve();
@@ -1992,6 +1996,8 @@ export function serveDevtoolsMcpStdio(opts: {
 async function main(): Promise<void> {
   const home = process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
   const dbPath = process.env.NOODLECUP_DB ?? join(home, "noodlecup.db");
+  const projectId = process.env.NOODLECUP_PROJECT_ID?.trim() || undefined;
+  const defaultCwd = process.env.NOODLECUP_CWD?.trim() || process.cwd();
   const db = openDb(dbPath);
   const repos = createRepositories(db);
   const secretStore = await createSecretStore({ homeDir: home });
@@ -2001,6 +2007,8 @@ async function main(): Promise<void> {
     await serveDevtoolsMcpStdio({
       repos,
       defaultDbPath: dbPath,
+      ...(projectId ? { projectId } : {}),
+      ...(defaultCwd ? { defaultCwd } : {}),
       context: { secretStore, serviceManager, scheduler },
     });
   } finally {

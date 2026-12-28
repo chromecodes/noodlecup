@@ -8,7 +8,12 @@
     "dist/**/*",
     "package.json"
   ],
-  "asarUnpack": ["dist/pty-bridge.py"],
+  "asarUnpack": [
+    "dist/pty-bridge.py",
+    "dist/devtools-mcp-server.js",
+    "dist/orchestration-mcp-server.js",
+    "dist/browser-mcp-cli.js"
+  ],
   "extraResources": [
     {
       "from": "../console/dist",

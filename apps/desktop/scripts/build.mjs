@@ -65,8 +65,39 @@ await build({
 // bundling the server into dist/main.mjs means the helper must live beside it.
 await cp(join(repoRoot, "apps/server/src/runtime/pty-bridge.py"), join(dist, "pty-bridge.py"));
 
+// Bundle all three built-in stdio MCP servers beside dist/main.mjs so
+// McpGateway finds and spawns them from app.asar.unpacked inside the desktop app.
+const mcpBanner = {
+  js: "import { createRequire as __noodlecupCreateRequire } from 'node:module'; const require = __noodlecupCreateRequire(import.meta.url);",
+};
+await build({
+  ...common,
+  format: "esm",
+  entryPoints: [join(repoRoot, "apps/server/src/runtime/devtools-mcp-server.ts")],
+  outfile: join(dist, "devtools-mcp-server.js"),
+  banner: mcpBanner,
+});
+await build({
+  ...common,
+  format: "esm",
+  entryPoints: [join(repoRoot, "apps/server/src/runtime/orchestration/mcp-server.ts")],
+  outfile: join(dist, "orchestration-mcp-server.js"),
+  banner: mcpBanner,
+});
+await build({
+  ...common,
+  format: "esm",
+  external: ["electron", "playwright-core"],
+  entryPoints: [join(repoRoot, "packages/browser/src/cli.ts")],
+  outfile: join(dist, "browser-mcp-cli.js"),
+  banner: mcpBanner,
+});
+
 await access(join(dist, "main.mjs"));
 await access(join(dist, "preload.cjs"));
 await access(join(dist, "pty-bridge.py"));
+await access(join(dist, "devtools-mcp-server.js"));
+await access(join(dist, "orchestration-mcp-server.js"));
+await access(join(dist, "browser-mcp-cli.js"));
 
 console.log(`Built @noodlecup/desktop -> ${dist}`);
