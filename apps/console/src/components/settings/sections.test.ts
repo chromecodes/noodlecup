@@ -8,9 +8,14 @@ import {
 } from "./sections.js";
 
 describe("settings section registry", () => {
-  it("covers exactly the 15 documented sections", () => {
-    expect(SETTINGS_SECTIONS.map((s) => s.id)).toHaveLength(15);
-    expect(new Set(SETTINGS_SECTIONS.map((s) => s.id)).size).toBe(15);
+  it("covers exactly the 16 documented sections", () => {
+    expect(SETTINGS_SECTIONS.map((s) => s.id)).toHaveLength(16);
+    expect(new Set(SETTINGS_SECTIONS.map((s) => s.id)).size).toBe(16);
+  });
+
+  it("registers the Time & Date section under preferences", () => {
+    const time = SETTINGS_SECTIONS.find((s) => s.id === "time");
+    expect(time).toMatchObject({ group: "preferences" });
   });
 
   it("assigns every section to a valid, non-empty group with zero orphans", () => {

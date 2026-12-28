@@ -103,6 +103,13 @@ export class SessionManager {
       onThreadUpdated?: (thread: ThreadRecord) => void;
       /** Server-side-only stderr line hook (e.g. honest harness update-notice capture). */
       onHarnessOutputLine?: (harnessId: string, line: string) => void;
+      /**
+       * Optional transport-only time-context resolver (time-date-calendar
+       * blueprint §5): when it returns a non-null line, that line is prepended
+       * to the OUTGOING harness payload only — the persisted `user_message`
+       * event shown in the timeline always keeps the clean user text.
+       */
+      formatTimeContext?: () => string | null;
     } = {},
   ) {
     const idleMs = opts.idleMs ?? 10 * 60_000;
@@ -521,9 +528,12 @@ export class SessionManager {
     live.cancelled = false;
     live.errored = false;
     live.lastActivityAt = Date.now();
+    // Transport-only time context (never persisted — see opts.formatTimeContext).
+    let payload = text;
+    const timeContext = this.opts.formatTimeContext ? this.opts.formatTimeContext() : null;
+    if (timeContext) payload = `${timeContext}\n${payload}`;
     // Prepend a one-shot bounded handoff summary when this profile takes over
     // a thread that already has history (blueprint §6).
-    let payload = text;
     if (live.pendingHandoff) {
       payload = `${live.pendingHandoff}\n\n---\n\n${payload}`;
       live.pendingHandoff = null;

@@ -600,3 +600,41 @@ export const harnessUpdateNotices = sqliteTable("harness_update_notices", {
   detectedAt: integer("detected_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });
+
+// ---- Time & Date settings singleton + calendar events (time-date-calendar blueprint §4) ----
+
+export const timeSettings = sqliteTable("time_settings", {
+  id: text("id").primaryKey(),
+  configJson: text("config_json").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const calendarEvents = sqliteTable(
+  "calendar_events",
+  {
+    id: text("id").primaryKey(),
+    actorId: text("actor_id").notNull(),
+    projectId: text("project_id"),
+    threadId: text("thread_id"),
+    /** Linked `scheduled_tasks` row (agent prompt schedule), when any. */
+    scheduledTaskId: text("scheduled_task_id"),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    /** Epoch ms UTC (inclusive). */
+    startAt: integer("start_at").notNull(),
+    /** Epoch ms UTC (inclusive overlap bound). */
+    endAt: integer("end_at").notNull(),
+    allDay: integer("all_day").notNull().default(0),
+    timezone: text("timezone").notNull(),
+    colorToken: text("color_token").notNull().default("primary"),
+    reminderMinutes: integer("reminder_minutes"),
+    status: text("status").notNull().default("scheduled"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    index("idx_calendar_events_range").on(t.startAt, t.endAt),
+    index("idx_calendar_events_project").on(t.projectId, t.startAt),
+    index("idx_calendar_events_thread").on(t.threadId, t.startAt),
+  ],
+);

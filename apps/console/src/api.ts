@@ -74,8 +74,11 @@ import type {
   BrowserTabInfo,
   BrowserTakeoverEvent,
   BrowserUsageSummary,
+  CalendarEventRecord,
+  CalendarFeedItem,
   CloneProjectInput,
   CreateBrowserRecipeInput,
+  CreateCalendarEventInput,
   CreateMemoryInput,
   CreateNoteInput,
   CreateProfileInput,
@@ -97,6 +100,7 @@ import type {
   ProjectGitDiff,
   ProjectGitInfo,
   ProjectGitBranches,
+  PatchCalendarEventInput,
   ProjectMemoryRecord,
   ProjectRecord,
   SkillRecord,
@@ -105,6 +109,8 @@ import type {
   ThreadRecord,
   ThreadSettings,
   ThreadStats,
+  TimeNowSnapshot,
+  TimeSettings,
   UpdateBrowserRecipeInput,
   UsageRange,
   UsageSummary,
@@ -267,6 +273,27 @@ export interface HarnessBatchUpdateResult {
   results: HarnessUpdateResult[];
 }
 
+// ---- Time & Date settings + calendar events (time-date-calendar blueprint §5) ----
+
+export interface TimeSettingsResponse {
+  settings: TimeSettings;
+  detectedTimezone: string;
+  effective: TimeSettings;
+}
+
+export interface TimeNowResponse {
+  snapshot: TimeNowSnapshot;
+  settings: TimeSettings;
+}
+
+export interface CalendarEventsResponse {
+  events: CalendarEventRecord[];
+  items: CalendarFeedItem[];
+  schedules: ScheduledTaskRecord[];
+  time: TimeNowSnapshot;
+  window: { fromMs: number | null; toMs: number | null };
+}
+
 export const api = {
   harnesses: () => req<HarnessInfo[]>("GET", "/api/harnesses"),
   harnessVersions: () => optionalReq<HarnessVersionInfo[]>("GET", "/api/harnesses/versions"),
@@ -281,6 +308,33 @@ export const api = {
   cloneProject: (b: CloneProjectInput) => req<ProjectRecord>("POST", "/api/projects/clone", b),
   threadSettings: () => req<ThreadSettings>("GET", "/api/settings/threads"),
   updateThreadSettings: (b: ThreadSettings) => req<ThreadSettings>("PUT", "/api/settings/threads", b),
+
+  // ---- Time & Date settings + calendar events (time-date-calendar blueprint §5) ----
+  timeNow: () => req<TimeNowResponse>("GET", "/api/time/now"),
+  timeSettings: () => req<TimeSettingsResponse>("GET", "/api/settings/time"),
+  updateTimeSettings: (b: TimeSettings) =>
+    req<TimeSettingsResponse>("PUT", "/api/settings/time", b),
+  listCalendarEvents: (
+    opts: { from?: number; to?: number; projectId?: string; threadId?: string; includeSchedules?: boolean } = {},
+  ) => {
+    const params = new URLSearchParams();
+    if (opts.from !== undefined) params.set("from", String(Math.floor(opts.from)));
+    if (opts.to !== undefined) params.set("to", String(Math.floor(opts.to)));
+    if (opts.projectId) params.set("projectId", opts.projectId);
+    if (opts.threadId) params.set("threadId", opts.threadId);
+    if (opts.includeSchedules === false) params.set("includeSchedules", "0");
+    const qs = params.toString();
+    return req<CalendarEventsResponse>("GET", qs ? `/api/calendar/events?${qs}` : "/api/calendar/events");
+  },
+  createCalendarEvent: (b: CreateCalendarEventInput) =>
+    req<CalendarEventRecord>("POST", "/api/calendar/events", b),
+  patchCalendarEvent: (id: string, b: PatchCalendarEventInput) =>
+    req<CalendarEventRecord>("PATCH", `/api/calendar/events/${encodeURIComponent(id)}`, b),
+  deleteCalendarEvent: (id: string, cancelSchedule = false) =>
+    req<{ ok: true; scheduleCancelled: boolean }>(
+      "DELETE",
+      `/api/calendar/events/${encodeURIComponent(id)}${cancelSchedule ? "?cancelSchedule=1" : ""}`,
+    ),
   patchProject: (id: string, b: PatchProjectInput) => req<ProjectRecord>("PATCH", `/api/projects/${id}`, b),
   deleteProject: (id: string) => req<void>("DELETE", `/api/projects/${id}`),
   projectGit: (id: string) => req<ProjectGitInfo>("GET", `/api/projects/${id}/git`),

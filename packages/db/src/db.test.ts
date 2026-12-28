@@ -1207,3 +1207,76 @@ describe("phase T4-T7 repositories and migrations", () => {
     db2.close();
   });
 });
+
+describe("MIGRATION_014_SQL: time settings & calendar events", () => {
+  it("persists time settings singleton and calendar events across DB reopen with range/status filters", () => {
+    const dbPath = join(tmpdir(), `nc-cal-${Date.now()}-${Math.random().toString(36).slice(2)}.db`);
+    const db1 = openDb(dbPath);
+    const repos1 = createRepositories(db1);
+
+    // Singleton settings: defaults -> put -> get round-trip.
+    expect(repos1.timeSettings.get()).toEqual(
+      expect.objectContaining({ timezone: "UTC", injectTimeContext: true, weekStartsOn: 1 }),
+    );
+    const next = {
+      ...repos1.timeSettings.get(),
+      timezone: "Asia/Dubai",
+      autoDetectTimezone: false,
+      timeFormat: "12h" as const,
+      workingDays: [0, 2, 4],
+      injectTimeContext: false,
+      agentCanModifyCalendar: false,
+      defaultReminderMinutes: null,
+    };
+    expect(repos1.timeSettings.put(next)).toEqual(next);
+    expect(repos1.timeSettings.get()).toEqual(next);
+    db1.close();
+
+    // Reopen: settings survive; events are created and queried across the reopen.
+    const db2 = openDb(dbPath);
+    const repos2 = createRepositories(db2);
+    expect(repos2.timeSettings.get().timezone).toBe("Asia/Dubai");
+
+    const t0 = 1_700_000_000_000;
+    const HOUR = 3_600_000;
+    const evA = repos2.calendarEvents.create({
+      title: "Spanning standup",
+      description: "multi-day",
+      startAt: t0,
+      endAt: t0 + 26 * HOUR,
+      allDay: false,
+      timezone: "Asia/Dubai",
+      colorToken: "warning",
+    });
+    const evB = repos2.calendarEvents.create({
+      title: "Later review",
+      startAt: t0 + 48 * HOUR,
+      endAt: t0 + 49 * HOUR,
+      timezone: "Asia/Dubai",
+    });
+    expect(evB.actorId).toBe("local-user");
+    expect(evB.status).toBe("scheduled");
+    expect(evB.reminderMinutes).toBeNull();
+
+    // Range filter: only events overlapping [t0 + 25h, t0 + 26h] match.
+    const inRange = repos2.calendarEvents.list({ from: t0 + 25 * HOUR, to: t0 + 26 * HOUR });
+    expect(inRange.map((e) => e.id)).toEqual([evA.id]);
+    const wide = repos2.calendarEvents.list({ from: t0 - 1, to: t0 + 100 * HOUR });
+    expect(wide.map((e) => e.id)).toEqual([evA.id, evB.id]);
+
+    // Status update + filtered read.
+    const done = repos2.calendarEvents.patch(evA.id, { status: "completed" });
+    expect(done?.status).toBe("completed");
+    expect(done?.updatedAt).toBeGreaterThanOrEqual(evA.updatedAt);
+    expect(repos2.calendarEvents.list({ status: "completed" }).map((e) => e.id)).toEqual([evA.id]);
+    expect(repos2.calendarEvents.list({ status: "cancelled" })).toEqual([]);
+
+    // get/delete round-trip; patch on missing id is null.
+    expect(repos2.calendarEvents.get(evB.id)?.title).toBe("Later review");
+    expect(repos2.calendarEvents.patch("missing", { title: "x" })).toBeNull();
+    expect(repos2.calendarEvents.delete(evB.id)).toBe(true);
+    expect(repos2.calendarEvents.delete(evB.id)).toBe(false);
+    expect(repos2.calendarEvents.get(evB.id)).toBeNull();
+    db2.close();
+  });
+});

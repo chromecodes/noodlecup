@@ -24,6 +24,7 @@ import { ProvidersSection } from "./ProvidersSection.js";
 import { SecretsSection } from "./SecretsSection.js";
 import { ServicesSection } from "./ServicesSection.js";
 import { ThreadsSection } from "./ThreadsSection.js";
+import { TimeDateSection } from "./TimeDateSection.js";
 import { ToolsSection } from "./ToolsSection.js";
 import { UpdatesSection } from "./UpdatesSection.js";
 import {
@@ -162,6 +163,8 @@ function renderSettingsSection(props: SettingsSectionContentProps): ReactNode {
       return <AutomationsSection {...(props.openThread ? { onOpenThread: props.openThread } : {})} />;
     case "memory":
       return <MemorySection />;
+    case "time":
+      return <TimeDateSection />;
     case "appearance":
       return (
         <AppearanceSection

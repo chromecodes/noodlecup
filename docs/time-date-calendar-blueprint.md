@@ -1,6 +1,6 @@
 # Time, Date & Calendar Module — Blueprint
 
-Status: **Planned**  
+Status: **Implemented**  
 Scope: `packages/domain`, `packages/db`, `apps/server`, `apps/console`
 
 ## 1. Goals

@@ -1,9 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
+import type { SQLInputValue } from "node:sqlite";
 import type {
   ApiCollectionRecord,
   ApiRequestHeader,
   ApiRequestRecord,
   AttachmentRecord,
+  CalendarColorToken,
+  CalendarEventRecord,
+  CalendarEventStatus,
   AuditEventRecord,
   AuditOutcome,
   BrowserRecipe,
@@ -11,6 +15,7 @@ import type {
   CreateApiCollectionInput,
   CreateApiRequestInput,
   CreateBrowserRecipeInput,
+  CreateCalendarEventInput,
   CreateNoteInput,
   CreatePluginMarketplaceInput,
   CreateProfileInput,
@@ -39,6 +44,7 @@ import type {
   NoteRecord,
   PatchApiCollectionInput,
   PatchApiRequestInput,
+  PatchCalendarEventInput,
   PatchNoteInput,
   PatchProfileInput,
   PatchPromptInput,
@@ -72,6 +78,7 @@ import type {
   ThreadMcpOverrideRecord,
   ThreadRecord,
   ThreadSettings,
+  TimeSettings,
   UsageBucket,
   UsageHeatmapCell,
   UsageHeatmapRow,
@@ -87,7 +94,12 @@ import type {
   WaitlistSignupRecord,
   WorkspaceMode,
 } from "@noodlecup/domain";
-import { ThreadSettingsSchema, defaultThreadSettings } from "@noodlecup/domain";
+import {
+  ThreadSettingsSchema,
+  TimeSettingsSchema,
+  defaultThreadSettings,
+  defaultTimeSettings,
+} from "@noodlecup/domain";
 import type { SqliteDb } from "./client.js";
 import { dbLocationPath } from "./maintenance.js";
 import { DAY_MS, buildBucketTemplates, localDateKey, localDayLabel, localDayStartMs, localHour, localWeekday } from "./usage-window.js";
@@ -4050,6 +4062,175 @@ export class HarnessUpdateNoticesRepository {
   }
 }
 
+export class TimeSettingsRepository {
+  private static readonly SINGLETON_ID = "default";
+  constructor(private db: SqliteDb) {}
+  get(): TimeSettings {
+    const row = this.db
+      .prepare(`SELECT config_json FROM time_settings WHERE id=?`)
+      .get(TimeSettingsRepository.SINGLETON_ID) as { config_json: string } | undefined;
+    if (!row) return defaultTimeSettings();
+    try {
+      const parsed = TimeSettingsSchema.safeParse(JSON.parse(row.config_json));
+      return parsed.success ? parsed.data : defaultTimeSettings();
+    } catch {
+      return defaultTimeSettings();
+    }
+  }
+  put(next: TimeSettings): TimeSettings {
+    const validated = TimeSettingsSchema.parse(next);
+    const ts = now();
+    this.db
+      .prepare(
+        `INSERT INTO time_settings (id, config_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET config_json=excluded.config_json, updated_at=excluded.updated_at`,
+      )
+      .run(TimeSettingsRepository.SINGLETON_ID, JSON.stringify(validated), ts);
+    return validated;
+  }
+}
+
+function toCalendarEvent(r: any): CalendarEventRecord {
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    projectId: r.project_id ?? null,
+    threadId: r.thread_id ?? null,
+    scheduledTaskId: r.scheduled_task_id ?? null,
+    title: r.title,
+    description: r.description ?? "",
+    startAt: Number(r.start_at),
+    endAt: Number(r.end_at),
+    allDay: Number(r.all_day) === 1,
+    timezone: r.timezone,
+    colorToken: r.color_token as CalendarColorToken,
+    reminderMinutes: r.reminder_minutes === null || r.reminder_minutes === undefined ? null : Number(r.reminder_minutes),
+    status: r.status as CalendarEventStatus,
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+export interface CalendarEventsFilter {
+  from?: number;
+  to?: number;
+  projectId?: string | null;
+  threadId?: string | null;
+  status?: CalendarEventStatus;
+}
+
+/** Calendar events over epoch-ms UTC ranges (`list` keeps chronological order). */
+export class CalendarEventsRepository {
+  constructor(private db: SqliteDb) {}
+
+  list(filter: CalendarEventsFilter = {}): CalendarEventRecord[] {
+    const where: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (filter.from !== undefined) {
+      where.push("end_at >= ?");
+      params.push(filter.from);
+    }
+    if (filter.to !== undefined) {
+      where.push("start_at <= ?");
+      params.push(filter.to);
+    }
+    if (filter.projectId !== undefined) {
+      where.push("project_id IS ?");
+      params.push(filter.projectId);
+    }
+    if (filter.threadId !== undefined) {
+      where.push("thread_id IS ?");
+      params.push(filter.threadId);
+    }
+    if (filter.status !== undefined) {
+      where.push("status = ?");
+      params.push(filter.status);
+    }
+    const sql = `SELECT * FROM calendar_events${where.length > 0 ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY start_at ASC, id ASC`;
+    const rows = this.db.prepare(sql).all(...params) as any[];
+    return rows.map(toCalendarEvent);
+  }
+
+  get(id: string): CalendarEventRecord | null {
+    const r = this.db.prepare(`SELECT * FROM calendar_events WHERE id=?`).get(id) as any;
+    return r ? toCalendarEvent(r) : null;
+  }
+
+  create(input: CreateCalendarEventInput & { scheduledTaskId?: string | null }): CalendarEventRecord {
+    const ts = now();
+    const id = uid();
+    this.db
+      .prepare(
+        `INSERT INTO calendar_events (id,actor_id,project_id,thread_id,scheduled_task_id,title,description,start_at,end_at,all_day,timezone,color_token,reminder_minutes,status,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        id,
+        input.actorId ?? DEFAULT_ACTOR,
+        input.projectId ?? null,
+        input.threadId ?? null,
+        input.scheduledTaskId ?? null,
+        input.title,
+        input.description ?? "",
+        input.startAt,
+        input.endAt,
+        input.allDay === true ? 1 : 0,
+        input.timezone ?? "UTC",
+        input.colorToken ?? "primary",
+        input.reminderMinutes ?? null,
+        "scheduled",
+        ts,
+        ts,
+      );
+    return this.get(id)!;
+  }
+
+  patch(id: string, input: PatchCalendarEventInput): CalendarEventRecord | null {
+    const cur = this.get(id);
+    if (!cur) return null;
+    const next: CalendarEventRecord = {
+      ...cur,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.startAt !== undefined ? { startAt: input.startAt } : {}),
+      ...(input.endAt !== undefined ? { endAt: input.endAt } : {}),
+      ...(input.allDay !== undefined ? { allDay: input.allDay } : {}),
+      ...(input.timezone !== undefined ? { timezone: input.timezone } : {}),
+      ...(input.colorToken !== undefined ? { colorToken: input.colorToken } : {}),
+      ...(input.reminderMinutes !== undefined ? { reminderMinutes: input.reminderMinutes } : {}),
+      ...(input.status !== undefined ? { status: input.status } : {}),
+      ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+      ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+      updatedAt: now(),
+    };
+    this.db
+      .prepare(
+        `UPDATE calendar_events SET project_id=?, thread_id=?, title=?, description=?, start_at=?, end_at=?, all_day=?, timezone=?, color_token=?, reminder_minutes=?, status=?, updated_at=? WHERE id=?`,
+      )
+      .run(
+        next.projectId,
+        next.threadId,
+        next.title,
+        next.description,
+        next.startAt,
+        next.endAt,
+        next.allDay ? 1 : 0,
+        next.timezone,
+        next.colorToken,
+        next.reminderMinutes,
+        next.status,
+        next.updatedAt,
+        id,
+      );
+    return this.get(id);
+  }
+
+  delete(id: string): boolean {
+    const r = this.db.prepare(`DELETE FROM calendar_events WHERE id=?`).run(id);
+    return Number(r.changes) > 0;
+  }
+}
+
 export interface Repositories {
   projects: ProjectsRepository;
   profiles: ProfilesRepository;
@@ -4057,6 +4238,8 @@ export interface Repositories {
   threadEvents: ThreadEventsRepository;
   threadSessions: ThreadSessionsRepository;
   threadSettings: ThreadSettingsRepository;
+  timeSettings: TimeSettingsRepository;
+  calendarEvents: CalendarEventsRepository;
   harnessUpdateNotices: HarnessUpdateNoticesRepository;
   browserRecipes: BrowserRecipesRepository;
   notes: NotesRepository;
@@ -4100,6 +4283,8 @@ export function createRepositories(db: SqliteDb): Repositories {
     threadEvents: new ThreadEventsRepository(db),
     threadSessions: new ThreadSessionsRepository(db),
     threadSettings: new ThreadSettingsRepository(db),
+    timeSettings: new TimeSettingsRepository(db),
+    calendarEvents: new CalendarEventsRepository(db),
     harnessUpdateNotices: new HarnessUpdateNoticesRepository(db),
     browserRecipes: new BrowserRecipesRepository(db),
     notes: new NotesRepository(db),
