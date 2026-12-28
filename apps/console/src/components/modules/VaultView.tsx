@@ -17,14 +17,17 @@ import {
   Folder,
   Link2,
   ListTree,
+  Network,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
 } from "lucide-react";
-import type { VaultFile, VaultSource, VaultTreeNode } from "@noodlecup/domain";
+import type { ProjectGraph, ProjectGraphNode, VaultFile, VaultSource, VaultTreeNode } from "@noodlecup/domain";
 import { api } from "../../api.js";
 import type { ModuleContext } from "../../modules/types.js";
 import { findBacklinks, getHeadingOutline, outgoingLinks, type VaultFileContent } from "../../lib/vaultLinks.js";
+import { compactPath } from "../../lib/projects.js";
 import { cn } from "../../lib/cn.js";
 import { CopyButton } from "../CopyButton.js";
 import { Button } from "../ui/button.js";
@@ -33,8 +36,11 @@ import { Dialog, DialogContent } from "../ui/dialog.js";
 import { Input, Textarea } from "../ui/input.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "../ui/select.js";
 import { MarkdownRenderer } from "../markdown/MarkdownRenderer.js";
+import { VaultClusterGraph } from "./vault/VaultClusterGraph.js";
+import { VaultGraphInspector } from "./vault/VaultGraphInspector.js";
 
 export type VaultViewMode = "preview" | "split" | "edit";
+export type VaultTabMode = "projects" | "markdown";
 
 const SOURCE_OPTIONS: Array<{ value: VaultSource; label: string }> = [
   { value: "vault", label: "Vault" },
@@ -44,6 +50,22 @@ const SOURCE_OPTIONS: Array<{ value: VaultSource; label: string }> = [
 ];
 
 interface VaultModuleState {
+  vaultTab: VaultTabMode;
+  setVaultTab: (tab: VaultTabMode) => void;
+  graphProjectId: string | null;
+  setGraphProjectId: (id: string | null) => void;
+  graphSearch: string;
+  setGraphSearch: (s: string) => void;
+  graph: ProjectGraph | null;
+  graphLoading: boolean;
+  graphError: string | null;
+  reloadGraph: (refresh?: boolean) => Promise<void>;
+  selectedGraphNodeId: string | null;
+  setSelectedGraphNodeId: (id: string | null) => void;
+  selectedGraphNode: ProjectGraphNode | null;
+  theme: string | undefined;
+  projectCount: number;
+  selectedProjectName: string | null;
   source: VaultSource;
   setSource: (s: VaultSource) => void;
   projectId: string | undefined;
@@ -104,6 +126,15 @@ function filterTree(node: VaultTreeNode, needle: string): VaultTreeNode {
 }
 
 export function VaultModuleProvider({ children, ctx }: { children: ReactNode; ctx: ModuleContext }) {
+  const [vaultTab, setVaultTab] = useState<VaultTabMode>("projects");
+  const [graphProjectId, setGraphProjectIdState] = useState<string | null>(() => ctx.projects[0]?.id ?? null);
+  const [graphSearch, setGraphSearch] = useState("");
+  const [graph, setGraph] = useState<ProjectGraph | null>(null);
+  const [graphLoading, setGraphLoading] = useState(false);
+  const [graphError, setGraphError] = useState<string | null>(null);
+  const [selectedGraphNodeId, setSelectedGraphNodeId] = useState<string | null>(null);
+  const graphReqRef = useRef(0);
+
   const [source, setSourceState] = useState<VaultSource>("vault");
   const [projectId, setProjectId] = useState<string | undefined>(undefined);
   const [tree, setTree] = useState<VaultTreeNode | null>(null);
@@ -121,12 +152,65 @@ export function VaultModuleProvider({ children, ctx }: { children: ReactNode; ct
 
   const dirty = file !== null && draft !== file.content;
 
-  // Default the project-docs project to the first project once known.
+  // Default the graph & project-docs projects to the first known project.
   useEffect(() => {
     if (projectId === undefined && ctx.projects.length > 0) {
       setProjectId(ctx.projects[0]!.id);
     }
-  }, [ctx.projects, projectId]);
+    if (ctx.projects.length === 0) {
+      if (graphProjectId !== null) setGraphProjectIdState(null);
+    } else if (!graphProjectId || !ctx.projects.some((p) => p.id === graphProjectId)) {
+      setGraphProjectIdState(ctx.projects[0]!.id);
+      setSelectedGraphNodeId(null);
+    }
+  }, [ctx.projects, projectId, graphProjectId]);
+
+  const setGraphProjectId = useCallback((id: string | null) => {
+    setGraphProjectIdState(id);
+    setSelectedGraphNodeId(null);
+  }, []);
+
+  const reloadGraph = useCallback(async (refresh = false) => {
+    if (!graphProjectId) {
+      setGraph(null);
+      setGraphError(null);
+      return;
+    }
+    const seq = ++graphReqRef.current;
+    setGraphLoading(true);
+    setGraphError(null);
+    try {
+      const res = await api.projectGraph(graphProjectId, { refresh });
+      if (seq !== graphReqRef.current) return;
+      if (res.ok && res.data) {
+        setGraph(res.data);
+      } else {
+        setGraph(null);
+        setGraphError("Project graph endpoint unavailable on this server.");
+      }
+    } catch (e) {
+      if (seq !== graphReqRef.current) return;
+      setGraph(null);
+      setGraphError(errText(e));
+    } finally {
+      if (seq === graphReqRef.current) setGraphLoading(false);
+    }
+  }, [graphProjectId]);
+
+  useEffect(() => {
+    if (vaultTab !== "projects") return;
+    void reloadGraph(false);
+  }, [vaultTab, reloadGraph]);
+
+  const selectedGraphNode = useMemo(
+    () => (graph && selectedGraphNodeId ? graph.nodes.find((n) => n.id === selectedGraphNodeId || n.path === selectedGraphNodeId) ?? null : null),
+    [graph, selectedGraphNodeId],
+  );
+
+  const selectedProjectName = useMemo(
+    () => (graphProjectId ? ctx.projects.find((p) => p.id === graphProjectId)?.name ?? null : null),
+    [ctx.projects, graphProjectId],
+  );
 
   const reloadTree = useCallback(async () => {
     setLoading(true);
@@ -240,6 +324,22 @@ export function VaultModuleProvider({ children, ctx }: { children: ReactNode; ct
 
   const value = useMemo<VaultModuleState>(
     () => ({
+      vaultTab,
+      setVaultTab,
+      graphProjectId,
+      setGraphProjectId,
+      graphSearch,
+      setGraphSearch,
+      graph,
+      graphLoading,
+      graphError,
+      reloadGraph,
+      selectedGraphNodeId,
+      setSelectedGraphNodeId,
+      selectedGraphNode,
+      theme: ctx.theme,
+      projectCount: ctx.projects.length,
+      selectedProjectName,
       source,
       setSource,
       projectId,
@@ -265,6 +365,8 @@ export function VaultModuleProvider({ children, ctx }: { children: ReactNode; ct
       deleteSelected,
     }),
     [
+      vaultTab, graphProjectId, setGraphProjectId, graphSearch, graph, graphLoading, graphError,
+      reloadGraph, selectedGraphNodeId, selectedGraphNode, ctx.theme, ctx.projects.length, selectedProjectName,
       source, setSource, projectId, tree, loading, search, collapsed, toggleCollapsed, selectedPath,
       file, draft, dirty, mode, openFile, reloadTree, saveFile, archiveSelected, restoreSelected, deleteSelected,
     ],
@@ -345,12 +447,143 @@ function TreeNodeRow({
 
 export function VaultNavSlot({ ctx }: { ctx: ModuleContext }) {
   const {
+    vaultTab, setVaultTab, graphProjectId, setGraphProjectId, graphSearch, setGraphSearch,
+    graph, graphLoading, reloadGraph,
     source, setSource, projectId, setProjectId, tree, loading, search, setSearch,
     collapsed, toggleCollapsed, selectedPath, openFile, reloadTree,
   } = useVault();
   const [newOpen, setNewOpen] = useState(false);
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
+
+  const visibleProjects = useMemo(() => {
+    const needle = graphSearch.trim().toLowerCase();
+    if (!needle) return ctx.projects;
+    return ctx.projects.filter(
+      (p) => p.name.toLowerCase().includes(needle) || p.rootPath.toLowerCase().includes(needle),
+    );
+  }, [ctx.projects, graphSearch]);
+
+  const tabSwitcher = (
+    <div className="px-3 pt-3 pb-1">
+      <div
+        className="grid grid-cols-2 gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-0.5"
+        role="tablist"
+        aria-label="Vault mode"
+      >
+        {(
+          [
+            { id: "projects", label: "Projects" },
+            { id: "markdown", label: "Markdown" },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={vaultTab === tab.id}
+            onClick={() => setVaultTab(tab.id)}
+            className={cn(
+              "cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+              vaultTab === tab.id
+                ? "bg-[var(--surface-raised)] text-[var(--foreground)]"
+                : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+            )}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  if (vaultTab === "projects") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {tabSwitcher}
+        <div className="flex items-center gap-1.5 px-3 pt-2 pb-2">
+          <div className="relative min-w-0 flex-1">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--subtle-foreground)]"
+              aria-hidden
+            />
+            <Input
+              type="search"
+              value={graphSearch}
+              onChange={(e) => setGraphSearch(e.target.value)}
+              placeholder="Filter projects…"
+              aria-label="Filter projects"
+              className="h-8 w-full pl-8 text-xs"
+            />
+          </div>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Refresh project graph"
+            title="Rescan project graph"
+            disabled={!graphProjectId || graphLoading}
+            onClick={() => void reloadGraph(true)}
+          >
+            <RefreshCw className={cn("h-3.5 w-3.5", graphLoading && "animate-spin")} aria-hidden />
+          </Button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+          {ctx.projects.length === 0 ? (
+            <p className="px-2 py-6 text-center text-xs text-[var(--subtle-foreground)]">
+              No projects yet. Add one from the thread sidebar to explore its linked file graph.
+            </p>
+          ) : visibleProjects.length === 0 ? (
+            <p className="px-2 py-6 text-center text-xs text-[var(--subtle-foreground)]">
+              No projects match “{graphSearch.trim()}”.
+            </p>
+          ) : (
+            <div className="space-y-0.5">
+              {visibleProjects.map((project) => {
+                const selected = project.id === graphProjectId;
+                const activeStats = selected && graph?.projectId === project.id ? graph.stats : null;
+                return (
+                  <button
+                    key={project.id}
+                    type="button"
+                    aria-current={selected ? "page" : undefined}
+                    onClick={() => setGraphProjectId(project.id)}
+                    title={project.rootPath}
+                    className={cn(
+                      "flex w-full cursor-pointer flex-col gap-0.5 rounded-md border px-2.5 py-2 text-left transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                      selected
+                        ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
+                        : "border-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+                    )}
+                  >
+                    <div className="flex items-center gap-2">
+                      <Network
+                        className={cn(
+                          "h-3.5 w-3.5 shrink-0",
+                          selected ? "text-[var(--primary)]" : "text-[var(--subtle-foreground)]",
+                        )}
+                        aria-hidden
+                      />
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{project.name}</span>
+                    </div>
+                    <div className="flex items-center gap-2 pl-5.5">
+                      <span className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-[var(--subtle-foreground)]">
+                        {compactPath(project.rootPath)}
+                      </span>
+                      {activeStats ? (
+                        <span className="shrink-0 font-mono text-[10px] text-[var(--muted-foreground)]">
+                          {activeStats.totalFiles}f · {activeStats.totalEdges}e
+                        </span>
+                      ) : null}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   const visibleTree = useMemo(() => {
     if (!tree) return null;
@@ -378,7 +611,8 @@ export function VaultNavSlot({ ctx }: { ctx: ModuleContext }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="space-y-2 px-3 pt-3 pb-2">
+      {tabSwitcher}
+      <div className="space-y-2 px-3 pt-2 pb-2">
         <Select
           value={source}
           items={toSelectItems(SOURCE_OPTIONS)}
@@ -513,7 +747,15 @@ export function VaultNavHeaderSlot() {
 }
 
 export function VaultNavFooterSlot() {
-  const { tree, source } = useVault();
+  const { vaultTab, projectCount, graph, tree, source } = useVault();
+  if (vaultTab === "projects") {
+    return (
+      <span>
+        {projectCount} project{projectCount === 1 ? "" : "s"}
+        {graph ? ` · ${graph.stats.totalFiles} files · ${graph.stats.totalEdges} links · ${graph.clusters.length} clusters` : ""}
+      </span>
+    );
+  }
   const files = flattenFiles(tree);
   const bytes = files.reduce((sum, f) => sum + (f.sizeBytes ?? 0), 0);
   const label = bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
@@ -530,10 +772,51 @@ export function VaultNavFooterSlot() {
 
 export function VaultWorkspaceHeaderSlot() {
   const {
+    vaultTab, selectedProjectName, graph, graphLoading, reloadGraph,
     source, file, draft, mode, setMode, dirty, saveFile, archiveSelected, restoreSelected, deleteSelected,
   } = useVault();
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  if (vaultTab === "projects") {
+    return (
+      <div className="flex w-full flex-wrap items-center gap-2 px-3 py-1">
+        <span className="shrink-0 text-[13px] font-semibold text-[var(--foreground)]">Vault</span>
+        {selectedProjectName ? (
+          <span className="truncate text-[13px] text-[var(--muted-foreground)]">· {selectedProjectName}</span>
+        ) : null}
+        {graph ? (
+          <div className="ml-1 flex items-center gap-1.5">
+            <Badge variant="outline">
+              {graph.stats.totalFiles} files
+            </Badge>
+            <Badge variant="outline">
+              {graph.stats.totalEdges} links
+            </Badge>
+            <Badge variant="outline">
+              {graph.clusters.length} clusters
+            </Badge>
+            {graph.truncated ? (
+              <Badge variant="warning" title="Scan capped for responsiveness">
+                Capped
+              </Badge>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <Button
+            variant="secondary"
+            size="xs"
+            disabled={!selectedProjectName || graphLoading}
+            onClick={() => void reloadGraph(true)}
+          >
+            <RefreshCw className={cn("h-3 w-3", graphLoading && "animate-spin")} aria-hidden />
+            <span>Rescan</span>
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -640,7 +923,56 @@ export function VaultWorkspaceHeaderSlot() {
 }
 
 export function VaultWorkspaceSlot() {
-  const { file, draft, setDraft, mode, dirty, saveFile } = useVault();
+  const {
+    vaultTab, projectCount, graphProjectId, graph, graphLoading, graphError,
+    reloadGraph, selectedGraphNodeId, setSelectedGraphNodeId, theme,
+    file, draft, setDraft, mode, dirty, saveFile,
+  } = useVault();
+
+  if (vaultTab === "projects") {
+    if (projectCount === 0 || !graphProjectId) {
+      return (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+          <Network className="h-6 w-6 text-[var(--subtle-foreground)]" aria-hidden />
+          <p className="text-sm text-[var(--muted-foreground)]">Add a project to visualize its linked file graph.</p>
+          <p className="max-w-sm text-xs text-[var(--subtle-foreground)]">
+            Switch to the Markdown tab in the left panel anytime to browse or edit your local Vault, Scratch, and
+            Archive notes.
+          </p>
+        </div>
+      );
+    }
+    if (graphError) {
+      return (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+          <p className="text-sm text-[var(--destructive-text)]">{graphError}</p>
+          <Button variant="secondary" size="sm" onClick={() => void reloadGraph(true)}>
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden />
+            <span>Retry</span>
+          </Button>
+        </div>
+      );
+    }
+    if (!graph && graphLoading) {
+      return (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+          <RefreshCw className="h-5 w-5 animate-spin text-[var(--subtle-foreground)]" aria-hidden />
+          <p className="text-xs text-[var(--muted-foreground)]">Scanning project files and links…</p>
+        </div>
+      );
+    }
+    if (!graph) return null;
+    return (
+      <VaultClusterGraph
+        graph={graph}
+        selectedNodeId={selectedGraphNodeId}
+        onSelectNode={(node) => setSelectedGraphNodeId(node?.id ?? null)}
+        onRefresh={() => void reloadGraph(true)}
+        refreshing={graphLoading}
+        theme={theme}
+      />
+    );
+  }
 
   if (!file) {
     return (
@@ -705,12 +1037,16 @@ export function VaultWorkspaceSlot() {
 // ---------------------------------------------------------------------------
 
 export function VaultSubActionsSlot({ ctx }: { ctx: ModuleContext }) {
-  const { source, projectId, tree, file, draft, openFile } = useVault();
+  const {
+    vaultTab, graph, selectedGraphNode, setSelectedGraphNodeId,
+    source, projectId, tree, file, draft, openFile,
+  } = useVault();
   const [allFiles, setAllFiles] = useState<VaultFileContent[]>([]);
   const loadSeq = useRef(0);
 
   // Fetch sibling file contents (bounded) so backlinks can be computed honestly.
   useEffect(() => {
+    if (vaultTab !== "markdown") return;
     const seq = ++loadSeq.current;
     const flat = flattenFiles(tree).filter((f) => /\.(md|markdown|txt)$/i.test(f.name)).slice(0, 80);
     if (flat.length === 0) {
@@ -735,6 +1071,24 @@ export function VaultSubActionsSlot({ ctx }: { ctx: ModuleContext }) {
       cancelled = true;
     };
   }, [tree, source, projectId]);
+
+    if (vaultTab === "projects") {
+      if (!graph) {
+        return (
+          <div className="p-4 text-xs text-[var(--subtle-foreground)]">
+            Select a project to inspect its graph neighborhood and linked files.
+          </div>
+        );
+      }
+      return (
+        <VaultGraphInspector
+          ctx={ctx}
+          graph={graph}
+          node={selectedGraphNode}
+          onSelectNode={(path) => setSelectedGraphNodeId(path)}
+        />
+      );
+    }
 
   if (!file) {
     return (
@@ -867,5 +1221,10 @@ export function VaultSubActionsSlot({ ctx }: { ctx: ModuleContext }) {
 }
 
 export function VaultSubActionsHeaderSlot() {
-  return <span className="text-[13px] font-semibold text-[var(--foreground)]">File Inspector</span>;
+  const { vaultTab } = useVault();
+  return (
+    <span className="text-[13px] font-semibold text-[var(--foreground)]">
+      {vaultTab === "projects" ? "Graph Inspector" : "File Inspector"}
+    </span>
+  );
 }

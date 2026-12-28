@@ -174,6 +174,7 @@ import {
   formatAttachmentContext,
 } from "./runtime/attachment-store.js";
 import { listProjectFiles } from "./runtime/project-files.js";
+import { registerProjectGraphRoutes } from "./runtime/project-graph-routes.js";
 import { McpGateway, mcpOauthAccessTokenRef } from "./runtime/mcp-gateway.js";
 import { previewMcpImports } from "./runtime/mcp-importer.js";
 import { listMcpPresets } from "./runtime/mcp-presets.js";
@@ -4048,6 +4049,9 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       limit,
     });
   });
+  // Project file graph (Vault Cluster Map / Graph RAG phase 1) — modular
+  // route helper keeps this shared registration file additive.
+  registerProjectGraphRoutes(app, repos);
   app.post("/api/projects/:id/git/stage", async (req, reply) => {
     const { id } = req.params as { id: string };
     const project = repos.projects.get(id);

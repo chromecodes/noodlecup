@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadRecord, ThreadSettings } from "@noodlecup/domain";
 import type { HarnessInfo, ThreadContext } from "../api.js";
+import type { OpenFileInPanelHandler } from "../components/FileReferenceLink.js";
 import type { ThemeMode } from "../lib/prefs.js";
 import type { SettingsSectionId } from "../components/settings/sections.js";
 
@@ -72,6 +73,13 @@ export interface ModuleContext {
   discoverLoading?: ReadonlySet<string>;
   /** Sync an explicit refresh back into the shared discovery cache (ModelSelector + Providers). */
   onDiscoveryUpdated?: (profileId: string, discovery: ProfileDiscovery) => void;
+  /**
+   * Open a project file reference in the right-panel Files tab (shell-owned).
+   * Modules prefer this seam when present; the Vault Cluster Map falls back to
+   * embedding the same `FilesTab` component in the Sub Actions column when
+   * the shell has not wired it yet (blueprint §2).
+   */
+  onOpenFileInPanel?: OpenFileInPanelHandler;
 }
 
 export interface NoodlecupModule {
