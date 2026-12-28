@@ -16,6 +16,7 @@ import { MessageQueueBar } from "./components/MessageQueueBar.js";
 import { NewThreadView, type NewThreadDraft } from "./components/NewThreadView.js";
 import { RightPanel, UniversalSubActions, type RightPanelDeps } from "./components/RightPanel.js";
 import type { FileLinkContext } from "./components/FileReferenceLink.js";
+import { FileIconThemeProvider } from "./components/FileIconThemeProvider.js";
 import type { FileOpenRequest } from "./components/panel/FilesTab.js";
 import { FourColumnShell } from "./components/shell/FourColumnShell.js";
 import { BlockErrorBoundary } from "./components/markdown/BlockErrorBoundary.js";
@@ -1500,6 +1501,7 @@ export function App() {
   );
 
   return (
+    <FileIconThemeProvider>
     <div className="flex h-full flex-col bg-[var(--canvas)] text-[var(--foreground)]">
       {errorBanner}
       <FolderBrowserDialog
@@ -1536,5 +1538,6 @@ export function App() {
         {activeModule?.wrapSlots ? activeModule.wrapSlots(shell, moduleContext) : shell}
       </div>
     </div>
+    </FileIconThemeProvider>
   );
 }

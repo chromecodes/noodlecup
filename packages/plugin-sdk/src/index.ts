@@ -82,6 +82,68 @@ export const PluginUiDeclarationSchema = z.object({
 });
 export type PluginUiDeclaration = z.infer<typeof PluginUiDeclarationSchema>;
 
+// ---- Icon theme contribution (VS Code-compatible, additive) ----
+
+/**
+ * Safe icon source: either an offline SVG data URI (self-contained, rendered
+ * as a static `<img>` so embedded script/style can never execute) or a
+ * `bundle:<collection>:<icon>` reference into host-bundled icon packs.
+ * Everything else — `javascript:`, remote `http(s)`, `file:` — is rejected.
+ */
+const ICON_SOURCE_PATTERN =
+  /^(?:data:image\/svg\+xml[;,][A-Za-z0-9+/=!?~*'();,:@&=$_.\-#%\s]{0,16383}|bundle:[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)+)$/i;
+
+/** Definition id used by lookup maps and the `file`/`folder` defaults (VS Code style: `_file`). */
+const ICON_DEFINITION_ID = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/;
+
+/** Record schema with a bounded entry count (Zod 4 records have no `.max`). */
+function boundedRecord<V extends z.ZodType>(key: z.ZodString, value: V, max: number) {
+  return z.record(key, value).refine((map) => Object.keys(map).length <= max, `at most ${max} entries`);
+}
+
+const IconDefinitionSchema = z.object({
+  /** Safe SVG data URI or `bundle:` reference (see {@link ICON_SOURCE_PATTERN}). */
+  source: z.string().trim().max(16640).regex(ICON_SOURCE_PATTERN, "icon source must be an SVG data URI or a bundle:<collection>:<icon> reference"),
+});
+export type IconDefinition = z.infer<typeof IconDefinitionSchema>;
+
+/** True when `source` is a safe inline SVG data URI or `bundle:` reference. */
+export function isSafeIconSource(source: string): boolean {
+  return ICON_SOURCE_PATTERN.test(source);
+}
+
+/** One VS Code-compatible icon theme contributed by a plugin. */
+export const IconThemeContributionSchema = z.object({
+  /** Unique theme id (namespaced slugs like `acme.seti` avoid collisions). */
+  id: z.string().trim().min(1).max(64).regex(/^[a-z0-9][a-z0-9._-]*$/, "invalid icon theme id"),
+  label: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(500).optional(),
+  source: z.enum(["builtin", "plugin"]).default("plugin"),
+  /** Default file icon definition id (VS Code `file`). */
+  file: z.string().trim().max(64).regex(ICON_DEFINITION_ID),
+  /** Default (collapsed) folder icon definition id (VS Code `folder`). */
+  folder: z.string().trim().max(64).regex(ICON_DEFINITION_ID),
+  /** Default expanded folder icon definition id (VS Code `folderExpanded`). */
+  folderExpanded: z.string().trim().max(64).regex(ICON_DEFINITION_ID).optional(),
+  /** Exact file basename → definition id (e.g. `package.json`, `Dockerfile`). */
+  fileNames: boundedRecord(z.string().trim().min(1).max(255), z.string().trim().max(64).regex(ICON_DEFINITION_ID), 2048).optional(),
+  /** File extension (without dot, longest-suffix wins) → definition id. */
+  fileExtensions: boundedRecord(z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/), z.string().trim().max(64).regex(ICON_DEFINITION_ID), 2048).optional(),
+  /** Folder basename → definition id (collapsed state). */
+  folderNames: boundedRecord(z.string().trim().min(1).max(255), z.string().trim().max(64).regex(ICON_DEFINITION_ID), 2048).optional(),
+  /** Folder basename → definition id (expanded state; falls back to `folderNames`). */
+  folderNamesExpanded: boundedRecord(z.string().trim().min(1).max(255), z.string().trim().max(64).regex(ICON_DEFINITION_ID), 2048).optional(),
+  /** Definition id → safe SVG source. */
+  iconDefinitions: boundedRecord(z.string().trim().max(64).regex(ICON_DEFINITION_ID), IconDefinitionSchema, 4096).optional(),
+});
+export type IconThemeContribution = z.infer<typeof IconThemeContributionSchema>;
+
+/** Optional declarative contributions beyond ui/mcp/skill. */
+export const PluginContributesSchema = z.object({
+  iconThemes: z.array(IconThemeContributionSchema).max(8).default([]),
+});
+export type PluginContributes = z.infer<typeof PluginContributesSchema>;
+
 export const PluginManifestSchema = z.object({
   id: z
     .string()
@@ -105,6 +167,8 @@ export const PluginManifestSchema = z.object({
   skill: PluginSkillDeclarationSchema.optional(),
   mcpServers: z.array(PluginMcpServerDeclarationSchema).max(20).default([]),
   ui: PluginUiDeclarationSchema.optional(),
+  /** Optional declarative contributions (icon themes, …) — additive. */
+  contributes: PluginContributesSchema.optional(),
 });
 export type PluginManifest = z.infer<typeof PluginManifestSchema>;
 
