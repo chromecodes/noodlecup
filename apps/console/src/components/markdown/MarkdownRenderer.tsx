@@ -235,7 +235,10 @@ function MarkdownContent({
         },
         code: function CodeSpan({ className: codeClassName, children: codeChildren }) {
           const inPre = useContext(InPreContext);
-          if (!inPre && (onOpenFileInPanel || onOpenFileReference)) {
+          // Inline `path/to/file.ts` spans render as file pills (with the
+          // active theme's file icon) even in read-only scopes that have no
+          // open handlers — FileReferenceLink degrades to a static pill.
+          if (!inPre) {
             const raw = nodeText(codeChildren);
             const ref = parseInlineCodeFileReference(raw, projectRootPath);
             if (ref) {

@@ -1505,7 +1505,7 @@ export function App() {
   );
 
   return (
-    <FileIconThemeProvider>
+    <FileIconThemeProvider themeMode={theme}>
     <div className="flex h-full flex-col bg-[var(--canvas)] text-[var(--foreground)]">
       {errorBanner}
       <FolderBrowserDialog

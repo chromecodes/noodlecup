@@ -87,7 +87,9 @@ function AssistantMessage({
   const renderedText =
     displayed || (item.streaming ? "…" : "");
   const withThreadLinks = onOpenThread ? linkifyThreadReferences(renderedText) : renderedText;
-  const markdownText = onOpenFileReference || onOpenFileInPanel ? linkifyFileReferences(withThreadLinks) : withThreadLinks;
+  // Always linkify file references: MarkdownRenderer renders `noodlecup-file:`
+  // links as file pills with icons even in read-only scopes (no handlers).
+  const markdownText = linkifyFileReferences(withThreadLinks);
 
   // Follow the reveal as it prints; the callback only pins scroll while the
   // user is near the bottom, so reading earlier output is never hijacked.
