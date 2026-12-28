@@ -14,6 +14,7 @@ export { ConnectionsSection } from "./ConnectionsSection.js";
 export { ServicesSection } from "./ServicesSection.js";
 export { AutomationsSection } from "./AutomationsSection.js";
 export { MemorySection } from "./MemorySection.js";
+export { TimeDateSection } from "./TimeDateSection.js";
 export { AppearanceSection } from "./AppearanceSection.js";
 export { KeyboardSection } from "./KeyboardSection.js";
 export { UpdatesSection } from "./UpdatesSection.js";

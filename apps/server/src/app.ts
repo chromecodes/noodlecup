@@ -191,6 +191,8 @@ import {
 } from "./runtime/secret-requests.js";
 import { ServiceManager } from "./runtime/service-manager.js";
 import { Scheduler } from "./runtime/scheduler.js";
+import { registerCalendarRoutes } from "./runtime/calendar-routes.js";
+import { formatAgentTimeContext, getEffectiveTimeSettings } from "./runtime/time-service.js";
 import { SshManager } from "./runtime/connections/ssh-manager.js";
 import {
   disableTailscaleServe,
@@ -644,6 +646,18 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     onHarnessOutputLine: (harnessId, line) => {
       // Only scans real child process stderr; writes to SQLite strictly on explicit update banners.
       recordHarnessUpdateNotice(harnessId, line, null, harnessNoticeStore, Date.now(), "session");
+    },
+    // Time & Date settings (time-date-calendar blueprint §5): prepend ONE
+    // concise honest `[Current local time: …]` line to outgoing harness
+    // payloads only — persisted timeline events keep the clean user text.
+    formatTimeContext: () => {
+      try {
+        const settings = getEffectiveTimeSettings(repos.timeSettings);
+        if (!settings.injectTimeContext) return null;
+        return formatAgentTimeContext(settings);
+      } catch {
+        return null; // honest fallback: never break a turn over time context
+      }
     },
   });
   const threadLifecycle = new ThreadLifecycleWorker({
@@ -3149,6 +3163,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const n = q.lines !== undefined ? Number(q.lines) : 100;
     const logs = serviceManager.logs(id, Number.isFinite(n) ? n : 100);
     return logs ? logs : reply.code(404).send(bad(404, "service not found"));
+  });
+
+  // ---- Time & Date settings + calendar events (time-date-calendar blueprint §5) ----
+  registerCalendarRoutes(app, {
+    repos,
+    scheduler,
+    broadcast: (payload) => broadcastAll(payload),
   });
 
   // ---- Scheduled tasks ----

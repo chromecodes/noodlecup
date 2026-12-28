@@ -2,6 +2,7 @@ import {
   BookOpen,
   Cable,
   CalendarClock,
+  Clock,
   KeyRound,
   Keyboard,
   KeySquare,
@@ -30,6 +31,7 @@ export type SettingsSectionId =
   | "services"
   | "automations"
   | "memory"
+  | "time"
   | "appearance"
   | "keyboard"
   | "updates"
@@ -153,6 +155,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     description: "Persistent project and global learnings (secret-guarded).",
     icon: BookOpen,
     group: "workspace",
+  },
+  {
+    id: "time",
+    label: "Time & Date",
+    description: "Timezone, formats, working hours, and agent time/calendar awareness.",
+    icon: Clock,
+    group: "preferences",
   },
   {
     id: "appearance",

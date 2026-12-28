@@ -16,8 +16,10 @@ import {
   type TestRunCreateInput,
 } from "@noodlecup/db";
 import {
+  CreateCalendarEventSchema,
   CreatePrWatchInputSchema,
   CreateSecretRequestSchema,
+  PatchCalendarEventSchema,
   type TestRunKind,
   type TestRunStatus,
 } from "@noodlecup/domain";
@@ -40,6 +42,13 @@ import {
 import { runSpawnCapture, spawnMissingCli } from "./spawn-capture.js";
 import { ArtifactStore, readHtmlFileBounded } from "./artifacts.js";
 import { PrWatcher } from "./pr-watcher.js";
+import {
+  buildCalendarFeed,
+  buildTimeNowSnapshot,
+  detectTimeZone,
+  getEffectiveTimeSettings,
+  isValidTimeZone,
+} from "./time-service.js";
 import { PluginLoader, scaffoldPluginDirectory } from "./plugins/plugin-loader.js";
 import { InfraTools } from "./infra-tools.js";
 import { TestRunService } from "./test-runs.js";
@@ -538,6 +547,82 @@ const DEVTOOLS_TOOL_DEFINITIONS = [
         timeoutMs: { type: "integer", minimum: 1000, maximum: 120000 },
       },
       required: ["name"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "time_now",
+    description: "Honest current time in the user's configured IANA timezone: local date/time, weekday, ISO week, UTC offset, and whether the user is within working hours.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "calendar_list",
+    description: "List calendar events (optionally merged with enabled scheduled agent prompts) over an epoch-ms UTC window in the user's timezone.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        from: { type: "integer" },
+        to: { type: "integer" },
+        projectId: { type: "string" },
+        threadId: { type: "string" },
+        includeSchedules: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "calendar_create_event",
+    description: "Create a calendar event (epoch ms UTC bounds); optional schedulePrompt creates a real one-shot scheduled agent prompt at the event start. Requires the agentCanModifyCalendar permission.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        startAt: { type: "integer" },
+        endAt: { type: "integer" },
+        description: { type: "string" },
+        allDay: { type: "boolean" },
+        timezone: { type: "string" },
+        projectId: { type: "string" },
+        threadId: { type: "string" },
+        colorToken: { type: "string", enum: ["primary", "success", "warning", "destructive", "neutral"] },
+        reminderMinutes: { type: "integer", minimum: 0, maximum: 10080 },
+        schedulePrompt: { type: "string" },
+      },
+      required: ["title", "startAt", "endAt"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "calendar_update_event",
+    description: "Update an existing calendar event by id (partial fields). Requires the agentCanModifyCalendar permission.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        title: { type: "string" },
+        description: { type: "string" },
+        startAt: { type: "integer" },
+        endAt: { type: "integer" },
+        allDay: { type: "boolean" },
+        timezone: { type: "string" },
+        colorToken: { type: "string", enum: ["primary", "success", "warning", "destructive", "neutral"] },
+        reminderMinutes: { type: "integer", minimum: 0, maximum: 10080 },
+        status: { type: "string", enum: ["scheduled", "completed", "cancelled"] },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "calendar_delete_event",
+    description: "Delete a calendar event by id; optional cancelSchedule also cancels its linked scheduled agent prompt. Requires the agentCanModifyCalendar permission.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        cancelSchedule: { type: "boolean" },
+      },
+      required: ["id"],
       additionalProperties: false,
     },
   },
@@ -1541,6 +1626,172 @@ export class DevtoolsMcpHandler {
             : {}),
           ...(typeof args.timeoutMs === "number" ? { timeoutMs: args.timeoutMs } : {}),
         });
+      }
+      case "time_now": {
+        const settings = getEffectiveTimeSettings(this.ctx.repos.timeSettings);
+        const snapshot = buildTimeNowSnapshot(settings);
+        return { ok: true, snapshot, timezone: snapshot.timezone };
+      }
+      case "calendar_list": {
+        const fromMs = typeof args.from === "number" && Number.isFinite(args.from)
+          ? Math.floor(args.from)
+          : null;
+        const toMs = typeof args.to === "number" && Number.isFinite(args.to)
+          ? Math.floor(args.to)
+          : null;
+        if (fromMs !== null && toMs !== null && toMs < fromMs) {
+          throw new Error("to must be greater than or equal to from");
+        }
+        const projectId = typeof args.projectId === "string" && args.projectId.trim()
+          ? args.projectId.trim()
+          : undefined;
+        const threadId = typeof args.threadId === "string" && args.threadId.trim()
+          ? args.threadId.trim()
+          : undefined;
+        const includeSchedules = args.includeSchedules !== false;
+        const events = this.ctx.repos.calendarEvents.list({
+          ...(fromMs !== null ? { from: fromMs } : {}),
+          ...(toMs !== null ? { to: toMs } : {}),
+          ...(projectId !== undefined ? { projectId } : {}),
+          ...(threadId !== undefined ? { threadId } : {}),
+        });
+        const schedules = this.ctx.scheduler
+          ? this.ctx.scheduler
+              .list()
+              .filter((t) => t.enabled)
+              .filter((t) => {
+                const at = t.nextRunAt ?? t.runAt ?? null;
+                if (at === null) return false;
+                if (fromMs !== null && at < fromMs) return false;
+                if (toMs !== null && at > toMs) return false;
+                return true;
+              })
+          : [];
+        const items = buildCalendarFeed({
+          events,
+          schedules: includeSchedules ? schedules : [],
+          fromMs: fromMs ?? -8_640_000_000_000_000,
+          toMs: toMs ?? 8_640_000_000_000_000,
+        });
+        return { ok: true, events, items, schedules, count: items.length };
+      }
+      case "calendar_create_event":
+      case "calendar_update_event":
+      case "calendar_delete_event": {
+        // Honest permission guard (time-date-calendar blueprint §2): agents may
+        // only mutate the calendar when the user enabled agentCanModifyCalendar.
+        const timeSettings = this.ctx.repos.timeSettings.get();
+        if (!timeSettings.agentCanModifyCalendar) {
+          throw new Error(
+            "Calendar modifications are disabled: the user has not granted agents the agentCanModifyCalendar permission (Settings → Time & Date)",
+          );
+        }
+        if (name === "calendar_create_event") {
+          const parsed = CreateCalendarEventSchema.safeParse(args);
+          if (!parsed.success) {
+            throw new Error(
+              parsed.error.issues
+                .map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
+                .join("; "),
+            );
+          }
+          const input = parsed.data;
+          if (input.timezone !== undefined && !isValidTimeZone(input.timezone)) {
+            throw new Error(`invalid IANA timezone: ${input.timezone}`);
+          }
+          let scheduledTaskId: string | null = null;
+          if (input.schedulePrompt !== undefined) {
+            if (!this.ctx.scheduler) throw new Error("Scheduler is not available");
+            const task = this.ctx.scheduler.create({
+              name: `Calendar: ${input.title}`.slice(0, 200),
+              prompt: input.schedulePrompt,
+              runAt: input.startAt,
+              ...(input.projectId !== undefined && input.projectId !== null
+                ? { projectId: input.projectId }
+                : {}),
+              ...(input.threadId !== undefined && input.threadId !== null
+                ? { threadId: input.threadId }
+                : {}),
+              enabled: true,
+            });
+            scheduledTaskId = task.id;
+          }
+          const created = this.ctx.repos.calendarEvents.create({
+            actorId: this.ctx.actorId ?? "devtools-mcp",
+            projectId: input.projectId ?? null,
+            threadId: input.threadId ?? null,
+            title: input.title,
+            description: input.description ?? "",
+            startAt: input.startAt,
+            endAt: input.endAt,
+            allDay: input.allDay === true,
+            timezone: input.timezone ?? detectTimeZone(),
+            colorToken: input.colorToken ?? "primary",
+            reminderMinutes: input.reminderMinutes ?? null,
+            scheduledTaskId,
+          });
+          auditLog(
+            this.ctx.repos,
+            this.ctx.actorId ?? "devtools-mcp",
+            "calendar.event.create",
+            { type: "calendar_event", id: created.id },
+            "ok",
+            { title: created.title, scheduledTaskId, scheduled: input.schedulePrompt !== undefined },
+          );
+          return { ok: true, event: created, scheduledTaskId };
+        }
+        if (name === "calendar_update_event") {
+          const id = typeof args.id === "string" ? args.id.trim() : "";
+          if (!id) throw new Error('calendar_update_event requires "id"');
+          const existing = this.ctx.repos.calendarEvents.get(id);
+          if (!existing) throw new Error(`Calendar event not found: ${id}`);
+          const parsed = PatchCalendarEventSchema.safeParse(args);
+          if (!parsed.success) {
+            throw new Error(
+              parsed.error.issues
+                .map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
+                .join("; "),
+            );
+          }
+          const patch = parsed.data;
+          const startAt = patch.startAt ?? existing.startAt;
+          const endAt = patch.endAt ?? existing.endAt;
+          if (endAt < startAt) throw new Error("endAt must be greater than or equal to startAt");
+          if (patch.timezone !== undefined && !isValidTimeZone(patch.timezone)) {
+            throw new Error(`invalid IANA timezone: ${patch.timezone}`);
+          }
+          const updated = this.ctx.repos.calendarEvents.patch(id, patch);
+          if (!updated) throw new Error(`Calendar event not found: ${id}`);
+          auditLog(
+            this.ctx.repos,
+            this.ctx.actorId ?? "devtools-mcp",
+            "calendar.event.update",
+            { type: "calendar_event", id },
+            "ok",
+            { fields: Object.keys(patch) },
+          );
+          return { ok: true, event: updated };
+        }
+        // calendar_delete_event
+        const delId = typeof args.id === "string" ? args.id.trim() : "";
+        if (!delId) throw new Error('calendar_delete_event requires "id"');
+        const existing = this.ctx.repos.calendarEvents.get(delId);
+        if (!existing) throw new Error(`Calendar event not found: ${delId}`);
+        let scheduleCancelled = false;
+        if (args.cancelSchedule === true && existing.scheduledTaskId && this.ctx.scheduler) {
+          scheduleCancelled = this.ctx.scheduler.remove(existing.scheduledTaskId);
+        }
+        const deleted = this.ctx.repos.calendarEvents.delete(delId);
+        if (!deleted) throw new Error(`Calendar event not found: ${delId}`);
+        auditLog(
+          this.ctx.repos,
+          this.ctx.actorId ?? "devtools-mcp",
+          "calendar.event.delete",
+          { type: "calendar_event", id: delId },
+          "ok",
+          { scheduledTaskId: existing.scheduledTaskId, scheduleCancelled },
+        );
+        return { ok: true, deleted: delId, scheduleCancelled };
       }
       default:
         throw new Error(`unknown tool: ${name}`);

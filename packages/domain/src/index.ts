@@ -1,4 +1,5 @@
 export const NOODLECUP_VERSION = "0.1.0";
+export * from "./calendar.js";
 export * from "./events.js";
 export * from "./schemas.js";
 export * from "./bridge.js";

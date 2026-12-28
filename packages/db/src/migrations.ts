@@ -605,3 +605,39 @@ CREATE TABLE IF NOT EXISTS harness_update_notices (
   updated_at INTEGER NOT NULL
 );
 `;
+
+/**
+ * Time & Date settings singleton + calendar events (time-date-calendar
+ * blueprint §4). All timestamps are epoch ms UTC INTEGERs; timezone-boundary
+ * math happens strictly via Intl at the service edges — zero SQL outside this
+ * file. Append-only: MIGRATION_001_SQL..013_SQL are never rewritten.
+ */
+export const MIGRATION_014_SQL = `
+CREATE TABLE IF NOT EXISTS time_settings (
+  id TEXT PRIMARY KEY,
+  config_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS calendar_events (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  project_id TEXT,
+  thread_id TEXT,
+  scheduled_task_id TEXT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  start_at INTEGER NOT NULL,
+  end_at INTEGER NOT NULL,
+  all_day INTEGER NOT NULL DEFAULT 0,
+  timezone TEXT NOT NULL,
+  color_token TEXT NOT NULL DEFAULT 'primary',
+  reminder_minutes INTEGER,
+  status TEXT NOT NULL DEFAULT 'scheduled',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_events_range ON calendar_events(start_at, end_at);
+CREATE INDEX IF NOT EXISTS idx_calendar_events_project ON calendar_events(project_id, start_at);
+CREATE INDEX IF NOT EXISTS idx_calendar_events_thread ON calendar_events(thread_id, start_at);
+`;

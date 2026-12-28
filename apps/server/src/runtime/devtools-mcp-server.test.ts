@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createRepositories, openDb } from "@noodlecup/db";
+import { defaultTimeSettings } from "@noodlecup/domain";
 import {
   checkEnvKeys,
   DevtoolsMcpHandler,
@@ -604,6 +605,160 @@ describe("devtools-mcp-server", () => {
       expect(logs.data.lines).toEqual(expect.arrayContaining(["line-one", "line-two", "warn-line"]));
     } finally {
       process.env.PATH = oldPath;
+      db.close();
+    }
+  });
+});
+
+describe("devtools-mcp time & calendar tools", () => {
+  async function callTool(handler: DevtoolsMcpHandler, name: string, args: Record<string, unknown>) {
+    const res = (await handler.handleMessage({
+      jsonrpc: "2.0",
+      id: Math.floor(Math.random() * 1e6),
+      method: "tools/call",
+      params: { name, arguments: args },
+    })) as any;
+    return { result: res.result };
+  }
+
+  it("time_now returns an honest timezone snapshot", async () => {
+    const d = tempDir();
+    const db = openDb(join(d, "time.db"));
+    try {
+      const repos = createRepositories(db);
+      repos.timeSettings.put({
+        ...defaultTimeSettings("Asia/Dubai"),
+        timezone: "Asia/Dubai",
+        autoDetectTimezone: false,
+      });
+      const handler = new DevtoolsMcpHandler({ repos, defaultDbPath: join(d, "time.db") });
+      const res = await callTool(handler, "time_now", {});
+      expect(res.result.isError).toBe(false);
+      const data = JSON.parse(res.result.content[0].text);
+      expect(data.ok).toBe(true);
+      expect(data.timezone).toBe("Asia/Dubai");
+      expect(data.snapshot.utcIso).toBe(new Date(data.snapshot.epochMs).toISOString());
+      expect(data.snapshot.localDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(data.snapshot.utcOffset).toMatch(/^UTC[+-]\d{2}:\d{2}$/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("calendar_create_event honors agentCanModifyCalendar and creates linked scheduled tasks", async () => {
+    const d = tempDir();
+    const db = openDb(join(d, "cal.db"));
+    try {
+      const repos = createRepositories(db);
+      const scheduler = new Scheduler({ repos, autoStart: false });
+      const dbPath = join(d, "cal.db");
+      // Permission disabled -> clear structured error, zero side effects.
+      repos.timeSettings.put({
+        ...defaultTimeSettings("UTC"),
+        timezone: "UTC",
+        agentCanModifyCalendar: false,
+      });
+      const denied = new DevtoolsMcpHandler({ repos, defaultDbPath: dbPath, scheduler });
+      const deniedRes = await callTool(denied, "calendar_create_event", {
+        title: "Blocked",
+        startAt: 1700000000000,
+        endAt: 1700003600000,
+      });
+      expect(deniedRes.result.isError).toBe(true);
+      expect(JSON.parse(deniedRes.result.content[0].text).error).toContain("agentCanModifyCalendar");
+      expect(repos.calendarEvents.list()).toEqual([]);
+
+      // Permission enabled -> real event + real one-shot scheduled_tasks row.
+      repos.timeSettings.put({
+        ...defaultTimeSettings("UTC"),
+        timezone: "UTC",
+        agentCanModifyCalendar: true,
+      });
+      const startAt = Date.now() + 60 * 60_000;
+      const handler = new DevtoolsMcpHandler({ repos, defaultDbPath: dbPath, scheduler });
+      const created = await callTool(handler, "calendar_create_event", {
+        title: "Deploy review",
+        startAt,
+        endAt: startAt + 30 * 60_000,
+        timezone: "UTC",
+        schedulePrompt: "Summarize the deploy checklist",
+        threadId: "thread-1",
+      });
+      expect(created.result.isError).toBe(false);
+      const createdData = JSON.parse(created.result.content[0].text);
+      expect(createdData.ok).toBe(true);
+      expect(createdData.event.title).toBe("Deploy review");
+      expect(createdData.scheduledTaskId).toBe(createdData.event.scheduledTaskId);
+      const task = repos.scheduledTasks.get(createdData.scheduledTaskId!);
+      expect(task).not.toBeNull();
+      expect(task?.prompt).toBe("Summarize the deploy checklist");
+      expect(task?.runAt).toBe(startAt);
+      expect(task?.enabled).toBe(true);
+
+      // calendar_list merges the event and its schedule anchor.
+      const listed = await callTool(handler, "calendar_list", { includeSchedules: true });
+      const listData = JSON.parse(listed.result.content[0].text);
+      expect(listData.ok).toBe(true);
+      expect(listData.events).toHaveLength(1);
+      expect(listData.items.some((i: any) => i.kind === "event")).toBe(true);
+      expect(listData.items.some((i: any) => i.kind === "schedule" && i.id === createdData.scheduledTaskId)).toBe(true);
+
+      // calendar_update_event updates status honestly.
+      const updated = await callTool(handler, "calendar_update_event", {
+        id: createdData.event.id,
+        status: "completed",
+      });
+      const updatedData = JSON.parse(updated.result.content[0].text);
+      expect(updatedData.ok).toBe(true);
+      expect(updatedData.event.status).toBe("completed");
+
+      // calendar_delete_event with cancelSchedule removes both rows.
+      const deleted = await callTool(handler, "calendar_delete_event", {
+        id: createdData.event.id,
+        cancelSchedule: true,
+      });
+      const deletedData = JSON.parse(deleted.result.content[0].text);
+      expect(deletedData.ok).toBe(true);
+      expect(deletedData.scheduleCancelled).toBe(true);
+      expect(repos.calendarEvents.get(createdData.event.id)).toBeNull();
+      expect(repos.scheduledTasks.get(createdData.scheduledTaskId!)).toBeNull();
+      scheduler.close();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("rejects invalid calendar tool input and unknown event ids", async () => {
+    const d = tempDir();
+    const db = openDb(join(d, "cal2.db"));
+    try {
+      const repos = createRepositories(db);
+      const handler = new DevtoolsMcpHandler({ repos, defaultDbPath: join(d, "cal2.db") });
+      const inverted = await callTool(handler, "calendar_create_event", {
+        title: "Inverted",
+        startAt: 200,
+        endAt: 100,
+      });
+      expect(inverted.result.isError).toBe(true);
+      expect(JSON.parse(inverted.result.content[0].text).error).toContain("endAt");
+
+      const missing = await callTool(handler, "calendar_update_event", {
+        id: "nope",
+        title: "x",
+      });
+      expect(missing.result.isError).toBe(true);
+      expect(JSON.parse(missing.result.content[0].text).error).toContain("not found");
+
+      const tools = (await handler.handleMessage({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+      })) as any;
+      const names = tools.result.tools.map((t: any) => t.name);
+      for (const expected of ["time_now", "calendar_list", "calendar_create_event", "calendar_update_event", "calendar_delete_event"]) {
+        expect(names).toContain(expected);
+      }
+    } finally {
       db.close();
     }
   });

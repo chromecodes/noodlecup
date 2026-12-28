@@ -16,6 +16,7 @@ import {
   MIGRATION_011_SQL,
   MIGRATION_012_SQL,
   MIGRATION_013_SQL,
+  MIGRATION_014_SQL,
 } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
@@ -35,6 +36,7 @@ export const MIGRATION_VERSIONS = [
   "011",
   "012",
   "013",
+  "014",
 ] as const;
 
 /**
@@ -222,6 +224,8 @@ export function migrate(db: SqliteDb): void {
   db.exec(MIGRATION_012_SQL);
   // Persistent harness update notices (Settings → Updates).
   db.exec(MIGRATION_013_SQL);
+  // Time & Date settings singleton + calendar events (time-date-calendar blueprint §4).
+  db.exec(MIGRATION_014_SQL);
   // Diagnostics + upgrade tracking (idempotent across reopens).
   recordMigrationVersions(db);
 }

@@ -1,4 +1,4 @@
-import { BookOpen, Gauge, GitBranch, Home, Info, LayoutDashboard, MessageSquare, Settings, StickyNote, Vault } from "lucide-react";
+import { BookOpen, CalendarDays, Gauge, GitBranch, Home, Info, LayoutDashboard, MessageSquare, Settings, StickyNote, Vault } from "lucide-react";
 import { parseQuota } from "../api.js";
 import {
   AboutModuleProvider,
@@ -34,6 +34,11 @@ import {
   NotesWorkspaceHeaderSlot,
   NotesWorkspaceSlot,
 } from "../components/modules/NotesView.js";
+import {
+  CalendarModuleNavSlot,
+  CalendarModuleProvider,
+  CalendarModuleWorkspaceSlot,
+} from "../components/modules/CalendarModule.js";
 import {
   VaultModuleProvider,
   VaultNavFooterSlot,
@@ -222,6 +227,26 @@ registerModule({
   renderSubActions: (ctx) => <NotesSubActionsSlot ctx={ctx} />,
   subActionsHeader: () => <NotesSubActionsHeaderSlot />,
   render: (ctx) => <NotesWorkspaceSlot ctx={ctx} />,
+});
+
+// Time, Date & Calendar module (docs/time-date-calendar-blueprint.md §6):
+// unified calendar events + scheduled agent prompts in the configured zone.
+registerModule({
+  id: "calendar",
+  label: "Calendar",
+  description: "Events, working hours, and scheduled agent prompts",
+  icon: CalendarDays,
+  category: "builtin",
+  defaultPinned: true,
+  defaultOrder: 4,
+  removable: true,
+  hasThreadSidebar: false,
+  wrapSlots: (children, ctx) => <CalendarModuleProvider ctx={ctx}>{children}</CalendarModuleProvider>,
+  renderNav: () => <CalendarModuleNavSlot />,
+  navHeader: () => null,
+  workspaceHeader: () => null,
+  renderWorkspace: () => <CalendarModuleWorkspaceSlot />,
+  render: () => <CalendarModuleWorkspaceSlot />,
 });
 
 registerModule({
