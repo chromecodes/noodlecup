@@ -81,6 +81,7 @@ function AssistantMessage({
   onSpeakToggle,
   onForkThread,
   onAnalyzeLoop,
+  projectId,
   projectRootPath,
   onOpenFileInPanel,
   onOpenFileReference,
@@ -94,6 +95,7 @@ function AssistantMessage({
   onSpeakToggle: (key: string, text: string) => void;
   onForkThread?: (upToSeq: number) => void;
   onAnalyzeLoop?: () => void;
+  projectId?: string | null;
   projectRootPath?: string | null;
   onOpenFileInPanel?: OpenFileInPanelHandler;
   /** Phase T9 D1: clickable `file:line` references open in an IDE. */
@@ -123,6 +125,7 @@ function AssistantMessage({
         <MarkdownRenderer
           text={markdownText}
           streaming={item.streaming || animating}
+          projectId={projectId}
           projectRootPath={projectRootPath}
           {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
           {...(onOpenFileReference ? { onOpenFileReference } : {})}
@@ -278,6 +281,7 @@ export function Timeline({
   onRetry,
   openSearchRequest,
   threadTitle,
+  projectId,
   projectRootPath,
   onOpenFileInPanel,
   onOpenFileReference,
@@ -317,6 +321,8 @@ export function Timeline({
   onLoadEarlier?: () => void | Promise<void>;
   /** Thread name shown in the floating TTS player. */
   threadTitle?: string;
+  /** Active project id (verifies file references exist before rendering as links). */
+  projectId?: string | null;
   /** Active project root path (resolves `file://` links to relative paths). */
   projectRootPath?: string | null;
   /** Opens clicked file references directly in the right-panel Files tab. */
@@ -940,6 +946,7 @@ export function Timeline({
                             onSpeakToggle={handleSpeakToggle}
                             {...(onForkThread ? { onForkThread } : {})}
                             {...(prevLoop ? { onAnalyzeLoop: () => openLoopAnalysis(prevLoop, item.text) } : {})}
+                            projectId={projectId}
                             projectRootPath={projectRootPath}
                             {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
                             {...(onOpenFileReference ? { onOpenFileReference } : {})}

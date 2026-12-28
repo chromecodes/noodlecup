@@ -245,7 +245,7 @@ import {
 import { PrWatcher, verifyGithubWebhookSignature } from "./runtime/pr-watcher.js";
 import { PluginError, PluginLoader } from "./runtime/plugins/plugin-loader.js";
 import { MarketplaceError, PluginMarketplaceService } from "./runtime/plugins/plugin-marketplace.js";
-import { FileReadError, readProjectTextFile } from "./runtime/file-reader.js";
+import { FileReadError, checkProjectFilesExist, readProjectTextFile } from "./runtime/file-reader.js";
 import { detectDevScripts } from "./runtime/dev-scripts.js";
 import { PortKillError, PortKiller } from "./runtime/port-killer.js";
 import { ApiRequestError, ApiRequestRunner } from "./runtime/api-requests.js";
@@ -4100,6 +4100,16 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       ...(q.q !== undefined ? { q: q.q } : {}),
       limit,
     });
+  });
+  app.post("/api/projects/:id/files/exists", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const body = (req.body ?? {}) as { paths?: unknown };
+    const rawPaths = Array.isArray(body.paths) ? body.paths : [];
+    const paths = rawPaths.filter((p): p is string => typeof p === "string" && p.length > 0);
+    const exists = await checkProjectFilesExist(project.rootPath, paths);
+    return { exists };
   });
   // Project file graph (Vault Cluster Map / Graph RAG phase 1) — modular
   // route helper keeps this shared registration file additive.

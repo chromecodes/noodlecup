@@ -931,6 +931,18 @@ export const api = {
       throw e;
     }
   },
+  projectFilesExist: async (projectId: string, paths: readonly string[]): Promise<Record<string, boolean>> => {
+    try {
+      const res = await req<{ exists?: Record<string, boolean> }>(
+        "POST",
+        `/api/projects/${encodeURIComponent(projectId)}/files/exists`,
+        { paths },
+      );
+      return res?.exists && typeof res.exists === "object" ? res.exists : {};
+    } catch {
+      return {};
+    }
+  },
   listDevScripts: (projectId: string) =>
     optionalReq<ProjectDevScript[]>("GET", `/api/projects/${encodeURIComponent(projectId)}/dev-scripts`),
   /** Explicit loopback port kill (server validates PID ownership + audits). */

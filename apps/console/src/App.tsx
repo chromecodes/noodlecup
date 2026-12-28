@@ -1137,6 +1137,7 @@ export function App() {
             onRetry={() => void handleRetryTurn()}
             openSearchRequest={searchRequestToken}
             threadTitle={ws.activeThread.title}
+            projectId={ws.activeProject?.id ?? null}
             projectRootPath={ws.activeProject?.rootPath ?? null}
             onOpenFileInPanel={handleOpenFileInPanel}
             onOpenFileReference={handleOpenFileReference}

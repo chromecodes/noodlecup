@@ -1,4 +1,4 @@
-import { Children, createContext, isValidElement, useContext, useMemo, type ReactNode } from "react";
+import { Children, createContext, isValidElement, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -17,7 +17,9 @@ import {
   type OpenFileInPanelHandler,
   type OpenInAppHandler,
 } from "../FileReferenceLink.js";
+import { api } from "../../api.js";
 import { cn } from "../../lib/cn.js";
+import { FileExistsCache } from "../../lib/fileExistsCache.js";
 import {
   FILE_LINK_SCHEME,
   fileBasename,
@@ -25,6 +27,7 @@ import {
   parseInlineCodeFileReference,
   parseMarkdownFileHref,
   shouldPreserveLinkHref,
+  type FileReference,
 } from "../../lib/fileLinks.js";
 import { THREAD_LINK_SCHEME, parseThreadLinkHref } from "../../lib/subagents.js";
 import { resolveInAppBrowserUrl } from "../../lib/browserUrl.js";
@@ -45,6 +48,8 @@ const InPreContext = createContext(false);
 export interface MarkdownRendererProps {
   text: string;
   streaming?: boolean;
+  /** Active project id — used to verify file references actually exist before rendering as links. */
+  projectId?: string | null;
   /** Active project root path — used to resolve `file://` URIs into relative paths. */
   projectRootPath?: string | null;
   /** Opens `noodlecup-file://` / `file://` links inside the right-panel Files tab. */
@@ -55,6 +60,58 @@ export interface MarkdownRendererProps {
   onOpenThread?: (threadId: string) => void;
   /** Opens `http(s)` / `//` links inside the right-panel in-app Browser tab. */
   onOpenUrl?: (url: string) => void;
+}
+
+const sharedFileExistsCache = new FileExistsCache((projectId, paths) =>
+  api.projectFilesExist(projectId, paths),
+);
+
+/**
+ * Subscribe to verified existence for one project-relative file reference.
+ * - Explicit external `file://` URIs (`insideProject: false`) always return `true`.
+ * - With a `projectId`, verifies against the real filesystem via batched cache
+ *   (`false` while pending or missing — never renders prose like "Next.js" as a file).
+ * - Without a `projectId`, bare single-segment words (no `/`) return `false`.
+ */
+function useVerifiedFileLink(projectId: string | null | undefined, ref: FileReference): boolean {
+  const mustVerify = ref.insideProject !== false;
+  const isBareToken = !ref.path.includes("/") && !ref.absolutePath;
+  const checkPath = mustVerify && projectId ? ref.path : null;
+
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!checkPath || !projectId) return;
+    const unsub = sharedFileExistsCache.subscribe(projectId, checkPath, () => setTick((t) => t + 1));
+    sharedFileExistsCache.ensure(projectId, checkPath);
+    return unsub;
+  }, [projectId, checkPath]);
+
+  void tick;
+  if (!mustVerify) return true;
+  if (!projectId) return !isBareToken;
+  return sharedFileExistsCache.get(projectId, ref.path) === true;
+}
+
+function VerifiedFileLink({
+  reference,
+  displayLabel,
+  fallback,
+}: {
+  reference: FileReference;
+  displayLabel?: string;
+  fallback: ReactNode;
+}) {
+  const ctx = useContext(MarkdownRenderContext);
+  const exists = useVerifiedFileLink(ctx.projectId, reference);
+  if (!exists) return <>{fallback}</>;
+  return (
+    <FileReferenceLink
+      reference={reference}
+      {...(displayLabel !== undefined ? { displayLabel } : {})}
+      {...(ctx.onOpenFileInPanel ? { onOpenFile: ctx.onOpenFileInPanel } : {})}
+      {...(ctx.onOpenFileReference ? { onOpenInApp: ctx.onOpenFileReference } : {})}
+    />
+  );
 }
 
 /** Decorate only direct string children inside prose elements (never touches code/links/math). */
@@ -163,6 +220,7 @@ interface MarkdownRenderCtx {
   deferFence: boolean;
   deferMath: boolean;
   streaming: boolean;
+  projectId?: string | null;
   projectRootPath?: string | null;
   onOpenFileInPanel?: OpenFileInPanelHandler;
   onOpenFileReference?: OpenInAppHandler;
@@ -223,6 +281,7 @@ const MARKDOWN_COMPONENTS: Components = {
               deferFence={ctx.deferFence}
               deferMath={ctx.deferMath}
               streaming={ctx.streaming}
+              projectId={ctx.projectId}
               projectRootPath={ctx.projectRootPath}
               {...(ctx.onOpenFileInPanel ? { onOpenFileInPanel: ctx.onOpenFileInPanel } : {})}
               {...(ctx.onOpenFileReference ? { onOpenFileReference: ctx.onOpenFileReference } : {})}
@@ -252,11 +311,10 @@ const MARKDOWN_COMPONENTS: Components = {
       const ref = parseInlineCodeFileReference(raw, ctx.projectRootPath);
       if (ref) {
         return (
-          <FileReferenceLink
+          <VerifiedFileLink
             reference={ref}
             displayLabel={raw.trim()}
-            {...(ctx.onOpenFileInPanel ? { onOpenFile: ctx.onOpenFileInPanel } : {})}
-            {...(ctx.onOpenFileReference ? { onOpenInApp: ctx.onOpenFileReference } : {})}
+            fallback={<code className={codeClassName}>{codeChildren}</code>}
           />
         );
       }
@@ -289,17 +347,12 @@ const MARKDOWN_COMPONENTS: Components = {
         );
       }
     }
-    // `noodlecup-file://` links from linkifyFileReferences open in Files tab (or IDE menu).
+    // `noodlecup-file://` links from linkifyFileReferences render as file pills
+    // ONLY after real filesystem existence verification (no fake "Next.js" pills).
     if (href !== undefined && href.startsWith(`${FILE_LINK_SCHEME}://`)) {
       const ref = parseFileLinkHref(href);
       if (ref) {
-        return (
-          <FileReferenceLink
-            reference={ref}
-            {...(ctx.onOpenFileInPanel ? { onOpenFile: ctx.onOpenFileInPanel } : {})}
-            {...(ctx.onOpenFileReference ? { onOpenInApp: ctx.onOpenFileReference } : {})}
-          />
-        );
+        return <VerifiedFileLink reference={ref} fallback={children} />;
       }
     }
     // Local file links (`file://`, plain absolute `/path/to/file.ts:42`,
@@ -309,14 +362,7 @@ const MARKDOWN_COMPONENTS: Components = {
     if (fileRef) {
       const childText = nodeText(children).trim();
       const label = childText || fileBasename(fileRef.path);
-      return (
-        <FileReferenceLink
-          reference={fileRef}
-          displayLabel={label}
-          {...(ctx.onOpenFileInPanel ? { onOpenFile: ctx.onOpenFileInPanel } : {})}
-          {...(ctx.onOpenFileReference ? { onOpenInApp: ctx.onOpenFileReference } : {})}
-        />
-      );
+      return <VerifiedFileLink reference={fileRef} displayLabel={label} fallback={children} />;
     }
     const externalUrl = resolveInAppBrowserUrl(href);
     if (externalUrl) {
@@ -376,12 +422,14 @@ function MarkdownContent({
   deferFence,
   deferMath,
   streaming,
+  projectId,
   projectRootPath,
   onOpenFileInPanel,
   onOpenFileReference,
   onOpenThread,
   onOpenUrl,
 }: ContentProps & {
+  projectId?: string | null;
   projectRootPath?: string | null;
   onOpenFileInPanel?: OpenFileInPanelHandler;
   onOpenFileReference?: OpenInAppHandler;
@@ -393,13 +441,14 @@ function MarkdownContent({
       deferFence,
       deferMath,
       streaming,
+      projectId,
       projectRootPath,
       onOpenFileInPanel,
       onOpenFileReference,
       onOpenThread,
       onOpenUrl,
     }),
-    [deferFence, deferMath, streaming, projectRootPath, onOpenFileInPanel, onOpenFileReference, onOpenThread, onOpenUrl],
+    [deferFence, deferMath, streaming, projectId, projectRootPath, onOpenFileInPanel, onOpenFileReference, onOpenThread, onOpenUrl],
   );
 
   return (
@@ -419,6 +468,7 @@ function MarkdownContent({
 export function MarkdownRenderer({
   text,
   streaming = false,
+  projectId,
   projectRootPath,
   onOpenFileInPanel,
   onOpenFileReference,
@@ -438,6 +488,7 @@ export function MarkdownRenderer({
       deferFence={deferFence}
       deferMath={deferMath}
       streaming={streaming}
+      projectId={projectId}
       projectRootPath={projectRootPath}
       {...(onOpenFileInPanel ? { onOpenFileInPanel } : {})}
       {...(onOpenFileReference ? { onOpenFileReference } : {})}

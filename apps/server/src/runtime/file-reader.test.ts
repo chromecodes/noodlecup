@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   FileReadError,
+  checkProjectFilesExist,
   isDeniedFileName,
   readProjectTextFile,
   resolveProjectRelativePath,
@@ -210,5 +211,41 @@ describe("resolveProjectRelativePath", () => {
     for (const bad of ["../x", "a/../../x", "/abs/x", "\\abs\\x", "", "a\u0000b"]) {
       expect(() => resolveProjectRelativePath("/tmp/proj", bad)).toThrow(FileReadError);
     }
+  });
+});
+
+describe("checkProjectFilesExist", () => {
+  it("reports true only for real in-root non-secret files", async () => {
+    const root = makeTempDir();
+    const outside = makeTempDir("nc-outside-");
+    makeFile(join(root, "src", "app.ts"), "export const a = 1;\n");
+    makeFile(join(root, "README.md"), "# Hi\n");
+    makeFile(join(root, ".env"), "SECRET=1\n");
+    mkdirSync(join(root, "src", "dir"), { recursive: true });
+    makeFile(join(outside, "ext.ts"), "x\n");
+    symlinkSync(join(outside, "ext.ts"), join(root, "escape.ts"));
+
+    const res = await checkProjectFilesExist(root, [
+      "src/app.ts",
+      "README.md",
+      "Next.js",
+      "missing.ts",
+      "src/dir",
+      ".env",
+      "../ext.ts",
+      "/etc/passwd",
+      "escape.ts",
+    ]);
+    expect(res).toEqual({
+      "src/app.ts": true,
+      "README.md": true,
+      "Next.js": false,
+      "missing.ts": false,
+      "src/dir": false,
+      ".env": false,
+      "../ext.ts": false,
+      "/etc/passwd": false,
+      "escape.ts": false,
+    });
   });
 });

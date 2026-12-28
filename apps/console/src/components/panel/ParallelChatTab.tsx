@@ -177,6 +177,7 @@ export function ParallelChatTab({
           onLoadEarlier={session.loadEarlier}
           onPermission={async (reqId, decision) => { await session.respondPermission(reqId, decision); }}
           onAskAI={(prompt) => setComposer(prompt)}
+          projectId={linkProjectId}
           projectRootPath={project?.rootPath ?? null}
           {...(handleOpenFileInPanel ? { onOpenFileInPanel: handleOpenFileInPanel } : {})}
           {...(handleOpenFileReference ? { onOpenFileReference: handleOpenFileReference } : {})}

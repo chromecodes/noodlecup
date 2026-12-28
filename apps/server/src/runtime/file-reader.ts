@@ -2,6 +2,53 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 
 export const PROJECT_FILE_MAX_BYTES = 512 * 1024;
+export const PROJECT_FILE_EXISTS_MAX_BATCH = 64;
+
+/**
+ * Batch-check whether project-relative paths resolve to real regular files
+ * inside `rootPath`. Reuses strict lexical + `realpath` root containment:
+ * traversal, absolute paths, symlink escapes, directories, missing entries,
+ * and secret-like denylisted names all return `false` without leaking paths.
+ */
+export async function checkProjectFilesExist(
+  rootPath: string,
+  paths: readonly string[],
+): Promise<Record<string, boolean>> {
+  const out: Record<string, boolean> = {};
+  if (typeof rootPath !== "string" || !rootPath.trim()) return out;
+  const rootAbs = resolve(rootPath);
+  let realRoot: string;
+  try {
+    realRoot = await realpath(rootAbs);
+  } catch {
+    return out;
+  }
+  const unique = [...new Set(paths.filter((p): p is string => typeof p === "string" && p.trim().length > 0))].slice(
+    0,
+    PROJECT_FILE_EXISTS_MAX_BATCH,
+  );
+  await Promise.all(
+    unique.map(async (rawPath) => {
+      try {
+        const lexicalTarget = resolveProjectRelativePath(rootAbs, rawPath);
+        if (isDeniedFileName(rawPath) || isDeniedFileName(lexicalTarget)) {
+          out[rawPath] = false;
+          return;
+        }
+        const realTarget = await realpath(lexicalTarget);
+        if (!isWithin(realRoot, realTarget) || realTarget === realRoot || isDeniedFileName(realTarget)) {
+          out[rawPath] = false;
+          return;
+        }
+        const st = await stat(realTarget);
+        out[rawPath] = st.isFile();
+      } catch {
+        out[rawPath] = false;
+      }
+    }),
+  );
+  return out;
+}
 
 export class FileReadError extends Error {
   constructor(
