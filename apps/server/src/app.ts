@@ -646,6 +646,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     beforeTurn: (threadId, cwd) => beforeTurnHandler(threadId, cwd),
     afterTurn: (threadId, cwd) => afterTurnHandler(threadId, cwd),
     onThreadUpdated: (thread) => broadcastAll({ type: "thread_updated", thread }),
+    resolveSecretsAsync,
     onHarnessOutputLine: (harnessId, line) => {
       // Only scans real child process stderr; writes to SQLite strictly on explicit update banners.
       recordHarnessUpdateNotice(harnessId, line, null, harnessNoticeStore, Date.now(), "session");

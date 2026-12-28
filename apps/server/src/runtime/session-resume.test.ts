@@ -95,6 +95,10 @@ describe("SessionManager.resumeRunningThreads", () => {
     expect(res.skipped).not.toContain(idle.id);
     expect(res.failed).toEqual([]);
     expect(started.map((s) => s.prompt)).toEqual([AUTO_RESTART_RESUME_PROMPT, AUTO_RESTART_RESUME_PROMPT]);
+    // Resume prompt must be recorded as a system status notice, NEVER a user message.
+    const parentEvents = repos.threadEvents.listByThread(parent.id);
+    expect(parentEvents.some((e) => e.type === "user_message")).toBe(false);
+    expect(parentEvents.some((e) => e.type === "status" && e.payloadJson.includes(AUTO_RESTART_RESUME_PROMPT))).toBe(true);
     expect(repos.threads.get(broken.id)?.status).toBe("idle");
     const brokenEvents = repos.threadEvents.listByThread(broken.id);
     expect(brokenEvents.some((e) => e.payloadJson.includes("requires attention"))).toBe(true);
@@ -173,6 +177,50 @@ describe("SessionManager.resumeRunningThreads", () => {
     expect(repos.threads.get(thread.id)?.lastError).toContain("boom on reopen");
     const events = repos.threadEvents.listByThread(thread.id);
     expect(events.some((e) => e.type === "error" && e.payloadJson.includes("boom on reopen"))).toBe(true);
+    await manager.closeAll();
+    db.close();
+  });
+
+  it("awaits resolveSecretsAsync on cold-start resume so SecretStore keys reach the bridge", async () => {
+    const db = openDb(":memory:");
+    const repos = createRepositories(db);
+    const profile = repos.profiles.create({ name: "PI", harnessId: "mock", authMethod: "api_key", envVarName: "NVIDIA_API_KEY" });
+    repos.profiles.patch(profile.id, { status: "ready" });
+    const thread = repos.threads.create({ profileId: profile.id, title: "Secret Test" });
+    repos.threads.patch(thread.id, { status: "running" });
+
+    let receivedKeys: string[] = [];
+    const bridge: HarnessBridge = {
+      harnessId: "mock",
+      displayName: "Mock",
+      capabilities: () => ({ manualCompaction: false, contextUsage: false, fork: false, editMessage: false }),
+      authMethods: () => [],
+      startLogin() { throw new Error("not used"); },
+      async discover() { return { installed: true, authenticated: true, models: [], efforts: [], quota: null, checkedAt: Date.now() }; },
+      async openSession(opts) {
+        receivedKeys = Object.keys(opts.resolvedSecrets);
+        return {
+          sessionId: "sess_secret",
+          onEvent() { return () => {}; },
+          async sendMessage() {},
+          async cancel() {},
+          async respondPermission() {},
+          async close() {},
+        };
+      },
+    };
+
+    const manager = new SessionManager(
+      repos,
+      () => bridge,
+      () => ({}), // simulates cold empty in-memory cache
+      () => {},
+      { resolveSecretsAsync: async () => ({ NVIDIA_API_KEY: "test-placeholder-not-real" }) },
+    );
+
+    const res = await manager.resumeRunningThreads({ forceInTest: true });
+    expect(res.resumed).toEqual([thread.id]);
+    expect(receivedKeys).toEqual(["NVIDIA_API_KEY"]);
     await manager.closeAll();
     db.close();
   });

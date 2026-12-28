@@ -103,6 +103,8 @@ export class SessionManager {
       afterTurn?: (threadId: string, cwd: string) => void | Promise<void>;
       /** Fired when session manager mutates thread lifecycle fields (snooze/autoResume/fallback). */
       onThreadUpdated?: (thread: ThreadRecord) => void;
+      /** Async SecretStore lookup so cold-start launches never run with an empty secret cache. */
+      resolveSecretsAsync?: (profile: ProfileRecord) => Promise<Record<string, string>>;
       /** Server-side-only stderr line hook (e.g. honest harness update-notice capture). */
       onHarnessOutputLine?: (harnessId: string, line: string) => void;
       /**
@@ -348,7 +350,9 @@ export class SessionManager {
     const bridge = this.resolveBridge(profile.harnessId);
     const resumeSessionId = this.resumeSessionIdFor(thread);
     const mcpConfigPath = this.buildMcpConfig(thread);
-    const profileSecrets = this.resolveSecrets(profile.id);
+    const profileSecrets = this.opts.resolveSecretsAsync
+      ? await this.opts.resolveSecretsAsync(profile)
+      : this.resolveSecrets(profile.id);
     let mcpSecrets: Record<string, string> = {};
     if (this.opts.mcpGateway) {
       try {
@@ -495,11 +499,17 @@ export class SessionManager {
   async sendMessage(
     threadId: string,
     text: string,
-    opts: { attachments?: MessageAttachment[]; attachmentContext?: string; _isFallbackRetry?: boolean } = {},
+    opts: {
+      attachments?: MessageAttachment[];
+      attachmentContext?: string;
+      /** Skip persisting a `user_message` event (e.g. system auto-resume prompts). */
+      skipUserMessage?: boolean;
+      _isFallbackRetry?: boolean;
+    } = {},
   ): Promise<void> {
     const thread = this.repos.threads.get(threadId);
     if (!thread) throw new Error(`thread not found: ${threadId}`);
-    if (!opts._isFallbackRetry) {
+    if (!opts._isFallbackRetry && !opts.skipUserMessage) {
       const rec = this.repos.threadEvents.append(threadId, "user", { type: "user_message", text });
       this.onPersisted(rec);
     }
@@ -887,10 +897,10 @@ export class SessionManager {
         const ev = this.repos.threadEvents.append(thread.id, "system", {
           type: "status",
           status: "running",
-          detail: "App restarted — auto-resuming interrupted turn.",
+          detail: AUTO_RESTART_RESUME_PROMPT,
         });
         this.onPersisted(ev);
-        await this.sendMessage(thread.id, AUTO_RESTART_RESUME_PROMPT);
+        await this.sendMessage(thread.id, AUTO_RESTART_RESUME_PROMPT, { skipUserMessage: true });
         resumed.push(thread.id);
       } catch (e) {
         const msg = `Auto-resume failed: ${e instanceof Error ? e.message : String(e)}`;
@@ -906,4 +916,4 @@ export class SessionManager {
 }
 
 export const AUTO_RESTART_RESUME_PROMPT =
-  "The app restarted while this task was running. Continue from where you left off.";
+  "Continue where you left off. Your last turn was cut short, so a command or other action it started may have finished or may still be running. Before you repeat one that changes state, confirm it did not take effect and is not still running; if you cannot tell, say so instead of repeating it.";

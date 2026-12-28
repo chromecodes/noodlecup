@@ -49,3 +49,11 @@ Live inspection of `~/.noodlecup/noodlecup.db` (`5e9373fc`, `PI782`, `18:31:30â€
    - `NormalizedEventSchema`'s `status` variant lacked optional `detail?: string`, and `foldTimeline()` discarded every `status` event's `detail`.
    - `Timeline.tsx` did not display `activeThread.lastError` if the corresponding `error` event was outside the lazy window or absent.
    - Fix: add optional `detail` to `status` schema, emit a `notice` `TimelineItem` when `status.detail` is present, render it cleanly in `Timeline.tsx`, and render a fallback destructive `Alert` for `threadError` when not already shown by the last `error` row.
+
+## 5. Addendum â€” Cold-Start `SecretStore` Hydration & System-Notice Resume Prompt
+1. **Cold-start API-key error (`No API key found for nvidia`):**
+   - `app.ts` backed `SessionManager`'s synchronous `resolveSecrets()` with an in-memory `secretCache` populated lazily by `resolveSecretsAsync()`. On fresh boot, `resumeRunningThreads()` ran before any HTTP route warmed the cache, so `PI782` launched with `{}` instead of its `SecretStore` key.
+   - Fix: add optional `resolveSecretsAsync?: (profile: ProfileRecord) => Promise<Record<string, string>>` to `SessionManager` options, wired in `app.ts` to the existing `resolveSecretsAsync`. `getOrCreate()` awaits it when provided, eliminating cold-start missing-key failures for startup resume, schedules, and first turns alike.
+2. **System-message resume prompt:**
+   - Replace `AUTO_RESTART_RESUME_PROMPT` with the exact restart safety prompt.
+   - Add `skipUserMessage?: boolean` to `SessionManager.sendMessage()`. `resumeRunningThreads()` persists the prompt solely as a `status` event (`detail: AUTO_RESTART_RESUME_PROMPT`), rendered as a system `notice` banner in `Timeline.tsx` instead of a user bubble.
