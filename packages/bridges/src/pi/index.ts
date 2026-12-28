@@ -172,7 +172,15 @@ class PiSession implements HarnessSession {
   private buffer = "";
   private accumulated = "";
   private cancelled = false;
-  private turnResolve: (() => void) | null = null;
+  /** True while a pi run is in flight (agent_start → agent_end). */
+  private streaming = false;
+  /**
+   * Resolvers for the in-flight turn. A message steered into a running turn
+   * shares the run's completion, so concurrent senders all wait here and are
+   * resolved together on agent_end (a single resolver would orphan earlier
+   * senders and leave the thread stuck in "running").
+   */
+  private turnResolvers = new Set<() => void>();
   private seq = 0;
   private sessionIdValue: string | null;
   /** Resolvers for in-flight RPC requests keyed by id. */
@@ -187,14 +195,13 @@ class PiSession implements HarnessSession {
     proc.stderr?.on("data", (d: Buffer) => { this.stderrLines.push(d); });
     proc.on("close", (code) => {
       this.stderrLines.flush();
-      if (this.turnResolve) {
-        const resolve = this.turnResolve;
-        this.turnResolve = null;
+      this.streaming = false;
+      if (this.turnResolvers.size > 0) {
         if (!this.cancelled && code !== 0 && code !== null) {
           this.emit({ type: "error", message: `Pi process exited unexpectedly (code ${code}).` });
           this.emit({ type: "status", status: "error" });
         }
-        resolve();
+        this.resolveTurn();
       }
       for (const [, p] of this.rpcPending) p.reject(new Error("pi process closed"));
       this.rpcPending.clear();
@@ -207,6 +214,13 @@ class PiSession implements HarnessSession {
   get sessionId(): string | null { return this.sessionIdValue; }
 
   private emit(e: NormalizedEvent) { for (const l of this.listeners) { try { l(e); } catch { /* isolation */ } } }
+
+  /** Resolves and clears every in-flight turn waiter (steer callers share the run). */
+  private resolveTurn(): void {
+    const resolvers = [...this.turnResolvers];
+    this.turnResolvers.clear();
+    for (const resolve of resolvers) resolve();
+  }
 
   private setSessionId(id: string) {
     if (!id || this.sessionIdValue === id) return;
@@ -314,11 +328,7 @@ class PiSession implements HarnessSession {
       if (msg.success === false) {
         this.emit({ type: "error", message: String(msg.error ?? "pi rpc error") });
         this.emit({ type: "status", status: "error" });
-        if (this.turnResolve) {
-          const resolve = this.turnResolve;
-          this.turnResolve = null;
-          resolve();
-        }
+        this.resolveTurn();
       }
       return;
     }
@@ -370,20 +380,29 @@ class PiSession implements HarnessSession {
           this.emit({ type: "status", status: "idle" });
         }
       }
-      this.turnResolve?.(); this.turnResolve = null;
+      this.streaming = false;
+      this.resolveTurn();
       // Context fill and session id are cheap to refresh once per turn end.
       void this.refreshContextUsage();
       void this.refreshSessionId();
       return;
     }
-    if (t === "agent_start") { this.emit({ type: "status", status: "running" }); void this.refreshSessionId(); }
+    if (t === "agent_start") { this.streaming = true; this.emit({ type: "status", status: "running" }); void this.refreshSessionId(); }
   }
   private send(obj: any) { try { this.proc.stdin?.write(JSON.stringify(obj) + "\n"); } catch { /* closed */ } }
   onEvent(l: (e: NormalizedEvent) => void): () => void { this.listeners.add(l); return () => { this.listeners.delete(l); }; }
   async sendMessage(text: string): Promise<void> {
-    this.accumulated = ""; this.cancelled = false;
-    const done = new Promise<void>((resolve) => { this.turnResolve = resolve; });
-    this.send({ id: `msg-${++this.seq}`, type: "prompt", message: text });
+    // Only a brand-new run resets the assistant accumulator — a message that
+    // arrives mid-turn is steered into the running turn and must not wipe text
+    // already streamed (the final assistant_message is emitted once per
+    // agent_end). Pi rejects a prompt without `streamingBehavior` while
+    // streaming, so always send "steer": pi ignores it when idle (starts a
+    // normal run) and queues it as steering when a run is in flight. The
+    // follow-up mode is intentionally never used (blueprint: steer-only).
+    if (!this.streaming) this.accumulated = "";
+    this.cancelled = false;
+    const done = new Promise<void>((resolve) => { this.turnResolvers.add(resolve); });
+    this.send({ id: `msg-${++this.seq}`, type: "prompt", message: text, streamingBehavior: "steer" });
     await done;
   }
   async sendMessageWithAttachments(text: string, attachments: Array<{ path: string; name: string; mimeType: string; kind: "image" | "file" }>): Promise<void> {
@@ -407,8 +426,9 @@ class PiSession implements HarnessSession {
   }
   async cancel(): Promise<void> {
     this.cancelled = true;
+    this.streaming = false;
     this.send({ id: `abort-${++this.seq}`, type: "abort" });
-    this.turnResolve?.(); this.turnResolve = null;
+    this.resolveTurn();
   }
   async close(): Promise<void> {
     try { this.proc.stdin?.end(); } catch { /* noop */ }

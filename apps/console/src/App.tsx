@@ -550,9 +550,13 @@ export function App() {
     if (threadId) {
       // The queued text replaces the draft — never restore it on reload.
       clearDraft(threadId);
-      // Best-effort server sync; the local queue stays the source of truth.
-      void api.enqueueMessage(threadId, { text: trimmed }).catch(() => { /* offline-safe */ });
     }
+    // NOTE: the local queue is the sole owner of user-typed queued messages.
+    // Syncing them into the server queue caused a double-flush race: on turn
+    // end both drainQueue (server) and the running→idle effect below sent the
+    // same item, and the loser was rejected by pi mid-stream. The server queue
+    // remains for system-produced items (subagent notices). See
+    // docs/steer-while-streaming-fix-blueprint.md §B.
   };
 
   const handleSendNow = async (id: string) => {

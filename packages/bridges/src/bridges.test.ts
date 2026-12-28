@@ -647,6 +647,75 @@ rl.on("close", () => process.exit(0));
     }
   });
 
+  it("steers mid-turn input (streamingBehavior: steer), resolves both senders on one agent_end, and preserves accumulated text", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-pi-steer-"));
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir);
+    const logPath = join(dir, "prompts.log");
+    // Fake pi mirrors the real RPC contract: a prompt accepted while streaming
+    // must carry `streamingBehavior` or it is rejected with an error response.
+    const script = join(binDir, "pi");
+    writeFileSync(script, `#!${process.execPath}
+const readline = require("node:readline");
+const { appendFileSync, writeFileSync } = require("node:fs");
+const rl = readline.createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const logPath = ${JSON.stringify(logPath)};
+writeFileSync(logPath, "");
+let streaming = false;
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "get_state") send({ id: m.id, type: "response", command: "get_state", success: true, data: { sessionId: "pi-steer-1", model: { id: "m", contextWindow: 1000 } } });
+  else if (m.type === "get_session_stats") send({ id: m.id, type: "response", command: "get_session_stats", success: true, data: { sessionId: "pi-steer-1", contextUsage: null } });
+  else if (m.type === "prompt") {
+    appendFileSync(logPath, JSON.stringify({ message: m.message, streamingBehavior: m.streamingBehavior ?? null }) + "\\n");
+    if (streaming && m.streamingBehavior !== "steer") {
+      send({ id: m.id, type: "response", command: "prompt", success: false, error: "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message." });
+      return;
+    }
+    if (!streaming) {
+      streaming = true;
+      send({ type: "agent_start" });
+      send({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "hello" } });
+      send({ id: m.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+      return;
+    }
+    // Mid-turn steer: the run keeps accumulating, then ends with both messages merged.
+    send({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: " world" } });
+    send({ type: "agent_end", messages: [] });
+    send({ id: m.id, type: "response", command: "prompt", success: true, data: { disposition: "queued" } });
+  }
+});
+rl.on("close", () => process.exit(0));
+`);
+    chmodSync(script, 0o755);
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const session = await new PiBridge().openSession({ profile: profile(join(dir, "p"), "pi"), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+      const events = collect(session);
+      // First message starts the run; the fake pi holds it open (no agent_end).
+      const first = session.sendMessage("first");
+      await waitFor(() => events.some((e) => e.type === "assistant_delta"));
+      // Second message arrives mid-turn: it must be steered, not rejected.
+      const second = session.sendMessage("second");
+      // Both senders resolve on the single agent_end the fake pi emits.
+      await Promise.all([first, second]);
+      const prompts = readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+      expect(prompts).toEqual([
+        { message: "first", streamingBehavior: "steer" },
+        { message: "second", streamingBehavior: "steer" },
+      ]);
+      expect(events.filter((e) => e.type === "error")).toHaveLength(0);
+      // Text streamed before the steer is not wiped by the mid-turn send.
+      const final = events.find((e) => e.type === "assistant_message") as { text: string } | undefined;
+      expect(final?.text).toBe("hello world");
+      await session.close();
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+  });
+
   it("onSessionIdChange fires when the fake pi assigns a new id mid-stream", async () => {
     const dir = mkdtempSync(join(tmpdir(), "nc-pi-id-"));
     const binDir = join(dir, "bin");
