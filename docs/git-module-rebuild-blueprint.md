@@ -365,3 +365,117 @@ Then `pnpm -r build`, `pnpm -r typecheck`, `pnpm vitest run` (report counts),
 static grep audits (hex/rgb/hsl, `<select`, `window.confirm`, SQL, `--force`,
 `reset --hard`), clean commit on the worktree branch. Visual check: static
 geometry audit against the §5 reference grammar (no screenshot tooling claimed).
+
+## Addendum §6 — VS Code MIT swimlane port + decluttered dense graph (2026-12-28)
+
+Complete rework of the graph layout engine and panel density, cleanly porting
+the algorithm and SVG path geometry of VS Code's Source Control History graph:
+`microsoft/vscode` `src/vs/workbench/contrib/scm/browser/scmHistory.ts`, MIT
+Licensed. Attribution: this addendum and `lib/scmSwimlanes.ts` port that MIT
+algorithm's ideas and circular-arc geometry; no AGPL-3.0 code is used anywhere.
+The supplied reference screenshot matches that file's geometry 1:1 (dense
+11px lanes, 22px rows, circular arcs of radius 5, merge double-rings).
+
+### Dense swimlane model (replaces sparse lane tips)
+
+The old engine (`assignGitGraphLanes`, sparse `tips[lane] | null` with recycled
+columns and a global row width) is superseded for rendering by a dense model:
+
+- `inputSwimlanes[]` is the previous row's `outputSwimlanes[]` copied verbatim —
+  **zero `null` holes**: every lane is a `{ id, colorVar }` node expecting a
+  concrete parent hash.
+- Building `outputSwimlanes` for a commit: iterate the input lanes. The lane
+  whose `id` is this commit is consumed — replaced in place by its first parent
+  (color: the commit's ref color else the consumed lane's color) — or simply
+  dropped, so **every lane to its right shifts left by one column** on this row
+  (the S-bend `shift` path). All other lanes pass through copied.
+- Remaining parents (second+ parents, or the first parent when the commit is a
+  fresh untracked tip) append, reusing an existing lane's color when that parent
+  is already tracked, else the parent ref's color when known, else the next
+  color in the 5-color rotation. Primary/current/HEAD refs anchor to the spine
+  token `--scm-graph-ref`.
+- `circleIndex` is where the commit's dot sits (its input lane, or the end of
+  the input array for a fresh tip); `circleColorVar` resolves from the output
+  lane at that index, else the input lane, else the spine token. Row width is
+  per-row and hugging: `11 * (max(input, output, 1) + 1)`.
+
+### Exact circular-arc geometry
+
+Constants: `SWIMLANE_HEIGHT=22`, `SWIMLANE_WIDTH=11`,
+`SWIMLANE_CURVE_RADIUS=5`, `CIRCLE_RADIUS=4`, `CIRCLE_STROKE_WIDTH=2`,
+`strokeWidth=1` for all paths. Paths (W=11, H=22, R=5, midY=H/2):
+
+- `pass`: straight vertical `M x 0 V H`.
+- `shift` (lane compaction S-bend after a right lane closes):
+  `M x 0 V 6 A R R 0 0 1 x-R H/2 H x'+R A R R 0 0 0 x' H/2+R V H`.
+- `base` (fork-in closing into the parent dot, drawn on the parent row in the
+  closing branch's own color): `M [W*(index+1)] 0 A W W 0 0 1 [W*index] H/2 H [W*(circleIndex+1)]`.
+- `merge` (additional parent out of the merge dot, in the side branch's color):
+  `M [W*parentOutputIndex] H/2 A W W 0 0 1 [W*(parentOutputIndex+1)] H M [W*parentOutputIndex] H/2 H [W*(circleIndex+1)]`;
+  a reversed merge (`parentOutputIndex < circleIndex`) mirrors with sweep 0 so
+  coordinates never go negative.
+- `in` / `out`: vertical stubs from the row edges to the dot (`in` in the
+  arriving lane's color, `out` only when the commit has parents).
+- Circles drawn strictly after paths: HEAD = outer ring r5 (background fill,
+  lane color stroke 2) + inner dot r2; merge = outer ring r5 + hollow inner
+  ring r2.5 stroke 1.5; regular = filled dot r3.5 with background halo stroke
+  1.25. Lineage focus (from `traceBranchLineage`/`traceCommitLineage`) raises
+  member paths to strokeWidth 1.75/opacity 1 and dims the rest to 0.25, matched
+  by exact `fromHash`/`targetHash` path membership — never by lane number.
+
+### Theme tokens
+
+Seven zero-hex OKLCH tokens — `--scm-graph-ref`, `--scm-graph-base`,
+`--scm-graph-1` … `--scm-graph-5` — declared with identical literals in **all
+four** theme blocks (`:root`/`.light`, `.dark`, `.light.theme-mono`,
+`.dark.theme-mono`) of `apps/console/src/theme.css`, so mono themes keep the
+vibrant graph. Values are the OKLCH conversions of the VS Code MIT palette
+(spine blue, base orange, amber, magenta, burnt-orange, teal, purple); no hex
+strings appear even in CSS comments, keeping strict hex-grep audits at zero.
+
+### UI declutter plan (`GitGraphPanel.tsx` + new `GitGraphRowSvg.tsx`)
+
+- **Single-line toolbar** (`h-9`): branch filter `Select` + compact search
+  (`Filter commits…` with match count when active) left; `Simplify` toggle
+  pill, `Branches (N)` drawer toggle, refresh, compact commit count right. The
+  legacy `Brackets | Separate` and `Rounded | Angular` segmented controls are
+  removed from the toolbar; the dense engine has one canonical layout.
+- **Collapsible legend/worktrees drawer**: collapsed it is one slim summary
+  bar (active focus pill when focused, current/base names, worktree count);
+  expanded it shows the branch chips (graph-color dots, ahead/behind vs base,
+  PR badges), worktree chips, and the symbol key. Default collapsed so row 1
+  sits immediately under the toolbar.
+- **Dense 22px rows, no zebra, no row borders**: `hover:bg-[var(--state-hover)]`,
+  selected `bg-[var(--surface-selected)]`. Subject immediately follows the
+  per-row hugging SVG rail (22/33/44px…). HEAD/top subject is `font-semibold`;
+  merge subjects use `--muted-foreground`. Ref pills render **after** the
+  subject in the description flex slot (`text-[10px]`, branch color dot, HEAD
+  highlight, `wt:` chip, `PR #N merged` button) so text never leaves a gap by
+  the rail. Right metadata is responsive and tabular: relative date (64px),
+  author (`hidden lg:flex`, 120px), short hash (`font-mono text-[10px]`, 60px,
+  copy-on-click).
+- **Preserved intact**: uncommitted row pinned on top when dirty (22px, dashed
+  ring + dashed connector into the HEAD lane, opens the working-diff drawer),
+  on-scroll infinite loading (+80 up to 500), lineage hover/click illumination,
+  `BranchPill` action menu (Checkout/Pin/Filter/Copy), and the bottom
+  `GitCommitDetailPane` drawer. Pure `gitGraph.ts` helpers (partition/filter,
+  relative time, simplify, pins, lineage tracing, worktree overlay, PR lookup,
+  initials, basename) are reused untouched — zero duplication.
+- **Panel color sync**: Branches, Worktrees, and PRs panels read branch colors
+  from `branchColorsFromSwimlanes(buildScmSwimlanes(...))` so every dot matches
+  the graph 1:1.
+
+### Verification plan
+
+New pure engine `lib/scmSwimlanes.ts` + `scmSwimlanes.test.ts`: dense
+shift-left with exact `A 5 5` S-bends and zero holes; `base` arc on the parent
+row in the side color reaching the parent dot x; `merge` arc on the merge row
+from the dot curving to the bottom edge; color rotation 1→5 with spine/ref
+anchored blue; exact per-row widths on a 3-lane overlapping stack; reversed
+merge (`parentOutputIndex < circleIndex`) never emits negative coordinates;
+root commits emit no `out` stub; `branchColorsFromSwimlanes` equals node
+colors. Then `pnpm -r build`, `pnpm -r typecheck`, `pnpm vitest run` (exact
+counts), static grep audits (hex/rgb/hsl, `<select`, `window.confirm`, SQL,
+`--force`, `reset --hard`), clean commit on the worktree branch. Visual check
+honesty: geometry is asserted by exact-string unit tests against the §6
+formulas; no live screenshot is claimed unless one is actually captured.

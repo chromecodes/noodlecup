@@ -1,39 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FolderGit2, GitCommitHorizontal, Loader2, Pin, Tag, X } from "lucide-react";
+import { ChevronDown, FolderGit2, GitCommitHorizontal, Loader2, Pin, RefreshCw, Tag, X } from "lucide-react";
 import type { GitRef, GitStatus, ProjectGitDiff, ProjectGitGraph, ProjectRecord } from "@noodlecup/domain";
 import { api, ApiError } from "../../../api.js";
 import { copyToClipboard } from "../../../lib/clipboard.js";
 import {
-  assignGitGraphLanes,
   authorInitials,
-  branchLaneColors,
   buildWorktreeOverlay,
   filterCommits,
   formatAheadBehind,
   formatRelativeTime,
-  laneBranchLabels,
-  laneColorVar,
   mergeFlowLabel,
   orderBranchLegendBranches,
   pullRequestForBranch,
   pullRequestForMergeCommit,
-  readGitGraphLaneMode,
-  readGitGraphStyle,
   readPinnedBranches,
-  segmentOnLineage,
   simplifyGitGraphRows,
   traceBranchLineage,
   traceCommitLineage,
   worktreeBasename,
-  writeGitGraphLaneMode,
-  writeGitGraphStyle,
   writePinnedBranches,
-  type BranchLineage,
-  type GitGraphLaneMode,
-  type GitGraphRow,
-  type GitGraphStyle,
   type WorktreeOverlayEntry,
 } from "../../../lib/gitGraph.js";
+import {
+  branchColorsFromSwimlanes,
+  buildScmSwimlanes,
+  SCM_GRAPH_BRANCH_COLORS,
+  swimlaneHeadHash,
+  type SwimlaneViewModel,
+} from "../../../lib/scmSwimlanes.js";
+import { GitGraphRowSvg, UncommittedRowSvg } from "./GitGraphRowSvg.js";
 import { openExternalUrl } from "../../../lib/desktopBridge.js";
 import { cn } from "../../../lib/cn.js";
 import { Badge } from "../../ui/badge.js";
@@ -44,11 +39,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelect
 import { GitCommitDetailPane } from "./GitCommitDetailPane.js";
 import { useGitModule } from "./GitModuleContext.js";
 
-const LANE_WIDTH = 14;
-const LANE_PAD = 10;
-const ROW_HEIGHT = 28;
-const DOT_RADIUS = 3.5;
-
 const errText = (e: unknown): string => {
   if (e instanceof ApiError) {
     const fromJson = e.json?.error;
@@ -56,174 +46,6 @@ const errText = (e: unknown): string => {
   }
   return e instanceof Error ? e.message : String(e);
 };
-
-/**
- * Rounded bracket curve (Addendum §5, matching the reference screenshot).
- * Both kinds end vertical at `(x2, height)`, aligning exactly with the next
- * row's `y=0` rail at the same x. `merge` exits horizontally from the merge
- * ring with a tight quarter-corner into the side lane; `fork` drops
- * vertically from the branch dot through a smooth cubic S into the parent
- * lane (its color is the branch's own — see `segment.colorVar`).
- */
-function roundedPath(kind: "fork" | "merge", x1: number, x2: number, midY: number, height: number): string {
-  if (x1 === x2) return `M ${x1} ${midY} L ${x1} ${height}`;
-  if (kind === "merge") {
-    const dx = x2 - x1;
-    const sign = dx >= 0 ? 1 : -1;
-    const r = Math.min(8, Math.abs(dx), height - midY);
-    return `M ${x1} ${midY} L ${x2 - sign * r} ${midY} Q ${x2} ${midY} ${x2} ${midY + r} L ${x2} ${height}`;
-  }
-  const drop = height - midY;
-  return `M ${x1} ${midY} C ${x1} ${midY + drop / 2}, ${x2} ${midY + drop / 2}, ${x2} ${height}`;
-}
-
-/** Angular rail: vertical stub, 45° chamfer, horizontal run, vertical into the lane. */
-function angularPath(x1: number, x2: number, midY: number, height: number): string {
-  const drop = height - midY;
-  const dx = x2 - x1;
-  const chamfer = Math.min(Math.abs(dx), drop * 0.6);
-  const sign = dx >= 0 ? 1 : -1;
-  const yStart = midY + (drop - chamfer) / 2;
-  const yEnd = yStart + chamfer;
-  return `M ${x1} ${midY} L ${x1} ${yStart} L ${x1 + sign * chamfer} ${yEnd} L ${x2} ${yEnd} L ${x2} ${height}`;
-}
-
-/**
- * One commit row's lane cell: rails, curves, and the dot, drawn as SVG.
- * Segments are drawn underneath (always `stroke={segment.colorVar}` — its
- * owning lineage's exact color, Addendum §5), dots/rings on top. Under
- * lineage focus, segments on the focused lineage illuminate (strokeWidth
- * 2.5) and unrelated segments dim to 0.25 opacity (base strokeWidth 2).
- * Merge commits get a clean double-ring node (outer ring r=5 + inner dot
- * r=2 in the spine/branch color). Width hugs the row's active lanes in
- * `compact` (Brackets) mode; `separate` uses the global `maxLanes`.
- */
-function LaneCell({
-  row,
-  style,
-  laneMode,
-  isHead,
-  isMerge,
-  focused = false,
-  dimmed = false,
-  lineage = null,
-  laneLabels,
-}: {
-  row: GitGraphRow;
-  style: GitGraphStyle;
-  laneMode: GitGraphLaneMode;
-  isHead: boolean;
-  isMerge: boolean;
-  focused?: boolean;
-  dimmed?: boolean;
-  lineage?: BranchLineage | null;
-  laneLabels?: ReadonlyMap<number, string>;
-}) {
-  const height = ROW_HEIGHT;
-  const widthLanes = laneMode === "compact" ? (row.activeWidthLanes ?? row.maxLanes) : row.maxLanes;
-  const width = LANE_PAD + Math.max(1, widthLanes) * LANE_WIDTH;
-  const x = (l: number) => LANE_PAD + l * LANE_WIDTH;
-  const midY = height / 2;
-  const segStyle = (segment: GitGraphRow["segments"][number]): { strokeWidth: number; opacity: number } => {
-    if (dimmed) return { strokeWidth: 2, opacity: 0.25 };
-    // Exact lineage membership (Addendum §4): curves by their traced parent
-    // edge, pass/in rails by the commit they land on — never by lane number.
-    if (lineage) return segmentOnLineage(segment, lineage) ? { strokeWidth: 2.5, opacity: 1 } : { strokeWidth: 2, opacity: 0.25 };
-    if (!focused) return { strokeWidth: 2, opacity: 1 };
-    const onLineage =
-      segment.kind === "pass" || segment.kind === "in"
-        ? segment.lane === row.lane
-        : segment.fromLane === row.lane;
-    return onLineage ? { strokeWidth: 2.5, opacity: 1 } : { strokeWidth: 2, opacity: 0.25 };
-  };
-  const dotOpacity = dimmed ? 0.25 : 1;
-  const laneLabel = row.branchName ?? laneLabels?.get(row.lane) ?? undefined;
-  const segmentLabel = (segment: GitGraphRow["segments"][number]): string | undefined =>
-    segment.branchName ?? laneLabels?.get(segment.lane) ?? undefined;
-  return (
-    <svg
-      aria-hidden
-      className="shrink-0 self-stretch"
-      width={width}
-      height={height}
-      viewBox={`0 0 ${width} ${height}`}
-      data-branch={laneLabel}
-    >
-      {row.segments.map((segment, i) => {
-        const s = segStyle(segment);
-        const label = segmentLabel(segment);
-        if (segment.kind === "pass" || segment.kind === "in") {
-          return (
-            <line
-              key={i}
-              x1={x(segment.lane)}
-              y1={0}
-              x2={x(segment.lane)}
-              y2={segment.kind === "pass" ? height : midY}
-              stroke={segment.colorVar}
-              strokeWidth={s.strokeWidth}
-              strokeLinecap="round"
-              opacity={s.opacity}
-            >
-              {label ? <title>{label}</title> : null}
-            </line>
-          );
-        }
-        const x1 = x(segment.fromLane);
-        const x2 = x(segment.lane);
-        const d =
-          style === "angular" ? angularPath(x1, x2, midY, height) : roundedPath(segment.kind, x1, x2, midY, height);
-        return (
-          <path
-            key={i}
-            d={d}
-            fill="none"
-            stroke={segment.colorVar}
-            strokeWidth={s.strokeWidth}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            opacity={s.opacity}
-          >
-            {label ? <title>{label}</title> : null}
-          </path>
-        );
-      })}
-      {isMerge || isHead ? (
-        <>
-          <circle cx={x(row.lane)} cy={midY} r={5} fill="var(--background)" stroke={row.colorVar} strokeWidth={2} opacity={dotOpacity}>
-            {laneLabel ? <title>{laneLabel}</title> : null}
-          </circle>
-          <circle cx={x(row.lane)} cy={midY} r={2} fill={row.colorVar} opacity={dotOpacity} />
-        </>
-      ) : (
-        <circle
-          cx={x(row.lane)}
-          cy={midY}
-          r={DOT_RADIUS}
-          fill={row.colorVar}
-          stroke="var(--background)"
-          strokeWidth={1.5}
-          opacity={dotOpacity}
-        >
-          {laneLabel ? <title>{laneLabel}</title> : null}
-        </circle>
-      )}
-    </svg>
-  );
-}
-
-/** Dashed hollow node for the pinned uncommitted-changes row. */
-function UncommittedCell({ lane, colorVar, width }: { lane: number; colorVar: string; width: number }) {
-  const height = ROW_HEIGHT;
-  const x = LANE_PAD + lane * LANE_WIDTH;
-  const midY = height / 2;
-  return (
-    <svg aria-hidden className="shrink-0 self-stretch" width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
-      <line x1={x} y1={0} x2={x} y2={height} stroke={colorVar} strokeWidth={2} strokeLinecap="round" strokeDasharray="3 3" />
-      <circle cx={x} cy={midY} r={DOT_RADIUS} fill="var(--background)" stroke={colorVar} strokeWidth={2} strokeDasharray="2.5 1.8" />
-    </svg>
-  );
-}
 
 /** Local-branch pill with a quick action menu (click or right-click). */
 function BranchPill({
@@ -421,10 +243,11 @@ function WorktreePill({ entry }: { entry: WorktreeOverlayEntry }) {
 }
 
 /**
- * History Graph panel (Git Graph+ redesign): tabular multi-column commit
- * graph with continuous per-lane colors, ref pills before the subject,
- * rounded/angular rails, a pinned uncommitted row, on-scroll history
- * loading, and a commit-detail split drawer. Data-driven end to end.
+ * History Graph panel (Addendum §6): dense 22px swimlane rows driven by the
+ * VS Code MIT layout in `lib/scmSwimlanes.ts` — subject hugging the rail,
+ * ref pills after the subject, collapsed-by-default legend drawer, a pinned
+ * uncommitted row, on-scroll history loading, and a commit-detail drawer.
+ * Data-driven end to end.
  */
 export function GitGraphPanel({
   project,
@@ -440,8 +263,7 @@ export function GitGraphPanel({
   const { graphBranch, setGraphBranch, graphLimit, loadMoreGraph, applyStatus, onError, refresh, prs, graphFocus } =
     useGitModule();
   const [commitQuery, setCommitQuery] = useState("");
-  const [style, setStyle] = useState<GitGraphStyle>(() => readGitGraphStyle());
-  const [laneMode, setLaneMode] = useState<GitGraphLaneMode>(() => readGitGraphLaneMode());
+  const [legendOpen, setLegendOpen] = useState(false);
   const [simplify, setSimplify] = useState(false);
   const [pinnedBranches, setPinnedBranches] = useState<string[]>(() => readPinnedBranches(project.id));
   const [selectedHash, setSelectedHash] = useState<string | null>(null);
@@ -450,7 +272,6 @@ export function GitGraphPanel({
   const [focusedBranch, setFocusedBranch] = useState<string | null>(null);
   const [hoverBranch, setHoverBranch] = useState<string | null>(null);
   const [hoverMergeStartHash, setHoverMergeStartHash] = useState<string | null>(null);
-  const [worktreesExpanded, setWorktreesExpanded] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
   const handledFocusNonce = useRef<number | null>(null);
@@ -464,7 +285,7 @@ export function GitGraphPanel({
     setFocusedBranch(null);
     setHoverBranch(null);
     setHoverMergeStartHash(null);
-    setWorktreesExpanded(false);
+    setLegendOpen(false);
   }, [project.id]);
 
   const baseCommits = useMemo(
@@ -473,19 +294,18 @@ export function GitGraphPanel({
   );
   const rows = useMemo(
     () =>
-      assignGitGraphLanes(baseCommits, pinnedBranches, {
-        mode: laneMode,
+      buildScmSwimlanes(baseCommits, {
         currentBranch: graph?.currentBranch ?? null,
         baseBranch: graph?.baseBranch ?? null,
+        headHash: graph ? swimlaneHeadHash(graph.commits) : null,
       }),
-    [baseCommits, pinnedBranches, laneMode, graph?.currentBranch, graph?.baseBranch],
+    [baseCommits, graph],
   );
-  const laneLabels = useMemo(() => laneBranchLabels(rows), [rows]);
   const visibleRows = useMemo(() => {
     if (commitQuery.trim().length === 0) return rows;
     const matched = filterCommits(baseCommits, commitQuery);
     const byHash = new Map(rows.map((r) => [r.commit.hash, r] as const));
-    return matched.map((c) => byHash.get(c.hash)).filter((r): r is GitGraphRow => r !== undefined);
+    return matched.map((c) => byHash.get(c.hash)).filter((r): r is SwimlaneViewModel => r !== undefined);
   }, [rows, baseCommits, commitQuery]);
 
   const matchCount = commitQuery.trim().length === 0 ? null : visibleRows.length;
@@ -501,7 +321,7 @@ export function GitGraphPanel({
 
   const baseBranch = graph?.baseBranch ?? null;
   const prList = useMemo(() => prs?.prs ?? [], [prs?.prs]);
-  const laneColorByBranch = useMemo(() => branchLaneColors(rows), [rows]);
+  const laneColorByBranch = useMemo(() => branchColorsFromSwimlanes(rows), [rows]);
   const comparisonByBranch = useMemo(() => {
     const map = new Map<string, { ahead: number; behind: number; baseBranch: string }>();
     for (const comparison of graph?.branchComparisons ?? []) map.set(comparison.branch, comparison);
@@ -553,22 +373,9 @@ export function GitGraphPanel({
     return items;
   }, [graph?.branches]);
 
-  // maxLanes is the final global span on every row (Addendum §4), so this
-  // global width sizes the sticky header and the scroll min-width. Individual
-  // LaneCells hug per-row `activeWidthLanes` in compact (Brackets) mode (§5);
-  // the flex-1 Description absorbs the slack so Date/Author/Commit stay
-  // flush-right at the same positions on every row.
-  const graphColWidth = LANE_PAD + Math.max(1, rows[0]?.maxLanes ?? 1) * LANE_WIDTH;
-  // Bounded horizontal scroll: text columns keep their widths
-  // (Description ≥180, Date 92, Author 150, Commit 84) and scroll instead
-  // of crushing when a dense repo needs 30+ separate lanes.
-  const graphMinWidth = graphColWidth + 180 + 92 + 150 + 84;
+  // Each swimlane row hugs its own width (22/33/44px…), so the subject text
+  // starts immediately after that row's active rails — no global graph column.
   const headRow = rows[0] ?? null;
-  const uncommittedWidth = headRow
-    ? laneMode === "compact"
-      ? LANE_PAD + Math.max(1, headRow.activeWidthLanes ?? headRow.maxLanes) * LANE_WIDTH
-      : graphColWidth
-    : graphColWidth;
 
   const togglePin = (branch: string) => {
     setPinnedBranches((cur) => {
@@ -588,16 +395,6 @@ export function GitGraphPanel({
         onError?.(errText(e));
       }
     })();
-  };
-
-  const changeStyle = (next: GitGraphStyle) => {
-    setStyle(next);
-    writeGitGraphStyle(next);
-  };
-
-  const changeLaneMode = (next: GitGraphLaneMode) => {
-    setLaneMode(next);
-    writeGitGraphLaneMode(next);
   };
 
   const selectAndScroll = (hash: string) => {
@@ -683,7 +480,7 @@ export function GitGraphPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-1.5">
         <Select
           value={graphBranch}
           items={toSelectItems(branchItems)}
@@ -691,7 +488,7 @@ export function GitGraphPanel({
             if (typeof next === "string") setGraphBranch(next);
           }}
         >
-          <SelectTrigger aria-label="Filter graph by branch" className="h-7 w-44 text-xs">
+          <SelectTrigger aria-label="Filter graph by branch" className="h-7 w-40 text-xs">
             <SelectValue placeholder="All branches" />
           </SelectTrigger>
           <SelectContent>
@@ -705,73 +502,67 @@ export function GitGraphPanel({
         <Input
           value={commitQuery}
           onChange={(e) => setCommitQuery(e.target.value)}
-          placeholder="Search commits (hash, subject, author, ref)…"
-          aria-label="Search commits"
-          className="h-7 w-52 text-xs"
+          placeholder="Filter commits…"
+          aria-label="Filter commits"
+          className="h-7 w-48 text-xs"
         />
         {matchCount !== null ? (
           <span className="font-mono text-[11px] text-[var(--subtle-foreground)]">
             {matchCount} match{matchCount === 1 ? "" : "es"}
           </span>
         ) : null}
-        <span className="inline-flex overflow-hidden rounded-md border border-[var(--border-hairline)]" role="group" aria-label="Graph rail style">
-          {(["rounded", "angular"] as const).map((s) => (
-            <Button
-              key={s}
-              variant={style === s ? "secondary" : "ghost"}
-              size="xs"
-              className={cn("rounded-none border-0 capitalize", style === s && "bg-[var(--surface-selected)]")}
-              aria-pressed={style === s}
-              onClick={() => changeStyle(s)}
-            >
-              <span>{s}</span>
-            </Button>
-          ))}
-        </span>
-        <span
-          className="inline-flex overflow-hidden rounded-md border border-[var(--border-hairline)]"
-          role="group"
-          aria-label="Graph lane layout"
-          title="Brackets: tight stacking with a fresh color per branch. Separate: every branch gets its own lane."
-        >
-          {(
-            [
-              ["compact", "Brackets"],
-              ["separate", "Separate"],
-            ] as const
-          ).map(([m, label]) => (
-            <Button
-              key={m}
-              variant={laneMode === m ? "secondary" : "ghost"}
-              size="xs"
-              className={cn("rounded-none border-0", laneMode === m && "bg-[var(--surface-selected)]")}
-              aria-pressed={laneMode === m}
-              onClick={() => changeLaneMode(m)}
-            >
-              <span>{label}</span>
-            </Button>
-          ))}
-        </span>
-        <Button
-          variant={simplify ? "secondary" : "ghost"}
-          size="xs"
-          className={cn(simplify && "bg-[var(--surface-selected)]")}
-          aria-pressed={simplify}
-          onClick={() => setSimplify((v) => !v)}
-        >
-          <span>Simplify</span>
-        </Button>
-        <span className="ml-auto font-mono text-[11px] text-[var(--subtle-foreground)]">
-          {simplify
-            ? `Simplified: ${baseCommits.length} of ${graph.commits.length} commits`
-            : visibleRows.length === graph.commits.length
-              ? `${graph.commits.length} commit${graph.commits.length === 1 ? "" : "s"}`
-              : `${visibleRows.length} of ${graph.commits.length} commits`}
-          {graph.truncated && graphLimit < 500 ? " · scroll for older" : ""}
+                <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">
+          <Button
+            variant={simplify ? "secondary" : "ghost"}
+            size="xs"
+            className={cn(simplify && "bg-[var(--surface-selected)]")}
+            aria-pressed={simplify}
+            onClick={() => setSimplify((v) => !v)}
+          >
+            <span>Simplify</span>
+          </Button>
+          <Button
+            variant={legendOpen ? "secondary" : "ghost"}
+            size="xs"
+            className={cn(legendOpen && "bg-[var(--surface-selected)]")}
+            aria-expanded={legendOpen}
+            aria-controls="git-graph-legend-drawer"
+            onClick={() => setLegendOpen((v) => !v)}
+          >
+            <span className="inline-flex items-center gap-1">
+              Branches ({legendBranches.length})
+              <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", legendOpen && "rotate-180")} aria-hidden />
+            </span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Refresh graph"
+            title="Refresh graph"
+            onClick={() => void refresh()}
+          >
+            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} aria-hidden />
+          </Button>
+          <span
+            className="hidden font-mono text-[11px] whitespace-nowrap text-[var(--subtle-foreground)] md:inline"
+            title={
+              simplify
+                ? `Simplified: ${baseCommits.length} of ${graph.commits.length} commits`
+                : `${visibleRows.length} of ${graph.commits.length} commits${graph.truncated && graphLimit < 500 ? " · scroll for older" : ""}`
+            }
+          >
+            {simplify
+              ? `${baseCommits.length}/${graph.commits.length}`
+              : visibleRows.length === graph.commits.length
+                ? `${graph.commits.length}`
+                : `${visibleRows.length}/${graph.commits.length}`}
+          </span>
         </span>
       </div>
 
-      <div className="shrink-0 border-b border-[var(--border-hairline)] px-3 py-1.5" aria-label="Branch and worktree color legend">
+      <div id="git-graph-legend-drawer" className="shrink-0 border-b border-[var(--border-hairline)] px-3 py-1.5" aria-label="Branch and worktree color legend">
+        {legendOpen ? (
+          <>
         <div className="flex flex-wrap items-center gap-1">
           <span className="mr-1 text-[10px] font-medium tracking-wide text-[var(--subtle-foreground)] uppercase">
             Branches{baseBranch ? ` vs ${baseBranch}` : ""}
@@ -803,7 +594,10 @@ export function GitGraphPanel({
                   className="h-2 w-2 shrink-0 rounded-full"
                   style={{
                     backgroundColor:
-                      laneColorByBranch.get(name) ?? laneColorVar(Math.max(0, (graph?.branches ?? []).indexOf(name))),
+                      laneColorByBranch.get(name) ??
+                      SCM_GRAPH_BRANCH_COLORS[
+                        Math.max(0, (graph?.branches ?? []).indexOf(name)) % SCM_GRAPH_BRANCH_COLORS.length
+                      ],
                   }}
                   aria-hidden
                 />
@@ -842,19 +636,19 @@ export function GitGraphPanel({
           ) : null}
           <span className="ml-auto hidden items-center gap-2 text-[10px] text-[var(--subtle-foreground)] xl:inline-flex" aria-hidden>
             <span className="inline-flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--chart-primary)]" /> commit
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--scm-graph-ref)]" /> commit
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="inline-flex h-2.5 w-2.5 items-center justify-center rounded-full border border-[var(--chart-primary)]">
-                <span className="h-1.5 w-1.5 rounded-full border border-[var(--chart-primary)] bg-[var(--background)]" />
+              <span className="inline-flex h-2.5 w-2.5 items-center justify-center rounded-full border border-[var(--scm-graph-ref)]">
+                <span className="h-1.5 w-1.5 rounded-full border border-[var(--scm-graph-ref)] bg-[var(--background)]" />
               </span>{" "}
               merge
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full border-2 border-[var(--chart-primary)] bg-[var(--background)]" /> HEAD
+              <span className="h-2 w-2 rounded-full border-2 border-[var(--scm-graph-ref)] bg-[var(--background)]" /> HEAD
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full border-2 border-dashed border-[var(--chart-primary)] bg-[var(--background)]" /> uncommitted
+              <span className="h-2 w-2 rounded-full border-2 border-dashed border-[var(--scm-graph-ref)] bg-[var(--background)]" /> uncommitted
             </span>
             <span>wt: worktree</span>
             <span>PR #n merged</span>
@@ -863,7 +657,7 @@ export function GitGraphPanel({
         {worktreeOverlay.length > 0 ? (
           <div className="mt-1.5 flex flex-wrap items-center gap-1">
             <span className="mr-1 text-[10px] font-medium tracking-wide text-[var(--subtle-foreground)] uppercase">Worktrees</span>
-            {(worktreesExpanded || worktreeOverlay.length <= 4 ? worktreeOverlay : worktreeOverlay.slice(0, 4)).map((entry) => (
+            {worktreeOverlay.map((entry) => (
               <button
                 key={entry.worktree.path}
                 type="button"
@@ -881,50 +675,68 @@ export function GitGraphPanel({
                 {entry.prunable ? <span className="text-[var(--warning-text)]">prunable</span> : null}
               </button>
             ))}
-            {worktreeOverlay.length > 4 ? (
-              <button
-                type="button"
-                onClick={() => setWorktreesExpanded((v) => !v)}
-                className="cursor-pointer rounded-full px-1.5 py-px text-[10px] text-[var(--muted-foreground)] transition outline-none hover:bg-[var(--state-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
-              >
-                {worktreesExpanded ? "show less" : `+${worktreeOverlay.length - 4} more`}
-              </button>
-            ) : null}
           </div>
         ) : null}
+          </>
+        ) : (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--muted-foreground)]">
+            {focusedBranch ? (
+              <button
+                type="button"
+                onClick={() => setFocusedBranch(null)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[var(--surface-selected)] px-1.5 py-px text-[10px] font-medium text-[var(--foreground)] transition outline-none hover:bg-[var(--state-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                title="Clear lineage focus"
+              >
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: laneColorByBranch.get(focusedBranch) ?? "var(--scm-graph-ref)" }}
+                  aria-hidden
+                />
+                <span className="max-w-[150px] truncate font-mono">{focusedBranch}</span>
+                <X className="h-3 w-3" aria-hidden />
+              </button>
+            ) : null}
+            {graph.currentBranch ? (
+              <span className="inline-flex items-center gap-1" title={`Current branch ${graph.currentBranch}`}>
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--scm-graph-ref)]" aria-hidden />
+                <span className="max-w-[150px] truncate font-mono">{graph.currentBranch}</span>
+                <span className="text-[9px] font-bold text-[var(--primary)]">HEAD</span>
+              </span>
+            ) : null}
+            {baseBranch && baseBranch !== graph.currentBranch ? (
+              <span className="inline-flex items-center gap-1" title={`Base branch ${baseBranch}`}>
+                <span className="max-w-[120px] truncate font-mono text-[var(--subtle-foreground)]">vs {baseBranch}</span>
+              </span>
+            ) : null}
+            <span className="inline-flex items-center gap-1" title="Worktrees in this repository">
+              <FolderGit2 className="h-3 w-3 shrink-0" aria-hidden />
+              {worktreeOverlay.length} worktree{worktreeOverlay.length === 1 ? "" : "s"}
+            </span>
+          </div>
+        )}
       </div>
 
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto">
-        <div style={{ minWidth: graphMinWidth }}>
-        <div
-          className="sticky top-0 z-10 flex items-center border-b border-[var(--border-hairline)] bg-[var(--background)] text-[10px] font-medium tracking-wide text-[var(--subtle-foreground)] uppercase"
-          aria-hidden
-        >
-          <span className="shrink-0 px-2" style={{ width: graphColWidth }}>
-            Graph
-          </span>
-          <span className="min-w-[180px] flex-1 px-2">Description</span>
-          <span className="w-[92px] shrink-0 px-2 text-right">Date</span>
-          <span className="w-[150px] shrink-0 px-2">Author</span>
-          <span className="w-[84px] shrink-0 px-2 text-right">Commit</span>
-        </div>
-
         {dirty ? (
           <button
             type="button"
             onClick={openWorkingDiff}
             className={cn(
-              "flex h-7 w-full cursor-pointer items-stretch border-b border-[var(--border-hairline)] text-left transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+              "flex h-[22px] w-full cursor-pointer items-stretch text-left transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
               workingDiffOpen ? "bg-[var(--surface-selected)]" : "hover:bg-[var(--state-hover)]",
             )}
           >
-            <UncommittedCell lane={headRow?.lane ?? 0} colorVar={headRow?.colorVar ?? "var(--chart-primary)"} width={uncommittedWidth} />
-            <span className="flex min-w-0 flex-1 items-center gap-2 px-2 text-[12px] text-[var(--muted-foreground)] italic">
+            <UncommittedRowSvg
+              circleIndex={headRow?.circleIndex ?? 0}
+              colorVar={headRow?.circleColorVar ?? "var(--scm-graph-ref)"}
+              width={headRow?.width}
+            />
+            <span className="flex min-w-0 flex-1 items-center gap-2 pl-0.5 text-[12px] text-[var(--muted-foreground)] italic">
               Uncommitted changes ({status?.changedCount ?? 0})
             </span>
-            <span className="w-[92px] shrink-0" />
-            <span className="w-[150px] shrink-0" />
-            <span className="w-[84px] shrink-0" />
+            <span className="hidden w-[64px] shrink-0 sm:block" />
+            <span className="hidden w-[120px] shrink-0 lg:block" />
+            <span className="w-[60px] shrink-0" />
           </button>
         ) : null}
 
@@ -932,9 +744,9 @@ export function GitGraphPanel({
           <p className="px-4 py-6 text-center text-xs text-[var(--muted-foreground)]">No commits match.</p>
         ) : (
           <ul>
-            {visibleRows.map((row, index) => {
+            {visibleRows.map((row) => {
               const selected = row.commit.hash === selectedHash;
-              const isHead = row.commit.hash === graph.commits[0]?.hash;
+              const isHead = row.kind === "HEAD";
               const isMerge = row.commit.parents.length > 1;
               const inLineage = focusActive && (lineage?.commitHashes.has(row.commit.hash) ?? false);
               const mergedPr = pullRequestForMergeCommit(prList, row.commit.hash);
@@ -961,30 +773,30 @@ export function GitGraphPanel({
                   onMouseLeave={() => setHoverMergeStartHash(null)}
                   style={focusActive && !inLineage ? { opacity: 0.25 } : undefined}
                   className={cn(
-                    "flex h-7 cursor-pointer items-stretch border-b border-[var(--border-hairline)] last:border-b-0",
-                    selected
-                      ? "bg-[var(--surface-selected)]"
-                      : index % 2 === 1
-                        ? "bg-[var(--surface-recessed)] hover:bg-[var(--state-hover)]"
-                        : "hover:bg-[var(--state-hover)]",
+                    "flex h-[22px] cursor-pointer items-stretch",
+                    selected ? "bg-[var(--surface-selected)]" : "hover:bg-[var(--state-hover)]",
                   )}
                   title={flowLabel ? `${flowLabel} — ${row.commit.subject}` : row.commit.subject}
                 >
-                  <LaneCell
-                    row={row}
-                    style={style}
-                    laneMode={laneMode}
-                    isHead={isHead}
-                    isMerge={isMerge}
+                  <GitGraphRowSvg
+                    vm={row}
                     focused={inLineage}
                     dimmed={focusActive && !inLineage}
                     lineage={focusActive ? lineage : null}
-                    laneLabels={laneLabels}
                   />
-                  <span className="flex min-w-0 flex-1 items-center gap-2 px-2">
+                  <span className="flex min-w-0 flex-1 items-center gap-2 pl-0.5 pr-2">
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 truncate text-[12px]",
+                        isMerge ? "text-[var(--muted-foreground)]" : "text-[var(--foreground)]",
+                        isHead && "font-semibold",
+                      )}
+                    >
+                      {row.commit.subject}
+                    </span>
                     <RefBadges
                       refs={row.commit.refs}
-                      laneColor={row.colorVar}
+                      laneColor={row.circleColorVar}
                       pinnedBranches={pinnedSet}
                       currentBranch={graph.currentBranch}
                       onCheckout={checkout}
@@ -992,11 +804,6 @@ export function GitGraphPanel({
                       onFilter={(branch) => setGraphBranch(branch)}
                       onHoverBranch={setHoverBranch}
                     />
-                    {isMerge ? (
-                      <Badge variant="muted" className="shrink-0 rounded-full px-1.5 py-px text-[10px]" title={flowLabel ?? undefined}>
-                        Merge
-                      </Badge>
-                    ) : null}
                     {mergedPr && mergedPr.state === "MERGED" ? (
                       <button
                         type="button"
@@ -1013,19 +820,11 @@ export function GitGraphPanel({
                     {rowWorktrees.map((entry) => (
                       <WorktreePill key={entry.worktree.path} entry={entry} />
                     ))}
-                    <span
-                      className={cn(
-                        "min-w-0 flex-1 truncate text-[12px] text-[var(--foreground)]",
-                        isHead && "font-semibold",
-                      )}
-                    >
-                      {row.commit.subject}
-                    </span>
                   </span>
-                  <span className="flex w-[92px] shrink-0 items-center justify-end px-2 text-[11px] text-[var(--muted-foreground)]" title={row.commit.authorDate}>
+                  <span className="hidden w-[64px] shrink-0 items-center justify-end pr-1 tabular-nums text-[11px] text-[var(--muted-foreground)] sm:flex" title={row.commit.authorDate}>
                     {formatRelativeTime(row.commit.authorDate)}
                   </span>
-                  <span className="flex w-[150px] shrink-0 items-center gap-1.5 px-2" title={row.commit.author}>
+                  <span className="hidden w-[120px] shrink-0 items-center gap-1.5 px-2 lg:flex" title={row.commit.author}>
                     <span
                       className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[var(--muted)] text-[8px] font-semibold text-[var(--muted-foreground)]"
                       aria-hidden
@@ -1034,7 +833,7 @@ export function GitGraphPanel({
                     </span>
                     <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--muted-foreground)]">{row.commit.author}</span>
                   </span>
-                  <span className="flex w-[84px] shrink-0 items-center justify-end px-2">
+                  <span className="flex w-[60px] shrink-0 items-center justify-end pr-2">
                     <button
                       type="button"
                       title={`Copy ${row.commit.hash}`}
@@ -1043,7 +842,7 @@ export function GitGraphPanel({
                         e.stopPropagation();
                         void copyToClipboard(row.commit.hash);
                       }}
-                      className="cursor-pointer font-mono text-[11px] text-[var(--muted-foreground)] transition outline-none hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                      className="cursor-pointer font-mono text-[10px] text-[var(--muted-foreground)] transition outline-none hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
                     >
                       {row.commit.shortHash}
                     </button>
@@ -1059,7 +858,6 @@ export function GitGraphPanel({
             Loading older commits…
           </div>
         ) : null}
-        </div>
       </div>
 
       {selectedHash && !workingDiffOpen ? (
