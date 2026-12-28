@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   applyThemeToElement,
+  isLightThemeMode,
   parseThemeMode,
   readThemePref,
   themeRootClasses,
@@ -98,5 +99,14 @@ describe("theme prefs", () => {
     expect([...classes]).toEqual(["light"]);
     applyThemeToElement(el, "mono-dark");
     expect([...classes]).toEqual(["dark", "theme-mono"]);
+  });
+});
+
+describe("isLightThemeMode", () => {
+  it("treats light and mono-light as light surfaces, the rest as dark", () => {
+    expect(isLightThemeMode("light")).toBe(true);
+    expect(isLightThemeMode("mono-light")).toBe(true);
+    expect(isLightThemeMode("dark")).toBe(false);
+    expect(isLightThemeMode("mono-dark")).toBe(false);
   });
 });

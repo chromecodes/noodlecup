@@ -99,6 +99,55 @@ Settings updates every pill and the tree live — no reload.
   autolinking depends on it).
 - Held branches `mobile` (`c2cf985`), `e4d1c47` untouched; no push, no merge.
 
+## Addendum §2 — Missing `LanguagesToIcon` tier, upstream supplement, variant-aware rendering (branch `t3/fix-missing-vs-code-file-icons`)
+
+Root cause of missing core icons (md/ts/js/css/py/…): the original lazy load never
+imported `vscode-icons-js`'s **`LanguagesToIcon.js`** (409 entries). The real
+resolution order (package `dist/Index.js`) is FileNames → FileExtensions2
+two-level suffixes (`d.ts`, `js.map`) → FileExtensions1 → **LanguagesToIcon** →
+default; `md`, `ts`, `tsx`, `js`, `json`, `css`, `html`, `py`, `rs`, `go`, `sh`,
+`sql`, `yaml`, `yml`, `toml`, `env`, `txt`, `xml`, `mdx`, `gql` live **only** in
+that last tier.
+
+Fixes on this branch:
+
+1. **Language tier** — `vscodeIconData.ts` imports `LanguagesToIcon.js` and
+   merges it as the lowest-precedence extension tier (real package maps win).
+2. **CJS unwrap + honest failure** — a `unwrapExport(mod, name)` helper
+   (direct export → `default` export) guards the Vite production interop
+   (`import(...).then(e => __toESM(e.default, 1))` verified in the built
+   `assets/index-*.js`); a missing map throws a descriptive error and the
+   provider logs a **non-silent `console.warn`** instead of the old
+   `.catch(() => {})` (graceful lucide fallback preserved).
+3. **Upstream supplement (verified MIT metadata)** — mappings dropped by
+   `vscode-icons-js@11.6.1` but present in upstream `vscode-icons`
+   `src/iconsManifest/{languages,supportedExtensions}.ts` (master, MIT) are
+   restored from a small attributed data table: filenames `dockerfile*`,
+   `makefile`/`gnumakefile`, `readme.md`, `changelog.md`, `license.md`,
+   `contributing.md`, `code_of_conduct.md`, `bun.lock`, `cargo.lock`,
+   `deno.lock`, `composer.lock`, `gemfile.lock`; extensions `cjs`, `mjs`,
+   `mts`, `cts`, `graphql`. Every supplemented icon's SVG body is verified
+   present in `@iconify-json/vscode-icons` (programmatic coverage test).
+   Bare `*.lock` has **no** upstream icon and stays default (honest fallback).
+4. **Theme-aware light/dark variants** — `buildVscodeIconThemeManifest(input,
+   { bodies, preferLightVariants })` now swaps `file_type_light_X.svg` ↔
+   `file_type_X.svg` **only when the other variant's body exists** in the pack
+   (e.g. `js`/`json`/`yaml`/`toml`/`env` ship both). `loadVscodeIconData()`
+   builds both manifests; `FileIconThemeProvider` takes the app `ThemeMode`
+   (`prefs.ts`) and prefers light variants on `light`/`mono-light`, dark on
+   `dark`/`mono-dark`. Settings preview strips follow the live mode.
+5. **Read-only mentions render icons** — `MarkdownRenderer`'s inline `code`
+   handler resolves file references even with **no open handlers** (renders a
+   non-clickable `FileReferenceLink` pill with icon), and `Timeline` assistant
+   messages always run `linkifyFileReferences` (the `a` renderer already
+   degrades to static pills). `KNOWN_FILE_EXTENSIONS` untouched;
+   `fileLinks.test.ts` stays green.
+
+Verification additions: `vscodeIconData.test.ts` (coverage over the required
+extension/filename list against real bodies), variant-preference unit tests,
+and a Node check against the **built `dist/assets/`** (CJS unwrap + lazy
+`icons-*.js` split). No push, no merge; held branches untouched.
+
 ## Verification
 
 1. `fileIconThemes.test.ts`: precedence (fileNames > extensions > default),

@@ -11,6 +11,7 @@ import {
   type FileIconThemeManifest,
   type IconBodyLookup,
 } from "../lib/fileIconThemes.js";
+import { isLightThemeMode, readThemePref, type ThemeMode } from "../lib/prefs.js";
 import { loadVscodeIconData, type VscodeIconData } from "../lib/vscodeIconData.js";
 
 /**
@@ -46,21 +47,30 @@ function themeIds(themes: readonly FileIconThemeManifest[]): ReadonlySet<string>
  * - `themeId` — fixed theme id for preview scopes (Settings preview strips):
  *   renders the given theme without touching persisted prefs; reuses the
  *   parent provider's theme list and icon data when nested.
+ * - `themeMode` — the app color mode (`prefs.ts`); selects the light vs dark
+ *   vscode-icons variant set so icons match the surrounding surfaces live.
  */
 export function FileIconThemeProvider({
   children,
   pluginIconThemes,
   themeId: fixedThemeId,
+  themeMode,
 }: {
   children: ReactNode;
   /** Raw plugin-contributed icon themes (validated on merge). */
   pluginIconThemes?: readonly unknown[];
   /** Fixed theme id for preview scopes (no persistence). */
   themeId?: string;
+  /** App color mode; picks light/dark vscode-icons variants. Defaults to the stored pref. */
+  themeMode?: ThemeMode;
 }) {
   const parent = useContext(FileIconThemeContext);
   const [themeIdState, setThemeIdState] = useState<string>(() => readFileIconThemePref());
   const [iconData, setIconData] = useState<VscodeIconData | null>(null);
+
+  // Theme-aware icon variants: light surfaces prefer the `file_type_light_*`
+  // pack icons, dark surfaces the non-light ones (only where both exist).
+  const preferLightVariants = isLightThemeMode(themeMode ?? readThemePref());
 
   // Lazy-load the offline vscode-icons mapping + bodies exactly once per app;
   // nested preview scopes inherit the parent's loaded data.
@@ -71,20 +81,27 @@ export function FileIconThemeProvider({
       .then((data) => {
         if (alive) setIconData(data);
       })
-      .catch(() => { /* registry keeps the lucide fallback */ });
+      .catch((error: unknown) => {
+        // Never silent: the registry degrades to the lucide fallback, but a
+        // broken lazy chunk or interop change must be visible in the console.
+        console.warn("[file-icons] vscode icon data failed to load; using lucide fallback", error);
+      });
     return () => { alive = false; };
   }, [parent]);
 
   // Registered themes: builtins (with the full vscode manifest once the lazy
   // chunk lands) + validated, deduped plugin contributions.
   const themes = useMemo(() => {
-    const baseThemes = iconData?.manifest
+    const vscodeManifest = iconData
+      ? (preferLightVariants ? iconData.manifestLight : iconData.manifest)
+      : null;
+    const baseThemes = vscodeManifest
       ? BUILTIN_ICON_THEMES.map((theme) =>
-          theme.id === DEFAULT_FILE_ICON_THEME_ID ? iconData.manifest : theme,
+          theme.id === DEFAULT_FILE_ICON_THEME_ID ? vscodeManifest : theme,
         )
       : [...BUILTIN_ICON_THEMES];
     return mergePluginIconThemes(baseThemes, pluginIconThemes ?? NO_PLUGIN_THEMES);
-  }, [iconData, pluginIconThemes]);
+  }, [iconData, pluginIconThemes, preferLightVariants]);
 
   const value = useMemo<FileIconThemeContextValue>(() => {
     if (parent) {

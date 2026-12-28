@@ -7,6 +7,7 @@ import {
   normalizeIconThemeId,
   parseIconThemeContribution,
   readFileIconThemePref,
+  pickVariantIconFile,
   resolveFileIconDef,
   resolveFolderIconDef,
   resolveIconSource,
@@ -255,6 +256,45 @@ describe("vscode theme manifest built from the package's real mapping", () => {
     const bodies = new Map([["file-type-typescript", { body: "<path/>", width: 32, height: 32 }]]);
     const resolved = resolveIconSource(manifest, resolveFileIconDef(manifest, "a.ts"), bodies);
     expect(resolved).toEqual({ kind: "body", body: "<path/>", width: 32, height: 32 });
+  });
+});
+
+describe("theme-aware light/dark icon variants", () => {
+  const bodies = new Map([
+    ["file-type-js", { body: "<path/>", width: 16, height: 16 }],
+    ["file-type-light-js", { body: "<path-light/>", width: 16, height: 16 }],
+    ["file-type-typescript", { body: "<path/>", width: 16, height: 16 }],
+  ]);
+  const variantInput: VscodeIconMapsInput = {
+    fileNames: {},
+    fileExtensions: { js: "file_type_light_js.svg", ts: "file_type_typescript.svg" },
+    folderNames: {},
+    folderNamesOpened: {},
+    defaults: { file: "default_file.svg", folder: "default_folder.svg", folderOpened: "default_folder_opened.svg" },
+  };
+
+  it("swaps a light-pack icon to the non-light body on dark surfaces", () => {
+    const manifest = buildVscodeIconThemeManifest(variantInput, { bodies, preferLightVariants: false });
+    expect(resolveFileIconDef(manifest, "app.js")).toBe("file_type_js");
+  });
+
+  it("keeps light-pack icons on light surfaces and non-light icons without a light body", () => {
+    const manifest = buildVscodeIconThemeManifest(variantInput, { bodies, preferLightVariants: true });
+    expect(resolveFileIconDef(manifest, "app.js")).toBe("file_type_light_js");
+    // `file_type_typescript` has no light body in the pack — unchanged.
+    expect(resolveFileIconDef(manifest, "a.ts")).toBe("file_type_typescript");
+  });
+
+  it("never swaps when bodies are absent (registry degrades to package defaults)", () => {
+    const manifest = buildVscodeIconThemeManifest(variantInput, { preferLightVariants: false });
+    expect(resolveFileIconDef(manifest, "app.js")).toBe("file_type_light_js");
+  });
+
+  it("pickVariantIconFile only returns variants whose body exists", () => {
+    expect(pickVariantIconFile("file_type_light_js.svg", bodies, false)).toBe("file_type_js.svg");
+    expect(pickVariantIconFile("file_type_js.svg", bodies, true)).toBe("file_type_light_js.svg");
+    expect(pickVariantIconFile("file_type_typescript.svg", bodies, true)).toBe("file_type_typescript.svg");
+    expect(pickVariantIconFile("file_type_js.svg", null, true)).toBe("file_type_js.svg");
   });
 });
 

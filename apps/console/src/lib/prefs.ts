@@ -17,6 +17,11 @@ export function readThemePref(): ThemeMode {
   return "dark";
 }
 
+/** True when `mode` renders light surfaces (`light` / `mono-light`). */
+export function isLightThemeMode(mode: ThemeMode): boolean {
+  return mode === "light" || mode === "mono-light";
+}
+
 /**
  * Classes applied to the theme root element (`<html>`) for each mode.
  * Monochromatic modes keep the base dark/light surface hierarchy and add the

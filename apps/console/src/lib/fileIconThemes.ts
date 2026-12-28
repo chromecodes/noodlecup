@@ -304,6 +304,43 @@ export function vscodeIconFileToBundleSource(iconFile: string): string {
   return `bundle:vscode-icons:${iconFile.replace(/\.svg$/, "").replace(/_/g, "-")}`;
 }
 
+/**
+ * vscode-icons names light-background variants by inserting `light_` after
+ * the `file_type_` / `folder_type_` marker (`file_type_js.svg` ↔
+ * `file_type_light_js.svg`).
+ */
+const TYPE_STEM_RE = /^(file|folder)_type_(.+)$/;
+
+/**
+ * Pick the theme-variant icon file for `iconFile`: vscode-icons ships
+ * `file_type_<name>.svg` (tuned for dark backgrounds) plus, for many icons,
+ * `file_type_light_<name>.svg` (tuned for light backgrounds). The swap only
+ * happens when the other variant's body actually exists in the bundled pack,
+ * so unknown icons always keep their original definition.
+ */
+export function pickVariantIconFile(
+  iconFile: string,
+  bodies: IconBodyLookup | null | undefined,
+  preferLightVariants: boolean,
+): string {
+  if (!bodies || bodies.size === 0) return iconFile;
+  const stem = iconFile.replace(/\.svg$/, "");
+  const match = TYPE_STEM_RE.exec(stem);
+  if (!match) return iconFile;
+  const kind = match[1];
+  const rest = match[2];
+  const isLight = rest.startsWith("light_");
+  let otherStem: string | null = null;
+  if (preferLightVariants && !isLight) {
+    otherStem = `${kind}_type_light_${rest}`;
+  } else if (!preferLightVariants && isLight) {
+    const base = rest.slice("light_".length);
+    otherStem = base ? `${kind}_type_${base}` : null;
+  }
+  if (!otherStem) return iconFile;
+  return bodies.has(otherStem.replace(/_/g, "-")) ? `${otherStem}.svg` : iconFile;
+}
+
 function stripSvgSuffix(iconFile: string): string {
   return iconFile.replace(/\.svg$/, "");
 }
@@ -311,9 +348,12 @@ function stripSvgSuffix(iconFile: string): string {
 function remapIconFiles(
   map: Readonly<Record<string, string>>,
   definitions: Record<string, FileIconDefinition>,
+  bodies: IconBodyLookup | null | undefined,
+  preferLightVariants: boolean,
 ): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [key, iconFile] of Object.entries(map)) {
+  for (const [key, rawIconFile] of Object.entries(map)) {
+    const iconFile = pickVariantIconFile(rawIconFile, bodies, preferLightVariants);
     const id = stripSvgSuffix(iconFile);
     definitions[id] ??= { source: vscodeIconFileToBundleSource(iconFile) };
     out[key] = id;
@@ -321,27 +361,42 @@ function remapIconFiles(
   return out;
 }
 
+/** Options controlling variant selection when building the vscode manifest. */
+export interface VscodeManifestBuildOptions {
+  /** Bundled body lookup used to verify a swapped variant icon exists. */
+  readonly bodies?: IconBodyLookup | null;
+  /** Prefer `file_type_light_*` icons (light color themes) when available. */
+  readonly preferLightVariants?: boolean;
+}
+
 /**
  * Build the full `vscode` theme manifest from the package's real mapping —
  * zero hardcoded extension switches: every lookup map and definition is
- * derived from `vscode-icons-js`'s generated data.
+ * derived from `vscode-icons-js`'s generated data. When `options.bodies` is
+ * given, theme-aware light/dark variants are selected per
+ * `preferLightVariants` (only where the other variant's body exists).
  */
-export function buildVscodeIconThemeManifest(input: VscodeIconMapsInput): FileIconThemeManifest {
+export function buildVscodeIconThemeManifest(
+  input: VscodeIconMapsInput,
+  options: VscodeManifestBuildOptions = {},
+): FileIconThemeManifest {
+  const bodies = options.bodies ?? null;
+  const preferLightVariants = options.preferLightVariants ?? false;
   const iconDefinitions: Record<string, FileIconDefinition> = {};
   const defaults = {
-    file: stripSvgSuffix(input.defaults.file),
-    folder: stripSvgSuffix(input.defaults.folder),
-    folderOpened: stripSvgSuffix(input.defaults.folderOpened),
+    file: stripSvgSuffix(pickVariantIconFile(input.defaults.file, bodies, preferLightVariants)),
+    folder: stripSvgSuffix(pickVariantIconFile(input.defaults.folder, bodies, preferLightVariants)),
+    folderOpened: stripSvgSuffix(pickVariantIconFile(input.defaults.folderOpened, bodies, preferLightVariants)),
   };
   for (const id of [defaults.file, defaults.folder, defaults.folderOpened]) {
     iconDefinitions[id] ??= {
       source: vscodeIconFileToBundleSource(`${id}.svg`),
     };
   }
-  const fileNames = remapIconFiles(lowercaseMapKeys(input.fileNames), iconDefinitions);
-  const fileExtensions = remapIconFiles(lowercaseMapKeys(input.fileExtensions), iconDefinitions);
-  const folderNames = remapIconFiles(lowercaseMapKeys(input.folderNames), iconDefinitions);
-  const folderNamesExpanded = remapIconFiles(lowercaseMapKeys(input.folderNamesOpened), iconDefinitions);
+  const fileNames = remapIconFiles(lowercaseMapKeys(input.fileNames), iconDefinitions, bodies, preferLightVariants);
+  const fileExtensions = remapIconFiles(lowercaseMapKeys(input.fileExtensions), iconDefinitions, bodies, preferLightVariants);
+  const folderNames = remapIconFiles(lowercaseMapKeys(input.folderNames), iconDefinitions, bodies, preferLightVariants);
+  const folderNamesExpanded = remapIconFiles(lowercaseMapKeys(input.folderNamesOpened), iconDefinitions, bodies, preferLightVariants);
   return {
     id: DEFAULT_FILE_ICON_THEME_ID,
     label: VSCODE_ICON_THEME_STUB.label,
