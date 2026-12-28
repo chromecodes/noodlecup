@@ -753,8 +753,10 @@ export async function importSessions(input: {
   const repairExistingThread = async (opts: {
     source: ImportSource;
     externalId: string;
-    thread: { id: string; updatedAt: number; forkSourceJson?: string | null };
+    thread: { id: string; updatedAt: number; forkSourceJson?: string | null; importKey?: string | null };
   }): Promise<void> => {
+    // Re-sync isolation invariant: never touch thread_events on non-imported rows.
+    if (!opts.thread.importKey) return;
     await yieldToEventLoop();
     const parsed = loadParsed(opts.source, { source: opts.source, id: opts.externalId }, roots);
     if (!parsed) return;
@@ -810,6 +812,9 @@ export async function importSessions(input: {
       importKey: key,
       parentThreadId: opts.parentThreadId,
       forkSourceJson,
+      visibility: "visible",
+      notifyParent: "off",
+      originKind: "import",
       profileId: profileId!,
       projectId: opts.targetProjectId !== undefined ? opts.targetProjectId : projectId,
       model: opts.parsed.model,

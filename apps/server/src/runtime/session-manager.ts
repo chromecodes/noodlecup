@@ -128,6 +128,8 @@ export class SessionManager {
       /** Noodlecup home; projectless threads get `<home>/scratch/<threadId>` as cwd. */
       noodlecupHome?: string;
       cwdForThread?: (projectId: string) => string;
+      /** Per-thread cwd override (e.g. isolated git worktree for spawned subagents). */
+      resolveThreadCwd?: (thread: ThreadRecord) => string | null;
       handoff?: HandoffOptions;
       /** Unified MCP Gateway (built-ins + custom servers). */
       mcpGateway?: McpGateway;
@@ -137,6 +139,11 @@ export class SessionManager {
       beforeTurn?: (threadId: string, cwd: string) => void | Promise<void>;
       /** Post-turn hook (e.g. diff-guard check, checkpoints, queue drain). */
       afterTurn?: (threadId: string, cwd: string) => void | Promise<void>;
+      /** Fired when a turn transitions out of `running` to `idle` or `error` (never during shutdown). */
+      onTurnSettled?: (
+        thread: ThreadRecord,
+        outcome: { status: "idle" | "error"; error?: string | null; lastAssistantText?: string | null; cancelled?: boolean },
+      ) => void | Promise<void>;
       /** Fired when session manager mutates thread lifecycle fields (snooze/autoResume/fallback). */
       onThreadUpdated?: (thread: ThreadRecord) => void;
       /** Async SecretStore lookup so cold-start launches never run with an empty secret cache. */
@@ -196,6 +203,8 @@ export class SessionManager {
    * projectless threads so agents never touch an unintended repository.
    */
   private cwdFor(thread: ThreadRecord): string {
+    const customCwd = this.opts.resolveThreadCwd?.(thread);
+    if (customCwd) return customCwd;
     if (thread.projectId === null) {
       const home = this.opts.noodlecupHome ?? process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
       const scratch = join(home, "scratch", thread.id);
@@ -601,6 +610,7 @@ export class SessionManager {
     }
     if (opts.attachmentContext) payload = `${payload}${opts.attachmentContext}`;
     const attachments = opts.attachments ?? [];
+    const turnStartSeq = this.repos.threadEvents.listByThread(threadId, 10000).at(-1)?.seq ?? 0;
     let turn: Promise<void> | null = null;
     turn = (async () => {
       let shouldRetryFallback = false;
@@ -619,16 +629,50 @@ export class SessionManager {
         this.flushBuffers(threadId, live);
         live.running = false;
         live.lastActivityAt = Date.now();
-        const t = this.repos.threads.get(threadId);
+        let settledThread = this.repos.threads.get(threadId);
         // Preserve `status: "running"` during intentional shutdown so the next
         // launch's `resumeRunningThreads()` finds and resumes this turn.
-        if (!this.shuttingDown && t && t.status === "running" && !live.errored) {
-          this.repos.threads.patch(threadId, { status: "idle" });
+        if (!this.shuttingDown && settledThread && settledThread.status === "running" && !live.errored) {
+          settledThread = this.repos.threads.patch(threadId, { status: "idle" }) ?? settledThread;
         }
         try {
           if (!shouldRetryFallback) await this.opts.afterTurn?.(threadId, cwd);
         } catch {
           /* post-turn hooks are best-effort */
+        }
+        if (!this.shuttingDown && !shouldRetryFallback && settledThread && this.opts.onTurnSettled) {
+          try {
+            const turnEvents = this.repos.threadEvents.listAfterSeq(threadId, turnStartSeq, 500);
+            let lastAssistantText: string | null = null;
+            let deltaAccum = "";
+            for (const ev of turnEvents) {
+              if (ev.type === "assistant_message") {
+                try {
+                  const p = JSON.parse(ev.payloadJson) as { text?: unknown };
+                  if (typeof p.text === "string" && p.text.trim()) {
+                    lastAssistantText = p.text;
+                    deltaAccum = "";
+                  }
+                } catch { /* ignore malformed payload */ }
+              } else if (ev.type === "assistant_delta") {
+                try {
+                  const p = JSON.parse(ev.payloadJson) as { text?: unknown };
+                  if (typeof p.text === "string") deltaAccum += p.text;
+                } catch { /* ignore malformed payload */ }
+              }
+            }
+            if (!lastAssistantText && deltaAccum.trim()) lastAssistantText = deltaAccum;
+            const outcomeStatus: "idle" | "error" =
+              live.errored || settledThread.status === "error" ? "error" : "idle";
+            await this.opts.onTurnSettled(settledThread, {
+              status: outcomeStatus,
+              error: settledThread.lastError ?? null,
+              lastAssistantText,
+              ...(live.cancelled ? { cancelled: true } : {}),
+            });
+          } catch {
+            /* turn-settled listeners are best-effort */
+          }
         }
         if (live.currentTurn === turn) live.currentTurn = null;
       }

@@ -162,6 +162,15 @@ export interface McpGatewayOptions {
   browserMcp?: { enabled?: boolean; cliPath?: string; extraArgs?: string[] };
   orchestrationMcp?: { enabled?: boolean; cliPath?: string };
   devtoolsMcp?: { enabled?: boolean; cliPath?: string };
+  /**
+   * Ephemeral loopback internal MCP bridge connection details. Values are
+   * injected strictly into child process environments — NEVER written to
+   * `session-*.json` or any file on disk.
+   */
+  internalBridge?: {
+    getUrl: () => string | null;
+    getToken: () => string;
+  };
   testTimeoutMs?: number;
   /** Optional pre-resolution OAuth refresh hook (called safely before expiry). */
   oauthRefresh?: (server: McpServerRecord) => Promise<unknown>;
@@ -233,6 +242,7 @@ export class McpGateway {
   private readonly builtins: BuiltinMcpSpec[];
   private readonly testTimeoutMs: number;
   private readonly oauthRefresh?: (server: McpServerRecord) => Promise<unknown>;
+  private readonly internalBridge?: { getUrl: () => string | null; getToken: () => string };
 
   constructor(
     private readonly repos: Repositories,
@@ -243,6 +253,7 @@ export class McpGateway {
     this.dbPath = opts.dbPath ?? process.env.NOODLECUP_DB ?? join(this.home, "noodlecup.db");
     this.testTimeoutMs = opts.testTimeoutMs ?? DEFAULT_TEST_TIMEOUT_MS;
     if (opts.oauthRefresh) this.oauthRefresh = opts.oauthRefresh;
+    if (opts.internalBridge) this.internalBridge = opts.internalBridge;
 
     const browserDefault =
       opts.browserMcp?.enabled ?? process.env.NOODLECUP_BROWSER_MCP !== "0";
@@ -504,15 +515,32 @@ export class McpGateway {
     return effective;
   }
 
+  /** Ephemeral internal bridge env vars — strictly in memory for child process env injection. */
+  private resolveInternalBridgeEnv(): Record<string, string> {
+    if (!this.internalBridge) return {};
+    const url = this.internalBridge.getUrl()?.trim();
+    const token = this.internalBridge.getToken()?.trim();
+    if (!url || !token) return {};
+    return {
+      NOODLECUP_SERVER_URL: url,
+      NOODLECUP_INTERNAL_MCP_TOKEN: token,
+    };
+  }
+
   /**
    * Resolve all secret env vars for enabled custom MCP servers matching a
-   * thread. Returned strictly for child process env injection — never written
-   * to disk or logs.
+   * thread, plus the ephemeral internal bridge env vars when any built-in
+   * server is attached. Returned strictly for child process env injection —
+   * never written to disk or logs.
    */
   async resolveEnvSecretsForThread(thread: ThreadRecord): Promise<Record<string, string>> {
     const out: Record<string, string> = {};
+    let hasBuiltin = false;
     for (const server of this.serversForThread(thread)) {
-      if (server.builtinId !== null) continue;
+      if (server.builtinId !== null) {
+        hasBuiltin = true;
+        continue;
+      }
       if (server.envNames.length > 0) {
         const resolved = await this.resolveServerSecrets(server);
         Object.assign(out, resolved);
@@ -522,11 +550,14 @@ export class McpGateway {
         Object.assign(out, resolvedHeaders);
       }
     }
+    if (hasBuiltin) {
+      Object.assign(out, this.resolveInternalBridgeEnv());
+    }
     return out;
   }
 
-  /** Non-secret orchestration/devtools env vars so spawned MCP servers hit the exact DB & active project. */
-  private orchestrationEnv(thread?: ThreadRecord): Record<string, string> {
+  /** Non-secret env vars so spawned built-in MCP servers know DB/home/project/thread context. */
+  private builtinEnv(thread?: ThreadRecord): Record<string, string> {
     return {
       NOODLECUP_HOME: this.home,
       ...(this.dbPath ? { NOODLECUP_DB: this.dbPath } : {}),
@@ -542,8 +573,9 @@ export class McpGateway {
    * writes a `0600` JSON file under `<home>/mcp/session-<profile>.json`.
    * Returns `{ mcpConfigPath: null, serverNames: [] }` when nothing is attached.
    *
-   * NEVER writes raw secret values to disk — custom env vars are emitted only
-   * as `${ENV_NAME}` placeholders and injected via child process env.
+   * NEVER writes raw secret values or `NOODLECUP_INTERNAL_MCP_TOKEN` to disk —
+   * custom env vars are emitted only as `${ENV_NAME}` placeholders and both
+   * custom secrets and internal bridge credentials are injected via child env.
    */
   buildSessionConfig(thread: ThreadRecord): { mcpConfigPath: string | null; serverNames: string[]; config: McpGatewayConfig } {
     const profile = sanitizeProfileKey(thread.projectId ?? thread.id);
@@ -556,8 +588,11 @@ export class McpGateway {
         const spec = this.findBuiltinSpec(server.builtinId);
         if (!spec || !existsSync(spec.cliPath)) continue; // CLI not built: omit gracefully
         const args = [spec.cliPath, "--profile", profile, ...(spec.extraArgs ?? [])];
-        const env = process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : undefined;
-        mcpServers[server.name] = { command: process.execPath, args, ...(env ? { env } : {}) };
+        mcpServers[server.name] = {
+          command: process.execPath,
+          args,
+          env: { ...this.builtinEnv(thread), NOODLECUP_BROWSER_SESSION: profile },
+        };
         continue;
       }
       if (server.builtinId === BUILTIN_ORCHESTRATION_MCP_ID || server.builtinId === BUILTIN_DEVTOOLS_MCP_ID) {
@@ -566,7 +601,7 @@ export class McpGateway {
         mcpServers[server.name] = {
           command: process.execPath,
           args: [spec.cliPath],
-          env: this.orchestrationEnv(thread),
+          env: this.builtinEnv(thread),
         };
         continue;
       }
@@ -680,10 +715,13 @@ export class McpGateway {
       server.builtinId === null && server.transport === "http"
         ? await this.resolveHeaderSecrets(server)
         : {};
-    const extraEnv =
-      server.builtinId === BUILTIN_ORCHESTRATION_MCP_ID || server.builtinId === BUILTIN_DEVTOOLS_MCP_ID
-        ? this.orchestrationEnv()
-        : {};
+    const extraEnv = server.builtinId
+      ? {
+          ...this.builtinEnv(),
+          ...(server.builtinId === BUILTIN_BROWSER_MCP_ID ? { NOODLECUP_BROWSER_SESSION: "probe" } : {}),
+          ...this.resolveInternalBridgeEnv(),
+        }
+      : {};
 
     return new Promise<McpServerTestResult>((resolveDone) => {
       let settled = false;

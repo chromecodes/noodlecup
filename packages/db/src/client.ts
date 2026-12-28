@@ -17,6 +17,7 @@ import {
   MIGRATION_012_SQL,
   MIGRATION_013_SQL,
   MIGRATION_014_SQL,
+  MIGRATION_015_SQL,
 } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
@@ -37,6 +38,7 @@ export const MIGRATION_VERSIONS = [
   "012",
   "013",
   "014",
+  "015",
 ] as const;
 
 /**
@@ -75,6 +77,9 @@ export const THREADS_ADDED_COLUMNS: ReadonlyArray<{ name: string; ddl: string }>
   { name: "parent_thread_id", ddl: "TEXT NULL REFERENCES threads(id)" },
   { name: "fork_source_json", ddl: "TEXT NULL" },
   { name: "import_key", ddl: "TEXT NULL" },
+  { name: "visibility", ddl: "TEXT NOT NULL DEFAULT 'visible'" },
+  { name: "notify_parent", ddl: "TEXT NOT NULL DEFAULT 'off'" },
+  { name: "origin_kind", ddl: "TEXT NULL" },
 ];
 
 /** Add a column only when `PRAGMA table_info` reports it missing (idempotent). */
@@ -226,6 +231,8 @@ export function migrate(db: SqliteDb): void {
   db.exec(MIGRATION_013_SQL);
   // Time & Date settings singleton + calendar events (time-date-calendar blueprint §4).
   db.exec(MIGRATION_014_SQL);
+  // Fork-safe thread-native subagent indexes (columns ensured above).
+  db.exec(MIGRATION_015_SQL);
   // Diagnostics + upgrade tracking (idempotent across reopens).
   recordMigrationVersions(db);
 }

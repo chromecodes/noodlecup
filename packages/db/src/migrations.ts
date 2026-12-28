@@ -641,3 +641,15 @@ CREATE INDEX IF NOT EXISTS idx_calendar_events_range ON calendar_events(start_at
 CREATE INDEX IF NOT EXISTS idx_calendar_events_project ON calendar_events(project_id, start_at);
 CREATE INDEX IF NOT EXISTS idx_calendar_events_thread ON calendar_events(thread_id, start_at);
 `;
+
+/**
+ * Fork-safe thread-native subagent indexes (mcp-bridge-and-thread-subagents
+ * blueprint §2). Columns (`visibility`, `notify_parent`, `origin_kind`) are
+ * added idempotently via `ensureThreadColumns` in `client.ts` before this SQL
+ * runs so upgrades never fail on duplicate columns.
+ * Append-only: MIGRATION_001_SQL..014_SQL are never rewritten.
+ */
+export const MIGRATION_015_SQL = `
+CREATE INDEX IF NOT EXISTS idx_threads_origin_kind ON threads(origin_kind);
+CREATE INDEX IF NOT EXISTS idx_threads_visibility ON threads(visibility);
+`;

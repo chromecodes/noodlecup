@@ -17,7 +17,7 @@ import {
 import { resolveThreadScrollTarget } from "../lib/threadScrollTarget.js";
 import { analyzeLoop, type LoopAnalysis } from "../lib/loopAnalysis.js";
 import { linkifyFileReferences } from "../lib/fileLinks.js";
-import { linkifyThreadReferences } from "../lib/subagents.js";
+import { linkifyThreadReferences, splitNoticeThreadLinks } from "../lib/subagents.js";
 import {
   DEFAULT_TIMELINE_WINDOW,
   TIMELINE_WINDOW_STEP,
@@ -1000,7 +1000,24 @@ export function Timeline({
                             ) : (
                               <Info className="h-3.5 w-3.5 shrink-0" aria-hidden />
                             )}
-                            <span>{item.text}</span>
+                            <span>
+                              {splitNoticeThreadLinks(item.text).map((seg, i) =>
+                                seg.kind === "thread_link" && onOpenThread ? (
+                                  <button
+                                    key={`${item.key}-l${i}`}
+                                    type="button"
+                                    onClick={() => onOpenThread(seg.threadId)}
+                                    className="cursor-pointer underline decoration-[var(--border)] underline-offset-2 transition hover:text-[var(--foreground)]"
+                                  >
+                                    {seg.label}
+                                  </button>
+                                ) : (
+                                  <span key={`${item.key}-t${i}`}>
+                                    {seg.kind === "thread_link" ? seg.label : seg.text}
+                                  </span>
+                                ),
+                              )}
+                            </span>
                           </div>
                         );
                     }

@@ -523,6 +523,11 @@ export function Sidebar({
                   checked={filters.showEmptyProjects}
                   onToggle={() => setFilters((f) => ({ ...f, showEmptyProjects: !f.showEmptyProjects }))}
                 />
+                <FilterToggle
+                  label="Hidden subagents"
+                  checked={Boolean(filters.showHiddenSubagents)}
+                  onToggle={() => setFilters((f) => ({ ...f, showHiddenSubagents: !f.showHiddenSubagents }))}
+                />
               </Popover.Popup>
             </Popover.Positioner>
           </Popover.Portal>

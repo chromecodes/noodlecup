@@ -12,6 +12,7 @@ import {
   type Repositories,
 } from "@noodlecup/db";
 import { buildHandoffPrompt } from "../handoff.js";
+import { SubagentService, type SubagentSessionDriver } from "../subagent-service.js";
 import { importSessions, previewLocalSession, scanLocalSessions } from "./importer.js";
 import type { SessionImportRoots } from "./types.js";
 
@@ -475,5 +476,95 @@ describe("importSessions", () => {
     const subagents = reposBig.threads.listSubagentsWithCounts(rootId);
     expect(subagents.subagents).toHaveLength(9);
     dbBig.close();
+  });
+
+  it("coexists safely with live-spawned subagents under a forked BB parent across lossless re-sync", async () => {
+    const dbCo = openDb(join(home, "coexist.db"));
+    try {
+      const reposCo = createRepositories(dbCo);
+      const prof = reposCo.profiles.create({ harnessId: "mock", name: "Coexist", authMethod: "api_key" });
+      reposCo.profiles.patch(prof.id, { status: "ready" });
+
+      // 1. Import BB parent + imported children -> originKind="import", notifyParent="off", zero wake-ups.
+      const imported = await importSessions({
+        repos: reposCo,
+        roots,
+        items: [{ source: "bb", id: "bb_root" }],
+        profileId: prof.id,
+        includeSubagents: true,
+        forkMode: true,
+      });
+      const rootId = imported.threadIds[0]!;
+      const importedRoot = reposCo.threads.get(rootId)!;
+      expect(importedRoot.originKind).toBe("import");
+      expect(importedRoot.notifyParent).toBe("off");
+      for (const childId of imported.subagentThreadIds) {
+        const c = reposCo.threads.get(childId)!;
+        expect(c.originKind).toBe("import");
+        expect(c.notifyParent).toBe("off");
+      }
+
+      const wakeCalls: string[] = [];
+      const driver: SubagentSessionDriver = {
+        sendMessage: async (threadId, text, opts) => {
+          if (opts?.skipUserMessage) wakeCalls.push(`${threadId}:${text}`);
+          reposCo.threads.patch(threadId, { status: threadId === rootId ? "idle" : "running" });
+        },
+        cancel: async () => {},
+        isRunning: (threadId) => reposCo.threads.get(threadId)?.status === "running",
+      };
+      const svc = new SubagentService(reposCo, driver);
+
+      // Imported child settling produces zero wake-ups.
+      const firstImportedChild = reposCo.threads.get(imported.subagentThreadIds[0]!)!;
+      await svc.handleTurnSettled(firstImportedChild, { status: "idle", lastAssistantText: "historical" });
+      expect(wakeCalls).toHaveLength(0);
+
+      // 2. Spawn live subagent under the forked parent.
+      const spawned = await svc.spawnSubagent({
+        task: "Run live verification",
+        parentThreadId: rootId,
+      });
+      expect(spawned.thread.originKind).toBe("spawn");
+      expect(spawned.thread.importKey).toBeNull();
+      expect(spawned.thread.forkSourceJson).toBeNull();
+      expect(spawned.thread.notifyParent).toBe("auto");
+      expect(spawned.thread.parentThreadId).toBe(rootId);
+
+      // Completing the live child wakes the forked parent once and appends a notice event.
+      await new Promise((r) => setTimeout(r, 5));
+      await svc.handleTurnSettled(reposCo.threads.get(spawned.thread.id)!, {
+        status: "idle",
+        lastAssistantText: "Live check green.",
+      });
+      expect(wakeCalls).toHaveLength(1);
+      expect(wakeCalls[0]).toContain(`noodlecup-thread://${spawned.thread.id}`);
+      const noticeBefore = reposCo.threadEvents
+        .listByThread(rootId)
+        .find((e) => e.type === "status" && e.payloadJson.includes(spawned.thread.id));
+      expect(noticeBefore).toBeTruthy();
+
+      // 3. Re-sync / lossless repair of the forked parent preserves the live child and completion notice verbatim.
+      const resync = await importSessions({
+        repos: reposCo,
+        roots,
+        items: [{ source: "bb", id: "bb_root" }],
+        profileId: prof.id,
+        includeSubagents: true,
+        forkMode: true,
+      });
+      expect(resync.skippedAlreadyImported).toBeGreaterThanOrEqual(1);
+      const preservedChild = reposCo.threads.get(spawned.thread.id);
+      expect(preservedChild).toBeTruthy();
+      expect(preservedChild!.originKind).toBe("spawn");
+      expect(preservedChild!.importKey).toBeNull();
+      const noticeAfter = reposCo.threadEvents
+        .listByThread(rootId)
+        .find((e) => e.id === noticeBefore!.id);
+      expect(noticeAfter).toBeTruthy();
+      expect(noticeAfter!.payloadJson).toBe(noticeBefore!.payloadJson);
+    } finally {
+      dbCo.close();
+    }
   });
 });

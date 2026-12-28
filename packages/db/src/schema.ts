@@ -63,6 +63,9 @@ export const threads = sqliteTable("threads", {
   parentThreadId: text("parent_thread_id"),
   forkSourceJson: text("fork_source_json"),
   importKey: text("import_key"),
+  visibility: text("visibility").notNull().default("visible"),
+  notifyParent: text("notify_parent").notNull().default("off"),
+  originKind: text("origin_kind"),
   createdAt: integer("created_at").notNull(),
   updatedAt: integer("updated_at").notNull(),
 });

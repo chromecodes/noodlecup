@@ -5,3 +5,4 @@ export * from "./schemas.js";
 export * from "./bridge.js";
 export * from "./urls.js";
 export * from "./project-graph.js";
+export * from "./mcp-bridge-client.js";

@@ -16,6 +16,15 @@ export type NotificationLevel = z.infer<typeof NotificationLevelSchema>;
 export const WorkspaceModeSchema = z.enum(["shared", "worktree"]);
 export type WorkspaceMode = z.infer<typeof WorkspaceModeSchema>;
 
+export const ThreadVisibilitySchema = z.enum(["visible", "hidden"]);
+export type ThreadVisibility = z.infer<typeof ThreadVisibilitySchema>;
+
+export const ThreadNotifyParentSchema = z.enum(["auto", "off"]);
+export type ThreadNotifyParent = z.infer<typeof ThreadNotifyParentSchema>;
+
+export const ThreadOriginKindSchema = z.enum(["spawn", "fork", "import", "manual"]);
+export type ThreadOriginKind = z.infer<typeof ThreadOriginKindSchema>;
+
 /** Sentinel value stored in `threads.snoozed_until` for indefinite snooze. */
 export const SNOOZE_INDEFINITELY = -1;
 
@@ -112,6 +121,12 @@ export const ThreadSchema = z.object({
   forkSourceJson: z.string().nullable().optional(),
   /** Idempotent import deduplication key (`import:<source>:<externalId>`). */
   importKey: z.string().nullable().optional(),
+  /** Sidebar/tree visibility (`visible` by default; `hidden` keeps background subagents tucked away). */
+  visibility: ThreadVisibilitySchema.optional(),
+  /** Parent completion wake-up policy (`off` by default; live spawns opt into `auto`). */
+  notifyParent: ThreadNotifyParentSchema.optional(),
+  /** Immutable thread provenance (`spawn` | `fork` | `import` | `manual`). */
+  originKind: ThreadOriginKindSchema.nullable().optional(),
   createdAt: z.number(),
   updatedAt: z.number(),
 });
@@ -569,6 +584,10 @@ export const CreateThreadSchema = z.object({
   branchName: z.string().nullable().optional(),
   permissionMode: PermissionModeSchema.optional(),
   workspaceMode: WorkspaceModeSchema.optional(),
+  parentThreadId: z.string().nullable().optional(),
+  visibility: ThreadVisibilitySchema.optional(),
+  notifyParent: ThreadNotifyParentSchema.optional(),
+  originKind: ThreadOriginKindSchema.nullable().optional(),
   actorId: z.string().optional(),
 });
 export type CreateThreadInput = z.infer<typeof CreateThreadSchema>;

@@ -28,6 +28,63 @@ function isInside(root: string, candidate: string): boolean {
   return candidate === root || candidate.startsWith(root + sep);
 }
 
+export type CreateGitWorktreeResult =
+  | { ok: true; branchName: string; worktreePath: string }
+  | { ok: false; statusCode: number; error: string };
+
+/** Compute the deterministic isolated worktree path for `(projectId, key)`. */
+export function resolveWorktreePath(worktreesRoot: string, projectId: string, key: string): string {
+  return resolve(worktreesRoot, safeSegment(projectId), safeSegment(key));
+}
+
+/**
+ * Create a clean git worktree on a new branch using safe `spawn("git", ...)`
+ * (no force, no shell interpolation). Shared by `WorktreeHandoff.promote` and
+ * `SubagentService.spawnSubagent`.
+ */
+export async function createGitWorktree(input: {
+  projectRootPath: string;
+  projectId: string;
+  worktreesRoot: string;
+  key: string;
+  branchName: string;
+}): Promise<CreateGitWorktreeResult> {
+  const gitInfo = await getProjectGitInfo(input.projectRootPath);
+  if (!gitInfo.isGitRepo) {
+    return { ok: false, statusCode: 400, error: "project root is not a git repository" };
+  }
+
+  let branchName = input.branchName.trim();
+  if (branchName.startsWith("refs/heads/")) branchName = branchName.slice("refs/heads/".length);
+  const invalid = validateBranchName(branchName);
+  if (invalid) return { ok: false, statusCode: 400, error: invalid };
+
+  const worktreePath = resolveWorktreePath(input.worktreesRoot, input.projectId, input.key);
+  if (existsSync(worktreePath)) {
+    let nonEmpty = true;
+    try {
+      nonEmpty = readdirSync(worktreePath).length > 0;
+    } catch {
+      nonEmpty = true;
+    }
+    if (nonEmpty) {
+      return { ok: false, statusCode: 409, error: `worktree path already exists: ${worktreePath}` };
+    }
+  }
+  mkdirSync(dirname(worktreePath), { recursive: true });
+
+  const addRes = await runGit(
+    ["-C", input.projectRootPath, "worktree", "add", "-b", branchName, worktreePath, "HEAD"],
+    input.projectRootPath,
+    { timeoutMs: 30_000 },
+  );
+  if (!addRes.ok) {
+    const detail = addRes.stderr.split(/\r?\n/)[0]?.trim() || "git worktree add failed";
+    return { ok: false, statusCode: 409, error: detail };
+  }
+  return { ok: true, branchName, worktreePath };
+}
+
 /**
  * Atomic `shared → worktree` promotion (blueprint §5.7):
  * - rejects non-git projects plus docs/research tickets,
@@ -54,6 +111,20 @@ export class WorktreeHandoff {
 
   getConfig(): OrchestrationConfig {
     return this.config;
+  }
+
+  getWorktreesRoot(): string {
+    return this.worktreesRoot;
+  }
+
+  /** Create an isolated git worktree for a subagent or ticket without copying locks. */
+  createWorktree(input: {
+    projectRootPath: string;
+    projectId: string;
+    key: string;
+    branchName: string;
+  }): Promise<CreateGitWorktreeResult> {
+    return createGitWorktree({ ...input, worktreesRoot: this.worktreesRoot });
   }
 
   private scopedPaths(ticket: TicketRecord): string[] {
@@ -93,43 +164,14 @@ export class WorktreeHandoff {
         error: `tickets of type "${ticket.type}" cannot be promoted to a worktree`,
       };
     }
-    const gitInfo = await getProjectGitInfo(project.rootPath);
-    if (!gitInfo.isGitRepo) {
-      return { ok: false, statusCode: 400, error: "project root is not a git repository" };
-    }
-
-    let branchName = (input.branchName ?? `noodlecup/ticket/${ticket.id.slice(0, 8)}`).trim();
-    if (branchName.startsWith("refs/heads/")) branchName = branchName.slice("refs/heads/".length);
-    const invalid = validateBranchName(branchName);
-    if (invalid) return { ok: false, statusCode: 400, error: invalid };
-
-    const worktreePath = resolve(
-      this.worktreesRoot,
-      safeSegment(ticket.projectId),
-      safeSegment(ticket.id),
-    );
-    if (existsSync(worktreePath)) {
-      let nonEmpty = true;
-      try {
-        nonEmpty = readdirSync(worktreePath).length > 0;
-      } catch {
-        nonEmpty = true;
-      }
-      if (nonEmpty) {
-        return { ok: false, statusCode: 409, error: `worktree path already exists: ${worktreePath}` };
-      }
-    }
-    mkdirSync(dirname(worktreePath), { recursive: true });
-
-    const addRes = await runGit(
-      ["-C", project.rootPath, "worktree", "add", "-b", branchName, worktreePath, "HEAD"],
-      project.rootPath,
-      { timeoutMs: 30_000 },
-    );
-    if (!addRes.ok) {
-      const detail = addRes.stderr.split(/\r?\n/)[0]?.trim() || "git worktree add failed";
-      return { ok: false, statusCode: 409, error: detail };
-    }
+    const wtRes = await this.createWorktree({
+      projectRootPath: project.rootPath,
+      projectId: ticket.projectId,
+      key: ticket.id,
+      branchName: input.branchName ?? `noodlecup/ticket/${ticket.id.slice(0, 8)}`,
+    });
+    if (!wtRes.ok) return wtRes;
+    const { branchName, worktreePath } = wtRes;
 
     const sharedRoot = resolve(project.rootPath);
     const wtRoot = resolve(worktreePath);

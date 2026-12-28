@@ -20,6 +20,8 @@ import {
   CreatePrWatchInputSchema,
   CreateSecretRequestSchema,
   PatchCalendarEventSchema,
+  hasInternalMcpBridgeEnv,
+  serveStdioViaBridge,
   type TestRunKind,
   type TestRunStatus,
 } from "@noodlecup/domain";
@@ -1994,9 +1996,14 @@ export function serveDevtoolsMcpStdio(opts: {
 }
 
 async function main(): Promise<void> {
+  if (hasInternalMcpBridgeEnv(process.env)) {
+    await serveStdioViaBridge({ server: "devtools", env: process.env });
+    return;
+  }
   const home = process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
   const dbPath = process.env.NOODLECUP_DB ?? join(home, "noodlecup.db");
   const projectId = process.env.NOODLECUP_PROJECT_ID?.trim() || undefined;
+  const threadId = process.env.NOODLECUP_THREAD_ID?.trim() || undefined;
   const defaultCwd = process.env.NOODLECUP_CWD?.trim() || process.cwd();
   const db = openDb(dbPath);
   const repos = createRepositories(db);
@@ -2009,7 +2016,12 @@ async function main(): Promise<void> {
       defaultDbPath: dbPath,
       ...(projectId ? { projectId } : {}),
       ...(defaultCwd ? { defaultCwd } : {}),
-      context: { secretStore, serviceManager, scheduler },
+      context: {
+        secretStore,
+        serviceManager,
+        scheduler,
+        ...(threadId ? { threadId } : {}),
+      },
     });
   } finally {
     scheduler.close();

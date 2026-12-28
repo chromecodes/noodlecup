@@ -136,13 +136,17 @@ describe("McpGateway", () => {
 
       const orchRes = await gw.testServer(BUILTIN_ORCHESTRATION_MCP_ID);
       expect(orchRes.ok).toBe(true);
-      expect(orchRes.toolCount).toBe(6);
+      expect(orchRes.toolCount).toBe(10);
       expect(orchRes.tools.map((t) => t.name).sort()).toEqual([
         "delegate_task",
         "lock_acquire",
         "lock_edit_temp",
         "lock_read",
         "lock_release",
+        "spawn_subagent",
+        "subagent_cancel",
+        "subagent_list",
+        "subagent_status",
         "worktree_handoff",
       ]);
     } finally {

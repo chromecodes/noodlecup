@@ -349,9 +349,13 @@ export interface ConfirmationRequest {
 
 export interface BrowserMcpServerOptions {
   policy?: BrowserPolicy;
+  /** Optional live policy resolver (overrides static `policy` on every call). */
+  getPolicy?: () => BrowserPolicy;
   /** Convenience injection of a single fake/fixed driver for tests. */
   driver?: BrowserDriver;
   driverRegistry?: BrowserDriverRegistry;
+  /** Optional shared driver executor (e.g. `BrowserService.withActiveDriver`). */
+  withDriver?: <T>(fn: (driver: BrowserDriver) => Promise<T> | T) => Promise<T>;
   createDriver?: (sessionKey: string) => BrowserDriver;
   driverOptions?: Partial<Omit<ManagedDriverOptions, "profileKey" | "policy">>;
   sessionKey?: string;
@@ -476,7 +480,9 @@ function optionalInt(args: Record<string, unknown>, key: string, min?: number, m
  */
 export class BrowserMcpServer {
   private readonly policy: BrowserPolicy;
+  private readonly getPolicy?: () => BrowserPolicy;
   private readonly registry: BrowserDriverRegistry;
+  private readonly withDriverOverride?: BrowserMcpServerOptions["withDriver"];
   private readonly sessionKey: string;
   private readonly confirm?: BrowserMcpServerOptions["confirm"];
   private readonly webSearchImpl: typeof webSearch;
@@ -486,6 +492,8 @@ export class BrowserMcpServer {
 
   constructor(options: BrowserMcpServerOptions = {}) {
     this.policy = options.policy ?? {};
+    this.getPolicy = options.getPolicy;
+    this.withDriverOverride = options.withDriver;
     this.sessionKey = options.sessionKey ?? process.env.NOODLECUP_BROWSER_SESSION ?? "default";
     this.confirm = options.confirm;
     this.webSearchImpl = options.webSearchImpl ?? webSearch;
@@ -505,7 +513,12 @@ export class BrowserMcpServer {
     }
   }
 
+  private activePolicy(): BrowserPolicy {
+    return this.getPolicy ? this.getPolicy() : this.policy;
+  }
+
   private async useDriver<T>(fn: (driver: BrowserDriver) => Promise<T> | T): Promise<T> {
+    if (this.withDriverOverride) return this.withDriverOverride(fn);
     return this.registry.withDriver(this.sessionKey, fn);
   }
 
@@ -536,7 +549,8 @@ export class BrowserMcpServer {
     const args = (rawArgs ?? {}) as Record<string, unknown>;
 
     // Policy check applies to every tool call (web_search has no URL resource).
-    const assessment = assessToolCall(name, args, this.policy);
+    const policy = this.activePolicy();
+    const assessment = assessToolCall(name, args, policy);
     if (!assessment.allowed) {
       return toolError(
         assessment.error ?? "blocked",
@@ -549,7 +563,7 @@ export class BrowserMcpServer {
       );
     }
 
-    const mode = this.policy.permissionMode ?? "auto";
+    const mode = policy.permissionMode ?? "auto";
     if (
       mode !== "full" &&
       (assessment.requiresConfirmation || assessment.confirmRequired) &&
@@ -604,7 +618,7 @@ export class BrowserMcpServer {
       }
       case "web_fetch": {
         const url = requireString(args, "url");
-        const fetchOpts: WebFetchOptions = { policy: this.policy };
+        const fetchOpts: WebFetchOptions = { policy: this.activePolicy() };
         const result: WebFetchResult = await this.webFetchImpl(url, fetchOpts);
         return toolOk(result);
       }
@@ -1053,7 +1067,7 @@ export class BrowserMcpServer {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    await this.registry.closeAll();
+    if (!this.withDriverOverride) await this.registry.closeAll();
   }
 }
 

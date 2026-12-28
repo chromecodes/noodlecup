@@ -4,6 +4,7 @@ import {
   collectSubagentTreeExpandableIds,
   flattenVisibleSubagentTree,
   subagentForkSourceLabel,
+  subagentOriginBadgeLabel,
   type SubagentStatusCounts,
   type SubagentTreeNode,
 } from "../lib/subagents.js";
@@ -162,6 +163,8 @@ export function SubagentTree({
           const collapsed = collapsedIds.has(item.id);
           const selected = item.id === selectedThreadId;
           const forkLabel = subagentForkSourceLabel(item.forkSourceJson);
+          const originLabel = subagentOriginBadgeLabel(item);
+          const isHidden = item.visibility === "hidden";
           return (
             <div key={item.id} className="group/row flex items-stretch">
               <TreeGuideCells depth={depth} isLast={isLast} ancestorContinues={ancestorContinues} />
@@ -198,6 +201,8 @@ export function SubagentTree({
                   </span>
                 ) : null}
                 {forkLabel ? <Badge variant="outline" className="hidden sm:inline-flex">{forkLabel}</Badge> : null}
+                {originLabel ? <Badge variant="outline" className="hidden sm:inline-flex">{originLabel}</Badge> : null}
+                {isHidden ? <Badge variant="muted" className="hidden sm:inline-flex">Hidden</Badge> : null}
                 <span
                   className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--subtle-foreground)]"
                   title={`${item.eventCount.toLocaleString()} events`}

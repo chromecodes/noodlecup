@@ -91,7 +91,9 @@ import {
   TailscaleServeInputSchema,
   TerminalInputSchema,
   TestRunKindSchema,
+  ThreadNotifyParentSchema,
   ThreadSettingsSchema,
+  ThreadVisibilitySchema,
   UpdateBrowserRecipeSchema,
   UsageRangeSchema,
   UsageSourceFilterSchema,
@@ -257,6 +259,25 @@ import { ApiRequestError, ApiRequestRunner } from "./runtime/api-requests.js";
 import { InfraToolError, InfraTools } from "./runtime/infra-tools.js";
 import { TestRunError, TestRunService } from "./runtime/test-runs.js";
 import { ProcessMonitor, ProcessMonitorError } from "./runtime/process-monitor.js";
+import { InternalMcpBridge } from "./runtime/internal-mcp-bridge.js";
+import { SubagentService } from "./runtime/subagent-service.js";
+import { z } from "zod";
+
+const SpawnSubagentBodySchema = z.object({
+  task: z.string().min(1),
+  title: z.string().optional(),
+  projectId: z.string().nullable().optional(),
+  profileId: z.string().optional(),
+  model: z.string().nullable().optional(),
+  effort: z.string().nullable().optional(),
+  permissionMode: z.enum(["prompt", "auto"]).optional(),
+  workspaceMode: z.enum(["shared", "worktree"]).optional(),
+  branchName: z.string().optional(),
+  visibility: ThreadVisibilitySchema.optional(),
+  notifyParent: ThreadNotifyParentSchema.optional(),
+  wait: z.boolean().optional(),
+  timeoutMs: z.number().finite().positive().optional(),
+});
 
 export interface BuildAppOptions {
   repos: Repositories;
@@ -333,7 +354,10 @@ export interface BuiltApp {
   conflictRadar: ConflictRadar;
   leaseWatchdog: LeaseWatchdog;
   orchestrator: OrchestratorLoop;
+  subagentService: SubagentService;
   threadLifecycle: ThreadLifecycleWorker;
+  /** Register the actual bound HTTP URL for the loopback internal MCP bridge (handles port 0). */
+  setInternalMcpUrl: (url: string | null) => void;
   close: () => Promise<void>;
 }
 
@@ -604,12 +628,19 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   const gitDiffTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const oauthStateStore = new McpOauthStateStore();
 
+  let internalMcpBridge: InternalMcpBridge | null = null;
+  let subagentService: SubagentService | null = null;
+
   const mcpGateway = new McpGateway(repos, secretStore, {
     home,
     ...(opts.dbPath ? { dbPath: opts.dbPath } : {}),
     ...(opts.browserMcp ? { browserMcp: opts.browserMcp } : {}),
     ...(opts.orchestrationMcp ? { orchestrationMcp: opts.orchestrationMcp } : {}),
     ...(opts.devtoolsMcp ? { devtoolsMcp: opts.devtoolsMcp } : {}),
+    internalBridge: {
+      getUrl: () => internalMcpBridge?.getServerUrl() ?? null,
+      getToken: () => internalMcpBridge?.getToken() ?? "",
+    },
     oauthRefresh: (server) => refreshMcpOauthToken(server, secretStore),
   });
   const exposeMcp = opts.exposeMcp ?? process.env.NOODLECUP_EXPOSE_MCP === "1";
@@ -648,6 +679,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     ...(opts.sessionIdleMs !== undefined ? { idleMs: opts.sessionIdleMs } : {}),
     mcpGateway,
     onWorkspaceChanged: (threadId) => onWorkspaceChangedHandler(threadId),
+    resolveThreadCwd: (thread) => subagentService?.resolveThreadCwd(thread) ?? null,
+    onTurnSettled: (thread, outcome) => subagentService?.handleTurnSettled(thread, outcome),
     beforeTurn: (threadId, cwd) => beforeTurnHandler(threadId, cwd),
     afterTurn: (threadId, cwd) => afterTurnHandler(threadId, cwd),
     onThreadUpdated: (thread) => broadcastAll({ type: "thread_updated", thread }),
@@ -823,6 +856,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
           await sessionManager.sendMessage(threadId, next.text, {
             attachments: resolved,
             attachmentContext: formatAttachmentContext(resolved),
+            ...(next.actorId === "system" ? { skipUserMessage: true } : {}),
           });
         } catch (e) {
           const rec = repos.threadEvents.append(threadId, "system", {
@@ -917,6 +951,46 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       }
       return { ok: true };
     },
+  });
+
+  subagentService = new SubagentService(
+    repos,
+    {
+      sendMessage: (threadId, text, sendOpts) => sessionManager.sendMessage(threadId, text, sendOpts),
+      cancel: (threadId) => sessionManager.cancel(threadId),
+      isRunning: (threadId) => sessionManager.isRunning(threadId),
+    },
+    {
+      worktreeHandoff,
+      broadcast: (payload) => broadcastAll(payload),
+      onEventPersisted: (record) => broadcastThread(record),
+    },
+  );
+
+  internalMcpBridge = new InternalMcpBridge({
+    repos,
+    home,
+    dbPath: runtimeDbPath,
+    browserService,
+    secretStore,
+    secretRequests,
+    serviceManager,
+    scheduler,
+    processMonitor,
+    prWatcher,
+    artifactStore,
+    pluginLoader,
+    pluginScaffoldRoot: join(home, "plugins"),
+    infraTools,
+    testRunService,
+    terminals,
+    orchestrationConfig,
+    switches,
+    handovers,
+    worktreeHandoff,
+    orchestrator,
+    subagentService,
+    ...(opts.worktreesRoot ? { worktreesRoot: opts.worktreesRoot } : {}),
   });
 
   // Vault over allowlisted roots only (vault-service enforces realpath +
@@ -2164,6 +2238,23 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
     return repos.threads.listSubagentsWithCounts(id);
   });
+  app.post("/api/threads/:id/subagents", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    if (!repos.threads.get(id)) return reply.code(404).send(bad(404, "thread not found"));
+    const p = parse(SpawnSubagentBodySchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid subagent payload"));
+    try {
+      const result = await subagentService!.spawnSubagent({
+        ...p.data!,
+        parentThreadId: id,
+      });
+      return reply.code(p.data!.wait ? 200 : 201).send(result);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/not found/i.test(msg)) return reply.code(404).send(bad(404, msg));
+      return reply.code(400).send(bad(400, msg));
+    }
+  });
   app.get("/api/threads/:id/events", async (req, reply) => {
     const { id } = req.params as { id: string };
     const q = req.query as {
@@ -3307,6 +3398,21 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       return reply.code(404).send(bad(404, "terminal not found or not running"));
     }
     return { ok: true as const, cols, rows };
+  });
+
+  // Internal loopback-only bridge for built-in stdio MCP shims (browser,
+  // devtools, orchestration). Always active regardless of NOODLECUP_EXPOSE_MCP
+  // or mesh_settings; protected by hard loopback check + ephemeral boot token.
+  app.post("/internal/mcp/:server", async (req, reply) => {
+    const { server } = req.params as { server: string };
+    const result = await internalMcpBridge!.handleRequest({
+      server,
+      remoteAddress: req.raw.socket.remoteAddress,
+      headers: req.headers,
+      body: req.body,
+    });
+    if (result.body === null) return reply.code(result.status).send();
+    return reply.code(result.status).send(result.body);
   });
 
   // HTTP MCP server: supports both legacy loopback bearer token (`NOODLECUP_EXPOSE_MCP=1`)
@@ -4483,7 +4589,9 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     conflictRadar,
     leaseWatchdog,
     orchestrator,
+    subagentService: subagentService!,
     threadLifecycle,
+    setInternalMcpUrl: (url) => internalMcpBridge?.setServerUrl(url),
     close,
   };
 }

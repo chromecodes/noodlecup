@@ -7,7 +7,9 @@ import {
   linkifyThreadReferences,
   orderSubagentTree,
   parseThreadLinkHref,
+  splitNoticeThreadLinks,
   subagentForkSourceLabel,
+  subagentOriginBadgeLabel,
   type SubagentSummary,
 } from "./subagents.js";
 
@@ -186,5 +188,21 @@ describe("subagents helpers", () => {
     const out = linkifyThreadReferences(md);
     expect(out).toContain("- [Research API](noodlecup-thread://11111111-2222-3333-4444-555555555555)");
     expect(out).toContain("- [Already linked](noodlecup-thread://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)");
+  });
+
+  it("derives honest monochrome origin badge labels and splits notice thread links", () => {
+    expect(subagentOriginBadgeLabel({ originKind: "spawn", forkSourceJson: null })).toBe("Spawned");
+    expect(subagentOriginBadgeLabel({ originKind: "import", forkSourceJson: null })).toBe("Imported");
+    expect(
+      subagentOriginBadgeLabel({ originKind: "import", forkSourceJson: JSON.stringify({ source: "bb", forkMode: true }) }),
+    ).toBeNull();
+    expect(subagentOriginBadgeLabel({ originKind: "manual", forkSourceJson: null })).toBeNull();
+
+    const segments = splitNoticeThreadLinks("[Subagent completed] [Verify](noodlecup-thread://sub-42) — Done.");
+    expect(segments).toEqual([
+      { kind: "text", text: "[Subagent completed] " },
+      { kind: "thread_link", label: "Verify", threadId: "sub-42" },
+      { kind: "text", text: " — Done." },
+    ]);
   });
 });

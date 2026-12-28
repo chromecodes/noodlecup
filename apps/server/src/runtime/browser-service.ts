@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   BrowserDriverRegistry,
+  BrowserMcpServer,
   BrowserPolicyError,
   ManagedCdpDriver,
   evaluateUrl,
@@ -206,6 +207,8 @@ export class BrowserService {
   private readonly takeovers = new Map<string, BrowserTakeoverEvent>();
   private readonly lastErrors = new Map<string, string | null>();
   private readonly lastStateJson = new Map<string, string>();
+  /** Per-session MCP servers sharing live drivers/policy and preserving snapshot refs. */
+  private readonly mcpServers = new Map<string, BrowserMcpServer>();
   /** Optional connected MV3 extension driver (owned by ExtensionBridgeHub). */
   private extensionDriver: BrowserDriver | null = null;
   private driverSource: BrowserDriverSource = "managed";
@@ -885,6 +888,52 @@ export class BrowserService {
     }
   }
 
+  /**
+   * Handle one JSON-RPC MCP message against the live BrowserService singleton.
+   * Shares tabs, policy, extension driver source, takeover state, and
+   * desktop CDP/Playwright while preserving SnapshotRefRegistry per session.
+   */
+  async handleMcpMessage(rawSessionKey: unknown, message: unknown): Promise<unknown | null> {
+    const sessionKey = normalizeSessionKey(rawSessionKey);
+    let server = this.mcpServers.get(sessionKey);
+    if (!server) {
+      server = new BrowserMcpServer({
+        sessionKey,
+        getPolicy: () => this.getPolicy(sessionKey),
+        withDriver: (fn) => this.withActiveDriver(sessionKey, fn),
+      });
+      this.mcpServers.set(sessionKey, server);
+    }
+    const response = await server.handleMessage(message);
+    if (
+      message &&
+      typeof message === "object" &&
+      !Array.isArray(message) &&
+      (message as { method?: unknown }).method === "tools/call"
+    ) {
+      const toolName = String(
+        ((message as { params?: { name?: unknown } }).params?.name) ?? "",
+      );
+      if (toolName === "browser_open" || toolName === "browser_navigate" || toolName === "browser_close") {
+        this.usage.toolCalls += 1;
+        await this.syncStreaming(sessionKey);
+        await this.emitState(sessionKey, true);
+      } else if (toolName === "browser_request_takeover") {
+        const resObj = response as { result?: { isError?: boolean; structuredContent?: BrowserTakeoverEvent } } | null;
+        if (resObj?.result && !resObj.result.isError && resObj.result.structuredContent) {
+          const event = resObj.result.structuredContent;
+          this.paused.set(sessionKey, true);
+          this.takeovers.set(sessionKey, event);
+          this.broadcast(sessionKey, { type: "browser_takeover", session: sessionKey, paused: true, request: event });
+          await this.emitState(sessionKey, true);
+        }
+      } else if (toolName.startsWith("browser_")) {
+        this.usage.toolCalls += 1;
+      }
+    }
+    return response;
+  }
+
   // ---- Lifecycle ----
 
   async closeAll(): Promise<void> {
@@ -892,6 +941,7 @@ export class BrowserService {
     for (const sessionKey of [...this.screencasts.keys()]) this.stopStreaming(sessionKey);
     this.screencasts.clear();
     this.screencastStarting.clear();
+    this.mcpServers.clear();
     this.watchers.clear();
     this.inFlight.clear();
     this.paused.clear();

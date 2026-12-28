@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { hasInternalMcpBridgeEnv, serveStdioViaBridge } from "@noodlecup/domain";
 import { BrowserMcpServer, MCP_SERVER_VERSION } from "./mcp-server.js";
 import type { BrowserPolicy } from "./types.js";
 
@@ -114,6 +115,15 @@ async function main(): Promise<void> {
   }
   if (parsed.version) {
     process.stdout.write(`${MCP_SERVER_VERSION}\n`);
+    return;
+  }
+  if (hasInternalMcpBridgeEnv(process.env)) {
+    const browserSession = parsed.profile ?? process.env.NOODLECUP_BROWSER_SESSION?.trim();
+    await serveStdioViaBridge({
+      server: "browser",
+      env: process.env,
+      context: browserSession ? { browserSession } : {},
+    });
     return;
   }
   const server = new BrowserMcpServer({

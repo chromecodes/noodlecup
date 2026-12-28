@@ -4,7 +4,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createRepositories, openDb } from "@noodlecup/db";
-import { defaultTimeSettings } from "@noodlecup/domain";
+import { defaultTimeSettings, serveStdioViaBridge } from "@noodlecup/domain";
+import { PassThrough } from "node:stream";
 import {
   checkEnvKeys,
   DevtoolsMcpHandler,
@@ -807,5 +808,71 @@ describe("devtools-mcp GraphRAG tools", () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe("devtools-mcp bridge forwarding", () => {
+  it("forwards JSON-RPC calls over stdio via serveStdioViaBridge with NOODLECUP_THREAD_ID", async () => {
+    const seenHeaders: Array<Record<string, string | string[] | undefined>> = [];
+    const srv = createServer((req, res) => {
+      seenHeaders.push({
+        url: req.url,
+        authorization: req.headers.authorization,
+        threadId: req.headers["x-noodlecup-thread-id"],
+      });
+      let body = "";
+      req.on("data", (c) => { body += c.toString("utf8"); });
+      req.on("end", () => {
+        const msg = JSON.parse(body || "{}");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: { content: [{ type: "text", text: JSON.stringify({ ok: true, tool: msg.params?.name }) }], isError: false },
+          }),
+        );
+      });
+    });
+    servers.push(srv);
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const addr = srv.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let outText = "";
+    output.on("data", (c) => { outText += c.toString("utf8"); });
+
+    const runPromise = serveStdioViaBridge({
+      server: "devtools",
+      env: {
+        NOODLECUP_SERVER_URL: `http://127.0.0.1:${port}`,
+        NOODLECUP_INTERNAL_MCP_TOKEN: "test-ephemeral-token",
+        NOODLECUP_THREAD_ID: "thr-bridge-123",
+      },
+      input,
+      output,
+    });
+
+    for (const [idx, tool] of [
+      "processes_list",
+      "list_watched_pull_requests",
+      "html_preview",
+      "request_secret",
+      "plugin_scaffold",
+    ].entries()) {
+      input.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id: idx + 1, method: "tools/call", params: { name: tool, arguments: {} } })}\n`,
+      );
+    }
+    input.end();
+    await runPromise;
+
+    const lines = outText.trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines).toHaveLength(5);
+    expect(seenHeaders.every((h) => h.url === "/internal/mcp/devtools")).toBe(true);
+    expect(seenHeaders.every((h) => h.authorization === "Bearer test-ephemeral-token")).toBe(true);
+    expect(seenHeaders.every((h) => h.threadId === "thr-bridge-123")).toBe(true);
   });
 });

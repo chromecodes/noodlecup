@@ -8,12 +8,15 @@ export interface SidebarFilters {
   showArchived: boolean;
   /** Show project groups with zero visible threads. Default true. */
   showEmptyProjects: boolean;
+  /** Show subagent threads marked `visibility: "hidden"`. Default false. */
+  showHiddenSubagents?: boolean;
 }
 
 export const DEFAULT_SIDEBAR_FILTERS: SidebarFilters = {
   showActive: true,
   showArchived: false,
   showEmptyProjects: true,
+  showHiddenSubagents: false,
 };
 
 export interface GroupedThreads {
@@ -86,9 +89,12 @@ export function groupThreadsForSidebar(
   filters: SidebarFilters,
   nowMs: number = Date.now(),
 ): GroupedThreads {
-  const visible = threads.filter((t) =>
-    t.archivedAt != null ? filters.showArchived : filters.showActive,
-  );
+  const visible = threads.filter((t) => {
+    const lifecycleOk = t.archivedAt != null ? filters.showArchived : filters.showActive;
+    if (!lifecycleOk) return false;
+    if (t.visibility === "hidden" && !filters.showHiddenSubagents) return false;
+    return true;
+  });
 
   const pinned: ThreadRecord[] = [];
   const general: ThreadRecord[] = [];

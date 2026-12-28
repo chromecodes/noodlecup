@@ -16,6 +16,9 @@ export interface SubagentSummary {
   updatedAt: number;
   eventCount: number;
   forkSourceJson: string | null;
+  visibility?: string | null;
+  notifyParent?: string | null;
+  originKind?: string | null;
   depth: number;
 }
 
@@ -236,6 +239,51 @@ export function orderSubagentTree(subagents: readonly SubagentSummary[]): Subage
 /** Safe, concise provenance label for a subagent's `forkSourceJson`. */
 export function subagentForkSourceLabel(forkSourceJson: string | null | undefined): string | null {
   return formatForkSourceLabel(forkSourceJson);
+}
+
+/**
+ * Monochrome origin badge label driven purely by live provenance fields.
+ * Returns `null` when an imported row already carries a more specific fork label
+ * (e.g. `bb` / `t3`) so badges stay clean and non-redundant.
+ */
+export function subagentOriginBadgeLabel(
+  item: Pick<SubagentSummary, "originKind" | "forkSourceJson">,
+): string | null {
+  if (item.originKind === "spawn") return "Spawned";
+  if (item.originKind === "import" && !subagentForkSourceLabel(item.forkSourceJson)) return "Imported";
+  return null;
+}
+
+export type NoticeTextSegment =
+  | { kind: "text"; text: string }
+  | { kind: "thread_link"; label: string; threadId: string };
+
+const NOTICE_THREAD_LINK_RE = /\[([^\[\]]+)\]\((noodlecup-thread:\/\/[^\s)]+)\)/g;
+
+/** Split a system notice string into plain text and clickable `noodlecup-thread://<id>` segments. */
+export function splitNoticeThreadLinks(text: string): NoticeTextSegment[] {
+  if (!text || !text.includes(`${THREAD_LINK_SCHEME}://`)) {
+    return [{ kind: "text", text }];
+  }
+  const segments: NoticeTextSegment[] = [];
+  let lastIndex = 0;
+  for (const match of text.matchAll(NOTICE_THREAD_LINK_RE)) {
+    const start = match.index ?? 0;
+    const raw = match[0] ?? "";
+    const label = match[1] ?? "";
+    const href = match[2] ?? "";
+    const threadId = parseThreadLinkHref(href);
+    if (!threadId) continue;
+    if (start > lastIndex) {
+      segments.push({ kind: "text", text: text.slice(lastIndex, start) });
+    }
+    segments.push({ kind: "thread_link", label, threadId });
+    lastIndex = start + raw.length;
+  }
+  if (lastIndex < text.length) {
+    segments.push({ kind: "text", text: text.slice(lastIndex) });
+  }
+  return segments.length > 0 ? segments : [{ kind: "text", text }];
 }
 
 /** Parse a `noodlecup-thread://<id>` href into a thread ID, or `null`. */

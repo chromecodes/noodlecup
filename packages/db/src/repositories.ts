@@ -76,8 +76,11 @@ import type {
   TestRunStatus,
   ThreadEventRecord,
   ThreadMcpOverrideRecord,
+  ThreadNotifyParent,
+  ThreadOriginKind,
   ThreadRecord,
   ThreadSettings,
+  ThreadVisibility,
   TimeSettings,
   UsageBucket,
   UsageHeatmapCell,
@@ -123,6 +126,10 @@ function toProfile(r: any): ProfileRecord {
   };
 }
 function toThread(r: any): ThreadRecord {
+  const originKind =
+    r.origin_kind === "spawn" || r.origin_kind === "fork" || r.origin_kind === "import" || r.origin_kind === "manual"
+      ? (r.origin_kind as ThreadOriginKind)
+      : null;
   return {
     id: r.id, actorId: r.actor_id, projectId: r.project_id ?? null, profileId: r.profile_id, title: r.title,
     harnessSessionId: r.harness_session_id ?? null, model: r.model ?? null, effort: r.effort ?? null,
@@ -138,6 +145,9 @@ function toThread(r: any): ThreadRecord {
     parentThreadId: r.parent_thread_id ?? null,
     forkSourceJson: r.fork_source_json ?? null,
     importKey: r.import_key ?? null,
+    visibility: (r.visibility === "hidden" ? "hidden" : "visible") as ThreadVisibility,
+    notifyParent: (r.notify_parent === "auto" ? "auto" : "off") as ThreadNotifyParent,
+    originKind,
     createdAt: r.created_at, updatedAt: r.updated_at,
   };
 }
@@ -427,10 +437,17 @@ export interface SubagentThreadSummary {
   updatedAt: number;
   eventCount: number;
   forkSourceJson: string | null;
+  visibility: ThreadVisibility;
+  notifyParent: ThreadNotifyParent;
+  originKind: ThreadOriginKind | null;
   depth: number;
 }
 
 function toSubagentSummary(r: any): SubagentThreadSummary {
+  const originKind =
+    r.origin_kind === "spawn" || r.origin_kind === "fork" || r.origin_kind === "import" || r.origin_kind === "manual"
+      ? (r.origin_kind as ThreadOriginKind)
+      : null;
   return {
     id: String(r.id),
     parentThreadId: r.parent_thread_id ?? null,
@@ -442,6 +459,9 @@ function toSubagentSummary(r: any): SubagentThreadSummary {
     updatedAt: Number(r.updated_at ?? 0),
     eventCount: Number(r.event_count ?? 0),
     forkSourceJson: r.fork_source_json ?? null,
+    visibility: (r.visibility === "hidden" ? "hidden" : "visible") as ThreadVisibility,
+    notifyParent: (r.notify_parent === "auto" ? "auto" : "off") as ThreadNotifyParent,
+    originKind,
     depth: Number(r.depth ?? 0),
   };
 }
@@ -459,10 +479,16 @@ export class ThreadsRepository {
       pinnedAt: null, archivedAt: null, lastReadAt: ts, notificationLevel: "inherit",
       snoozedUntil: null, settledAt: null, autoResumeAt: null, autoResumeCancelled: false,
       workspaceMode: input.workspaceMode ?? "shared",
+      parentThreadId: input.parentThreadId ?? null,
+      forkSourceJson: null,
+      importKey: null,
+      visibility: input.visibility ?? "visible",
+      notifyParent: input.notifyParent ?? "off",
+      originKind: input.originKind ?? "manual",
       createdAt: ts, updatedAt: ts,
     };
-    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,snoozed_until,settled_at,auto_resume_at,auto_resume_cancelled,workspace_mode,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.pinnedAt ?? null, rec.archivedAt ?? null, rec.lastReadAt ?? 0, rec.notificationLevel ?? "inherit", rec.snoozedUntil ?? null, rec.settledAt ?? null, rec.autoResumeAt ?? null, rec.autoResumeCancelled ? 1 : 0, rec.workspaceMode ?? "shared", rec.createdAt, rec.updatedAt);
+    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,snoozed_until,settled_at,auto_resume_at,auto_resume_cancelled,workspace_mode,parent_thread_id,fork_source_json,import_key,visibility,notify_parent,origin_kind,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.pinnedAt ?? null, rec.archivedAt ?? null, rec.lastReadAt ?? 0, rec.notificationLevel ?? "inherit", rec.snoozedUntil ?? null, rec.settledAt ?? null, rec.autoResumeAt ?? null, rec.autoResumeCancelled ? 1 : 0, rec.workspaceMode ?? "shared", rec.parentThreadId ?? null, rec.forkSourceJson ?? null, rec.importKey ?? null, rec.visibility ?? "visible", rec.notifyParent ?? "off", rec.originKind ?? null, rec.createdAt, rec.updatedAt);
     return rec;
   }
   /** Dedupe lookup for the Old Session Importer (`import:<source>:<id>` keys). */
@@ -495,7 +521,7 @@ export class ThreadsRepository {
       const parentRow = this.db
         .prepare(
           `SELECT t.id, t.parent_thread_id, t.title, t.status, t.model, t.profile_id,
-                  p.harness_id, t.updated_at, t.fork_source_json, 0 AS depth,
+                  p.harness_id, t.updated_at, t.fork_source_json, t.visibility, t.notify_parent, t.origin_kind, 0 AS depth,
                   (SELECT COUNT(*) FROM thread_events e WHERE e.thread_id = t.id) AS event_count
            FROM threads t
            LEFT JOIN profiles p ON p.id = t.profile_id
@@ -516,7 +542,7 @@ export class ThreadsRepository {
            WHERE tree.depth < 16 AND t.id != tree.id
          )
          SELECT t.id, t.parent_thread_id, t.title, t.status, t.model, t.profile_id,
-                p.harness_id, t.updated_at, t.fork_source_json, tree.depth,
+                p.harness_id, t.updated_at, t.fork_source_json, t.visibility, t.notify_parent, t.origin_kind, tree.depth,
                 (SELECT COUNT(*) FROM thread_events e WHERE e.thread_id = t.id) AS event_count
          FROM tree
          JOIN threads t ON t.id = tree.id
@@ -563,6 +589,9 @@ export class ThreadsRepository {
     importKey?: string | null;
     parentThreadId?: string | null;
     forkSourceJson?: string | null;
+    visibility?: ThreadVisibility;
+    notifyParent?: ThreadNotifyParent;
+    originKind?: ThreadOriginKind | null;
     profileId: string;
     projectId?: string | null;
     model?: string | null;
@@ -579,10 +608,13 @@ export class ThreadsRepository {
       parentThreadId: input.parentThreadId ?? null,
       forkSourceJson: input.forkSourceJson ?? null,
       importKey: input.importKey ?? null,
+      visibility: input.visibility ?? "visible",
+      notifyParent: input.notifyParent ?? "off",
+      originKind: input.originKind ?? "import",
       createdAt: input.createdAt, updatedAt: input.updatedAt,
     };
-    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,snoozed_until,settled_at,auto_resume_at,auto_resume_cancelled,workspace_mode,parent_thread_id,fork_source_json,import_key,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.pinnedAt ?? null, rec.archivedAt ?? null, rec.lastReadAt ?? 0, rec.notificationLevel ?? "inherit", rec.snoozedUntil ?? null, rec.settledAt ?? null, rec.autoResumeAt ?? null, rec.autoResumeCancelled ? 1 : 0, rec.workspaceMode ?? "shared", rec.parentThreadId ?? null, rec.forkSourceJson ?? null, rec.importKey ?? null, rec.createdAt, rec.updatedAt);
+    this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,snoozed_until,settled_at,auto_resume_at,auto_resume_cancelled,workspace_mode,parent_thread_id,fork_source_json,import_key,visibility,notify_parent,origin_kind,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(rec.id, rec.actorId, rec.projectId, rec.profileId, rec.title, rec.harnessSessionId ?? null, rec.model ?? null, rec.effort ?? null, rec.branchName ?? null, rec.permissionMode, rec.status, rec.lastError ?? null, rec.pinnedAt ?? null, rec.archivedAt ?? null, rec.lastReadAt ?? 0, rec.notificationLevel ?? "inherit", rec.snoozedUntil ?? null, rec.settledAt ?? null, rec.autoResumeAt ?? null, rec.autoResumeCancelled ? 1 : 0, rec.workspaceMode ?? "shared", rec.parentThreadId ?? null, rec.forkSourceJson ?? null, rec.importKey ?? null, rec.visibility ?? "visible", rec.notifyParent ?? "off", rec.originKind ?? "import", rec.createdAt, rec.updatedAt);
     return rec;
   }
   /** `undefined` → all threads, `null` → projectless only, id → that project's threads. Pinned first. */
@@ -656,8 +688,8 @@ export class ThreadsRepository {
     const id = uid();
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(id, source.actorId, source.projectId, source.profileId, title ?? source.title, null, source.model ?? null, source.effort ?? null, source.branchName ?? null, source.permissionMode, "idle", null, null, null, ts, source.notificationLevel ?? "inherit", ts, ts);
+      this.db.prepare(`INSERT INTO threads (id,actor_id,project_id,profile_id,title,harness_session_id,model,effort,branch_name,permission_mode,status,last_error,pinned_at,archived_at,last_read_at,notification_level,visibility,notify_parent,origin_kind,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(id, source.actorId, source.projectId, source.profileId, title ?? source.title, null, source.model ?? null, source.effort ?? null, source.branchName ?? null, source.permissionMode, "idle", null, null, null, ts, source.notificationLevel ?? "inherit", "visible", "off", "fork", ts, ts);
       const events = this.db.prepare(`SELECT * FROM thread_events WHERE thread_id=? AND seq<=? ORDER BY seq ASC`).all(sourceThreadId, upToSeq) as any[];
       const insertEvent = this.db.prepare(`INSERT INTO thread_events (id,thread_id,seq,actor_id,type,payload_json,created_at) VALUES (?,?,?,?,?,?,?)`);
       for (const e of events) insertEvent.run(uid(), id, e.seq, e.actor_id, e.type, e.payload_json, e.created_at);

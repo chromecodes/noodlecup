@@ -69,11 +69,17 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Runnin
       ...(staticDir ? { staticDir } : {}),
     });
     await built.app.listen({ port, host });
+    const addr = built.app.server.address();
+    const actualPort = typeof addr === "object" && addr ? addr.port : port;
+    const loopbackHost =
+      host === "0.0.0.0" ? "127.0.0.1" : host === "::" ? "[::1]" : host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+    const url = `http://${loopbackHost}:${actualPort}`;
+    built.setInternalMcpUrl(url);
     return {
       built,
       host,
-      port,
-      url: `http://${host}:${port}`,
+      port: actualPort,
+      url,
       attached: false,
       close: async () => {
         try {
