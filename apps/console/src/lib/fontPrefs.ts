@@ -339,12 +339,26 @@ const VAR_NAMES: Record<FontScope, { family: string; size: string; color: string
   },
 };
 
+/** Default Tailwind v4 `--text-*` scale (px) scaled proportionally when App font size changes. */
+export const APP_TEXT_SCALE_DEFAULTS_PX: ReadonlyArray<readonly [string, number]> = [
+  ["--text-xs", 12],
+  ["--text-sm", 14],
+  ["--text-base", 16],
+  ["--text-lg", 18],
+  ["--text-xl", 20],
+  ["--text-2xl", 24],
+  ["--text-3xl", 30],
+];
+
 /**
  * Apply prefs as inline CSS vars on the root element (defaults to
  * `document.documentElement`):
  *
  * - family/size vars are set only when they deviate from the theme defaults
  *   (`var(--font-sans)`, 13px app / 14px workbench); otherwise removed.
+ * - when `app.sizePx` deviates from `13px`, also writes `--nc-app-font-scale`
+ *   and scaled Tailwind `--text-xs`..`--text-3xl` vars so app chrome scales
+ *   smoothly without warping spacing/layout or touching the workbench scope.
  * - the color var is set only for a validated `#rrggbb` override; `null`
  *   (theme default) removes it so `.dark`/`.light` ink switching keeps
  *   working seamlessly.
@@ -365,8 +379,22 @@ export function applyFontPrefsToRoot(prefs: FontPrefs, rootEl?: FontPrefsStyleRo
     if (familyCss === SYSTEM_FONT_STACK) root.style.removeProperty(names.family);
     else root.style.setProperty(names.family, familyCss);
 
-    if (scopePrefs.sizePx === DEFAULT_FONT_SIZE_PX[scope]) root.style.removeProperty(names.size);
-    else root.style.setProperty(names.size, `${scopePrefs.sizePx}px`);
+    if (scopePrefs.sizePx === DEFAULT_FONT_SIZE_PX[scope]) {
+      root.style.removeProperty(names.size);
+      if (scope === "app") {
+        root.style.removeProperty("--nc-app-font-scale");
+        for (const [token] of APP_TEXT_SCALE_DEFAULTS_PX) root.style.removeProperty(token);
+      }
+    } else {
+      root.style.setProperty(names.size, `${scopePrefs.sizePx}px`);
+      if (scope === "app") {
+        const scale = scopePrefs.sizePx / DEFAULT_FONT_SIZE_PX.app;
+        root.style.setProperty("--nc-app-font-scale", scale.toFixed(4));
+        for (const [token, basePx] of APP_TEXT_SCALE_DEFAULTS_PX) {
+          root.style.setProperty(token, `${(basePx * scale).toFixed(2)}px`);
+        }
+      }
+    }
 
     if (scopePrefs.color === null) root.style.removeProperty(names.color);
     else root.style.setProperty(names.color, scopePrefs.color);

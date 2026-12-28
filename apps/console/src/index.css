@@ -49,6 +49,25 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* Scale Tailwind arbitrary pixel text utilities in app chrome proportionally
+   when Settings → Fonts → App Components deviates from 13px, while leaving
+   Workbench (.nc-workbench-font / .md-body) strictly on its own size knob. */
+html[style*="--nc-app-font-scale"] .text-\[10px\]:not(.nc-workbench-font *, .md-body *) {
+  font-size: calc(10px * var(--nc-app-font-scale, 1));
+}
+html[style*="--nc-app-font-scale"] .text-\[11px\]:not(.nc-workbench-font *, .md-body *) {
+  font-size: calc(11px * var(--nc-app-font-scale, 1));
+}
+html[style*="--nc-app-font-scale"] .text-\[12px\]:not(.nc-workbench-font *, .md-body *) {
+  font-size: calc(12px * var(--nc-app-font-scale, 1));
+}
+html[style*="--nc-app-font-scale"] .text-\[13px\]:not(.nc-workbench-font *, .md-body *) {
+  font-size: calc(13px * var(--nc-app-font-scale, 1));
+}
+html[style*="--nc-app-font-scale"] .text-\[14px\]:not(.nc-workbench-font *, .md-body *) {
+  font-size: calc(14px * var(--nc-app-font-scale, 1));
+}
+
 /* Subtle BB-style scrollbars */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }

@@ -383,6 +383,28 @@ describe("applyFontPrefsToRoot", () => {
   it("is a safe no-op without a root element or DOM", () => {
     expect(() => applyFontPrefsToRoot(defaultFontPrefs())).not.toThrow();
   });
+
+  it("scales --nc-app-font-scale and Tailwind --text-* vars when app size changes, and removes them on reset", () => {
+    const root = fakeStyleRoot();
+    applyFontPrefsToRoot(
+      {
+        version: 1,
+        app: { family: "system", customFamily: "", sizePx: 16, color: null },
+        workbench: defaultFontScopePrefs("workbench"),
+      },
+      root,
+    );
+    expect(root.props.get("--nc-app-font-size")).toBe("16px");
+    expect(root.props.get("--nc-app-font-scale")).toBe((16 / 13).toFixed(4));
+    expect(root.props.get("--text-xs")).toBe(`${(12 * (16 / 13)).toFixed(2)}px`);
+    expect(root.props.get("--text-sm")).toBe(`${(14 * (16 / 13)).toFixed(2)}px`);
+
+    applyFontPrefsToRoot(defaultFontPrefs(), root);
+    expect(root.props.has("--nc-app-font-scale")).toBe(false);
+    expect(root.props.has("--text-xs")).toBe(false);
+    expect(root.props.has("--text-sm")).toBe(false);
+    expect(root.props.size).toBe(0);
+  });
 });
 
 describe("integration: write → read round-trip with event wiring", () => {
