@@ -114,3 +114,28 @@ tree, detached HEAD, truncation, invalid branch).
 `pnpm -r build` · `pnpm -r typecheck` · `pnpm vitest run` (report counts) ·
 static grep audits (hex colors, native `<select`, `window.confirm`, SQL, excluded
 files) · clean commit on the worktree branch.
+
+## Addendum §2 — Git Graph+ redesign (2026-12-28)
+
+Visual grammar inspired by Git Graph+ (design only, all code written fresh; zero copied code):
+
+- **Per-lane colors (bug fix):** `GitGraphSegment` carries its own `colorVar` (its landing lane's
+  `--chart-*` token); `GitGraphPanel` paints each segment with `segment.colorVar`, never the row color.
+- **Tabular graph:** fixed 28px rows, `Graph | Description | Date | Author | Commit` headers, zebra/hover,
+  `--surface-selected` active row. Rounded (Bezier) / Angular (45° chamfer) toggle persisted in
+  `localStorage`. Hollow ringed dots for merges/HEAD; dashed hollow uncommitted row pinned on top when dirty.
+- **Ref pills before subject:** HEAD (filled `--primary`), local (lane-dot tint, pin icon), remote (outline),
+  tag, worktree pin; branch pills open a quick `Menu` (Checkout, Pin/Unpin, Filter to branch, Copy name).
+- **Toolbar:** branch `Select`, live search with match count, style toggle, Simplify toggle
+  (`simplifyGitGraphRows` collapses straight pass-throughs, preserves HEAD/refs/merges/forks/roots,
+  honest `Simplified: N of M commits` hint), pinned branches per project
+  (`noodlecup:git-pinned-branches:<projectId>`) floated first in Branches + leftmost-lane priority in
+  `assignGitGraphLanes(commits, pinnedBranches?)`.
+- **Infinite scroll:** near-bottom of the graph fetches `limit + 80` (server clamp raised to 500) with a
+  quiet spinner; no manual Load-more button.
+- **Commit detail drawer:** bottom split pane (`GitCommitDetailPane`, `max-h-[42%]`, Escape/X to close) fed by
+  `GET /api/projects/:id/git/commits/:hash` → `getCommitDetail(rootPath, hash)` (strict hex SHA validation,
+  `git show` numstat/name-status + bounded patch via `GIT_DIFF_MAX_PATCH_BYTES`). Parent chips select + scroll
+  to the parent row. Files support List|Tree (`buildFileTree`) with honest `+a/-d` (null → `—`).
+- Domain: additive `GitCommitFileChangeSchema` + `GitCommitDetailSchema` only. Zero hex, zero native
+  `<select>`, zero SQL, `runGit()` spawn only.

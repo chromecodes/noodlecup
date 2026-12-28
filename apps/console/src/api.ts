@@ -87,6 +87,7 @@ import type {
   FsEntry,
   FsListResponse,
   FsMkdirInput,
+  GitCommitDetail,
   GitStatus,
   McpServerTestResult,
   NoteRecord,
@@ -364,7 +365,7 @@ export const api = {
   /** Full git state: branch, dirty summary, ahead/behind, worktree, branches. */
   projectGitStatus: (projectId: string) =>
     req<GitStatus>("GET", `/api/projects/${encodeURIComponent(projectId)}/git/status`),
-  /** History graph: topo-ordered commits, branches, and worktrees (limit 10-200, default 80). */
+  /** History graph: topo-ordered commits, branches, and worktrees (limit 10-500, default 80). */
   projectGitGraph: (projectId: string, opts?: { limit?: number; branch?: string }) => {
     const params = new URLSearchParams();
     if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
@@ -375,6 +376,12 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectId)}/git/graph${qs ? `?${qs}` : ""}`,
     );
   },
+  /** One commit's full detail: parents, refs, changed files, bounded patch. */
+  projectGitCommitDetail: (projectId: string, hash: string) =>
+    req<GitCommitDetail>(
+      "GET",
+      `/api/projects/${encodeURIComponent(projectId)}/git/commits/${encodeURIComponent(hash)}`,
+    ),
   /** Switch branches; rejects a dirty working tree with 409. Returns fresh status. */
   checkoutProjectBranch: (projectId: string, branch: string) =>
     req<GitStatus>("POST", `/api/projects/${encodeURIComponent(projectId)}/git/checkout`, { branch }),

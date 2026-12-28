@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { FolderGit2, Lock, TriangleAlert } from "lucide-react";
 import type { GitWorktreeInfo, ProjectRecord } from "@noodlecup/domain";
-import { groupWorktreesByBranch, matchWorktreeProject } from "../../../lib/gitGraph.js";
+import { groupWorktreesByBranch, laneColorVar, matchWorktreeProject } from "../../../lib/gitGraph.js";
 import { compactPath } from "../../../lib/projects.js";
 import { cn } from "../../../lib/cn.js";
 import { Badge } from "../../ui/badge.js";
@@ -20,13 +20,14 @@ function WorktreeRow({
 }) {
   const project = useMemo(() => matchWorktreeProject(worktree, projects), [worktree, projects]);
   return (
-    <li className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-2 last:border-b-0">
+    <li className="flex items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-1.5 last:border-b-0 hover:bg-[var(--state-hover)]">
       <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" aria-hidden />
       <span className="min-w-0 flex-1">
         <span className="block truncate font-mono text-[12px] text-[var(--foreground)]" title={worktree.path}>
           {compactPath(worktree.path)}
         </span>
         <span className="block truncate font-mono text-[10px] text-[var(--subtle-foreground)]">
+          {worktree.branch ? `${worktree.branch} · ` : ""}
           {worktree.head ? worktree.head.slice(0, 7) : "no HEAD"}
           {project ? ` · ${project.name}` : ""}
         </span>
@@ -112,15 +113,23 @@ export function GitWorktreesPanel({
         {groups.size === 0 ? (
           <p className="px-4 py-6 text-center text-xs text-[var(--muted-foreground)]">No worktrees reported.</p>
         ) : (
-          [...groups.entries()].map(([branch, entries]) => (
+          [...groups.entries()].map(([branch, entries], groupIndex) => (
             <section key={branch ?? "__detached__"}>
               <h3
                 className={cn(
-                  "sticky top-0 z-10 bg-[var(--background)] px-3 py-1.5 font-mono text-[11px] font-medium text-[var(--muted-foreground)]",
+                  "sticky top-0 z-10 flex items-center gap-1.5 bg-[var(--background)] px-3 py-1.5 font-mono text-[11px] font-medium text-[var(--muted-foreground)]",
                   "border-b border-[var(--border-hairline)]",
                 )}
               >
-                {branch ?? "detached / bare"}
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: laneColorVar(groupIndex) }}
+                  aria-hidden
+                />
+                <span className="min-w-0 flex-1 truncate">{branch ?? "detached / bare"}</span>
+                <span className="shrink-0 text-[10px] text-[var(--subtle-foreground)]">
+                  {entries.length} worktree{entries.length === 1 ? "" : "s"}
+                </span>
               </h3>
               <ul>
                 {entries.map((worktree) => (

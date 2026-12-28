@@ -252,6 +252,33 @@ export const ProjectGitGraphSchema = z.object({
 });
 export type ProjectGitGraph = z.infer<typeof ProjectGitGraphSchema>;
 
+// ---- Single-commit detail (GET /api/projects/:id/git/commits/:hash) ----
+/** One changed file in a commit; `null` counts stay honest (binary/rename). */
+export const GitCommitFileChangeSchema = z.object({
+  path: z.string(),
+  status: z.string(),
+  additions: z.number().nullable(),
+  deletions: z.number().nullable(),
+});
+export type GitCommitFileChange = z.infer<typeof GitCommitFileChangeSchema>;
+
+/** Full detail of one commit: metadata, refs, per-file stats, bounded patch. */
+export const GitCommitDetailSchema = z.object({
+  hash: z.string(),
+  shortHash: z.string(),
+  parents: z.array(z.string()),
+  author: z.string(),
+  authorEmail: z.string(),
+  authorDate: z.string(),
+  subject: z.string(),
+  body: z.string(),
+  refs: z.array(GitRefSchema),
+  files: z.array(GitCommitFileChangeSchema),
+  patch: z.string(),
+  patchTruncated: z.boolean(),
+});
+export type GitCommitDetail = z.infer<typeof GitCommitDetailSchema>;
+
 // ---- Open a project/thread in an external app (POST /api/.../open-in) ----
 export const OpenInAppInputSchema = z.object({
   app: z.enum(["vscode", "cursor", "zed", "files"]).default("vscode"),

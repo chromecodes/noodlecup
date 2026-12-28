@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import type {
+  GitCommitDetail,
+  GitCommitFileChange,
   GitCommitResult,
   GitCommitNode,
   GitDiffFile,
@@ -304,7 +306,7 @@ const LOG_FIELD_COUNT = 7;
 /** Default and clamping bounds for the number of graph commits per request. */
 export const GIT_GRAPH_DEFAULT_LIMIT = 80;
 export const GIT_GRAPH_MIN_LIMIT = 10;
-export const GIT_GRAPH_MAX_LIMIT = 200;
+export const GIT_GRAPH_MAX_LIMIT = 500;
 
 const NOT_A_REPO_GRAPH: ProjectGitGraph = {
   isGitRepo: false,
@@ -470,7 +472,7 @@ export function parseGitLog(raw: string): GitCommitNode[] {
  * Full history graph for a project root: topo-ordered commit nodes (newest
  * first), local branches, and worktrees. With `branch` set, only commits
  * reachable from that local branch are listed; the name is validated with
- * `validateBranchName` and rejected cleanly. `limit` clamps to 10–200
+ * `validateBranchName` and rejected cleanly. `limit` clamps to 10–500
  * (default 80); `truncated` reports that the list was cut. Non-git, missing,
  * or empty paths return a clean `isGitRepo: false` result.
  */
@@ -539,6 +541,144 @@ export async function getProjectGitGraph(
       worktrees,
       truncated,
     },
+  };
+}
+
+// ---- Single-commit detail (git-graph-plus addendum) ----
+
+/** Strict hex SHA gate: 7–40 hex chars, nothing else ever reaches git. */
+const COMMIT_HASH_RE = /^[0-9a-fA-F]{7,40}$/;
+
+export function isValidCommitHash(hash: string): boolean {
+  return COMMIT_HASH_RE.test(hash);
+}
+
+export type GitCommitDetailResult =
+  | { ok: true; detail: GitCommitDetail }
+  | { ok: false; error: string; code: "invalid_hash" | "not_found" | "git_failed" };
+
+/** Destination path from a numstat rename (`old => new`, `dir/{old => new}`). */
+function numstatPath(raw: string): string {
+  const path = raw.trim();
+  const arrow = path.indexOf(" => ");
+  if (arrow < 0) return path;
+  const after = path.slice(arrow + 4).replace(/\}$/, "");
+  const before = path.slice(0, arrow);
+  const brace = before.lastIndexOf("{");
+  return brace >= 0 ? `${before.slice(0, brace)}${after}` : after;
+}
+
+/**
+ * Parse `git diff --name-status` lines (`M\tpath`, `R100\told\tnew`) into
+ * `{ path, status }` rows (destination path kept for renames). Pure.
+ */
+export function parseCommitNameStatus(raw: string): Array<{ path: string; status: string }> {
+  const rows: Array<{ path: string; status: string }> = [];
+  for (const line of raw.split("\n")) {
+    if (line.trim().length === 0) continue;
+    const fields = line.split("\t");
+    const code = (fields[0] ?? "").trim();
+    if (code.length === 0) continue;
+    const status = code[0]!.toUpperCase();
+    const path = (fields[fields.length - 1] ?? "").trim();
+    if (path.length === 0) continue;
+    rows.push({ path, status });
+  }
+  return rows;
+}
+
+/**
+ * Parse `git diff --numstat` lines (`add\tdel\tpath`) into counts per path.
+ * Binary rows (`-\t-\tpath`) map to `null` counts — honest, never 0.
+ */
+export function parseCommitNumstat(raw: string): Map<string, { additions: number | null; deletions: number | null }> {
+  const counts = new Map<string, { additions: number | null; deletions: number | null }>();
+  for (const line of raw.split("\n")) {
+    if (line.trim().length === 0) continue;
+    const tab1 = line.indexOf("\t");
+    if (tab1 < 0) continue;
+    const tab2 = line.indexOf("\t", tab1 + 1);
+    if (tab2 < 0) continue;
+    const addRaw = line.slice(0, tab1).trim();
+    const delRaw = line.slice(tab1 + 1, tab2).trim();
+    const path = numstatPath(line.slice(tab2 + 1));
+    if (path.length === 0) continue;
+    counts.set(path, {
+      additions: /^\d+$/.test(addRaw) ? Number(addRaw) : null,
+      deletions: /^\d+$/.test(delRaw) ? Number(delRaw) : null,
+    });
+  }
+  return counts;
+}
+
+/**
+ * Full detail of one commit: metadata + refs (`git show -s`), changed files
+ * (`--name-status` + `--numstat` vs the first parent; roots diff against the
+ * empty tree via `diff-tree --root`), and a bounded unified patch capped at
+ * `GIT_DIFF_MAX_PATCH_BYTES`. Read-only: argument-array `runGit` only, and the
+ * hash must pass the strict hex gate before any git call.
+ */
+export async function getCommitDetail(rootPath: string, hash: string): Promise<GitCommitDetailResult> {
+  const target = typeof hash === "string" ? hash.trim() : "";
+  if (!COMMIT_HASH_RE.test(target)) {
+    return { ok: false, error: "invalid commit hash", code: "invalid_hash" };
+  }
+  if (!rootPath) return { ok: false, error: "commit not found", code: "not_found" };
+
+  const metaFormat = `%H${LOG_FIELD_SEP}%h${LOG_FIELD_SEP}%P${LOG_FIELD_SEP}%an${LOG_FIELD_SEP}%ae${LOG_FIELD_SEP}%aI${LOG_FIELD_SEP}%s${LOG_FIELD_SEP}%D${LOG_FIELD_SEP}%b${LOG_RECORD_SEP}`;
+  const metaRes = await runGit(["-C", rootPath, "show", "-s", `--format=${metaFormat}`, target], rootPath, {
+    leadingWhitespace: true,
+  });
+  if (!metaRes.ok) return { ok: false, error: "commit not found", code: "not_found" };
+
+  const record = metaRes.stdout.replace(/^\r?\n/, "").split(LOG_RECORD_SEP)[0] ?? "";
+  const fields = record.split(LOG_FIELD_SEP);
+  if (fields.length < 8) return { ok: false, error: "commit not found", code: "not_found" };
+  const [fullHash = "", shortHash = "", parentsRaw = "", author = "", authorEmail = "", authorDate = "", subject = "", refsRaw = "", ...bodyParts] = fields;
+  const body = bodyParts.join(LOG_FIELD_SEP).replace(/\n$/, "");
+  const parents = parentsRaw.split(" ").filter((p) => p.length > 0);
+  if (!fullHash) return { ok: false, error: "commit not found", code: "not_found" };
+
+  const isRoot = parents.length === 0;
+  const base = parents[0] ?? null;
+  const nameStatusArgs = isRoot
+    ? ["diff-tree", "--root", "--no-commit-id", "--name-status", "-r", fullHash]
+    : ["diff", "--name-status", base!, fullHash];
+  const numstatArgs = isRoot
+    ? ["diff-tree", "--root", "--no-commit-id", "--numstat", "-r", fullHash]
+    : ["diff", "--numstat", base!, fullHash];
+  const patchArgs = isRoot
+    ? ["show", "--patch", "--format=", fullHash]
+    : ["diff", "--no-color", base!, fullHash];
+
+  const [nameStatusRes, numstatRes, patchRes] = await Promise.all([
+    runGit(["-C", rootPath, ...nameStatusArgs], rootPath, { leadingWhitespace: true }),
+    runGit(["-C", rootPath, ...numstatArgs], rootPath, { leadingWhitespace: true }),
+    runGit(["-C", rootPath, ...patchArgs], rootPath, { leadingWhitespace: true }),
+  ]);
+
+  const counts = numstatRes.ok ? parseCommitNumstat(numstatRes.stdout) : new Map<string, { additions: number | null; deletions: number | null }>();
+  const files: GitCommitFileChange[] = (nameStatusRes.ok ? parseCommitNameStatus(nameStatusRes.stdout) : []).map((row) => {
+    const c = counts.get(row.path);
+    return { path: row.path, status: row.status, additions: c?.additions ?? null, deletions: c?.deletions ?? null };
+  });
+
+  // Reuse the unified-diff splitter to validate the patch shape when present.
+  const rawPatch = patchRes.ok ? patchRes.stdout : "";
+  void parseUnifiedDiff(rawPatch);
+  const patchTruncated = rawPatch.length > GIT_DIFF_MAX_PATCH_BYTES;
+  const patch = patchTruncated ? rawPatch.slice(0, GIT_DIFF_MAX_PATCH_BYTES) : rawPatch;
+
+  // `%D` alone cannot tell a slashed local branch from a remote ref.
+  const branchesResult = await listProjectGitBranches(rootPath);
+  const branchSet = new Set(branchesResult.branches);
+  const refs = parseGitRefs(refsRaw).map((ref) =>
+    ref.kind === "remote" && branchSet.has(ref.name) ? { ...ref, kind: "branch" as const } : ref,
+  );
+
+  return {
+    ok: true,
+    detail: { hash: fullHash, shortHash, parents, author, authorEmail, authorDate, subject, body, refs, files, patch, patchTruncated },
   };
 }
 
