@@ -166,6 +166,7 @@ export function ParallelChatTab({
       <div className="flex min-h-0 flex-1 flex-col">
         <Timeline
           items={session.timeline}
+          rawEvents={session.rawRecords}
           recordsLength={session.recordsLength}
           isRunning={session.isRunning}
           hasMoreEarlier={session.hasMoreEarlier}

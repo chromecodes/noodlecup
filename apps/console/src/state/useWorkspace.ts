@@ -454,6 +454,7 @@ export function useWorkspace() {
     activeProject,
     isRunning,
     timeline,
+    rawRecords: records,
     recordsLength: records.length,
     modelsForActive,
     discoveries,

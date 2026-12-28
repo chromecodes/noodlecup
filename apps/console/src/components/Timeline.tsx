@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type WheelEvent as ReactWheelEvent } from "react";
-import { AlertTriangle, ArrowDown, ArrowLeftRight, Check, Loader2, PencilLine, RotateCcw, ShieldAlert, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeftRight, Check, Code2, Loader2, PencilLine, RotateCcw, ShieldAlert, X } from "lucide-react";
+import type { ThreadEventRecord } from "@noodlecup/domain";
 import { groupTimelineForDisplay, type DisplayTimelineItem, type TimelineItem } from "../lib/timeline.js";
+import {
+  countRawEventTypes,
+  filterRawEvents,
+  formatRawPayload,
+  readRawModePref,
+  serializeRawEventsJson,
+  writeRawModePref,
+} from "../lib/rawEventsInspector.js";
 import { resolveThreadScrollTarget } from "../lib/threadScrollTarget.js";
 import { analyzeLoop, type LoopAnalysis } from "../lib/loopAnalysis.js";
 import { linkifyFileReferences } from "../lib/fileLinks.js";
@@ -247,6 +256,7 @@ export function Timeline({
   threadId,
   initialLastReadAt = null,
   items,
+  rawEvents,
   recordsLength,
   expandThoughts = false,
   isRunning = false,
@@ -271,6 +281,8 @@ export function Timeline({
   /** Thread's `lastReadAt` captured on open BEFORE `markThreadRead` advances it. `null` = already read. */
   initialLastReadAt?: number | null;
   items: TimelineItem[];
+  /** Optional raw persisted events enabling the testing Raw / Processed UI toggle. */
+  rawEvents?: readonly ThreadEventRecord[];
   recordsLength: number;
   expandThoughts?: boolean;
   isRunning?: boolean;
@@ -407,6 +419,27 @@ export function Timeline({
 
   // --- In-thread search (blueprint §4.4.1): Ctrl/Cmd+F opens, Escape closes ---
   const [searchOpen, setSearchOpen] = useState(false);
+  const [rawMode, setRawMode] = useState<boolean>(() => readRawModePref());
+  const [rawTypeFilter, setRawTypeFilter] = useState<string>("all");
+  const toggleRawMode = useCallback(() => {
+    setRawMode((prev) => {
+      const next = !prev;
+      writeRawModePref(next);
+      return next;
+    });
+  }, []);
+  const rawTypeCounts = useMemo(
+    () => (rawMode && rawEvents ? countRawEventTypes(rawEvents) : []),
+    [rawMode, rawEvents],
+  );
+  const visibleRawEvents = useMemo(
+    () => (rawMode && rawEvents ? filterRawEvents(rawEvents, rawTypeFilter) : []),
+    [rawMode, rawEvents, rawTypeFilter],
+  );
+  const rawCopyJson = useMemo(
+    () => (rawMode && visibleRawEvents.length > 0 ? serializeRawEventsJson(visibleRawEvents) : ""),
+    [rawMode, visibleRawEvents],
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [searchActive, setSearchActive] = useState(-1);
   const searchTargets = useMemo(
@@ -554,8 +587,116 @@ export function Timeline({
         />
       ) : null}
       <div className="relative flex min-h-0 flex-1 flex-col">
+        {rawEvents ? (
+          <div className="pointer-events-none absolute top-2.5 right-4 z-10 flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-pressed={rawMode}
+              onClick={toggleRawMode}
+              title={
+                rawMode
+                  ? "Turn thread UI processing back on (render formatted messages)"
+                  : "Turn off thread UI processing to inspect raw response events"
+              }
+              className={cn(
+                "pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium backdrop-blur-sm transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                rawMode
+                  ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
+                  : "border-[var(--border)] bg-[var(--surface-raised)] text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+              )}
+            >
+              <Code2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{rawMode ? "UI: Off (Raw)" : "Raw"}</span>
+            </button>
+          </div>
+        ) : null}
         <div ref={scrollRef} onScroll={handleScroll} onWheel={handleWheel} className="flex-1 overflow-y-auto px-4 py-6">
-          <div className="mx-auto max-w-3xl space-y-3.5 nc-workbench-font">
+          <div className={cn("mx-auto space-y-3.5 nc-workbench-font", rawMode && rawEvents ? "max-w-5xl" : "max-w-3xl")}>
+            {rawMode && rawEvents ? (
+              <div className="space-y-3 pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-raised)] px-3 py-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setRawTypeFilter("all")}
+                      aria-pressed={rawTypeFilter === "all"}
+                      className={cn(
+                        "cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition",
+                        rawTypeFilter === "all"
+                          ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
+                          : "border-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)]",
+                      )}
+                    >
+                      all ({rawEvents.length})
+                    </button>
+                    {rawTypeCounts.map(({ type, count }) => (
+                      <button
+                        key={type}
+                        type="button"
+                        onClick={() => setRawTypeFilter(type)}
+                        aria-pressed={rawTypeFilter === type}
+                        className={cn(
+                          "cursor-pointer rounded-md border px-2 py-0.5 font-mono text-[10.5px] transition",
+                          rawTypeFilter === type
+                            ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
+                            : "border-transparent text-[var(--muted-foreground)] hover:bg-[var(--state-hover)]",
+                        )}
+                      >
+                        {type} ({count})
+                      </button>
+                    ))}
+                  </div>
+                  {rawCopyJson ? <CopyButton text={rawCopyJson} label="Copy JSON" showLabel /> : null}
+                </div>
+                {loadingEarlier ? (
+                  <div className="flex items-center justify-center gap-1.5 py-1 text-[11px] text-[var(--subtle-foreground)]" aria-live="polite">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>Loading earlier raw events…</span>
+                  </div>
+                ) : hasMoreEarlier && lazyNotice ? (
+                  <div className="text-center text-[11px] text-[var(--subtle-foreground)]">{lazyNotice}</div>
+                ) : null}
+                {visibleRawEvents.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[var(--subtle-foreground)]">
+                    No raw events loaded for this filter.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {visibleRawEvents.map((rec) => {
+                      const { formatted, validJson } = formatRawPayload(rec.payloadJson);
+                      return (
+                        <div
+                          key={`${rec.id}:${rec.seq}`}
+                          className="rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-raised)]"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-1.5 font-mono text-[11px]">
+                            <span className="text-[var(--subtle-foreground)]">#{rec.seq}</span>
+                            <span className="rounded bg-[var(--surface-recessed)] px-1.5 py-0.5 text-[var(--foreground)]">
+                              {rec.type}
+                            </span>
+                            <span className="text-[var(--muted-foreground)]">{rec.actorId}</span>
+                            <span className="text-[var(--subtle-foreground)]">
+                              {rec.payloadJson.length.toLocaleString()} B
+                            </span>
+                            {!validJson ? (
+                              <span className="text-[var(--warning-text)]">invalid JSON</span>
+                            ) : null}
+                            <span className="ml-auto text-[10.5px] text-[var(--subtle-foreground)]">
+                              {new Date(rec.createdAt).toLocaleString()}
+                            </span>
+                            <CopyButton text={formatted} label={`Copy event #${rec.seq}`} />
+                          </div>
+                          <pre className="max-h-96 overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed text-[var(--foreground)]">
+                            {formatted}
+                          </pre>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
             {items.length === 0 ? (
               <div className="py-12 text-center text-sm text-[var(--subtle-foreground)]">
                 No messages yet. Send the first prompt below.
@@ -694,6 +835,8 @@ export function Timeline({
               </div>
             ) : null}
             <LoopAnalysisDialog open={analysisOpen} onOpenChange={setAnalysisOpen} analysis={analysis} {...(onAskAI ? { onAskAI } : {})} />
+              </>
+            )}
           </div>
         </div>
         {showJump ? (

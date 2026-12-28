@@ -1092,6 +1092,7 @@ export function App() {
             threadId={ws.activeThreadId}
             initialLastReadAt={openLastReadAtRef.current.threadId === ws.activeThreadId ? openLastReadAtRef.current.value : null}
             items={ws.timeline}
+            rawEvents={ws.rawRecords}
             recordsLength={ws.recordsLength}
             isRunning={ws.isRunning}
             hasMoreEarlier={ws.hasMoreEarlier}

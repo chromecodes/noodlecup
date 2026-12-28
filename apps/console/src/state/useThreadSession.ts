@@ -13,6 +13,7 @@ import type { WsState } from "./useWorkspace.js";
 export interface ThreadSession {
   thread: ThreadRecord | null;
   timeline: TimelineItem[];
+  rawRecords: ThreadEventRecord[];
   recordsLength: number;
   isRunning: boolean;
   wsState: WsState;
@@ -220,6 +221,7 @@ export function useThreadSession(threadId: string | null, onError?: (message: st
   return {
     thread,
     timeline,
+    rawRecords: records,
     recordsLength: records.length,
     isRunning,
     wsState,
