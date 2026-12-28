@@ -119,23 +119,42 @@ export function computeClusterLayout(
   });
   const clusterIndexOf = new Map(clusterIds.map((id, i) => [id, id === "" ? clusterIds.length - 1 : i]));
 
-  // Seeded placement: each cluster owns a wedge around the canvas center;
-  // nodes fan out inside the wedge with hash-derived angle/radius jitter.
+  // Seeded circular placement: cluster centers sit evenly on a ring around
+  // the canvas center; nodes inside each cluster fan out in a golden-angle
+  // Fibonacci disk so clusters (and the full map) always read organically
+  // circular instead of square.
   const cx = width / 2;
   const cy = height / 2;
-  const maxRadius = Math.min(width, height) / 2 - padding;
+  const outerRadius = Math.max(24, Math.min(width, height) / 2 - padding);
+  const clusterCount = Math.max(1, clusterIds.length);
+  const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+  const membersByCluster = new Map<number, typeof nodes[number][]>();
+  for (const n of nodes) {
+    const ci = clusterIndexOf.get(n.clusterId) ?? clusterIds.length - 1;
+    const list = membersByCluster.get(ci);
+    if (list) list.push(n);
+    else membersByCluster.set(ci, [n]);
+  }
+  const rankInCluster = new Map<string, { rank: number; total: number }>();
+  for (const list of membersByCluster.values()) {
+    const ordered = [...list].sort((a, b) => b.degree - a.degree || a.id.localeCompare(b.id));
+    ordered.forEach((n, idx) => rankInCluster.set(n.id, { rank: idx, total: ordered.length }));
+  }
+  const ringRadius = clusterCount === 1 ? 0 : outerRadius * 0.56;
   const layoutNodes: LayoutNode[] = nodes.map((n) => {
     const clusterIndex = clusterIndexOf.get(n.clusterId) ?? clusterIds.length - 1;
-    const clusterCount = Math.max(1, clusterIds.length);
-    const wedge = (Math.PI * 2) / clusterCount;
-    const h1 = hashUnit(`${n.id}:angle`);
-    const h2 = hashUnit(`${n.id}:radius`);
-    const angle = clusterIndex * wedge + h1 * wedge;
-    const radius = (0.25 + 0.65 * h2) * maxRadius;
+    const baseAngle = (clusterIndex / clusterCount) * Math.PI * 2;
+    const centerX = cx + Math.cos(baseAngle) * ringRadius;
+    const centerY = cy + Math.sin(baseAngle) * ringRadius;
+    const { rank, total } = rankInCluster.get(n.id) ?? { rank: 0, total: 1 };
+    const maxDiskRadius = clusterCount === 1 ? outerRadius * 0.88 : outerRadius * Math.min(0.42, (Math.PI * 0.62) / clusterCount + 0.14);
+    const localR = total === 1 ? 0 : maxDiskRadius * Math.sqrt((rank + 0.5) / total);
+    const jitter = (hashUnit(`${n.id}:angle`) - 0.5) * 0.18;
+    const localAngle = rank * GOLDEN_ANGLE + jitter;
     return {
       id: n.id,
-      x: cx + Math.cos(angle) * radius,
-      y: cy + Math.sin(angle) * radius,
+      x: centerX + Math.cos(localAngle) * localR,
+      y: centerY + Math.sin(localAngle) * localR,
       vx: 0,
       vy: 0,
       clusterIndex,
@@ -231,12 +250,22 @@ export function computeClusterLayout(
       spring.b.vy -= uy;
     }
     if (energy < ENERGY_EPSILON) break;
-    // Integrate with displacement clamp + hard bounds.
+    // Integrate with displacement clamp + circular radial disk bounds (never a square box).
     for (const n of layoutNodes) {
       const dx = Math.max(-MAX_DISPLACEMENT, Math.min(MAX_DISPLACEMENT, n.vx));
       const dy = Math.max(-MAX_DISPLACEMENT, Math.min(MAX_DISPLACEMENT, n.vy));
-      n.x = Math.max(padding, Math.min(width - padding, n.x + dx));
-      n.y = Math.max(padding, Math.min(height - padding, n.y + dy));
+      let nx = n.x + dx;
+      let ny = n.y + dy;
+      const rx = nx - cx;
+      const ry = ny - cy;
+      const dist = Math.hypot(rx, ry);
+      if (dist > outerRadius) {
+        const s = outerRadius / dist;
+        nx = cx + rx * s;
+        ny = cy + ry * s;
+      }
+      n.x = nx;
+      n.y = ny;
     }
   }
 

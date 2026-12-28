@@ -24,6 +24,13 @@ import {
   type TestRunStatus,
 } from "@noodlecup/domain";
 import { assertMemoryHasNoSecrets } from "./memory-guard.js";
+import {
+  buildProjectGraph,
+  buildProjectGraphContext,
+  clampMaxFiles,
+  readCachedGraph,
+  storeGraph,
+} from "./project-graph.js";
 import type { JsonRpcResponse } from "./orchestration/mcp-server.js";
 import { createSecretStore } from "../secrets/store.js";
 import type { SecretStore } from "../secrets/store.js";
@@ -623,6 +630,35 @@ const DEVTOOLS_TOOL_DEFINITIONS = [
         cancelSchedule: { type: "boolean" },
       },
       required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "graph_overview",
+    description: "GraphRAG overview of a project's real file-dependency and markdown-link graph (gitignore, package/lockfiles, and Python venvs excluded): node/edge counts, communities/clusters, and top hub files by degree.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Project ID (defaults to the active project)." },
+        maxFiles: { type: "integer", minimum: 50, maximum: 1500 },
+        refresh: { type: "boolean" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "graph_context",
+    description: "GraphRAG local retrieval: return the real 1–2 hop ego-graph neighborhood (imports, markdown links, wikilinks, backlinks, and cluster siblings) around a project-relative file path.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Project-relative file path (e.g. apps/server/src/app.ts)." },
+        hops: { type: "integer", minimum: 1, maximum: 2 },
+        projectId: { type: "string", description: "Project ID (defaults to the active project)." },
+        maxFiles: { type: "integer", minimum: 50, maximum: 1500 },
+        refresh: { type: "boolean" },
+      },
+      required: ["path"],
       additionalProperties: false,
     },
   },
@@ -1792,6 +1828,52 @@ export class DevtoolsMcpHandler {
           { scheduledTaskId: existing.scheduledTaskId, scheduleCancelled },
         );
         return { ok: true, deleted: delId, scheduleCancelled };
+      }
+      case "graph_overview":
+      case "graph_context": {
+        const requestedProjectId = typeof args.projectId === "string" && args.projectId.trim()
+          ? args.projectId.trim()
+          : this.ctx.projectId ?? null;
+        if (!requestedProjectId) {
+          throw new Error(`${name} requires "projectId" (no active project on this session)`);
+        }
+        const project = this.ctx.repos.projects.get(requestedProjectId);
+        if (!project) throw new Error(`Project not found: ${requestedProjectId}`);
+        const maxFiles = clampMaxFiles(typeof args.maxFiles === "number" ? args.maxFiles : undefined);
+        const refresh = args.refresh === true;
+        let graph = refresh ? undefined : readCachedGraph(project.id, maxFiles);
+        if (!graph) {
+          graph = buildProjectGraph({ projectId: project.id, rootPath: project.rootPath, maxFiles });
+          storeGraph(graph, maxFiles);
+        }
+        if (name === "graph_overview") {
+          const topHubs = [...graph.nodes]
+            .sort((a, b) => b.degree - a.degree || a.path.localeCompare(b.path))
+            .slice(0, 15)
+            .map((n) => ({
+              path: n.path,
+              kind: n.kind,
+              degree: n.degree,
+              inDegree: n.inDegree,
+              outDegree: n.outDegree,
+              clusterId: n.clusterId,
+              clusterLabel: n.clusterLabel,
+            }));
+          return {
+            ok: true,
+            projectId: project.id,
+            stats: graph.stats,
+            truncated: graph.truncated,
+            clusters: graph.clusters,
+            topHubs,
+          };
+        }
+        const targetPath = typeof args.path === "string" ? args.path.trim().replace(/^\/+/, "") : "";
+        if (!targetPath) throw new Error('graph_context requires "path"');
+        const hops = typeof args.hops === "number" && Number.isFinite(args.hops) ? Math.floor(args.hops) : 1;
+        const context = buildProjectGraphContext(graph, targetPath, hops);
+        if (!context) throw new Error(`File not found in project graph: ${targetPath}`);
+        return { ok: true, projectId: project.id, ...context };
       }
       default:
         throw new Error(`unknown tool: ${name}`);

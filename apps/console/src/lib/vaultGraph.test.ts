@@ -148,6 +148,24 @@ describe("computeClusterLayout", () => {
     expect(layout.size).toBe(600);
     expect(elapsed).toBeLessThan(1000);
   });
+
+  it("constrains every node inside a circular disk rather than a square box", () => {
+    const nodes = Array.from({ length: 120 }, (_, i) => makeNode(`c${i}.ts`, `k${i % 6}`, i % 4));
+    const edges = Array.from({ length: 140 }, (_, i) => ({
+      source: `c${i % 120}.ts`,
+      target: `c${(i + 1) % 120}.ts`,
+    }));
+    const width = 800;
+    const height = 600;
+    const padding = 40;
+    const outerRadius = Math.min(width, height) / 2 - padding;
+    const cx = width / 2;
+    const cy = height / 2;
+    const layout = computeClusterLayout(nodes, edges, { width, height, padding });
+    for (const p of layout.values()) {
+      expect(Math.hypot(p.x - cx, p.y - cy)).toBeLessThanOrEqual(outerRadius + 0.01);
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

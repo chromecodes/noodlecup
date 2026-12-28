@@ -763,3 +763,49 @@ describe("devtools-mcp time & calendar tools", () => {
     }
   });
 });
+
+describe("devtools-mcp GraphRAG tools", () => {
+  it("returns real overview clusters/hubs and 1-hop context via graph_overview & graph_context", async () => {
+    const d = tempDir();
+    mkdirSync(join(d, "src"), { recursive: true });
+    writeFileSync(join(d, "src", "entry.ts"), 'import { helper } from "./helper";\nexport const run = helper;\n');
+    writeFileSync(join(d, "src", "helper.ts"), "export const helper = () => 42;\n");
+    writeFileSync(join(d, "package.json"), '{"name":"demo"}');
+    const dbPath = join(d, "graphrag.db");
+    const db = openDb(dbPath);
+    try {
+      const repos = createRepositories(db);
+      const project = repos.projects.create({ name: "GraphProj", rootPath: d });
+      const handler = new DevtoolsMcpHandler({ repos, defaultDbPath: dbPath, projectId: project.id, defaultCwd: d });
+      const callTool = async (name: string, args: Record<string, unknown>) => {
+        const res = (await handler.handleMessage({
+          jsonrpc: "2.0",
+          id: Math.floor(Math.random() * 1e6),
+          method: "tools/call",
+          params: { name, arguments: args },
+        })) as any;
+        return { isError: Boolean(res.result?.isError), data: JSON.parse(res.result.content[0].text) };
+      };
+
+      const overview = await callTool("graph_overview", {});
+      expect(overview.isError).toBe(false);
+      expect(overview.data.ok).toBe(true);
+      expect(overview.data.stats.totalFiles).toBe(2);
+      expect(overview.data.stats.totalEdges).toBe(1);
+      expect(overview.data.topHubs.map((h: any) => h.path)).toEqual(
+        expect.arrayContaining(["src/entry.ts", "src/helper.ts"]),
+      );
+
+      const ctx = await callTool("graph_context", { path: "src/entry.ts", hops: 1 });
+      expect(ctx.isError).toBe(false);
+      expect(ctx.data.center).toBe("src/entry.ts");
+      expect(ctx.data.neighbors.map((n: any) => n.path)).toEqual(["src/helper.ts"]);
+      expect(ctx.data.edges).toHaveLength(1);
+
+      const missing = await callTool("graph_context", { path: "src/nope.ts" });
+      expect(missing.isError).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+});

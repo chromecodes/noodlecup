@@ -9,7 +9,8 @@
  * real reference inside a real scanned file. Research:
  * docs/graph-rag-and-vault-graph-research.md.
  */
-import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import {
   ProjectGraphSchema,
@@ -33,9 +34,97 @@ export const PROJECT_GRAPH_SKIP_DIRS = new Set([
   "release",
   "build",
   ".next",
+  ".nuxt",
+  ".svelte-kit",
   ".turbo",
+  ".parcel-cache",
+  ".vite",
   "coverage",
+  "target",
+  "vendor",
+  // Python virtualenvs & caches
+  ".venv",
+  "venv",
+  "env",
+  "virtualenv",
+  "__pycache__",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  ".tox",
+  ".nox",
+  ".eggs",
+  "site-packages",
+  ".cache",
 ]);
+
+/** Package manifests, lockfiles, and Python virtualenv metadata excluded from the graph. */
+export const PROJECT_GRAPH_SKIP_BASENAMES = new Set([
+  "package.json",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "npm-shrinkwrap.json",
+  "composer.json",
+  "composer.lock",
+  "cargo.lock",
+  "gemfile.lock",
+  "poetry.lock",
+  "uv.lock",
+  "pipfile.lock",
+  "pyvenv.cfg",
+  ".npmrc",
+  ".yarnrc",
+  ".yarnrc.yml",
+  ".gitignore",
+  ".dockerignore",
+]);
+
+function isSkippedDirName(name: string): boolean {
+  if (PROJECT_GRAPH_SKIP_DIRS.has(name)) return true;
+  if (name.endsWith(".egg-info") || name.endsWith(".dist-info")) return true;
+  return false;
+}
+
+/** True when a project-relative file path belongs to a skipped dir, package manifest/lockfile, or venv artifact. */
+export function isIgnoredGraphPath(relPath: string): boolean {
+  const parts = relPath.split("/");
+  const base = (parts[parts.length - 1] ?? "").toLowerCase();
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    if (isSkippedDirName(parts[i]!)) return true;
+  }
+  if (PROJECT_GRAPH_SKIP_BASENAMES.has(base)) return true;
+  if (/^requirements(?:[._-].+)?\.txt$/i.test(base)) return true;
+  if (base.endsWith(".pyc") || base.endsWith(".pyo") || base.endsWith(".pyd") || base.endsWith(".whl")) return true;
+  if (base.endsWith(".lock") || base.endsWith(".min.js") || base.endsWith(".min.css")) return true;
+  return false;
+}
+
+/**
+ * When `rootPath` is a git working tree, ask git for all tracked and
+ * non-gitignored untracked files (`-z` NUL-delimited, arg array only — zero
+ * shell interpolation). Returns `null` when not a git repo or git fails so
+ * the caller falls back to the directory walker.
+ */
+function listGitRespectingFiles(rootPath: string): string[] | null {
+  try {
+    const res = spawnSync(
+      "git",
+      ["-C", rootPath, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+      { cwd: rootPath, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 },
+    );
+    if (res.status !== 0 || typeof res.stdout !== "string") return null;
+    return res.stdout
+      .split("\0")
+      .map((entry) => entry.replace(/\\/g, "/"))
+      .filter((entry) => entry.length > 0);
+  } catch {
+    return null;
+  }
+}
 
 export const PROJECT_GRAPH_MAX_FILE_BYTES = 512 * 1024;
 export const PROJECT_GRAPH_MAX_FILES_DEFAULT = 600;
@@ -130,7 +219,39 @@ export function walkProjectFiles(rootPath: string, maxFiles: number): WalkResult
   } catch {
     return { files, truncated };
   }
-  void rootReal; // kept for future symlink-inside-root policy decisions
+  const resolvedRoot = resolve(rootPath);
+
+  const acceptFile = (rel: string): boolean => {
+    if (isIgnoredGraphPath(rel)) return false;
+    const abs = join(resolvedRoot, rel);
+    try {
+      const lst = lstatSync(abs);
+      if (lst.isSymbolicLink() || !lst.isFile()) return false;
+      const real = realpathSync(abs);
+      if (real !== rootReal && !real.startsWith(`${rootReal}${sep}`)) return false;
+      if (lst.size > PROJECT_GRAPH_MAX_FILE_BYTES) return false;
+      if (looksBinary(readFileSync(abs) as Buffer)) return false;
+    } catch {
+      return false;
+    }
+    return true;
+  };
+
+  // Prefer git's own `.gitignore` resolution when inside a git repo.
+  const gitFiles = listGitRespectingFiles(resolvedRoot);
+  if (gitFiles !== null) {
+    const sorted = [...new Set(gitFiles)].sort((a, b) => a.localeCompare(b));
+    for (const rel of sorted) {
+      if (rel.includes("..") && rel.split("/").includes("..")) continue;
+      if (!acceptFile(rel)) continue;
+      if (files.length >= maxFiles) {
+        truncated = true;
+        break;
+      }
+      files.push(rel);
+    }
+    return { files, truncated };
+  }
 
   const visit = (absDir: string, relPrefix: string): void => {
     if (truncated) return;
@@ -143,40 +264,23 @@ export function walkProjectFiles(rootPath: string, maxFiles: number): WalkResult
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (truncated) return;
-      const abs = join(absDir, entry.name);
       const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-      if (entry.isSymbolicLink()) {
-        // Symlinks are never traversed — an escape attempt is rejected by not
-        // following it (its target's files can never enter the node set).
-        continue;
-      }
+      if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
-        if (PROJECT_GRAPH_SKIP_DIRS.has(entry.name)) continue;
-        visit(abs, rel);
+        if (isSkippedDirName(entry.name)) continue;
+        visit(join(absDir, entry.name), rel);
         continue;
       }
       if (!entry.isFile()) continue;
+      if (!acceptFile(rel)) continue;
       if (files.length >= maxFiles) {
         truncated = true;
         return;
       }
-      let size = 0;
-      try {
-        size = statSync(abs).size;
-      } catch {
-        continue;
-      }
-      if (size > PROJECT_GRAPH_MAX_FILE_BYTES) continue;
-      try {
-        // Binary sniff for every candidate (NUL byte in the first 8 KB).
-        if (looksBinary(readFileSync(abs) as Buffer)) continue;
-      } catch {
-        continue;
-      }
       files.push(rel);
     }
   };
-  visit(resolve(rootPath), "");
+  visit(resolvedRoot, "");
   files.sort((a, b) => a.localeCompare(b));
   return { files, truncated };
 }

@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -418,5 +419,48 @@ describe("graph cache", () => {
     const { graph: refreshed, fromCache: refreshedFromCache } = getOrBuildGraph("pA", rootA, 600, true);
     expect(refreshedFromCache).toBe(false);
     expect(refreshed.projectId).toBe("pA");
+  });
+});
+
+describe("gitignore, package & virtualenv exclusions", () => {
+  it("excludes package manifests, lockfiles, Python venvs, and .gitignore entries", () => {
+    const root = mkdtempSync(join(tmpdir(), "nc-graph-ignore-"));
+    dirs.push(root);
+    writeFile(root, ".gitignore", "ignored_dir/\n*.log\n");
+    writeFile(root, "src/index.ts", "import { x } from './util';\nexport const y = x;\n");
+    writeFile(root, "src/util.ts", "export const x = 1;\n");
+    writeFile(root, "package.json", '{"name":"demo"}');
+    writeFile(root, "package-lock.json", "{}");
+    writeFile(root, "pnpm-lock.yaml", "");
+    writeFile(root, "Cargo.lock", "");
+    writeFile(root, "requirements.txt", "flask\n");
+    writeFile(root, ".venv/lib/python3.12/site-packages/pkg.py", "x = 1\n");
+    writeFile(root, "venv/bin/activate", "");
+    writeFile(root, "__pycache__/util.cpython-312.pyc", "x");
+    writeFile(root, "ignored_dir/secret.ts", "export const s = 1;\n");
+    writeFile(root, "debug.log", "hello\n");
+
+    const init = spawnSync("git", ["init", "-q"], { cwd: root });
+    expect(init.status).toBe(0);
+
+    const graph = buildProjectGraph({ projectId: "pIgnore", rootPath: root });
+    const paths = graph.nodes.map((n) => n.path);
+    expect(paths).toContain("src/index.ts");
+    expect(paths).toContain("src/util.ts");
+    for (const excluded of [
+      "package.json",
+      "package-lock.json",
+      "pnpm-lock.yaml",
+      "Cargo.lock",
+      "requirements.txt",
+      ".gitignore",
+      ".venv/lib/python3.12/site-packages/pkg.py",
+      "venv/bin/activate",
+      "__pycache__/util.cpython-312.pyc",
+      "ignored_dir/secret.ts",
+      "debug.log",
+    ]) {
+      expect(paths, excluded).not.toContain(excluded);
+    }
   });
 });
