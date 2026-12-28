@@ -14,10 +14,9 @@ Modifier clicks (`Ctrl`/`Cmd`/`Shift`/`Alt` + click) and middle-clicks preserve 
    - Rejects non-`http(s)` schemes (`javascript:`, `data:`, `file:`, `mailto:`, etc.) by returning `null`.
 2. **`BrowserOpenRequest` nonce pattern (`apps/console/src/components/panel/BrowserTab.tsx`):**
    - Export `BrowserOpenRequest = { url: string; nonce: number }` (matching `FilesTab`'s `FileOpenRequest`).
-   - Forward `openUrlRequest?: BrowserOpenRequest | null` into all 3 browser implementations:
+   - Forward `openUrlRequest?: BrowserOpenRequest | null` into both browser implementations:
      - `NativeAgentBrowser` — calls `ensureView(url)` (which creates or navigates the warm native `WebContentsView`).
      - `LiveAgentBrowser` — calls `api.browserOpen(url, BROWSER_SESSION)` when no tab exists yet, or `api.browserNavigate({ session: BROWSER_SESSION, url })` when a tab is already live.
-     - `SimplePreviewBrowser` — calls `navigate(url)`.
    - Each tracks `lastOpenNonceRef` so repeated clicks (including on the same URL or into an already-open Browser tab) always trigger navigation once per click, never on re-render.
 3. **Markdown link interception (`apps/console/src/components/markdown/MarkdownRenderer.tsx`):**
    - Add optional `onOpenUrl?: (url: string) => void`.
