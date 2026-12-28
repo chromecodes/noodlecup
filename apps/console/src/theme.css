@@ -101,6 +101,14 @@
   --chart-branch-10: oklch(0.72 0.15 80);
   --chart-branch-11: oklch(0.62 0.20 300);
   --chart-branch-12: oklch(0.66 0.14 165);
+  /* VS Code SCM History Graph palette (MIT, okabe-ito-inspired, converted to OKLCH) */
+  --scm-graph-ref: oklch(0.6657 0.1806 254.62);
+  --scm-graph-base: oklch(0.6508 0.1921 43.18);
+  --scm-graph-1: oklch(0.8124 0.1704 76.39);
+  --scm-graph-2: oklch(0.5954 0.2221 357.68);
+  --scm-graph-3: oklch(0.5081 0.1238 56.37);
+  --scm-graph-4: oklch(0.6916 0.1011 186.79);
+  --scm-graph-5: oklch(0.6787 0.2120 304.40);
   --chart-primary-dim: color-mix(in oklch, var(--chart-primary) 45%, var(--chart-muted));
   --chart-success-dim: color-mix(in oklch, var(--chart-success) 45%, var(--chart-muted));
   --chart-warning-dim: color-mix(in oklch, var(--chart-warning) 45%, var(--chart-muted));
@@ -187,6 +195,14 @@
   --chart-branch-10: oklch(0.82 0.14 80);
   --chart-branch-11: oklch(0.74 0.18 300);
   --chart-branch-12: oklch(0.78 0.13 165);
+  /* VS Code SCM History Graph palette (MIT, okabe-ito-inspired, converted to OKLCH) */
+  --scm-graph-ref: oklch(0.6657 0.1806 254.62);
+  --scm-graph-base: oklch(0.6508 0.1921 43.18);
+  --scm-graph-1: oklch(0.8124 0.1704 76.39);
+  --scm-graph-2: oklch(0.5954 0.2221 357.68);
+  --scm-graph-3: oklch(0.5081 0.1238 56.37);
+  --scm-graph-4: oklch(0.6916 0.1011 186.79);
+  --scm-graph-5: oklch(0.6787 0.2120 304.40);
   --chart-primary-dim: color-mix(in oklch, var(--chart-primary) 45%, var(--chart-muted));
   --chart-success-dim: color-mix(in oklch, var(--chart-success) 45%, var(--chart-muted));
   --chart-warning-dim: color-mix(in oklch, var(--chart-warning) 45%, var(--chart-muted));
@@ -287,6 +303,14 @@
   --chart-branch-10: oklch(0.72 0.15 80);
   --chart-branch-11: oklch(0.62 0.20 300);
   --chart-branch-12: oklch(0.66 0.14 165);
+  /* VS Code SCM History Graph palette (MIT, okabe-ito-inspired, converted to OKLCH) */
+  --scm-graph-ref: oklch(0.6657 0.1806 254.62);
+  --scm-graph-base: oklch(0.6508 0.1921 43.18);
+  --scm-graph-1: oklch(0.8124 0.1704 76.39);
+  --scm-graph-2: oklch(0.5954 0.2221 357.68);
+  --scm-graph-3: oklch(0.5081 0.1238 56.37);
+  --scm-graph-4: oklch(0.6916 0.1011 186.79);
+  --scm-graph-5: oklch(0.6787 0.2120 304.40);
   --chart-primary-dim: color-mix(in oklch, var(--chart-primary) 45%, var(--chart-muted));
   --chart-success-dim: color-mix(in oklch, var(--chart-success) 45%, var(--chart-muted));
   --chart-warning-dim: color-mix(in oklch, var(--chart-warning) 45%, var(--chart-muted));
@@ -380,6 +404,14 @@
   --chart-branch-10: oklch(0.82 0.14 80);
   --chart-branch-11: oklch(0.74 0.18 300);
   --chart-branch-12: oklch(0.78 0.13 165);
+  /* VS Code SCM History Graph palette (MIT, okabe-ito-inspired, converted to OKLCH) */
+  --scm-graph-ref: oklch(0.6657 0.1806 254.62);
+  --scm-graph-base: oklch(0.6508 0.1921 43.18);
+  --scm-graph-1: oklch(0.8124 0.1704 76.39);
+  --scm-graph-2: oklch(0.5954 0.2221 357.68);
+  --scm-graph-3: oklch(0.5081 0.1238 56.37);
+  --scm-graph-4: oklch(0.6916 0.1011 186.79);
+  --scm-graph-5: oklch(0.6787 0.2120 304.40);
   --chart-primary-dim: color-mix(in oklch, var(--chart-primary) 45%, var(--chart-muted));
   --chart-success-dim: color-mix(in oklch, var(--chart-success) 45%, var(--chart-muted));
   --chart-warning-dim: color-mix(in oklch, var(--chart-warning) 45%, var(--chart-muted));

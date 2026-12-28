@@ -2,17 +2,18 @@ import { useMemo } from "react";
 import { Crosshair, FolderGit2, Lock, TriangleAlert } from "lucide-react";
 import type { GitWorktreeInfo, ProjectGitGraph, ProjectGitPrs, ProjectRecord } from "@noodlecup/domain";
 import {
-  assignGitGraphLanes,
-  branchLaneColors,
   buildWorktreeOverlay,
   groupWorktreesByBranch,
-  laneColorVar,
   matchWorktreeProject,
   pullRequestForBranch,
-  readGitGraphLaneMode,
-  readPinnedBranches,
   type WorktreeOverlayEntry,
 } from "../../../lib/gitGraph.js";
+import {
+  branchColorsFromSwimlanes,
+  buildScmSwimlanes,
+  SCM_GRAPH_BRANCH_COLORS,
+  swimlaneHeadHash,
+} from "../../../lib/scmSwimlanes.js";
 import { compactPath } from "../../../lib/projects.js";
 import { cn } from "../../../lib/cn.js";
 import { Badge } from "../../ui/badge.js";
@@ -157,18 +158,14 @@ export function GitWorktreesPanel({
   const groups = useMemo(() => groupWorktreesByBranch(worktrees), [worktrees]);
 
   const overlayByPath = useMemo(() => {
-    // Same lane computation as the Graph panel (persisted mode + priority
-    // branches incl. the project's pins via its main worktree) so every dot
-    // here matches the exact per-branch lane color in the graph.
-    const mainWorktree = (graph?.worktrees ?? []).find((wt) => wt.isMain);
-    const graphProject = mainWorktree ? matchWorktreeProject(mainWorktree, projects) : null;
-    const pinned = graphProject ? readPinnedBranches(graphProject.id) : [];
+    // Same swimlane computation as the Graph panel so every dot here matches
+    // the exact per-branch graph color in the graph.
     const laneColors = graph
-      ? branchLaneColors(
-          assignGitGraphLanes(graph.commits, pinned, {
-            mode: readGitGraphLaneMode(),
+      ? branchColorsFromSwimlanes(
+          buildScmSwimlanes(graph.commits, {
             currentBranch: graph.currentBranch,
             baseBranch: graph.baseBranch,
+            headHash: swimlaneHeadHash(graph.commits),
           }),
         )
       : new Map<string, string>();
@@ -225,11 +222,11 @@ export function GitWorktreesPanel({
                     style={{
                       backgroundColor:
                         groupEntry?.colorVar ??
-                        laneColorVar(
-                          branch && (graph?.branches ?? []).indexOf(branch) >= 0
+                        SCM_GRAPH_BRANCH_COLORS[
+                          (branch && (graph?.branches ?? []).indexOf(branch) >= 0
                             ? (graph?.branches ?? []).indexOf(branch)
-                            : groupIndex,
-                        ),
+                            : groupIndex) % SCM_GRAPH_BRANCH_COLORS.length
+                        ],
                     }}
                     aria-hidden
                   />

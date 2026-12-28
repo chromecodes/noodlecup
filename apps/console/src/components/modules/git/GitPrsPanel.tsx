@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowRight, Crosshair, ExternalLink, GitPullRequest as GitPullRequestIcon, RefreshCw } from "lucide-react";
 import type { GitPullRequest, ProjectGitPrs, ProjectRecord } from "@noodlecup/domain";
+import { formatRelativeTime } from "../../../lib/gitGraph.js";
 import {
-  assignGitGraphLanes,
-  branchLaneColors,
-  formatRelativeTime,
-  laneColorVar,
-  readGitGraphLaneMode,
-  readPinnedBranches,
-} from "../../../lib/gitGraph.js";
+  branchColorsFromSwimlanes,
+  buildScmSwimlanes,
+  SCM_GRAPH_BRANCH_COLORS,
+  swimlaneHeadHash,
+} from "../../../lib/scmSwimlanes.js";
 import { openExternalUrl } from "../../../lib/desktopBridge.js";
 import { cn } from "../../../lib/cn.js";
 import { Badge } from "../../ui/badge.js";
@@ -68,18 +67,18 @@ export function GitPrsPanel({
   const laneColors = useMemo(
     () =>
       graph
-        ? branchLaneColors(
-            assignGitGraphLanes(graph.commits, readPinnedBranches(project.id), {
-              mode: readGitGraphLaneMode(),
+        ? branchColorsFromSwimlanes(
+            buildScmSwimlanes(graph.commits, {
               currentBranch: graph.currentBranch,
               baseBranch: graph.baseBranch,
+              headHash: swimlaneHeadHash(graph.commits),
             }),
           )
         : new Map<string, string>(),
-    [graph, project.id],
+    [graph],
   );
   const laneFor = (branch: string, fallbackIndex: number): string =>
-    laneColors.get(branch) ?? laneColorVar(fallbackIndex);
+    laneColors.get(branch) ?? SCM_GRAPH_BRANCH_COLORS[Math.abs(fallbackIndex) % SCM_GRAPH_BRANCH_COLORS.length]!;
 
   const counts = useMemo(() => {
     const list = prs?.prs ?? [];

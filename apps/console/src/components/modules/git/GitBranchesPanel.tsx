@@ -3,17 +3,19 @@ import { GitBranch, Pin, PinOff } from "lucide-react";
 import type { GitStatus, ProjectGitGraph, ProjectRecord } from "@noodlecup/domain";
 import { api, ApiError } from "../../../api.js";
 import {
-  assignGitGraphLanes,
-  branchLaneColors,
   groupWorktreesByBranch,
-  laneColorVar,
   pullRequestForBranch,
-  readGitGraphLaneMode,
   readPinnedBranches,
   sortBranchesPinnedFirst,
   worktreeBasename,
   writePinnedBranches,
 } from "../../../lib/gitGraph.js";
+import {
+  branchColorsFromSwimlanes,
+  buildScmSwimlanes,
+  SCM_GRAPH_BRANCH_COLORS,
+  swimlaneHeadHash,
+} from "../../../lib/scmSwimlanes.js";
 import { cn } from "../../../lib/cn.js";
 import { Badge } from "../../ui/badge.js";
 import { Button } from "../../ui/button.js";
@@ -60,15 +62,15 @@ export function GitBranchesPanel({
   const laneColorByBranch = useMemo(
     () =>
       graph
-        ? branchLaneColors(
-            assignGitGraphLanes(graph.commits, pinnedBranches, {
-              mode: readGitGraphLaneMode(),
+        ? branchColorsFromSwimlanes(
+            buildScmSwimlanes(graph.commits, {
               currentBranch: graph.currentBranch,
               baseBranch: graph.baseBranch,
+              headHash: swimlaneHeadHash(graph.commits),
             }),
           )
         : new Map<string, string>(),
-    [graph, pinnedBranches],
+    [graph],
   );
 
   const comparisonByBranch = useMemo(() => {
@@ -155,7 +157,9 @@ export function GitBranchesPanel({
           style={{
             backgroundColor:
               laneColorByBranch.get(branch) ??
-              laneColorVar(branches.indexOf(branch) >= 0 ? branches.indexOf(branch) : index),
+              SCM_GRAPH_BRANCH_COLORS[
+                (branches.indexOf(branch) >= 0 ? branches.indexOf(branch) : index) % SCM_GRAPH_BRANCH_COLORS.length
+              ],
           }}
           aria-hidden
         />
