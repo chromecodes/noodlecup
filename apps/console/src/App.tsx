@@ -1094,6 +1094,10 @@ export function App() {
             items={ws.timeline}
             recordsLength={ws.recordsLength}
             isRunning={ws.isRunning}
+            hasMoreEarlier={ws.hasMoreEarlier}
+            loadingEarlier={ws.loadingEarlier}
+            lazyNotice={ws.lazyNotice}
+            onLoadEarlier={ws.loadEarlierEvents}
             onPermission={async (reqId, decision) => {
               if (ws.activeThreadId) await api.permission(ws.activeThreadId, reqId, decision);
             }}
