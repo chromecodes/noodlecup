@@ -102,3 +102,27 @@ export function getDesktopBridge(): DesktopBridge | null {
 export function hasDesktopBrowser(): boolean {
   return getDesktopBridge() !== null;
 }
+
+/**
+ * Open an `https:` URL externally: desktop bridge first, then a safe
+ * `window.open(..., "_blank", "noopener,noreferrer")` fallback. Non-https
+ * or malformed URLs are refused (`false`) — never handed to the OS/browser.
+ */
+export async function openExternalUrl(url: string): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  try {
+    if (new URL(url).protocol !== "https:") return false;
+  } catch {
+    return false;
+  }
+  const bridge = getDesktopBridge();
+  if (bridge?.window.openExternal) {
+    try {
+      if (await bridge.window.openExternal(url)) return true;
+    } catch {
+      /* fall through to the browser window */
+    }
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+  return true;
+}

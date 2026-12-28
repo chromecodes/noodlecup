@@ -139,3 +139,35 @@ Visual grammar inspired by Git Graph+ (design only, all code written fresh; zero
   to the parent row. Files support List|Tree (`buildFileTree`) with honest `+a/-d` (null → `—`).
 - Domain: additive `GitCommitFileChangeSchema` + `GitCommitDetailSchema` only. Zero hex, zero native
   `<select>`, zero SQL, `runGit()` spawn only.
+
+## Addendum §3 — Branch legends, lineage highlight, worktrees & PRs (2026-12-28)
+
+At-a-glance clarity pass (all data real, all code fresh; baselines §1–§2 + Addendum §2 unchanged):
+
+- **Domain (additive, backwards-compatible):** `GitBranchComparisonSchema` `{branch, baseBranch, ahead, behind}`
+  + optional `baseBranch` / `branchComparisons` on `ProjectGitGraphSchema`; `GitPullRequestSchema` +
+  `ProjectGitPrsSchema` `{available, reason, defaultBranch, prs}`. No DB/SQL changes.
+- **Server (`git-info.ts`, `app.ts`):** real base-branch detection (`origin/HEAD` symbolic ref → existing
+  `main` → `master` → current branch, verified refs only); honest per-branch `ahead`/`behind` vs base via
+  `rev-list --left-right --count <base>...<branch>` capped at 40 branches, included on `getProjectGitGraph()`.
+  Read-only `listProjectPullRequests()` via `spawn("gh", ["pr","list","--state","all","--limit","40","--json",…],{cwd})`
+  (5s timeout, `https:`-only URLs, honest `{available:false, reason}` on missing/unauthenticated/non-GitHub —
+  never fabricated PRs), 60s in-memory cache (`?refresh=1` bypass), route `GET /api/projects/:id/git/prs`.
+  Reuses the `pr-watcher.ts` gh-runner convention (exported `runGhDefault`, arg-array spawn, no shell).
+- **Console helpers (`lib/gitGraph.ts`, pure + tested):** `formatAheadBehind`, `traceBranchLineage` /
+  `traceCommitLineage` (reachable lineage from a branch tip back to the fork/base spine + merge-back commit,
+  cycle-safe bounded walk returning commit/edge sets), `mergeFlowLabel` (real parents/refs only),
+  `buildWorktreeOverlay` (worktree → lane color/SHA/locked/prunable), `orderBranchLegendBranches`.
+- **Graph panel:** compact Branch & Worktree Color Legend under the toolbar (lane-color dot, HEAD/pin,
+  `↑N ↓M` vs base, worktree + PR badges; click toggles lineage focus, hover previews, merge-row hover traces
+  the merged source), symbol key (solid=commit, double-ring=merge, ringed=HEAD, dashed=uncommitted),
+  `LANE_WIDTH=22`, double-ring merge nodes + `Merge` badge + clickable `PR #N merged` badge on real merge
+  commits, `wt: <basename>` pills on worktree commits, worktree strip (collapsible >4, click focuses).
+  Focused lineage illuminates (opacity 1, strokeWidth 2.5); unrelated rows/rails dim to 0.25.
+- **Panels:** `GitBranchesPanel` + `GitWorktreesPanel` reuse the same lane dots, `↑N ↓M vs <base>`, PR badges
+  and worktree indicators; new `GitPrsPanel` (4th `PRs` tab with honest open-count) — state filter pills,
+  `head → base` flow with lane dots, OPEN/MERGED/CLOSED/DRAFT token badges, author/relative time,
+  Focus-in-graph (graph tab + lineage/hash focus) and safe `https:` external open (desktop bridge →
+  `window.open` fallback); honest unavailable empty state.
+- **Constraints:** zero hex/rgb/hsl (OKLCH + `--chart-*` only), zero native `<select>`, zero
+  `window.confirm`, zero SQL, `spawn("git"|"gh", args, {cwd})` only, no held-branch/unrelated-file edits.

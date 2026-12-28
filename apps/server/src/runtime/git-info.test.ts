@@ -515,11 +515,16 @@ import {
   GIT_GRAPH_DEFAULT_LIMIT,
   GIT_GRAPH_MAX_LIMIT,
   GIT_GRAPH_MIN_LIMIT,
+  clearProjectPullRequestCache,
+  detectBaseBranch,
   getProjectGitGraph,
   listGitWorktrees,
+  listProjectPullRequests,
+  parseAheadBehindCounts,
   parseGitLog,
   parseGitRefs,
   parseGitWorktrees,
+  parsePullRequestsFromGh,
 } from "./git-info.js";
 
 describe("parseGitWorktrees", () => {
@@ -761,6 +766,8 @@ describe("getProjectGitGraph", () => {
         branches: [],
         worktrees: [],
         truncated: false,
+        baseBranch: null,
+        branchComparisons: [],
       });
     }
   });
@@ -783,6 +790,155 @@ describe("getProjectGitGraph", () => {
     if (!result.ok) return;
     expect(result.graph.commits).toHaveLength(16);
     expect(result.graph.truncated).toBe(false);
+  });
+});
+
+// ---- Base branch comparisons + pull requests (Addendum §3) ----
+
+describe("branch comparisons vs base branch", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  it("detects main as base and reports honest ahead/behind per branch", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    git(repo, "checkout", "--quiet", "-b", "feature");
+    writeFileSync(join(repo, "f.txt"), "feature\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "feature work");
+    git(repo, "checkout", "--quiet", "main");
+    writeFileSync(join(repo, "m.txt"), "main\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "main work");
+
+    expect(await detectBaseBranch(repo, ["main", "feature"], "feature")).toBe("main");
+
+    const result = await getProjectGitGraph(repo);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.graph.baseBranch).toBe("main");
+    const byBranch = new Map((result.graph.branchComparisons ?? []).map((c) => [c.branch, c]));
+    expect(byBranch.get("main")).toMatchObject({ branch: "main", baseBranch: "main", ahead: 0, behind: 0 });
+    expect(byBranch.get("feature")).toMatchObject({ branch: "feature", baseBranch: "main", ahead: 1, behind: 1 });
+  });
+
+  it("parses rev-list left/right counts and rejects garbage", () => {
+    expect(parseAheadBehindCounts("2 5")).toEqual({ ahead: 5, behind: 2 });
+    expect(parseAheadBehindCounts("0 0")).toEqual({ ahead: 0, behind: 0 });
+    expect(parseAheadBehindCounts("junk")).toBeNull();
+    expect(parseAheadBehindCounts("")).toBeNull();
+    expect(parseAheadBehindCounts("-1 2")).toBeNull();
+  });
+});
+
+describe("parsePullRequestsFromGh + listProjectPullRequests", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    clearProjectPullRequestCache();
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  const ghJson = JSON.stringify([
+    {
+      number: 12,
+      title: "Add thing",
+      state: "OPEN",
+      isDraft: true,
+      headRefName: "feature",
+      baseRefName: "main",
+      url: "https://github.com/o/r/pull/12",
+      mergeCommit: null,
+      author: { login: "ada" },
+      updatedAt: "2026-12-20T00:00:00Z",
+    },
+    {
+      number: 9,
+      title: "Merged work",
+      state: "MERGED",
+      isDraft: false,
+      headRefName: "old",
+      baseRefName: "main",
+      url: "http://github.com/o/r/pull/9",
+      mergeCommit: { oid: "a".repeat(40) },
+      author: "bob",
+      updatedAt: null,
+    },
+    { number: "bad", state: "OPEN" },
+    { number: 3, title: "unknown state", state: "UNKNOWN" },
+  ]);
+
+  it("parses real rows, nulls unsafe URLs, and skips invalid rows", () => {
+    const prs = parsePullRequestsFromGh(ghJson);
+    expect(prs).toHaveLength(2);
+    expect(prs[0]).toEqual({
+      number: 12,
+      title: "Add thing",
+      state: "OPEN",
+      isDraft: true,
+      headRefName: "feature",
+      baseRefName: "main",
+      url: "https://github.com/o/r/pull/12",
+      mergeCommitOid: null,
+      author: "ada",
+      updatedAt: "2026-12-20T00:00:00Z",
+    });
+    // http:// is not https: -> honest null (never handed to the browser/OS).
+    expect(prs[1]).toMatchObject({ number: 9, state: "MERGED", url: null, mergeCommitOid: "a".repeat(40), author: "bob" });
+    expect(parsePullRequestsFromGh("not json")).toEqual([]);
+    expect(parsePullRequestsFromGh("{}")).toEqual([]);
+    expect(parsePullRequestsFromGh("[]")).toEqual([]);
+  });
+
+  it("lists PRs through the injected gh runner with the documented args", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    const seenArgs: string[][] = [];
+    const result = await listProjectPullRequests(repo, {
+      runGh: async (args) => {
+        seenArgs.push(args);
+        return { ok: true, stdout: ghJson };
+      },
+    });
+    expect(seenArgs[0]).toEqual([
+      "pr", "list", "--state", "all", "--limit", "40", "--json",
+      "number,title,state,isDraft,headRefName,baseRefName,url,mergeCommit,author,updatedAt",
+    ]);
+    expect(result.available).toBe(true);
+    expect(result.reason).toBeNull();
+    expect(result.defaultBranch).toBe("main");
+    expect(result.prs).toHaveLength(2);
+  });
+
+  it("reports honest unavailable states for missing gh and unauthenticated sessions", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    const missing = await listProjectPullRequests(repo, {
+      runGh: async () => ({ ok: false, error: "spawn gh ENOENT" }),
+    });
+    expect(missing).toMatchObject({ available: false, prs: [] });
+    expect(missing.reason).toContain("not installed");
+
+    const unauthenticated = await listProjectPullRequests(repo, {
+      refresh: true,
+      runGh: async () => ({ ok: false, error: "gh: authentication required" }),
+    });
+    expect(unauthenticated).toMatchObject({ available: false, prs: [] });
+    expect(unauthenticated.reason).toContain("not authenticated");
+
+    expect(await listProjectPullRequests("")).toMatchObject({ available: false, prs: [] });
+  });
+
+  it("caches for 60s and refresh bypasses the cache", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    let calls = 0;
+    const runGh = async () => {
+      calls += 1;
+      return { ok: true as const, stdout: "[]" };
+    };
+    await listProjectPullRequests(repo, { runGh });
+    await listProjectPullRequests(repo, { runGh });
+    expect(calls).toBe(1);
+    await listProjectPullRequests(repo, { runGh, refresh: true });
+    expect(calls).toBe(2);
   });
 });
 

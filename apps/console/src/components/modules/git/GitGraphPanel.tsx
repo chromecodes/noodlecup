@@ -6,16 +6,28 @@ import { copyToClipboard } from "../../../lib/clipboard.js";
 import {
   assignGitGraphLanes,
   authorInitials,
+  branchLaneColors,
+  buildWorktreeOverlay,
   filterCommits,
+  formatAheadBehind,
   formatRelativeTime,
+  mergeFlowLabel,
+  orderBranchLegendBranches,
+  pullRequestForBranch,
+  pullRequestForMergeCommit,
   readGitGraphStyle,
   readPinnedBranches,
   simplifyGitGraphRows,
+  traceBranchLineage,
+  traceCommitLineage,
+  worktreeBasename,
   writeGitGraphStyle,
   writePinnedBranches,
   type GitGraphRow,
   type GitGraphStyle,
+  type WorktreeOverlayEntry,
 } from "../../../lib/gitGraph.js";
+import { openExternalUrl } from "../../../lib/desktopBridge.js";
 import { cn } from "../../../lib/cn.js";
 import { Badge } from "../../ui/badge.js";
 import { Button } from "../../ui/button.js";
@@ -25,7 +37,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelect
 import { GitCommitDetailPane } from "./GitCommitDetailPane.js";
 import { useGitModule } from "./GitModuleContext.js";
 
-const LANE_WIDTH = 18;
+const LANE_WIDTH = 22;
 const LANE_PAD = 10;
 const ROW_HEIGHT = 28;
 const DOT_RADIUS = 4;
@@ -49,16 +61,45 @@ function angularPath(x1: number, x2: number, midY: number, height: number): stri
   return `M ${x1} ${midY} L ${x1} ${yStart} L ${x1 + sign * chamfer} ${yEnd} L ${x2} ${yEnd} L ${x2} ${height}`;
 }
 
-/** One commit row's lane cell: rails, curves, and the dot, drawn as SVG. */
-function LaneCell({ row, style, isHead, isMerge }: { row: GitGraphRow; style: GitGraphStyle; isHead: boolean; isMerge: boolean }) {
+/**
+ * One commit row's lane cell: rails, curves, and the dot, drawn as SVG.
+ * Under lineage focus, segments on the focused lineage illuminate
+ * (strokeWidth 2.5) and unrelated segments dim to 0.25 opacity. Merge
+ * commits get a double-ring node (outer + inner ring in the lane color).
+ */
+function LaneCell({
+  row,
+  style,
+  isHead,
+  isMerge,
+  focused = false,
+  dimmed = false,
+}: {
+  row: GitGraphRow;
+  style: GitGraphStyle;
+  isHead: boolean;
+  isMerge: boolean;
+  focused?: boolean;
+  dimmed?: boolean;
+}) {
   const height = ROW_HEIGHT;
   const width = LANE_PAD + row.maxLanes * LANE_WIDTH;
   const x = (l: number) => LANE_PAD + l * LANE_WIDTH;
   const midY = height / 2;
-  const hollow = isHead || isMerge;
+  const segStyle = (segment: GitGraphRow["segments"][number]): { strokeWidth: number; opacity: number } => {
+    if (dimmed) return { strokeWidth: 1.5, opacity: 0.25 };
+    if (!focused) return { strokeWidth: 1.5, opacity: 1 };
+    const onLineage =
+      segment.kind === "pass" || segment.kind === "in"
+        ? segment.lane === row.lane
+        : segment.fromLane === row.lane;
+    return onLineage ? { strokeWidth: 2.5, opacity: 1 } : { strokeWidth: 1.5, opacity: 0.25 };
+  };
+  const dotOpacity = dimmed ? 0.25 : 1;
   return (
     <svg aria-hidden className="shrink-0 self-stretch" width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
       {row.segments.map((segment, i) => {
+        const s = segStyle(segment);
         if (segment.kind === "pass" || segment.kind === "in") {
           return (
             <line
@@ -68,7 +109,8 @@ function LaneCell({ row, style, isHead, isMerge }: { row: GitGraphRow; style: Gi
               x2={x(segment.lane)}
               y2={segment.kind === "pass" ? height : midY}
               stroke={segment.colorVar}
-              strokeWidth={1.5}
+              strokeWidth={s.strokeWidth}
+              opacity={s.opacity}
             />
           );
         }
@@ -78,15 +120,21 @@ function LaneCell({ row, style, isHead, isMerge }: { row: GitGraphRow; style: Gi
           style === "angular"
             ? angularPath(x1, x2, midY, height)
             : `M ${x1} ${midY} C ${x1} ${midY + height / 4}, ${x2} ${midY + height / 4}, ${x2} ${height}`;
-        return <path key={i} d={d} fill="none" stroke={segment.colorVar} strokeWidth={1.5} />;
+        return <path key={i} d={d} fill="none" stroke={segment.colorVar} strokeWidth={s.strokeWidth} opacity={s.opacity} />;
       })}
-      {hollow ? (
+      {isMerge ? (
         <>
-          <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill="var(--background)" stroke={row.colorVar} strokeWidth={2} />
-          <circle cx={x(row.lane)} cy={midY} r={1.4} fill={row.colorVar} />
+          <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS + 2.5} fill="var(--background)" stroke={row.colorVar} strokeWidth={1.5} opacity={dotOpacity} />
+          <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill="var(--background)" stroke={row.colorVar} strokeWidth={2} opacity={dotOpacity} />
+          <circle cx={x(row.lane)} cy={midY} r={1.4} fill={row.colorVar} opacity={dotOpacity} />
+        </>
+      ) : isHead ? (
+        <>
+          <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill="var(--background)" stroke={row.colorVar} strokeWidth={2} opacity={dotOpacity} />
+          <circle cx={x(row.lane)} cy={midY} r={1.4} fill={row.colorVar} opacity={dotOpacity} />
         </>
       ) : (
-        <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill={row.colorVar} />
+        <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill={row.colorVar} opacity={dotOpacity} />
       )}
     </svg>
   );
@@ -114,6 +162,7 @@ function BranchPill({
   onCheckout,
   onTogglePin,
   onFilter,
+  onHoverBranch,
 }: {
   branch: string;
   laneColor: string;
@@ -122,6 +171,7 @@ function BranchPill({
   onCheckout: (branch: string) => void;
   onTogglePin: (branch: string) => void;
   onFilter: (branch: string) => void;
+  onHoverBranch?: (branch: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -138,6 +188,10 @@ function BranchPill({
         <MenuTrigger
           aria-label={`Branch ${branch} actions`}
           title={branch}
+          onMouseEnter={() => onHoverBranch?.(branch)}
+          onMouseLeave={() => onHoverBranch?.(null)}
+          onFocus={() => onHoverBranch?.(branch)}
+          onBlur={() => onHoverBranch?.(null)}
           className={cn(
             "inline-flex cursor-pointer items-center gap-1 rounded-full border px-1.5 py-px text-[10px] font-medium whitespace-nowrap transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
             isCurrent
@@ -194,22 +248,20 @@ function RefBadges({
   refs,
   laneColor,
   pinnedBranches,
-  worktreeBranchSet,
-  worktreePathByBranch,
   currentBranch,
   onCheckout,
   onTogglePin,
   onFilter,
+  onHoverBranch,
 }: {
   refs: GitRef[];
   laneColor: string;
   pinnedBranches: ReadonlySet<string>;
-  worktreeBranchSet: ReadonlySet<string>;
-  worktreePathByBranch: ReadonlyMap<string, string>;
   currentBranch: string | null;
   onCheckout: (branch: string) => void;
   onTogglePin: (branch: string) => void;
   onFilter: (branch: string) => void;
+  onHoverBranch?: (branch: string | null) => void;
 }) {
   if (refs.length === 0) return null;
   const ordered = [...refs].sort((a, b) => {
@@ -231,26 +283,17 @@ function RefBadges({
         }
         if (ref.kind === "branch") {
           return (
-            <span key={`branch:${ref.name}`} className="inline-flex items-center gap-1">
-              <BranchPill
-                branch={ref.name}
-                laneColor={laneColor}
-                pinned={pinnedBranches.has(ref.name)}
-                isCurrent={ref.name === currentBranch}
-                onCheckout={onCheckout}
-                onTogglePin={onTogglePin}
-                onFilter={onFilter}
-              />
-              {worktreeBranchSet.has(ref.name) ? (
-                <span
-                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[var(--border-hairline)] px-1.5 py-px text-[10px] text-[var(--muted-foreground)]"
-                  title={`Checked out in worktree ${worktreePathByBranch.get(ref.name) ?? ""}`}
-                >
-                  <FolderGit2 className="h-2.5 w-2.5" aria-hidden />
-                  worktree
-                </span>
-              ) : null}
-            </span>
+            <BranchPill
+              key={`branch:${ref.name}`}
+              branch={ref.name}
+              laneColor={laneColor}
+              pinned={pinnedBranches.has(ref.name)}
+              isCurrent={ref.name === currentBranch}
+              onCheckout={onCheckout}
+              onTogglePin={onTogglePin}
+              onFilter={onFilter}
+              onHoverBranch={onHoverBranch}
+            />
           );
         }
         if (ref.kind === "remote") {
@@ -267,6 +310,40 @@ function RefBadges({
           </Badge>
         );
       })}
+    </span>
+  );
+}
+
+/** Honest ↑ahead (success) / ↓behind (warning) / `=` vs-base badge. */
+export function AheadBehindBadge({ ahead, behind, baseBranch }: { ahead: number; behind: number; baseBranch?: string | null }) {
+  const title = baseBranch
+    ? `${formatAheadBehind(ahead, behind)} vs ${baseBranch} (${ahead} ahead, ${behind} behind)`
+    : `${ahead} ahead, ${behind} behind`;
+  if (ahead === 0 && behind === 0) {
+    return (
+      <span className="shrink-0 font-mono text-[10px] text-[var(--subtle-foreground)]" title={title} aria-label={title}>
+        =
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px]" title={title} aria-label={title}>
+      {ahead > 0 ? <span className="text-[var(--success-text)]">↑{ahead}</span> : null}
+      {behind > 0 ? <span className="text-[var(--warning-text)]">↓{behind}</span> : null}
+    </span>
+  );
+}
+
+/** Outlined worktree pill (`wt: <basename>`) tinted with its lane color. */
+function WorktreePill({ entry }: { entry: WorktreeOverlayEntry }) {
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--surface-selected)] px-1.5 py-px text-[10px] text-[var(--muted-foreground)]"
+      title={`Worktree ${entry.worktree.path}${entry.locked ? " (locked)" : ""}${entry.prunable ? " (prunable)" : ""}`}
+    >
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: entry.colorVar }} aria-hidden />
+      <FolderGit2 className="h-2.5 w-2.5 shrink-0" aria-hidden />
+      <span className="max-w-[110px] truncate font-mono">wt: {worktreeBasename(entry.worktree.path)}</span>
     </span>
   );
 }
@@ -288,7 +365,8 @@ export function GitGraphPanel({
   graph: ProjectGitGraph | null;
   loading: boolean;
 }) {
-  const { graphBranch, setGraphBranch, graphLimit, loadMoreGraph, applyStatus, onError, refresh } = useGitModule();
+  const { graphBranch, setGraphBranch, graphLimit, loadMoreGraph, applyStatus, onError, refresh, prs, graphFocus } =
+    useGitModule();
   const [commitQuery, setCommitQuery] = useState("");
   const [style, setStyle] = useState<GitGraphStyle>(() => readGitGraphStyle());
   const [simplify, setSimplify] = useState(false);
@@ -296,8 +374,13 @@ export function GitGraphPanel({
   const [selectedHash, setSelectedHash] = useState<string | null>(null);
   const [workingDiff, setWorkingDiff] = useState<ProjectGitDiff | null>(null);
   const [workingDiffOpen, setWorkingDiffOpen] = useState(false);
+  const [focusedBranch, setFocusedBranch] = useState<string | null>(null);
+  const [hoverBranch, setHoverBranch] = useState<string | null>(null);
+  const [hoverMergeStartHash, setHoverMergeStartHash] = useState<string | null>(null);
+  const [worktreesExpanded, setWorktreesExpanded] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLLIElement>());
+  const handledFocusNonce = useRef<number | null>(null);
 
   useEffect(() => {
     setPinnedBranches(readPinnedBranches(project.id));
@@ -305,6 +388,10 @@ export function GitGraphPanel({
     setWorkingDiff(null);
     setWorkingDiffOpen(false);
     setCommitQuery("");
+    setFocusedBranch(null);
+    setHoverBranch(null);
+    setHoverMergeStartHash(null);
+    setWorktreesExpanded(false);
   }, [project.id]);
 
   const baseCommits = useMemo(
@@ -328,14 +415,55 @@ export function GitGraphPanel({
     }
     return set;
   }, [graph?.worktrees]);
-  const worktreePathByBranch = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const wt of graph?.worktrees ?? []) {
-      if (wt.branch) map.set(wt.branch, wt.path);
-    }
-    return map;
-  }, [graph?.worktrees]);
   const pinnedSet = useMemo(() => new Set(pinnedBranches), [pinnedBranches]);
+
+  const baseBranch = graph?.baseBranch ?? null;
+  const prList = useMemo(() => prs?.prs ?? [], [prs?.prs]);
+  const laneColorByBranch = useMemo(() => branchLaneColors(rows), [rows]);
+  const comparisonByBranch = useMemo(() => {
+    const map = new Map<string, { ahead: number; behind: number; baseBranch: string }>();
+    for (const comparison of graph?.branchComparisons ?? []) map.set(comparison.branch, comparison);
+    return map;
+  }, [graph?.branchComparisons]);
+  const worktreeOverlay = useMemo(
+    () => buildWorktreeOverlay(graph?.worktrees ?? [], graph?.branches ?? [], laneColorByBranch),
+    [graph?.worktrees, graph?.branches, laneColorByBranch],
+  );
+  const legendBranches = useMemo(() => {
+    const names: string[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      for (const ref of row.commit.refs) {
+        if ((ref.kind === "branch" || ref.kind === "remote") && !seen.has(ref.name)) {
+          seen.add(ref.name);
+          names.push(ref.name);
+        }
+      }
+    }
+    // Local branches that never got a lane (not in the loaded window) still
+    // get a legend chip so their ahead/behind + PR state stay visible.
+    for (const branch of graph?.branches ?? []) {
+      if (!seen.has(branch)) {
+        seen.add(branch);
+        names.push(branch);
+      }
+    }
+    return orderBranchLegendBranches(names, {
+      currentBranch: graph?.currentBranch ?? null,
+      baseBranch,
+      pinnedBranches,
+      worktreeBranches: [...worktreeBranchSet],
+    });
+  }, [rows, graph?.branches, graph?.currentBranch, baseBranch, pinnedBranches, worktreeBranchSet]);
+
+  const lineage = useMemo(() => {
+    if (!graph) return null;
+    if (hoverBranch) return traceBranchLineage(graph.commits, hoverBranch, { baseBranch });
+    if (hoverMergeStartHash) return traceCommitLineage(graph.commits, hoverMergeStartHash, { baseBranch });
+    if (focusedBranch) return traceBranchLineage(graph.commits, focusedBranch, { baseBranch });
+    return null;
+  }, [graph, hoverBranch, hoverMergeStartHash, focusedBranch, baseBranch]);
+  const focusActive = lineage !== null && lineage.commitHashes.size > 0;
 
   const branchItems = useMemo(() => {
     const items = [{ value: "", label: "All branches" }];
@@ -378,6 +506,41 @@ export function GitGraphPanel({
       rowRefs.current.get(hash)?.scrollIntoView({ block: "center", behavior: "smooth" });
     });
   };
+
+  /** Resolve a (possibly short) hash against the loaded commits. */
+  const resolveCommitHash = (hash: string): string | null => {
+    const target = hash.toLowerCase();
+    return graph?.commits.find((c) => c.hash.toLowerCase() === target || c.hash.toLowerCase().startsWith(target))?.hash ?? null;
+  };
+
+  /** Worktree chip click: focus its branch lineage and scroll to its HEAD. */
+  const focusWorktreeEntry = (entry: WorktreeOverlayEntry) => {
+    if (entry.branch) setFocusedBranch(entry.branch);
+    setSimplify(false);
+    setCommitQuery("");
+    const target = (entry.head ? resolveCommitHash(entry.head) : null) ??
+      (entry.branch
+        ? graph?.commits.find((c) => c.refs.some((r) => r.kind === "branch" && r.name === entry.branch))?.hash ?? null
+        : null);
+    if (target) selectAndScroll(target);
+  };
+
+  // Cross-panel focus (PRs tab / Worktrees tab → Graph): set lineage focus
+  // and scroll to the requested commit once its row exists.
+  useEffect(() => {
+    if (!graphFocus || handledFocusNonce.current === graphFocus.nonce) return;
+    if (graphFocus.branch) setFocusedBranch(graphFocus.branch);
+    if (graphFocus.hash) {
+      const target = resolveCommitHash(graphFocus.hash);
+      if (!target) return; // graph still loading / commit outside the window
+      setSimplify(false);
+      handledFocusNonce.current = graphFocus.nonce;
+      selectAndScroll(target);
+    } else {
+      handledFocusNonce.current = graphFocus.nonce;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graphFocus, graph]);
 
   const openWorkingDiff = () => {
     setSelectedHash(null);
@@ -483,6 +646,126 @@ export function GitGraphPanel({
         </span>
       </div>
 
+      <div className="shrink-0 border-b border-[var(--border-hairline)] px-3 py-1.5" aria-label="Branch and worktree color legend">
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="mr-1 text-[10px] font-medium tracking-wide text-[var(--subtle-foreground)] uppercase">
+            Branches{baseBranch ? ` vs ${baseBranch}` : ""}
+          </span>
+          {legendBranches.map((name) => {
+            const comparison = comparisonByBranch.get(name);
+            const pr = pullRequestForBranch(prList, name);
+            const focused = focusedBranch === name;
+            const branchWorktree = worktreeBranchSet.has(name);
+            return (
+              <button
+                key={name}
+                type="button"
+                aria-pressed={focused}
+                title={`${name}${comparison ? ` — ${formatAheadBehind(comparison.ahead, comparison.behind)} vs ${comparison.baseBranch}` : ""}${pr ? ` · PR #${pr.number} (${pr.state})` : ""}${branchWorktree ? " · checked out in a worktree" : ""}. Click to ${focused ? "clear" : "focus"} lineage.`}
+                onClick={() => setFocusedBranch((cur) => (cur === name ? null : name))}
+                onMouseEnter={() => setHoverBranch(name)}
+                onMouseLeave={() => setHoverBranch(null)}
+                onFocus={() => setHoverBranch(name)}
+                onBlur={() => setHoverBranch(null)}
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1 rounded-full border px-1.5 py-px text-[11px] transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+                  focused
+                    ? "border-[var(--surface-selected-border)] bg-[var(--surface-selected)] text-[var(--foreground)]"
+                    : "border-[var(--border-hairline)] bg-[var(--background)] text-[var(--muted-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
+                )}
+              >
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{ backgroundColor: laneColorByBranch.get(name) ?? "var(--chart-primary)" }}
+                  aria-hidden
+                />
+                <span className="max-w-[150px] truncate font-mono">{name}</span>
+                {name === graph.currentBranch ? (
+                  <span className="shrink-0 text-[9px] font-bold text-[var(--primary)]">HEAD</span>
+                ) : null}
+                {pinnedSet.has(name) ? <Pin className="h-2.5 w-2.5 shrink-0" aria-hidden /> : null}
+                {comparison ? <AheadBehindBadge ahead={comparison.ahead} behind={comparison.behind} baseBranch={comparison.baseBranch} /> : null}
+                {branchWorktree ? <FolderGit2 className="h-2.5 w-2.5 shrink-0" aria-hidden /> : null}
+                {pr ? (
+                  <span
+                    className={cn(
+                      "shrink-0 rounded px-1 py-px font-mono text-[9px] font-semibold",
+                      pr.state === "OPEN"
+                        ? "bg-[color-mix(in_oklch,var(--success)_16%,transparent)] text-[var(--success)]"
+                        : pr.state === "MERGED"
+                          ? "bg-[var(--surface-selected)] text-[var(--file-accent)]"
+                          : "bg-[var(--muted)] text-[var(--muted-foreground)]",
+                    )}
+                  >
+                    #{pr.number}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+          {focusedBranch ? (
+            <button
+              type="button"
+              onClick={() => setFocusedBranch(null)}
+              className="inline-flex cursor-pointer items-center gap-0.5 rounded-full px-1.5 py-px text-[10px] text-[var(--muted-foreground)] transition outline-none hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+            >
+              <X className="h-3 w-3" aria-hidden /> clear focus
+            </button>
+          ) : null}
+          <span className="ml-auto hidden items-center gap-2 text-[10px] text-[var(--subtle-foreground)] xl:inline-flex" aria-hidden>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--chart-primary)]" /> commit
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="inline-flex h-2.5 w-2.5 items-center justify-center rounded-full border border-[var(--chart-primary)]">
+                <span className="h-1.5 w-1.5 rounded-full border border-[var(--chart-primary)] bg-[var(--background)]" />
+              </span>{" "}
+              merge
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full border-2 border-[var(--chart-primary)] bg-[var(--background)]" /> HEAD
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-2 w-2 rounded-full border-2 border-dashed border-[var(--chart-primary)] bg-[var(--background)]" /> uncommitted
+            </span>
+            <span>wt: worktree</span>
+            <span>PR #n merged</span>
+          </span>
+        </div>
+        {worktreeOverlay.length > 0 ? (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            <span className="mr-1 text-[10px] font-medium tracking-wide text-[var(--subtle-foreground)] uppercase">Worktrees</span>
+            {(worktreesExpanded || worktreeOverlay.length <= 4 ? worktreeOverlay : worktreeOverlay.slice(0, 4)).map((entry) => (
+              <button
+                key={entry.worktree.path}
+                type="button"
+                title={`${entry.worktree.path} — click to focus in graph`}
+                onClick={() => focusWorktreeEntry(entry)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--background)] px-1.5 py-px text-[10px] text-[var(--muted-foreground)] transition outline-none hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              >
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: entry.colorVar }} aria-hidden />
+                <span className={cn("shrink-0 rounded px-1 font-semibold", entry.isMain ? "bg-[var(--surface-selected)] text-[var(--file-accent)]" : "bg-[var(--muted)] text-[var(--muted-foreground)]")}>
+                  {entry.kind}
+                </span>
+                <span className="max-w-[140px] truncate font-mono">{entry.branch ?? entry.shortHead ?? "bare"}</span>
+                <span className="max-w-[120px] truncate font-mono text-[var(--subtle-foreground)]">{worktreeBasename(entry.worktree.path)}</span>
+                {entry.locked ? <span className="text-[var(--warning-text)]">locked</span> : null}
+                {entry.prunable ? <span className="text-[var(--warning-text)]">prunable</span> : null}
+              </button>
+            ))}
+            {worktreeOverlay.length > 4 ? (
+              <button
+                type="button"
+                onClick={() => setWorktreesExpanded((v) => !v)}
+                className="cursor-pointer rounded-full px-1.5 py-px text-[10px] text-[var(--muted-foreground)] transition outline-none hover:bg-[var(--state-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              >
+                {worktreesExpanded ? "show less" : `+${worktreeOverlay.length - 4} more`}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
       <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
         <div
           className="sticky top-0 z-10 flex items-center border-b border-[var(--border-hairline)] bg-[var(--background)] text-[10px] font-medium tracking-wide text-[var(--subtle-foreground)] uppercase"
@@ -523,6 +806,15 @@ export function GitGraphPanel({
             {visibleRows.map((row, index) => {
               const selected = row.commit.hash === selectedHash;
               const isHead = row.commit.hash === graph.commits[0]?.hash;
+              const isMerge = row.commit.parents.length > 1;
+              const inLineage = focusActive && (lineage?.commitHashes.has(row.commit.hash) ?? false);
+              const mergedPr = pullRequestForMergeCommit(prList, row.commit.hash);
+              const flowLabel = isMerge ? mergeFlowLabel(row.commit, graph.commits) : null;
+              const rowWorktrees = worktreeOverlay.filter(
+                (entry) =>
+                  (entry.head !== null && entry.head.toLowerCase() === row.commit.hash.toLowerCase()) ||
+                  (entry.branch !== null && row.commit.refs.some((r) => r.kind === "branch" && r.name === entry.branch)),
+              );
               return (
                 <li
                   key={row.commit.hash}
@@ -534,6 +826,11 @@ export function GitGraphPanel({
                     setWorkingDiffOpen(false);
                     setSelectedHash(row.commit.hash);
                   }}
+                  onMouseEnter={() => {
+                    if (isMerge) setHoverMergeStartHash(row.commit.parents[1] ?? null);
+                  }}
+                  onMouseLeave={() => setHoverMergeStartHash(null)}
+                  style={focusActive && !inLineage ? { opacity: 0.25 } : undefined}
                   className={cn(
                     "flex h-7 cursor-pointer items-stretch border-b border-[var(--border-hairline)] last:border-b-0",
                     selected
@@ -542,21 +839,48 @@ export function GitGraphPanel({
                         ? "bg-[var(--surface-recessed)] hover:bg-[var(--state-hover)]"
                         : "hover:bg-[var(--state-hover)]",
                   )}
-                  title={row.commit.subject}
+                  title={flowLabel ? `${flowLabel} — ${row.commit.subject}` : row.commit.subject}
                 >
-                  <LaneCell row={row} style={style} isHead={isHead} isMerge={row.commit.parents.length > 1} />
+                  <LaneCell
+                    row={row}
+                    style={style}
+                    isHead={isHead}
+                    isMerge={isMerge}
+                    focused={inLineage}
+                    dimmed={focusActive && !inLineage}
+                  />
                   <span className="flex min-w-0 flex-1 items-center gap-2 px-2">
                     <RefBadges
                       refs={row.commit.refs}
                       laneColor={row.colorVar}
                       pinnedBranches={pinnedSet}
-                      worktreeBranchSet={worktreeBranchSet}
-                      worktreePathByBranch={worktreePathByBranch}
                       currentBranch={graph.currentBranch}
                       onCheckout={checkout}
                       onTogglePin={togglePin}
                       onFilter={(branch) => setGraphBranch(branch)}
+                      onHoverBranch={setHoverBranch}
                     />
+                    {isMerge ? (
+                      <Badge variant="muted" className="shrink-0 rounded-full px-1.5 py-px text-[10px]" title={flowLabel ?? undefined}>
+                        Merge
+                      </Badge>
+                    ) : null}
+                    {mergedPr && mergedPr.state === "MERGED" ? (
+                      <button
+                        type="button"
+                        title={mergedPr.url ? `Open PR #${mergedPr.number}: ${mergedPr.title}` : `PR #${mergedPr.number} merged`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (mergedPr.url) void openExternalUrl(mergedPr.url);
+                        }}
+                        className="inline-flex shrink-0 cursor-pointer items-center rounded-full bg-[color-mix(in_oklch,var(--success)_16%,transparent)] px-1.5 py-px text-[10px] font-semibold text-[var(--success)] transition outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                      >
+                        PR #{mergedPr.number} merged
+                      </button>
+                    ) : null}
+                    {rowWorktrees.map((entry) => (
+                      <WorktreePill key={entry.worktree.path} entry={entry} />
+                    ))}
                     <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--foreground)]">{row.commit.subject}</span>
                   </span>
                   <span className="flex w-[92px] shrink-0 items-center justify-end px-2 text-[11px] text-[var(--muted-foreground)]" title={row.commit.authorDate}>
@@ -602,6 +926,8 @@ export function GitGraphPanel({
         <GitCommitDetailPane
           projectId={project.id}
           hash={selectedHash}
+          commits={graph.commits}
+          prs={prList}
           onClose={() => setSelectedHash(null)}
           onSelectCommit={selectAndScroll}
         />

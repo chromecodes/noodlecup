@@ -2,11 +2,13 @@ import { spawn } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import type {
+  GitBranchComparison,
   GitCommitDetail,
   GitCommitFileChange,
   GitCommitResult,
   GitCommitNode,
   GitDiffFile,
+  GitPullRequest,
   GitPushResult,
   GitRef,
   GitStatus,
@@ -15,7 +17,9 @@ import type {
   ProjectGitDiff,
   ProjectGitGraph,
   ProjectGitInfo,
+  ProjectGitPrs,
 } from "@noodlecup/domain";
+import { runGhDefault, type GhRunner } from "./pr-watcher.js";
 
 const GIT_TIMEOUT_MS = 5000;
 const NOT_A_REPO: ProjectGitInfo = { isGitRepo: false, branch: null, detached: false };
@@ -316,6 +320,8 @@ const NOT_A_REPO_GRAPH: ProjectGitGraph = {
   branches: [],
   worktrees: [],
   truncated: false,
+  baseBranch: null,
+  branchComparisons: [],
 };
 
 export type GitGraphResult = { ok: true; graph: ProjectGitGraph } | { ok: false; error: string };
@@ -468,6 +474,204 @@ export function parseGitLog(raw: string): GitCommitNode[] {
   return commits;
 }
 
+// ---- Base branch + ahead/behind vs base + pull requests (Addendum §3) ----
+
+/** Hard cap on per-branch comparison subprocesses per graph request. */
+export const GIT_BRANCH_COMPARISON_LIMIT = 40;
+
+/**
+ * Detect the real default/base branch — never assumed: the `origin/HEAD`
+ * symbolic-ref target first, then existing local `main`, `master`, then the
+ * current branch. Every candidate is verified against refs that actually
+ * exist (`branches` list, then `rev-parse --verify`); `null` when none check
+ * out (e.g. an empty repo). A remote-only default keeps its `origin/<name>`
+ * form so `rev-list <base>...<branch>` stays honest.
+ */
+export async function detectBaseBranch(
+  rootPath: string,
+  branches: readonly string[],
+  currentBranch: string | null,
+): Promise<string | null> {
+  if (!rootPath) return null;
+  let originCandidate: string | null = null;
+  const symref = await runGit(["-C", rootPath, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], rootPath);
+  if (symref.ok && symref.stdout.includes("/")) {
+    originCandidate = symref.stdout.slice(symref.stdout.indexOf("/") + 1) || null;
+  }
+  const candidates = [originCandidate, "main", "master", currentBranch].filter(
+    (c): c is string => typeof c === "string" && c.length > 0,
+  );
+  for (const candidate of candidates) {
+    if (branches.includes(candidate)) return candidate;
+  }
+  for (const candidate of candidates) {
+    const local = await runGit(["-C", rootPath, "rev-parse", "--verify", "--quiet", `refs/heads/${candidate}`], rootPath);
+    if (local.ok) return candidate;
+  }
+  if (originCandidate) {
+    const remote = await runGit(
+      ["-C", rootPath, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${originCandidate}`],
+      rootPath,
+    );
+    if (remote.ok) return `origin/${originCandidate}`;
+  }
+  return null;
+}
+
+/**
+ * Parse `git rev-list --left-right --count <base>...<branch>` output
+ * (`"<behind> <ahead>"`): left = commits only in base, right = only in the
+ * branch. Pure; `null` on garbage so callers can skip honestly.
+ */
+export function parseAheadBehindCounts(stdout: string): { ahead: number; behind: number } | null {
+  const [leftRaw = "", rightRaw = ""] = stdout.trim().split(/\s+/);
+  const behind = Number.parseInt(leftRaw, 10);
+  const ahead = Number.parseInt(rightRaw, 10);
+  if (!Number.isFinite(ahead) || !Number.isFinite(behind) || ahead < 0 || behind < 0) return null;
+  return { ahead, behind };
+}
+
+/**
+ * Honest per-branch ahead/behind vs `baseBranch`, capped at
+ * `GIT_BRANCH_COMPARISON_LIMIT` branches. Branches whose rev-list fails are
+ * skipped (never reported as 0/0).
+ */
+export async function computeBranchComparisons(
+  rootPath: string,
+  branches: readonly string[],
+  baseBranch: string,
+): Promise<GitBranchComparison[]> {
+  const comparisons: GitBranchComparison[] = [];
+  for (const branch of branches.slice(0, GIT_BRANCH_COMPARISON_LIMIT)) {
+    const res = await runGit(["-C", rootPath, "rev-list", "--left-right", "--count", `${baseBranch}...${branch}`], rootPath);
+    if (!res.ok) continue;
+    const counts = parseAheadBehindCounts(res.stdout);
+    if (!counts) continue;
+    comparisons.push({ branch, baseBranch, ahead: counts.ahead, behind: counts.behind });
+  }
+  return comparisons;
+}
+
+/** `https:`-only URL gate for gh-reported links; anything else becomes `null`. */
+function httpsUrlOrNull(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.trim().length === 0) return null;
+  try {
+    const url = new URL(raw.trim());
+    return url.protocol === "https:" ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse `gh pr list --json …` stdout into normalized `GitPullRequest[]`.
+ * Pure: invalid rows are skipped, unsafe (non-https) URLs degrade to `null`,
+ * and garbage/non-array payloads yield `[]` — never fabricated PRs.
+ */
+export function parsePullRequestsFromGh(stdout: string): GitPullRequest[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const prs: GitPullRequest[] = [];
+  for (const entry of parsed) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const obj = entry as Record<string, unknown>;
+    const number = obj.number;
+    if (typeof number !== "number" || !Number.isInteger(number) || number <= 0) continue;
+    const stateRaw = typeof obj.state === "string" ? obj.state.trim().toUpperCase() : "";
+    if (stateRaw !== "OPEN" && stateRaw !== "MERGED" && stateRaw !== "CLOSED") continue;
+    const mergeCommit = obj.mergeCommit;
+    const mergeCommitOid =
+      typeof mergeCommit === "string" && mergeCommit.trim().length > 0
+        ? mergeCommit.trim()
+        : typeof mergeCommit === "object" && mergeCommit !== null && typeof (mergeCommit as Record<string, unknown>).oid === "string"
+          ? ((mergeCommit as Record<string, unknown>).oid as string).trim() || null
+          : null;
+    const authorRaw = obj.author;
+    const author =
+      typeof authorRaw === "string" && authorRaw.trim().length > 0
+        ? authorRaw.trim()
+        : typeof authorRaw === "object" && authorRaw !== null && typeof (authorRaw as Record<string, unknown>).login === "string"
+          ? ((authorRaw as Record<string, unknown>).login as string).trim() || null
+          : null;
+    prs.push({
+      number,
+      title: typeof obj.title === "string" ? obj.title : "",
+      state: stateRaw,
+      isDraft: obj.isDraft === true,
+      headRefName: typeof obj.headRefName === "string" ? obj.headRefName : "",
+      baseRefName: typeof obj.baseRefName === "string" ? obj.baseRefName : "",
+      url: httpsUrlOrNull(obj.url),
+      mergeCommitOid,
+      author,
+      updatedAt: typeof obj.updatedAt === "string" && obj.updatedAt.trim().length > 0 ? obj.updatedAt : null,
+    });
+  }
+  return prs;
+}
+
+const PR_CACHE_TTL_MS = 60_000;
+const prListCache = new Map<string, { at: number; value: ProjectGitPrs }>();
+
+/** Drop every cached PR list (also the test seam for cache isolation). */
+export function clearProjectPullRequestCache(): void {
+  prListCache.clear();
+}
+
+function prUnavailableReason(error: string): string {
+  if (/not installed|ENOENT/i.test(error)) return "GitHub CLI (gh) is not installed";
+  if (/not a git repository/i.test(error)) return "not a git repository";
+  if (/auth|login|401|403|credential/i.test(error)) return "gh is not authenticated (run `gh auth login`)";
+  const firstLine = error.split(/\r?\n/)[0]?.trim() ?? "";
+  return firstLine.length > 0 ? firstLine.slice(0, 300) : "gh pr list failed";
+}
+
+/**
+ * Real pull requests for a project root via the GitHub CLI, reusing the
+ * `pr-watcher.ts` gh-runner convention (`spawn("gh", args, { cwd })`, arg
+ * array only) with a 5s timeout. Missing `gh`, unauthenticated sessions, and
+ * non-GitHub repos return honest `{ available: false, reason, prs: [] }`.
+ * Results (including honest failures) cache for 60s per root; `refresh`
+ * bypasses the cache.
+ */
+export async function listProjectPullRequests(
+  rootPath: string,
+  opts: { refresh?: boolean; runGh?: GhRunner; now?: () => number } = {},
+): Promise<ProjectGitPrs> {
+  if (!rootPath) return { available: false, reason: "project root missing", defaultBranch: null, prs: [] };
+  const now = opts.now ?? (() => Date.now());
+  const cacheKey = rootPath;
+  if (opts.refresh !== true) {
+    const cached = prListCache.get(cacheKey);
+    if (cached && now() - cached.at < PR_CACHE_TTL_MS) return cached.value;
+  }
+
+  const branchesResult = await listProjectGitBranches(rootPath);
+  const baseBranch = await detectBaseBranch(rootPath, branchesResult.branches, branchesResult.currentBranch);
+  const runGh: GhRunner =
+    opts.runGh ?? ((args) => runGhDefault(args, { cwd: rootPath, timeoutMs: 5000 }));
+  const res = await runGh([
+    "pr",
+    "list",
+    "--state",
+    "all",
+    "--limit",
+    "40",
+    "--json",
+    "number,title,state,isDraft,headRefName,baseRefName,url,mergeCommit,author,updatedAt",
+  ]);
+
+  const value: ProjectGitPrs = res.ok
+    ? { available: true, reason: null, defaultBranch: baseBranch, prs: parsePullRequestsFromGh(res.stdout) }
+    : { available: false, reason: prUnavailableReason(res.error), defaultBranch: baseBranch, prs: [] };
+  prListCache.set(cacheKey, { at: now(), value });
+  return value;
+}
+
 /**
  * Full history graph for a project root: topo-ordered commit nodes (newest
  * first), local branches, and worktrees. With `branch` set, only commits
@@ -518,6 +722,10 @@ export async function getProjectGitGraph(
 
   const branchesResult = await listProjectGitBranches(rootPath);
   const worktrees = await listGitWorktrees(rootPath);
+  const baseBranch = await detectBaseBranch(rootPath, branchesResult.branches, branchesResult.currentBranch);
+  const branchComparisons = baseBranch
+    ? await computeBranchComparisons(rootPath, branchesResult.branches, baseBranch)
+    : [];
 
   // `%D` alone cannot tell a slashed local branch (`feature/x`) from a remote
   // ref (`origin/main`); the real branch list can. Data-driven correction,
@@ -540,6 +748,8 @@ export async function getProjectGitGraph(
       branches: branchesResult.branches,
       worktrees,
       truncated,
+      baseBranch,
+      branchComparisons,
     },
   };
 }

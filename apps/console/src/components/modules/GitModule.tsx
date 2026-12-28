@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { GitBranch, RefreshCw } from "lucide-react";
-import type { GitStatus, ProjectGitGraph } from "@noodlecup/domain";
+import type { GitStatus, ProjectGitGraph, ProjectGitPrs, GitWorktreeInfo } from "@noodlecup/domain";
 import { api } from "../../api.js";
 import { compactPath } from "../../lib/projects.js";
 import { filterGitProjects, partitionGitProjects } from "../../lib/gitGraph.js";
@@ -10,6 +10,7 @@ import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { GitBranchesPanel } from "./git/GitBranchesPanel.js";
 import { GitGraphPanel } from "./git/GitGraphPanel.js";
+import { GitPrsPanel } from "./git/GitPrsPanel.js";
 import { GitWorktreesPanel } from "./git/GitWorktreesPanel.js";
 import {
   GitContext,
@@ -18,6 +19,7 @@ import {
   type GitModuleCtx,
   type GitModuleState,
   type GitPanelId,
+  type GraphFocusRequest,
 } from "./git/GitModuleContext.js";
 
 export { GIT_PANELS } from "./git/GitModuleContext.js";
@@ -42,6 +44,9 @@ export function GitModuleProvider({ children, ctx }: { children: ReactNode; ctx:
   const [graphLoading, setGraphLoading] = useState(false);
   const [graphBranch, setGraphBranchState] = useState("");
   const [graphLimit, setGraphLimit] = useState(80);
+  const [prs, setPrs] = useState<ProjectGitPrs | null>(null);
+  const [prsLoading, setPrsLoading] = useState(false);
+  const [graphFocus, setGraphFocus] = useState<GraphFocusRequest | null>(null);
 
   const setGraphBranch = useCallback((branch: string) => {
     setGraphBranchState(branch);
@@ -140,6 +145,50 @@ export function GitModuleProvider({ children, ctx }: { children: ReactNode; ctx:
     };
   }, [selectedProjectId, graphBranch, graphLimit]);
 
+  const refreshPrs = useCallback(
+    async (force = false) => {
+      if (selectedProjectId === null) return;
+      setPrsLoading(true);
+      try {
+        setPrs(await api.projectGitPrs(selectedProjectId, { refresh: force }));
+      } catch (e) {
+        setPrs({ available: false, reason: errText(e), defaultBranch: null, prs: [] });
+      } finally {
+        setPrsLoading(false);
+      }
+    },
+    [selectedProjectId],
+  );
+
+  // Load the selected project's real PRs (server caches 60s; honest unavailable otherwise).
+  useEffect(() => {
+    if (selectedProjectId === null) {
+      setPrs(null);
+      return;
+    }
+    let cancelled = false;
+    setPrs(null);
+    setPrsLoading(true);
+    void (async () => {
+      try {
+        const result = await api.projectGitPrs(selectedProjectId);
+        if (!cancelled) setPrs(result);
+      } catch (e) {
+        if (!cancelled) setPrs({ available: false, reason: errText(e), defaultBranch: null, prs: [] });
+      } finally {
+        if (!cancelled) setPrsLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProjectId]);
+
+  const requestGraphFocus = useCallback((focus: { branch?: string | null; hash?: string | null }) => {
+    setGraphFocus((cur) => ({ branch: focus.branch ?? null, hash: focus.hash ?? null, nonce: (cur?.nonce ?? 0) + 1 }));
+    setView("graph");
+  }, []);
+
   const refresh = useCallback(async () => {
     const projects = projectsRef.current;
     setLoadingStatuses(true);
@@ -156,18 +205,21 @@ export function GitModuleProvider({ children, ctx }: { children: ReactNode; ctx:
             branch: graphBranch.length > 0 ? graphBranch : undefined,
           }),
         );
+        await refreshPrs(true);
       }
     } catch (e) {
       onErrorRef.current?.(errText(e));
     } finally {
       setLoadingStatuses(false);
     }
-  }, [selectedProjectId, graphBranch, graphLimit]);
+  }, [selectedProjectId, graphBranch, graphLimit, refreshPrs]);
 
   const selectProject = useCallback((id: string) => {
     setSelectedProjectId(id);
     setGraphBranchState("");
     setGraphLimit(80);
+    setPrs(null);
+    setGraphFocus(null);
   }, []);
 
   const state: GitModuleState = useMemo(
@@ -187,6 +239,11 @@ export function GitModuleProvider({ children, ctx }: { children: ReactNode; ctx:
       setGraphBranch,
       graphLimit,
       loadMoreGraph,
+      prs,
+      prsLoading,
+      refreshPrs,
+      graphFocus,
+      requestGraphFocus,
       applyStatus,
       startNewThread: ctx.startNewThread,
       onError: ctx.onError,
@@ -208,6 +265,11 @@ export function GitModuleProvider({ children, ctx }: { children: ReactNode; ctx:
       setGraphBranch,
       graphLimit,
       loadMoreGraph,
+      prs,
+      prsLoading,
+      refreshPrs,
+      graphFocus,
+      requestGraphFocus,
       applyStatus,
       refresh,
     ],
@@ -345,8 +407,9 @@ export function GitNavSlot() {
 
 /** Workspace header: title + live branch checkout + view tabs + refresh. */
 export function GitWorkspaceHeaderSlot() {
-  const { projects, statuses, selectedProjectId, view, setView, refresh, loadingStatuses, applyStatus, onError } =
+  const { projects, statuses, selectedProjectId, view, setView, refresh, loadingStatuses, applyStatus, onError, prs } =
     useGitModule();
+  const openPrCount = prs?.available ? prs.prs.filter((pr) => pr.state === "OPEN").length : 0;
   const project = projects.find((p) => p.id === selectedProjectId) ?? null;
   const status = selectedProjectId !== null ? (statuses[selectedProjectId] ?? null) : null;
 
@@ -384,6 +447,9 @@ export function GitWorkspaceHeaderSlot() {
             )}
           >
             {panel.label}
+            {panel.id === "prs" && prs?.available === true ? (
+              <span className="ml-1 font-mono text-[10px] text-[var(--muted-foreground)]">({openPrCount} open)</span>
+            ) : null}
           </button>
         ))}
         <Button variant="ghost" size="icon-sm" onClick={() => void refresh()} aria-label="Refresh git data">
@@ -396,7 +462,8 @@ export function GitWorkspaceHeaderSlot() {
 
 /** Workspace body: the active panel (Graph / Branches / Worktrees). */
 export function GitWorkspaceSlot() {
-  const { projects, statuses, selectedProjectId, view, graph, graphLoading, startNewThread } = useGitModule();
+  const { projects, statuses, selectedProjectId, view, graph, graphLoading, startNewThread, prs, requestGraphFocus } =
+    useGitModule();
   const project = projects.find((p) => p.id === selectedProjectId) ?? null;
   const status = selectedProjectId !== null ? (statuses[selectedProjectId] ?? null) : null;
 
@@ -434,8 +501,16 @@ export function GitWorkspaceSlot() {
         worktrees={graph?.worktrees ?? []}
         loading={graphLoading}
         startNewThread={startNewThread}
+        graph={graph}
+        prs={prs}
+        onFocusWorktree={(worktree: GitWorktreeInfo) =>
+          requestGraphFocus({ branch: worktree.branch, hash: worktree.head })
+        }
       />
     );
+  }
+  if (view === "prs") {
+    return <GitPrsPanel project={project} prs={prs} loading={graphLoading} />;
   }
   return <GitGraphPanel project={project} status={status} graph={graph} loading={graphLoading} />;
 }

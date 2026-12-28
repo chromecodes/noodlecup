@@ -235,6 +235,42 @@ export const GitWorktreeInfoSchema = z.object({
 });
 export type GitWorktreeInfo = z.infer<typeof GitWorktreeInfoSchema>;
 
+/** Honest ahead/behind counts of one local branch relative to the base branch. */
+export const GitBranchComparisonSchema = z.object({
+  branch: z.string(),
+  baseBranch: z.string(),
+  ahead: z.number(),
+  behind: z.number(),
+});
+export type GitBranchComparison = z.infer<typeof GitBranchComparisonSchema>;
+
+/** One real pull request as reported by `gh pr list` (never fabricated server-side). */
+export const GitPullRequestSchema = z.object({
+  number: z.number(),
+  title: z.string(),
+  state: z.enum(["OPEN", "MERGED", "CLOSED"]),
+  isDraft: z.boolean(),
+  headRefName: z.string(),
+  baseRefName: z.string(),
+  url: z.string().nullable(),
+  mergeCommitOid: z.string().nullable(),
+  author: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+});
+export type GitPullRequest = z.infer<typeof GitPullRequestSchema>;
+
+/**
+ * Pull-request list for a project root. `available: false` carries an honest
+ * `reason` (gh missing, unauthenticated, non-GitHub repo, …) and `prs: []`.
+ */
+export const ProjectGitPrsSchema = z.object({
+  available: z.boolean(),
+  reason: z.string().nullable(),
+  defaultBranch: z.string().nullable(),
+  prs: z.array(GitPullRequestSchema),
+});
+export type ProjectGitPrs = z.infer<typeof ProjectGitPrsSchema>;
+
 /**
  * Full history graph for a project root: topo-ordered commit nodes, local
  * branches, and linked worktrees. Non-git or missing paths report
@@ -249,6 +285,10 @@ export const ProjectGitGraphSchema = z.object({
   branches: z.array(z.string()),
   worktrees: z.array(GitWorktreeInfoSchema),
   truncated: z.boolean(),
+  /** Detected real default/base branch (`origin/HEAD` → `main` → `master` → current); absent on old payloads. */
+  baseBranch: z.string().nullable().optional(),
+  /** Per-branch ahead/behind vs `baseBranch` (capped server-side); absent when unavailable. */
+  branchComparisons: z.array(GitBranchComparisonSchema).optional(),
 });
 export type ProjectGitGraph = z.infer<typeof ProjectGitGraphSchema>;
 

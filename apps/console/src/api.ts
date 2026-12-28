@@ -101,6 +101,7 @@ import type {
   ProjectGitDiff,
   ProjectGitGraph,
   ProjectGitInfo,
+  ProjectGitPrs,
   ProjectGitBranches,
   PatchCalendarEventInput,
   ProjectGraph,
@@ -376,6 +377,12 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectId)}/git/graph${qs ? `?${qs}` : ""}`,
     );
   },
+  /** Real pull requests via `gh` (honest `available:false` when gh/repo can't answer). */
+  projectGitPrs: (projectId: string, opts?: { refresh?: boolean }) =>
+    req<ProjectGitPrs>(
+      "GET",
+      `/api/projects/${encodeURIComponent(projectId)}/git/prs${opts?.refresh ? "?refresh=1" : ""}`,
+    ),
   /** One commit's full detail: parents, refs, changed files, bounded patch. */
   projectGitCommitDetail: (projectId: string, hash: string) =>
     req<GitCommitDetail>(
