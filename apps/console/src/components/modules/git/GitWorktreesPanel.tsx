@@ -9,6 +9,8 @@ import {
   laneColorVar,
   matchWorktreeProject,
   pullRequestForBranch,
+  readGitGraphLaneMode,
+  readPinnedBranches,
   type WorktreeOverlayEntry,
 } from "../../../lib/gitGraph.js";
 import { compactPath } from "../../../lib/projects.js";
@@ -155,10 +157,24 @@ export function GitWorktreesPanel({
   const groups = useMemo(() => groupWorktreesByBranch(worktrees), [worktrees]);
 
   const overlayByPath = useMemo(() => {
-    const laneColors = graph ? branchLaneColors(assignGitGraphLanes(graph.commits)) : new Map<string, string>();
+    // Same lane computation as the Graph panel (persisted mode + priority
+    // branches incl. the project's pins via its main worktree) so every dot
+    // here matches the exact per-branch lane color in the graph.
+    const mainWorktree = (graph?.worktrees ?? []).find((wt) => wt.isMain);
+    const graphProject = mainWorktree ? matchWorktreeProject(mainWorktree, projects) : null;
+    const pinned = graphProject ? readPinnedBranches(graphProject.id) : [];
+    const laneColors = graph
+      ? branchLaneColors(
+          assignGitGraphLanes(graph.commits, pinned, {
+            mode: readGitGraphLaneMode(),
+            currentBranch: graph.currentBranch,
+            baseBranch: graph.baseBranch,
+          }),
+        )
+      : new Map<string, string>();
     const overlay = buildWorktreeOverlay(worktrees, graph?.branches ?? [], laneColors);
     return new Map(overlay.map((entry) => [entry.worktree.path, entry] as const));
-  }, [graph, worktrees]);
+  }, [graph, worktrees, projects]);
 
   const comparisonByBranch = useMemo(() => {
     const map = new Map<string, { ahead: number; behind: number; baseBranch: string }>();
@@ -206,7 +222,15 @@ export function GitWorktreesPanel({
                 >
                   <span
                     className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: groupEntry?.colorVar ?? laneColorVar(groupIndex) }}
+                    style={{
+                      backgroundColor:
+                        groupEntry?.colorVar ??
+                        laneColorVar(
+                          branch && (graph?.branches ?? []).indexOf(branch) >= 0
+                            ? (graph?.branches ?? []).indexOf(branch)
+                            : groupIndex,
+                        ),
+                    }}
                     aria-hidden
                   />
                   <span className="min-w-0 flex-1 truncate">{branch ?? "detached / bare"}</span>

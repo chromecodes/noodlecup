@@ -11,18 +11,25 @@ import {
   filterCommits,
   formatAheadBehind,
   formatRelativeTime,
+  laneBranchLabels,
+  laneColorVar,
   mergeFlowLabel,
   orderBranchLegendBranches,
   pullRequestForBranch,
   pullRequestForMergeCommit,
+  readGitGraphLaneMode,
   readGitGraphStyle,
   readPinnedBranches,
+  segmentOnLineage,
   simplifyGitGraphRows,
   traceBranchLineage,
   traceCommitLineage,
   worktreeBasename,
+  writeGitGraphLaneMode,
   writeGitGraphStyle,
   writePinnedBranches,
+  type BranchLineage,
+  type GitGraphLaneMode,
   type GitGraphRow,
   type GitGraphStyle,
   type WorktreeOverlayEntry,
@@ -74,6 +81,8 @@ function LaneCell({
   isMerge,
   focused = false,
   dimmed = false,
+  lineage = null,
+  laneLabels,
 }: {
   row: GitGraphRow;
   style: GitGraphStyle;
@@ -81,6 +90,8 @@ function LaneCell({
   isMerge: boolean;
   focused?: boolean;
   dimmed?: boolean;
+  lineage?: BranchLineage | null;
+  laneLabels?: ReadonlyMap<number, string>;
 }) {
   const height = ROW_HEIGHT;
   const width = LANE_PAD + row.maxLanes * LANE_WIDTH;
@@ -88,6 +99,9 @@ function LaneCell({
   const midY = height / 2;
   const segStyle = (segment: GitGraphRow["segments"][number]): { strokeWidth: number; opacity: number } => {
     if (dimmed) return { strokeWidth: 1.5, opacity: 0.25 };
+    // Exact lineage membership (Addendum §4): curves by their traced parent
+    // edge, pass/in rails by the commit they land on — never by lane number.
+    if (lineage) return segmentOnLineage(segment, lineage) ? { strokeWidth: 2.5, opacity: 1 } : { strokeWidth: 1.5, opacity: 0.25 };
     if (!focused) return { strokeWidth: 1.5, opacity: 1 };
     const onLineage =
       segment.kind === "pass" || segment.kind === "in"
@@ -96,10 +110,21 @@ function LaneCell({
     return onLineage ? { strokeWidth: 2.5, opacity: 1 } : { strokeWidth: 1.5, opacity: 0.25 };
   };
   const dotOpacity = dimmed ? 0.25 : 1;
+  const laneLabel = laneLabels?.get(row.lane) ?? row.branchName ?? undefined;
+  const segmentLabel = (segment: GitGraphRow["segments"][number]): string | undefined =>
+    segment.branchName ?? laneLabels?.get(segment.lane) ?? undefined;
   return (
-    <svg aria-hidden className="shrink-0 self-stretch" width={width} height={height} viewBox={`0 0 ${width} ${height}`}>
+    <svg
+      aria-hidden
+      className="shrink-0 self-stretch"
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      data-branch={laneLabel}
+    >
       {row.segments.map((segment, i) => {
         const s = segStyle(segment);
+        const label = segmentLabel(segment);
         if (segment.kind === "pass" || segment.kind === "in") {
           return (
             <line
@@ -111,7 +136,9 @@ function LaneCell({
               stroke={segment.colorVar}
               strokeWidth={s.strokeWidth}
               opacity={s.opacity}
-            />
+            >
+              {label ? <title>{label}</title> : null}
+            </line>
           );
         }
         const x1 = x(segment.fromLane);
@@ -120,21 +147,31 @@ function LaneCell({
           style === "angular"
             ? angularPath(x1, x2, midY, height)
             : `M ${x1} ${midY} C ${x1} ${midY + height / 4}, ${x2} ${midY + height / 4}, ${x2} ${height}`;
-        return <path key={i} d={d} fill="none" stroke={segment.colorVar} strokeWidth={s.strokeWidth} opacity={s.opacity} />;
+        return (
+          <path key={i} d={d} fill="none" stroke={segment.colorVar} strokeWidth={s.strokeWidth} opacity={s.opacity}>
+            {label ? <title>{label}</title> : null}
+          </path>
+        );
       })}
       {isMerge ? (
         <>
           <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS + 2.5} fill="var(--background)" stroke={row.colorVar} strokeWidth={1.5} opacity={dotOpacity} />
-          <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill="var(--background)" stroke={row.colorVar} strokeWidth={2} opacity={dotOpacity} />
+          <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill="var(--background)" stroke={row.colorVar} strokeWidth={2} opacity={dotOpacity}>
+            {laneLabel ? <title>{laneLabel}</title> : null}
+          </circle>
           <circle cx={x(row.lane)} cy={midY} r={1.4} fill={row.colorVar} opacity={dotOpacity} />
         </>
       ) : isHead ? (
         <>
-          <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill="var(--background)" stroke={row.colorVar} strokeWidth={2} opacity={dotOpacity} />
+          <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill="var(--background)" stroke={row.colorVar} strokeWidth={2} opacity={dotOpacity}>
+            {laneLabel ? <title>{laneLabel}</title> : null}
+          </circle>
           <circle cx={x(row.lane)} cy={midY} r={1.4} fill={row.colorVar} opacity={dotOpacity} />
         </>
       ) : (
-        <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill={row.colorVar} opacity={dotOpacity} />
+        <circle cx={x(row.lane)} cy={midY} r={DOT_RADIUS} fill={row.colorVar} opacity={dotOpacity}>
+          {laneLabel ? <title>{laneLabel}</title> : null}
+        </circle>
       )}
     </svg>
   );
@@ -369,6 +406,7 @@ export function GitGraphPanel({
     useGitModule();
   const [commitQuery, setCommitQuery] = useState("");
   const [style, setStyle] = useState<GitGraphStyle>(() => readGitGraphStyle());
+  const [laneMode, setLaneMode] = useState<GitGraphLaneMode>(() => readGitGraphLaneMode());
   const [simplify, setSimplify] = useState(false);
   const [pinnedBranches, setPinnedBranches] = useState<string[]>(() => readPinnedBranches(project.id));
   const [selectedHash, setSelectedHash] = useState<string | null>(null);
@@ -398,7 +436,16 @@ export function GitGraphPanel({
     () => (graph && simplify ? simplifyGitGraphRows(graph.commits) : (graph?.commits ?? [])),
     [graph, simplify],
   );
-  const rows = useMemo(() => assignGitGraphLanes(baseCommits, pinnedBranches), [baseCommits, pinnedBranches]);
+  const rows = useMemo(
+    () =>
+      assignGitGraphLanes(baseCommits, pinnedBranches, {
+        mode: laneMode,
+        currentBranch: graph?.currentBranch ?? null,
+        baseBranch: graph?.baseBranch ?? null,
+      }),
+    [baseCommits, pinnedBranches, laneMode, graph?.currentBranch, graph?.baseBranch],
+  );
+  const laneLabels = useMemo(() => laneBranchLabels(rows), [rows]);
   const visibleRows = useMemo(() => {
     if (commitQuery.trim().length === 0) return rows;
     const matched = filterCommits(baseCommits, commitQuery);
@@ -471,7 +518,13 @@ export function GitGraphPanel({
     return items;
   }, [graph?.branches]);
 
+  // maxLanes is now the final global span on every row (Addendum §4), so this
+  // one width sizes the header, the uncommitted cell, and every lane SVG alike.
   const graphColWidth = LANE_PAD + Math.max(1, rows[0]?.maxLanes ?? 1) * LANE_WIDTH;
+  // Bounded horizontal scroll: text columns keep their widths
+  // (Description ≥180, Date 92, Author 150, Commit 84) and scroll instead
+  // of crushing when a dense repo needs 30+ separate lanes.
+  const graphMinWidth = graphColWidth + 180 + 92 + 150 + 84;
   const headRow = rows[0] ?? null;
 
   const togglePin = (branch: string) => {
@@ -497,6 +550,11 @@ export function GitGraphPanel({
   const changeStyle = (next: GitGraphStyle) => {
     setStyle(next);
     writeGitGraphStyle(next);
+  };
+
+  const changeLaneMode = (next: GitGraphLaneMode) => {
+    setLaneMode(next);
+    writeGitGraphLaneMode(next);
   };
 
   const selectAndScroll = (hash: string) => {
@@ -627,6 +685,25 @@ export function GitGraphPanel({
             </Button>
           ))}
         </span>
+        <span
+          className="inline-flex overflow-hidden rounded-md border border-[var(--border-hairline)]"
+          role="group"
+          aria-label="Graph lane layout"
+          title="Separate: every branch gets its own lane. Compact: reuse lanes to stay narrow."
+        >
+          {(["separate", "compact"] as const).map((m) => (
+            <Button
+              key={m}
+              variant={laneMode === m ? "secondary" : "ghost"}
+              size="xs"
+              className={cn("rounded-none border-0 capitalize", laneMode === m && "bg-[var(--surface-selected)]")}
+              aria-pressed={laneMode === m}
+              onClick={() => changeLaneMode(m)}
+            >
+              <span>{m}</span>
+            </Button>
+          ))}
+        </span>
         <Button
           variant={simplify ? "secondary" : "ghost"}
           size="xs"
@@ -676,7 +753,10 @@ export function GitGraphPanel({
               >
                 <span
                   className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: laneColorByBranch.get(name) ?? "var(--chart-primary)" }}
+                  style={{
+                    backgroundColor:
+                      laneColorByBranch.get(name) ?? laneColorVar(Math.max(0, (graph?.branches ?? []).indexOf(name))),
+                  }}
                   aria-hidden
                 />
                 <span className="max-w-[150px] truncate font-mono">{name}</span>
@@ -766,7 +846,8 @@ export function GitGraphPanel({
         ) : null}
       </div>
 
-      <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto">
+        <div style={{ minWidth: graphMinWidth }}>
         <div
           className="sticky top-0 z-10 flex items-center border-b border-[var(--border-hairline)] bg-[var(--background)] text-[10px] font-medium tracking-wide text-[var(--subtle-foreground)] uppercase"
           aria-hidden
@@ -774,7 +855,7 @@ export function GitGraphPanel({
           <span className="shrink-0 px-2" style={{ width: graphColWidth }}>
             Graph
           </span>
-          <span className="min-w-0 flex-1 px-2">Description</span>
+          <span className="min-w-[180px] flex-1 px-2">Description</span>
           <span className="w-[92px] shrink-0 px-2 text-right">Date</span>
           <span className="w-[150px] shrink-0 px-2">Author</span>
           <span className="w-[84px] shrink-0 px-2 text-right">Commit</span>
@@ -848,6 +929,8 @@ export function GitGraphPanel({
                     isMerge={isMerge}
                     focused={inLineage}
                     dimmed={focusActive && !inLineage}
+                    lineage={focusActive ? lineage : null}
+                    laneLabels={laneLabels}
                   />
                   <span className="flex min-w-0 flex-1 items-center gap-2 px-2">
                     <RefBadges
@@ -920,6 +1003,7 @@ export function GitGraphPanel({
             Loading older commits…
           </div>
         ) : null}
+        </div>
       </div>
 
       {selectedHash && !workingDiffOpen ? (

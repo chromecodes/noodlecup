@@ -6,6 +6,8 @@ import {
   branchLaneColors,
   formatRelativeTime,
   laneColorVar,
+  readGitGraphLaneMode,
+  readPinnedBranches,
 } from "../../../lib/gitGraph.js";
 import { openExternalUrl } from "../../../lib/desktopBridge.js";
 import { cn } from "../../../lib/cn.js";
@@ -64,8 +66,17 @@ export function GitPrsPanel({
   }, [project.id]);
 
   const laneColors = useMemo(
-    () => (graph ? branchLaneColors(assignGitGraphLanes(graph.commits)) : new Map<string, string>()),
-    [graph],
+    () =>
+      graph
+        ? branchLaneColors(
+            assignGitGraphLanes(graph.commits, readPinnedBranches(project.id), {
+              mode: readGitGraphLaneMode(),
+              currentBranch: graph.currentBranch,
+              baseBranch: graph.baseBranch,
+            }),
+          )
+        : new Map<string, string>(),
+    [graph, project.id],
   );
   const laneFor = (branch: string, fallbackIndex: number): string =>
     laneColors.get(branch) ?? laneColorVar(fallbackIndex);
