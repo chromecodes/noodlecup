@@ -4436,6 +4436,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   // Recover any tickets that were open/in_progress/verifying before restart
   // using SQLite state alone (blueprint §5.10). Fire-and-forget: boot never blocks.
   void orchestrator.resumePending().catch(() => undefined);
+  // Auto-resume top-level threads and subagents left running when the app closed.
+  void sessionManager.resumeRunningThreads().catch(() => undefined);
 
   return {
     app,

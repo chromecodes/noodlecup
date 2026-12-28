@@ -24,6 +24,11 @@ import {
   resolvePendingOnPatchError,
   resolvePendingOnPatchSuccess,
 } from "../lib/threadReadState.js";
+import {
+  readLastActiveThreadId,
+  resolveRestoredThreadId,
+  writeLastActiveThreadId,
+} from "../lib/workspacePrefs.js";
 
 export type WsState = "connecting" | "open" | "closed";
 
@@ -36,7 +41,8 @@ export function useWorkspace() {
   const [profiles, setProfiles] = useState<ProfileRecord[]>([]);
   const [threads, setThreads] = useState<ThreadRecord[]>([]);
   const [harnesses, setHarnesses] = useState<HarnessInfo[]>([]);
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => readLastActiveThreadId());
+  const hasLoadedThreadsRef = useRef(false);
   const [records, setRecords] = useState<ThreadEventRecord[]>([]);
   const [lazyMeta, setLazyMeta] = useState<LazyEventsMeta | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -85,7 +91,8 @@ export function useWorkspace() {
       setProfiles(prs);
       setThreads(reconcileThreads(ts));
       setHarnesses(hs);
-      setActiveThreadId((cur) => cur ?? ts[0]?.id ?? null);
+      hasLoadedThreadsRef.current = true;
+      setActiveThreadId((cur) => resolveRestoredThreadId(cur, ts));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -96,6 +103,13 @@ export function useWorkspace() {
     void api.health().then((h) => setSecretBackend(h.secretBackend)).catch(() => {});
     void api.threadSettings().then((s) => setThreadSettings(s)).catch(() => {});
   }, [refreshAll]);
+
+  // Persist the active thread once initial threads have loaded so transient
+  // empty state never overwrites the saved ID before restoration completes.
+  useEffect(() => {
+    if (!hasLoadedThreadsRef.current) return;
+    writeLastActiveThreadId(activeThreadId);
+  }, [activeThreadId]);
 
   const updateThreadSettings = useCallback(async (next: ThreadSettings) => {
     setThreadSettings(next);

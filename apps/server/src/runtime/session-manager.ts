@@ -823,4 +823,75 @@ export class SessionManager {
     if (this.sweepTimer) { clearInterval(this.sweepTimer); this.sweepTimer = null; }
     for (const threadId of [...this.sessions.keys()]) await this.close(threadId);
   }
+
+  /**
+   * Auto-resume top-level threads and subagents left in `status: "running"`
+   * when the app/server closed or restarted. Parent threads are resumed before
+   * subagents; archived, snoozed, and already-live threads are skipped. Profiles
+   * that are missing or unusable downgrade honestly to `idle` with a notice.
+   */
+  async resumeRunningThreads(
+    opts: { now?: () => number; forceInTest?: boolean } = {},
+  ): Promise<{ resumed: string[]; skipped: string[]; failed: string[] }> {
+    const isTest = process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
+    if (isTest && !opts.forceInTest) {
+      return { resumed: [], skipped: [], failed: [] };
+    }
+    const nowMs = (opts.now ?? (() => Date.now()))();
+    const candidates = this.repos.threads
+      .list()
+      .filter((t) => t.status === "running")
+      .sort((a, b) => {
+        const aIsSub = a.parentThreadId ? 1 : 0;
+        const bIsSub = b.parentThreadId ? 1 : 0;
+        return aIsSub - bIsSub;
+      });
+
+    const resumed: string[] = [];
+    const skipped: string[] = [];
+    const failed: string[] = [];
+
+    for (const thread of candidates) {
+      if (this.sessions.get(thread.id)?.running) {
+        skipped.push(thread.id);
+        continue;
+      }
+      if (thread.archivedAt != null || (thread.snoozedUntil != null && thread.snoozedUntil > nowMs)) {
+        skipped.push(thread.id);
+        continue;
+      }
+      const profile = this.repos.profiles.get(thread.profileId);
+      if (!profile || profile.status === "needs_auth" || profile.status === "error") {
+        const reason = !profile
+          ? "profile no longer exists"
+          : `profile ${profile.name} requires attention (${profile.status})`;
+        const patched = this.repos.threads.patch(thread.id, { status: "idle" });
+        this.emitThreadUpdated(patched);
+        const ev = this.repos.threadEvents.append(thread.id, "system", {
+          type: "status",
+          status: "idle",
+          detail: `App restarted — could not auto-resume (${reason}).`,
+        } as unknown as NormalizedEvent);
+        this.onPersisted(ev);
+        skipped.push(thread.id);
+        continue;
+      }
+      try {
+        const ev = this.repos.threadEvents.append(thread.id, "system", {
+          type: "status",
+          status: "running",
+          detail: "App restarted — auto-resuming interrupted turn.",
+        } as unknown as NormalizedEvent);
+        this.onPersisted(ev);
+        await this.sendMessage(thread.id, AUTO_RESTART_RESUME_PROMPT);
+        resumed.push(thread.id);
+      } catch {
+        failed.push(thread.id);
+      }
+    }
+    return { resumed, skipped, failed };
+  }
 }
+
+export const AUTO_RESTART_RESUME_PROMPT =
+  "The app restarted while this task was running. Continue from where you left off.";
