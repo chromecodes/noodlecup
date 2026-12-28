@@ -159,12 +159,14 @@ import {
   createBranch,
   getGitStatus,
   getProjectGitDiff,
+  getProjectGitGraph,
   getProjectGitInfo,
   isCleanWorkingTree,
   listProjectGitBranches,
   pushBranch,
   stagePaths,
   unstagePaths,
+  validateBranchName,
 } from "./runtime/git-info.js";
 import {
   AttachmentError,
@@ -1188,6 +1190,30 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const project = repos.projects.get(id);
     if (!project) return reply.code(404).send(bad(404, "project not found"));
     return getProjectGitDiff(project.rootPath);
+  });
+
+  // History graph for a project root: topo-ordered commits, branches, and
+  // worktrees. Non-integer limits and invalid branch names are 400; non-git
+  // folders return an honest `{ isGitRepo: false, ... }` payload.
+  app.get("/api/projects/:id/git/graph", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const project = repos.projects.get(id);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const query = req.query as { limit?: string; branch?: string };
+    let limit: number | undefined;
+    if (query.limit !== undefined && query.limit !== "") {
+      limit = Number.parseInt(query.limit, 10);
+      if (!Number.isFinite(limit)) return reply.code(400).send(bad(400, "invalid limit: must be an integer"));
+    }
+    if (query.branch !== undefined && query.branch !== "" && validateBranchName(query.branch) !== null) {
+      return reply.code(400).send(bad(400, validateBranchName(query.branch) ?? "invalid branch name"));
+    }
+    const result = await getProjectGitGraph(project.rootPath, {
+      ...(limit !== undefined ? { limit } : {}),
+      ...(query.branch ? { branch: query.branch } : {}),
+    });
+    if (!result.ok) return reply.code(400).send(bad(400, result.error));
+    return result.graph;
   });
 
   // Launch an external app (VS Code / Cursor / Zed / OS file manager) on the

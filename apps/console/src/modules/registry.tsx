@@ -9,7 +9,13 @@ import {
   AboutWorkspaceSlot,
 } from "../components/modules/AboutView.js";
 import { DashboardView } from "../components/modules/DashboardView.js";
-import { GitView } from "../components/modules/GitView.js";
+import {
+  GitModuleProvider,
+  GitNavHeaderSlot,
+  GitNavSlot,
+  GitWorkspaceHeaderSlot,
+  GitWorkspaceSlot,
+} from "../components/modules/GitModule.js";
 import {
   SettingsModuleProvider,
   SettingsNavHeaderSlot,
@@ -292,20 +298,18 @@ registerModule({
   defaultPinned: true,
   defaultOrder: 5,
   removable: true,
-  // Thread view nav keeps the 4-column layout intact (even when empty).
-  hasThreadSidebar: true,
+  // Git-only Projects Nav Panel + Graph/Branches/Worktrees workspace
+  // (blueprint §4) — the shell's thread sidebar is replaced by the module's
+  // own nav, keeping the 4-column layout intact.
+  hasThreadSidebar: false,
   shortcut: "5",
   getBadge: gitBadge,
-  render: (ctx) => (
-    <GitView
-      projects={ctx.projects}
-      gitStatuses={ctx.gitStatuses}
-      startNewThread={ctx.startNewThread}
-      refreshAll={ctx.refreshAll}
-      onGitStatusChange={ctx.onGitStatusChange}
-      onError={ctx.onError}
-    />
-  ),
+  wrapSlots: (children, ctx) => <GitModuleProvider ctx={ctx}>{children}</GitModuleProvider>,
+  renderNav: () => <GitNavSlot />,
+  navHeader: () => <GitNavHeaderSlot />,
+  workspaceHeader: () => <GitWorkspaceHeaderSlot />,
+  renderWorkspace: () => <GitWorkspaceSlot />,
+  render: () => <GitWorkspaceSlot />,
 });
 
 // Full-screen About workspace (blueprint §2.1): the Noodlecup logo in the

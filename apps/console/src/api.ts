@@ -95,6 +95,7 @@ import type {
   ProfileDiscovery,
   ProfileRecord,
   ProjectGitDiff,
+  ProjectGitGraph,
   ProjectGitInfo,
   ProjectGitBranches,
   ProjectMemoryRecord,
@@ -307,6 +308,17 @@ export const api = {
   /** Full git state: branch, dirty summary, ahead/behind, worktree, branches. */
   projectGitStatus: (projectId: string) =>
     req<GitStatus>("GET", `/api/projects/${encodeURIComponent(projectId)}/git/status`),
+  /** History graph: topo-ordered commits, branches, and worktrees (limit 10-200, default 80). */
+  projectGitGraph: (projectId: string, opts?: { limit?: number; branch?: string }) => {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    if (opts?.branch) params.set("branch", opts.branch);
+    const qs = params.toString();
+    return req<ProjectGitGraph>(
+      "GET",
+      `/api/projects/${encodeURIComponent(projectId)}/git/graph${qs ? `?${qs}` : ""}`,
+    );
+  },
   /** Switch branches; rejects a dirty working tree with 409. Returns fresh status. */
   checkoutProjectBranch: (projectId: string, branch: string) =>
     req<GitStatus>("POST", `/api/projects/${encodeURIComponent(projectId)}/git/checkout`, { branch }),
