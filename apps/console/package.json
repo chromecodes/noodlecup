@@ -5,8 +5,10 @@
   "type": "module",
   "dependencies": {
     "@base-ui/react": "1.10.0",
+    "@iconify-json/vscode-icons": "1.2.110",
     "@noodlecup/browser": "workspace:*",
     "@noodlecup/domain": "workspace:*",
+    "@noodlecup/plugin-sdk": "workspace:*",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/xterm": "^6.0.0",
@@ -25,6 +27,7 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "tailwind-merge": "3.7.3",
+    "vscode-icons-js": "11.6.1",
     "zod": "^4.6.7"
   },
   "scripts": {

@@ -4,7 +4,6 @@ import {
   ChevronRight,
   Code,
   FileSearch,
-  Folder,
   FolderOpen,
   Loader2,
   MousePointerClick,
@@ -34,7 +33,7 @@ import { readFilesWordWrapPref, writeFilesWordWrapPref } from "../../lib/prefs.j
 import { highlightCodeToLines } from "../../lib/syntaxHighlight.js";
 import { cn } from "../../lib/cn.js";
 import { copyToClipboard } from "../../lib/clipboard.js";
-import { FileTypeIcon } from "../FileReferenceLink.js";
+import { FileTypeIcon, FolderTypeIcon } from "../FileReferenceLink.js";
 import { Alert } from "../ui/alert.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
@@ -350,11 +349,11 @@ export function FilesTab({
                       ) : (
                         <ChevronRight className="h-3 w-3 shrink-0 opacity-70" aria-hidden="true" />
                       )}
-                      {isExpanded ? (
-                        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" aria-hidden="true" />
-                      ) : (
-                        <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" aria-hidden="true" />
-                      )}
+                      <FolderTypeIcon
+                        name={node.name}
+                        expanded={isExpanded}
+                        className="h-3.5 w-3.5 text-[var(--subtle-foreground)]"
+                      />
                       <span className="min-w-0 flex-1 truncate">{node.name}</span>
                     </button>
                   );

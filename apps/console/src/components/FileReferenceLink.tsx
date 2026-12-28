@@ -7,6 +7,7 @@ import {
   FileJson,
   FileSpreadsheet,
   FileText,
+  Folder,
   FolderOpen,
   MousePointerClick,
   Palette,
@@ -17,7 +18,14 @@ import type { OpenInAppInput } from "@noodlecup/domain";
 import { copyToClipboard } from "../lib/clipboard.js";
 import { cn } from "../lib/cn.js";
 import { classifyFileIcon, type FileIconKind } from "../lib/fileIcons.js";
+import {
+  resolveFileIconDef,
+  resolveFolderIconDef,
+  resolveIconSource,
+  type ResolvedThemeIcon,
+} from "../lib/fileIconThemes.js";
 import { fileBasename, splitTextByFileReferences, type FileReference } from "../lib/fileLinks.js";
+import { useActiveIconTheme } from "./FileIconThemeProvider.js";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "./ui/menu.js";
 
 /** Apps offered when opening a file reference (same set as the topbar). */
@@ -40,7 +48,38 @@ const ICON_MAP: Record<FileIconKind, typeof File> = {
   file: File,
 };
 
-/** Monochrome T3-style file-type icon chosen by file extension. */
+/**
+ * Render one resolved theme icon: inline SVG body (offline bundled pack, full
+ * color) or a safe data URI (rendered as a static `<img>` so any embedded
+ * script can never execute). Sized by the caller via `className`.
+ */
+function ThemeIcon({ icon, className }: { icon: ResolvedThemeIcon; className?: string }) {
+  if (icon.kind === "uri") {
+    return (
+      <img
+        src={icon.uri}
+        alt=""
+        aria-hidden="true"
+        draggable={false}
+        className={cn("block shrink-0", className)}
+      />
+    );
+  }
+  return (
+    <svg
+      viewBox={`0 0 ${icon.width} ${icon.height}`}
+      className={cn("block shrink-0", className)}
+      aria-hidden="true"
+      dangerouslySetInnerHTML={{ __html: icon.body }}
+    />
+  );
+}
+
+/**
+ * File-type icon resolved from the active icon theme: full-color VS Code-style
+ * SVG for the default `vscode` theme, the crisp lucide line icon for
+ * `monochrome` (and as a graceful fallback while the SVG data chunk loads).
+ */
 export function FileTypeIcon({
   path,
   className,
@@ -48,8 +87,38 @@ export function FileTypeIcon({
   path: string;
   className?: string;
 }) {
+  const { manifest, bodies } = useActiveIconTheme();
+  const cls = cn("h-3.5 w-3.5 shrink-0", className);
+  if (manifest.renderer === "svg") {
+    const icon = resolveIconSource(manifest, resolveFileIconDef(manifest, path), bodies);
+    if (icon) return <ThemeIcon icon={icon} className={cls} />;
+  }
   const Icon = ICON_MAP[classifyFileIcon(path)];
-  return <Icon className={cn("h-3.5 w-3.5 shrink-0 opacity-90", className)} aria-hidden="true" />;
+  return <Icon className={cn(cls, "opacity-90")} aria-hidden="true" />;
+}
+
+/**
+ * Folder icon resolved from the active icon theme (distinct closed/expanded
+ * variants — VS Code `folderNames` vs `folderNamesExpanded`), falling back to
+ * the lucide folder pair for `monochrome` / while data loads.
+ */
+export function FolderTypeIcon({
+  name,
+  expanded,
+  className,
+}: {
+  name: string;
+  expanded: boolean;
+  className?: string;
+}) {
+  const { manifest, bodies } = useActiveIconTheme();
+  const cls = cn("h-3.5 w-3.5 shrink-0", className);
+  if (manifest.renderer === "svg") {
+    const icon = resolveIconSource(manifest, resolveFolderIconDef(manifest, name, expanded), bodies);
+    if (icon) return <ThemeIcon icon={icon} className={cls} />;
+  }
+  const Icon = expanded ? FolderOpen : Folder;
+  return <Icon className={cls} aria-hidden="true" />;
 }
 
 /**
@@ -110,7 +179,11 @@ export function FileReferenceLink({
   );
   const iconFor = (path: string) =>
     reference.isDirectory ? (
-      <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" aria-hidden="true" />
+      <FolderTypeIcon
+        name={fileBasename(path) || path}
+        expanded={false}
+        className="h-3.5 w-3.5 text-[var(--muted-foreground)]"
+      />
     ) : (
       <FileTypeIcon path={path} className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
     );
