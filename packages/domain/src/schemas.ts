@@ -198,6 +198,60 @@ export const ProjectGitDiffSchema = z.object({
 });
 export type ProjectGitDiff = z.infer<typeof ProjectGitDiffSchema>;
 
+// ---- Project git history graph (GET /api/projects/:id/git/graph) ----
+/** One decoration on a commit: HEAD marker, local branch, remote branch, or tag. */
+export const GitRefSchema = z.object({
+  kind: z.enum(["head", "branch", "remote", "tag"]),
+  name: z.string(),
+});
+export type GitRef = z.infer<typeof GitRefSchema>;
+
+/** One commit node of the history graph, exactly as `git log --format` reported it. */
+export const GitCommitNodeSchema = z.object({
+  hash: z.string(),
+  shortHash: z.string(),
+  parents: z.array(z.string()),
+  author: z.string(),
+  /** Strict ISO-8601 author date (`%aI`). */
+  authorDate: z.string(),
+  subject: z.string(),
+  refs: z.array(GitRefSchema),
+});
+export type GitCommitNode = z.infer<typeof GitCommitNodeSchema>;
+
+/** One entry of `git worktree list --porcelain` (first entry is the main checkout). */
+export const GitWorktreeInfoSchema = z.object({
+  path: z.string(),
+  /** Commit SHA the worktree sits on; null for bare worktrees. */
+  head: z.string().nullable(),
+  /** Short branch name (`refs/heads/<name>` stripped); null when detached or bare. */
+  branch: z.string().nullable(),
+  detached: z.boolean(),
+  bare: z.boolean(),
+  locked: z.boolean(),
+  lockReason: z.string().nullable(),
+  prunable: z.boolean(),
+  isMain: z.boolean(),
+});
+export type GitWorktreeInfo = z.infer<typeof GitWorktreeInfoSchema>;
+
+/**
+ * Full history graph for a project root: topo-ordered commit nodes, local
+ * branches, and linked worktrees. Non-git or missing paths report
+ * `isGitRepo: false` with otherwise-empty fields; `truncated` is true when the
+ * server clamped the commit list to the requested limit.
+ */
+export const ProjectGitGraphSchema = z.object({
+  isGitRepo: z.boolean(),
+  currentBranch: z.string().nullable(),
+  detachedHead: z.boolean(),
+  commits: z.array(GitCommitNodeSchema),
+  branches: z.array(z.string()),
+  worktrees: z.array(GitWorktreeInfoSchema),
+  truncated: z.boolean(),
+});
+export type ProjectGitGraph = z.infer<typeof ProjectGitGraphSchema>;
+
 // ---- Open a project/thread in an external app (POST /api/.../open-in) ----
 export const OpenInAppInputSchema = z.object({
   app: z.enum(["vscode", "cursor", "zed", "files"]).default("vscode"),

@@ -507,3 +507,267 @@ describe("getProjectGitDiff", () => {
     expect(await getProjectGitDiff(empty)).toEqual(expected);
   });
 });
+
+
+// ---- History graph (git-module-rebuild blueprint §3) ----
+
+import {
+  GIT_GRAPH_DEFAULT_LIMIT,
+  GIT_GRAPH_MAX_LIMIT,
+  GIT_GRAPH_MIN_LIMIT,
+  getProjectGitGraph,
+  listGitWorktrees,
+  parseGitLog,
+  parseGitRefs,
+  parseGitWorktrees,
+} from "./git-info.js";
+
+describe("parseGitWorktrees", () => {
+  it("parses main + linked worktrees with branch, locked, and prunable fields", () => {
+    const porcelain = [
+      "worktree /repos/main",
+      "HEAD 1234567890abcdef1234567890abcdef12345678",
+      "branch refs/heads/main",
+      "",
+      "worktree /repos/linked feature",
+      "HEAD abcdef1234567890abcdef1234567890abcdef12",
+      "branch refs/heads/feature",
+      "locked",
+      "",
+      "worktree /repos/prunable",
+      "HEAD 0123456789abcdef0123456789abcdef01234567",
+      "detached",
+      "prunable gitdir file points to non-existent location",
+      "",
+    ].join("\n");
+    const worktrees = parseGitWorktrees(porcelain);
+    expect(worktrees).toHaveLength(3);
+    expect(worktrees[0]).toEqual({
+      path: "/repos/main",
+      head: "1234567890abcdef1234567890abcdef12345678",
+      branch: "main",
+      detached: false,
+      bare: false,
+      locked: false,
+      lockReason: null,
+      prunable: false,
+      isMain: true,
+    });
+    expect(worktrees[1]).toMatchObject({ path: "/repos/linked feature", branch: "feature", locked: true, lockReason: null, isMain: false });
+    expect(worktrees[2]).toMatchObject({ path: "/repos/prunable", detached: true, prunable: true, branch: null, isMain: false });
+  });
+
+  it("parses lock reasons with spaces and optional brackets, plus bare worktrees", () => {
+    const porcelain = [
+      "worktree /repos/bare",
+      "bare",
+      "",
+      "worktree /repos/locked",
+      `HEAD ${"a".repeat(40)}`,
+      "branch refs/heads/dev",
+      "locked [maintenance in progress]",
+      "",
+    ].join("\n");
+    const worktrees = parseGitWorktrees(porcelain);
+    expect(worktrees[0]).toMatchObject({ bare: true, head: null, branch: null, isMain: true });
+    expect(worktrees[1]).toMatchObject({ locked: true, lockReason: "maintenance in progress" });
+  });
+
+  it("returns an empty list for empty input", () => {
+    expect(parseGitWorktrees("")).toEqual([]);
+  });
+});
+
+describe("parseGitRefs", () => {
+  it("parses HEAD -> branch, remotes, tags, and slashed names", () => {
+    expect(parseGitRefs("HEAD -> main, origin/main, origin/HEAD, tag: v1.0.0, feature/x")).toEqual([
+      { kind: "head", name: "HEAD" },
+      { kind: "branch", name: "main" },
+      { kind: "remote", name: "origin/main" },
+      { kind: "tag", name: "v1.0.0" },
+      { kind: "remote", name: "feature/x" },
+    ]);
+  });
+
+  it("ignores bare HEAD and origin/HEAD decorations", () => {
+    expect(parseGitRefs("HEAD")).toEqual([]);
+    expect(parseGitRefs("origin/HEAD")).toEqual([]);
+    expect(parseGitRefs("")).toEqual([]);
+  });
+});
+
+describe("parseGitLog", () => {
+  it("splits records on \x1e and fields on \x1f, tolerating pipes and unicode in subjects", () => {
+    const raw = [
+      ["h1", "h1short", "h2 h3", "Alice", "2024-01-02T03:04:05+00:00", 'feat: a | b "quoted" \u00fcn\u00efcode', "HEAD -> main"].join("\u001f"),
+      "\u001e",
+      ["h2", "h2short", "", "B\u00f3b", "2024-01-01T00:00:00+00:00", "init", ""].join("\u001f"),
+      "\u001e",
+    ].join("");
+    const commits = parseGitLog(raw);
+    expect(commits).toHaveLength(2);
+    expect(commits[0]).toMatchObject({
+      hash: "h1",
+      shortHash: "h1short",
+      parents: ["h2", "h3"],
+      author: "Alice",
+      subject: 'feat: a | b "quoted" \u00fcn\u00efcode',
+    });
+    expect(commits[0]!.refs).toEqual([
+      { kind: "head", name: "HEAD" },
+      { kind: "branch", name: "main" },
+    ]);
+    expect(commits[1]!.parents).toEqual([]);
+  });
+
+  it("skips incomplete records and returns [] for empty input", () => {
+    expect(parseGitLog("")).toEqual([]);
+    expect(parseGitLog("\u001ehash\u001fshort\u001f")).toEqual([]);
+  });
+});
+
+describe("listGitWorktrees", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  it("marks the main checkout and a linked worktree on a real repo", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    const linked = join(repo, "..", `linked-wt-${Date.now()}`);
+    git(repo, "worktree", "add", linked, "-b", "wt-branch");
+    dirs.push(linked);
+
+    const worktrees = await listGitWorktrees(repo);
+    expect(worktrees).toHaveLength(2);
+    expect(worktrees[0]).toMatchObject({ isMain: true, branch: "main", detached: false });
+    expect(worktrees[1]).toMatchObject({ isMain: false, branch: "wt-branch", path: linked });
+  });
+
+  it("returns [] for non-git paths", async () => {
+    const plain = mkdtempSync(join(tmpdir(), "nc-wt-plain-")); dirs.push(plain);
+    expect(await listGitWorktrees(plain)).toEqual([]);
+    expect(await listGitWorktrees("")).toEqual([]);
+  });
+});
+
+describe("getProjectGitGraph", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
+  });
+
+  it("returns a topo-ordered graph with merge commit, tag, branches, and worktrees", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    git(repo, "checkout", "--quiet", "-b", "feature");
+    writeFileSync(join(repo, "f.txt"), "feature\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "feature work");
+    const featureSha = git(repo, "rev-parse", "HEAD");
+    git(repo, "checkout", "--quiet", "main");
+    writeFileSync(join(repo, "m.txt"), "main\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "main work");
+    git(repo, "merge", "--quiet", "--no-ff", "-m", "merge feature", featureSha);
+    git(repo, "tag", "v1.0.0");
+
+    const result = await getProjectGitGraph(repo);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const graph = result.graph;
+    expect(graph.isGitRepo).toBe(true);
+    expect(graph.currentBranch).toBe("main");
+    expect(graph.detachedHead).toBe(false);
+    expect(graph.branches).toEqual(expect.arrayContaining(["main", "feature"]));
+    expect(graph.truncated).toBe(false);
+
+    const merge = graph.commits.find((c) => c.parents.length === 2);
+    expect(merge).toBeDefined();
+    expect(merge!.subject).toBe("merge feature");
+    expect(merge!.refs.some((r) => r.kind === "branch" && r.name === "main")).toBe(true);
+
+    // Newest first: the merge commit lists before both of its parents.
+    const mergeIdx = graph.commits.findIndex((c) => c.subject === "merge feature");
+    const featureIdx = graph.commits.findIndex((c) => c.subject === "feature work");
+    expect(mergeIdx).toBeGreaterThanOrEqual(0);
+    expect(featureIdx).toBeGreaterThan(mergeIdx);
+    expect(graph.commits[0]!.parents).toContain(featureSha);
+    expect(merge!.refs.some((r) => r.kind === "tag" && r.name === "v1.0.0")).toBe(true);
+    expect(merge!.refs.some((r) => r.kind === "head")).toBe(true);
+
+    expect(graph.worktrees.length).toBeGreaterThanOrEqual(1);
+    expect(graph.worktrees[0]).toMatchObject({ isMain: true, branch: "main" });
+  });
+
+  it("reclassifies slashed local branches that %D alone would call remotes", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    git(repo, "checkout", "--quiet", "-b", "feature/slash");
+    writeFileSync(join(repo, "s.txt"), "s\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "slashed branch work");
+
+    const result = await getProjectGitGraph(repo);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const tip = result.graph.commits[0]!;
+    expect(tip.refs.some((r) => r.kind === "branch" && r.name === "feature/slash")).toBe(true);
+    expect(tip.refs.some((r) => r.kind === "remote" && r.name === "feature/slash")).toBe(false);
+  });
+
+  it("filters by branch and reports truncation past the limit", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    git(repo, "checkout", "--quiet", "-b", "spike");
+    for (let i = 0; i < 15; i += 1) {
+      writeFileSync(join(repo, `s${i}.txt`), `${i}\n`);
+      git(repo, "add", ".");
+      git(repo, "commit", "--quiet", "-m", `spike ${i}`);
+    }
+    git(repo, "checkout", "--quiet", "main");
+
+    const filtered = await getProjectGitGraph(repo, { branch: "spike", limit: 12 });
+    expect(filtered.ok).toBe(true);
+    if (!filtered.ok) return;
+    expect(filtered.graph.commits).toHaveLength(12);
+    expect(filtered.graph.truncated).toBe(true);
+    expect(filtered.graph.currentBranch).toBe("main"); // repo state, not the filter
+    expect(filtered.graph.commits.every((c) => c.subject.includes("spike") || c.subject === "init")).toBe(true);
+
+    const main = await getProjectGitGraph(repo, { branch: "main" });
+    expect(main.ok).toBe(true);
+    if (!main.ok) return;
+    expect(main.graph.truncated).toBe(false);
+    expect(main.graph.commits.every((c) => !c.subject.includes("spike "))).toBe(true);
+  });
+
+  it("rejects invalid branch names cleanly", async () => {
+    const repo = makeRepo(true); dirs.push(repo);
+    const result = await getProjectGitGraph(repo, { branch: "-evil" });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toContain("-");
+  });
+
+  it("returns an honest non-git payload for plain, missing, and empty paths", async () => {
+    const plain = mkdtempSync(join(tmpdir(), "nc-graph-plain-")); dirs.push(plain);
+    for (const p of [plain, join(plain, "nope"), ""]) {
+      const result = await getProjectGitGraph(p);
+      expect(result.ok).toBe(true);
+      if (!result.ok) continue;
+      expect(result.graph).toEqual({
+        isGitRepo: false,
+        currentBranch: null,
+        detachedHead: false,
+        commits: [],
+        branches: [],
+        worktrees: [],
+        truncated: false,
+      });
+    }
+  });
+
+  it("exposes the documented limit bounds", () => {
+    expect(GIT_GRAPH_DEFAULT_LIMIT).toBe(80);
+    expect(GIT_GRAPH_MIN_LIMIT).toBe(10);
+    expect(GIT_GRAPH_MAX_LIMIT).toBe(200);
+  });
+});

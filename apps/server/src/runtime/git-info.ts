@@ -3,11 +3,15 @@ import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { basename, isAbsolute, resolve } from "node:path";
 import type {
   GitCommitResult,
+  GitCommitNode,
   GitDiffFile,
   GitPushResult,
+  GitRef,
   GitStatus,
+  GitWorktreeInfo,
   ProjectGitBranches,
   ProjectGitDiff,
+  ProjectGitGraph,
   ProjectGitInfo,
 } from "@noodlecup/domain";
 
@@ -286,6 +290,256 @@ export async function createBranch(rootPath: string, name: string, checkout = tr
     return { ok: false, error: detail };
   }
   return { ok: true };
+}
+
+// ---- History graph (git-module-rebuild blueprint §3) ----
+
+/** ASCII record separator between `git log` entries — never appears in commit data. */
+const LOG_RECORD_SEP = "\u001e";
+/** ASCII field separator between `git log` fields — never appears in commit data. */
+const LOG_FIELD_SEP = "\u001f";
+/** Number of `git log` fields per record: hash, short, parents, author, date, subject, refs. */
+const LOG_FIELD_COUNT = 7;
+
+/** Default and clamping bounds for the number of graph commits per request. */
+export const GIT_GRAPH_DEFAULT_LIMIT = 80;
+export const GIT_GRAPH_MIN_LIMIT = 10;
+export const GIT_GRAPH_MAX_LIMIT = 200;
+
+const NOT_A_REPO_GRAPH: ProjectGitGraph = {
+  isGitRepo: false,
+  currentBranch: null,
+  detachedHead: false,
+  commits: [],
+  branches: [],
+  worktrees: [],
+  truncated: false,
+};
+
+export type GitGraphResult = { ok: true; graph: ProjectGitGraph } | { ok: false; error: string };
+
+/**
+ * Parse `git worktree list --porcelain` output. Pure: no I/O, never throws on
+ * garbage. Each blank-line-separated record becomes one `GitWorktreeInfo`; the
+ * first record is the main checkout (`isMain: true`). Locked/prunable reasons
+ * keep their raw text (optional surrounding `[...]` is stripped).
+ */
+export function parseGitWorktrees(porcelain: string): GitWorktreeInfo[] {
+  const worktrees: GitWorktreeInfo[] = [];
+  let current: GitWorktreeInfo | null = null;
+
+  const flush = () => {
+    if (!current) return;
+    if (worktrees.length === 0) current.isMain = true;
+    worktrees.push(current);
+    current = null;
+  };
+
+  const stripBrackets = (raw: string): string | null => {
+    const text = raw.trim();
+    if (text.length === 0) return null;
+    return text.startsWith("[") && text.endsWith("]") && text.length >= 2 ? text.slice(1, -1) : text;
+  };
+
+  for (const rawLine of porcelain.split("\n")) {
+    const line = rawLine.trimEnd();
+    if (line.length === 0) {
+      flush();
+      continue;
+    }
+    const spaceIdx = line.indexOf(" ");
+    const key = spaceIdx === -1 ? line : line.slice(0, spaceIdx);
+    const value = spaceIdx === -1 ? "" : line.slice(spaceIdx + 1);
+    switch (key) {
+      case "worktree":
+        flush();
+        current = {
+          path: value,
+          head: null,
+          branch: null,
+          detached: false,
+          bare: false,
+          locked: false,
+          lockReason: null,
+          prunable: false,
+          isMain: false,
+        };
+        break;
+      case "HEAD":
+        if (current) current.head = value || null;
+        break;
+      case "branch":
+        if (current) current.branch = value.startsWith("refs/heads/") ? value.slice("refs/heads/".length) : value;
+        break;
+      case "detached":
+        if (current) current.detached = true;
+        break;
+      case "bare":
+        if (current) current.bare = true;
+        break;
+      case "locked":
+        if (current) {
+          current.locked = true;
+          current.lockReason = stripBrackets(value);
+        }
+        break;
+      case "prunable":
+        if (current) current.prunable = true;
+        break;
+      default:
+        break; // unknown porcelain field: ignore, keep the record honest
+    }
+  }
+  flush();
+  return worktrees;
+}
+
+/** Linked worktrees of a repo root, main checkout first. Empty when non-git. */
+export async function listGitWorktrees(rootPath: string): Promise<GitWorktreeInfo[]> {
+  if (!rootPath) return [];
+  const res = await runGit(["-C", rootPath, "worktree", "list", "--porcelain"], rootPath, {
+    leadingWhitespace: true,
+  });
+  if (!res.ok) return [];
+  return parseGitWorktrees(res.stdout);
+}
+
+/**
+ * Parse `%D` decorate output (`HEAD -> main, origin/main, tag: v1.0.0, feat/x`)
+ * into refs. Bare `HEAD` (detached) and `origin/HEAD` pointers are ignored;
+ * `HEAD -> <name>` emits a head ref plus the target as a branch ref. Pure.
+ */
+export function parseGitRefs(raw: string): GitRef[] {
+  const text = raw.trim();
+  if (text.length === 0) return [];
+  const refs: GitRef[] = [];
+  for (const part of text.split(",")) {
+    const piece = part.trim();
+    if (piece.length === 0) continue;
+    const arrow = piece.indexOf("->");
+    if (arrow >= 0) {
+      const target = piece.slice(arrow + 2).trim();
+      if (target.length === 0 || target === "origin/HEAD") continue;
+      refs.push({ kind: "head", name: "HEAD" });
+      refs.push({ kind: "branch", name: target });
+      continue;
+    }
+    if (piece === "HEAD" || piece === "origin/HEAD") continue;
+    if (piece.startsWith("tag: ")) {
+      const tag = piece.slice("tag: ".length).trim();
+      if (tag.length > 0) refs.push({ kind: "tag", name: tag });
+      continue;
+    }
+    if (piece.includes("/")) {
+      refs.push({ kind: "remote", name: piece });
+      continue;
+    }
+    refs.push({ kind: "branch", name: piece });
+  }
+  return refs;
+}
+
+/**
+ * Parse `git log` output produced with the `\x1f`-separated / `\x1e`-terminated
+ * format from `getProjectGitGraph`. Subjects containing `|`, quotes, or unicode
+ * never break parsing. Incomplete records are skipped. Pure.
+ */
+export function parseGitLog(raw: string): GitCommitNode[] {
+  const commits: GitCommitNode[] = [];
+  for (const record of raw.split(LOG_RECORD_SEP)) {
+    const trimmed = record.replace(/^\r?\n/, "");
+    if (trimmed.trim().length === 0) continue;
+    const fields = trimmed.split(LOG_FIELD_SEP);
+    if (fields.length < LOG_FIELD_COUNT) continue;
+    const [hash = "", shortHash = "", parentsRaw = "", author = "", authorDate = "", subject = "", refsRaw = ""] = fields;
+    if (!hash || !shortHash) continue;
+    commits.push({
+      hash,
+      shortHash,
+      parents: parentsRaw.split(" ").filter((p) => p.length > 0),
+      author,
+      authorDate,
+      subject,
+      refs: parseGitRefs(refsRaw ?? ""),
+    });
+  }
+  return commits;
+}
+
+/**
+ * Full history graph for a project root: topo-ordered commit nodes (newest
+ * first), local branches, and worktrees. With `branch` set, only commits
+ * reachable from that local branch are listed; the name is validated with
+ * `validateBranchName` and rejected cleanly. `limit` clamps to 10–200
+ * (default 80); `truncated` reports that the list was cut. Non-git, missing,
+ * or empty paths return a clean `isGitRepo: false` result.
+ */
+export async function getProjectGitGraph(
+  rootPath: string,
+  opts: { limit?: number; branch?: string } = {},
+): Promise<GitGraphResult> {
+  if (!rootPath) return { ok: true, graph: NOT_A_REPO_GRAPH };
+
+  const gitDirRes = await runGit(["-C", rootPath, "rev-parse", "--git-dir"], rootPath);
+  if (!gitDirRes.ok) return { ok: true, graph: NOT_A_REPO_GRAPH };
+
+  const requested = opts.limit ?? GIT_GRAPH_DEFAULT_LIMIT;
+  const limit = Math.min(
+    GIT_GRAPH_MAX_LIMIT,
+    Math.max(GIT_GRAPH_MIN_LIMIT, Number.isFinite(requested) ? Math.trunc(requested) : GIT_GRAPH_DEFAULT_LIMIT),
+  );
+
+  let branchFilter: string | null = null;
+  if (opts.branch !== undefined && opts.branch !== null && opts.branch.trim().length > 0) {
+    const invalid = validateBranchName(opts.branch);
+    if (invalid) return { ok: false, error: invalid };
+    branchFilter = opts.branch.trim();
+  }
+
+  const formatArgs = [
+    "log",
+    "--topo-order",
+    `--max-count=${limit + 1}`,
+    `--format=%H${LOG_FIELD_SEP}%h${LOG_FIELD_SEP}%P${LOG_FIELD_SEP}%an${LOG_FIELD_SEP}%aI${LOG_FIELD_SEP}%s${LOG_FIELD_SEP}%D${LOG_RECORD_SEP}`,
+  ];
+  const logRes = branchFilter
+    ? await runGit(["-C", rootPath, ...formatArgs, `refs/heads/${branchFilter}`], rootPath, { leadingWhitespace: true })
+    : await runGit(["-C", rootPath, ...formatArgs, "--all"], rootPath, { leadingWhitespace: true });
+  if (!logRes.ok) {
+    return {
+      ok: false,
+      error: logRes.stderr.split("\n")[0]?.trim() || "git log failed",
+    };
+  }
+  const allCommits = parseGitLog(logRes.stdout);
+  const truncated = allCommits.length > limit;
+
+  const branchesResult = await listProjectGitBranches(rootPath);
+  const worktrees = await listGitWorktrees(rootPath);
+
+  // `%D` alone cannot tell a slashed local branch (`feature/x`) from a remote
+  // ref (`origin/main`); the real branch list can. Data-driven correction,
+  // never a hardcoded remote-name list.
+  const branchSet = new Set(branchesResult.branches);
+  const correctRefKind = (refs: GitRef[]): GitRef[] =>
+    refs.map((ref) => (ref.kind === "remote" && branchSet.has(ref.name) ? { ...ref, kind: "branch" as const } : ref));
+  const commits = (truncated ? allCommits.slice(0, limit) : allCommits).map((commit) => ({
+    ...commit,
+    refs: correctRefKind(commit.refs),
+  }));
+
+  return {
+    ok: true,
+    graph: {
+      isGitRepo: true,
+      currentBranch: branchesResult.currentBranch,
+      detachedHead: branchesResult.detached,
+      commits,
+      branches: branchesResult.branches,
+      worktrees,
+      truncated,
+    },
+  };
 }
 
 // ---- Working-tree diff (git-diff blueprint §2) ----
