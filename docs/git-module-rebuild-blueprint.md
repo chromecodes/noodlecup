@@ -171,3 +171,97 @@ At-a-glance clarity pass (all data real, all code fresh; baselines §1–§2 + A
   `window.open` fallback); honest unavailable empty state.
 - **Constraints:** zero hex/rgb/hsl (OKLCH + `--chart-*` only), zero native `<select>`, zero
   `window.confirm`, zero SQL, `spawn("git"|"gh", args, {cwd})` only, no held-branch/unrelated-file edits.
+
+## Addendum §4 — Separate-branch lanes: global `maxLanes`, dedicated lanes & 12-color palette (2026-12-28)
+
+User report (base `dfa5a0e` on `main`): "the git graph of branch has not changed at all, i want
+to each branch separately." Live repo inspected read-only (`git log --topo-order --all
+--max-count=120`, `git branch`): **47 local branches**, dense merge/fork history (many
+checkpoint commits plus real merges) — small repos (3–5 branches) and dense repos (30+) must
+both render cleanly. Reference visualization supplied by the user mid-task: a continuous
+spine with ringed merge nodes, each side branch drawn as its own colored bracket segment
+with crisp fork-out/merge-in curves — the aesthetic this addendum targets (dedicated lane +
+persistent per-branch color per branch; in `separate` mode columns advance per branch by
+design, while the reference stacks short sequential brackets tightly — `compact` mode is
+the tight-stacking alternative).
+
+### Root causes verified in code
+
+1. **Running `maxLanes` per row** (`lib/gitGraph.ts`): `assignGitGraphLanes` wrote the
+   in-loop running maximum into each row, contradicting its JSDoc. `rows[0].maxLanes` is
+   usually `1`, so `GitGraphPanel` sized the sticky Graph header / `UncommittedCell` at
+   32px while later rows were wider — jagged `Description` column, misaligned rails.
+2. **Aggressive lane packing**: freed lanes were instantly recycled via `tips.indexOf(null)`,
+   stacking unrelated branches on one column so they read as fused.
+3. **5-color collision**: `GRAPH_LANE_COLOR_VARS` cycled only 5 `--chart-*` tokens
+   (`lane % 5`); lanes 0 and 4 were even the *same* color in light themes
+   (`--chart-file-accent` ≡ `--chart-primary`). With 10–35 concurrent branches colors
+   constantly collide.
+4. **Broken curve focus**: `LaneCell.segStyle` guessed lineage from `segment.lane ===
+   row.lane`, dimming/lit curves by lane number instead of true parent-edge membership.
+
+### Design
+
+- **Global `maxLanes` (second pass):** after the single layout pass, every returned row is
+  rewritten with the final global maximum lane count. One uniform `graphColWidth =
+  LANE_PAD + maxLanes * LANE_WIDTH` sizes the sticky header, `UncommittedCell`, and every
+  `LaneCell` SVG — zero jagged shift.
+- **Layout modes** (`GitGraphLaneMode = "separate" | "compact"`, persisted via
+  `readGitGraphLaneMode`/`writeGitGraphLaneMode`, key `noodlecup:git-graph-lane-mode`,
+  default `"separate"`; `assignGitGraphLanes(commits, pinned?, opts?)` trailing-opts,
+  backwards compatible):
+  - `separate` (default): every distinct branch/lineage gets its **own dedicated lane
+    column, never reused** for an unrelated branch. Continuation along the same lineage
+    (inbound tip → first parent, or a curve into an already-tracked lane) keeps that
+    lane; any *fresh* allocation (new branch tip, untracked merge parent, orphan) appends
+    a brand-new lane. Dead lanes stay blank columns, so each branch reads as its own
+    continuous vertical line with crisp fork-out / merge-in curves.
+  - `compact`: classic slot-reusing packing (previous behavior) for narrow graphs.
+  - **Priority lanes:** `currentBranch` → `baseBranch` → `pinnedBranches` (in that order)
+    reserve the leftmost lanes; non-priority fresh tips skip unclaimed reserved lanes
+    (compact) or append beyond them (separate). A priority branch that arrives as a fresh
+    tip (or as an untracked merge parent) claims its reserved lane.
+- **Segment metadata:** every `GitGraphSegment` gains `fromHash` (child commit at the top
+  of the drawn edge) and `targetHash` (parent/next commit the edge lands on), plus
+  `branchName` where derivable from the target commit's refs. `LaneCell` highlights via
+  the proven helpers: curves are lit iff `${fromHash}->${targetHash}` ∈
+  `lineage.edgeKeys`; pass/in rails iff `targetHash` ∈ `lineage.commitHashes`;
+  unrelated segments dim to 0.25. `laneBranchLabels(rows)` / `branchNameForLane(rows,
+  lane)` map lane index → owning branch for SVG `<title>` tooltips + `data-branch`.
+- **Palette:** `GRAPH_LANE_COLOR_VARS` expands to **12 tokens** `--chart-branch-1..12`,
+  declared with concrete OKLCH literals in **all four** theme blocks of `theme.css`
+  (`:root`/`.light`, `.dark`, `.light.theme-mono`, `.dark.theme-mono`; mono blocks copy
+  their base theme exactly as the existing `--chart-*` palette does, so graphs stay
+  vibrant under mono). Hues are interleaved around the wheel (blue 263°, amber 58°,
+  green 149°, red 27°, purple 295°, teal 185°, pink 330°, lime 115°, sky 210°, gold 80°,
+  magenta 300°, emerald 165°) so *adjacent* lanes never share a similar hue; light
+  L≈0.55–0.72, dark L≈0.70–0.82. `branchColorVar(i)` (alias of `laneColorVar(i)`) cycles
+  the 12. Zero hex/rgb/hsl. `branchLaneColors(rows)` keeps mapping each branch ref to its
+  own lane's color, so Graph legend, Branches, Worktrees (and PRs) dots match exactly;
+  all panels call `assignGitGraphLanes` with the same persisted mode + priority opts.
+- **Wide-graph scroll strategy:** the graph body becomes one `overflow-auto` region (both
+  axes) whose inner content has `min-width = graphColWidth + 180px (min Description) +
+  92px (Date) + 150px (Author) + 84px (Commit)`. Date/Author/Commit keep fixed widths and
+  Description keeps ≥180px — they are reached by horizontal scroll, never crushed.
+  Worked example, `maxLanes = 35`: `graphColWidth = 10 + 35×22 = 780px`; inner min-width
+  `780 + 180 + 326 = 1286px` → a bounded horizontal scrollbar appears in the panel while
+  every text column stays fully legible. Small graphs (`maxLanes ≤ ~8`) fit without
+  scrolling at typical panel widths.
+- **UI:** `Separate | Compact` segmented toggle beside `Rounded | Angular` in the graph
+  toolbar (persisted, default Separate, recomputes lanes immediately); per-lane SVG
+  `<title>`/`data-branch` tooltips; Branches panel gains one-click **Focus** (graph tab +
+  lineage focus, clears the server branch filter) alongside Filter; Worktrees/PRs panels
+  reuse the focused lane colors and their existing focus affordances.
+
+### Verification plan
+
+Unit tests (`gitGraph.test.ts`): global `maxLanes` identical on every row incl. `rows[0]`;
+separate mode gives 2/5/10 branches distinct non-reused lanes **and** colors even when
+earlier branches merge/end before later ones start; compact still reuses freed lanes;
+current/base/pinned occupy leftmost lanes; `branchLaneColors`/`buildWorktreeOverlay`
+consistency; segment lineage highlighting matches true connected edges; mode persistence
+defaults to `separate`. Then `pnpm -r build`, `pnpm -r typecheck`, `pnpm vitest run`
+(report counts), static grep audits (hex/rgb/hsl in touched files, `<select`,
+`window.confirm`, SQL, `--force`, `reset --hard`), clean commit on the worktree branch.
+Visual/screenshot check: none planned (text-only task, consistent with §1) unless stated
+otherwise in the final report.

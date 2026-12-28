@@ -64,23 +64,37 @@ export function filterGitProjects(
 // ---- Graph lane layout (blueprint §4) ----
 
 /**
- * Theme-isolated lane colors, one per graph lane (cycled). Concrete `--chart-*`
- * token vars verified present in all four themes in `apps/console/src/theme.css`
- * (`:root`, `.dark`, `.light.theme-mono`, `.dark.theme-mono`) — zero hex, so
- * the graph stays colorful even under the mono themes.
+ * Theme-isolated lane colors, one per graph lane (cycled). Twelve concrete
+ * `--chart-branch-*` token vars declared in all four themes in
+ * `apps/console/src/theme.css` (`:root`/`.light`, `.dark`, `.light.theme-mono`,
+ * `.dark.theme-mono`) — zero hex, vibrant even under the mono themes. Hues are
+ * interleaved around the OKLCH wheel so adjacent lanes never look alike and
+ * concurrent branches stay visually distinct far beyond the old 5-color cycle.
  */
 export const GRAPH_LANE_COLOR_VARS = [
-  "var(--chart-primary)",
-  "var(--chart-success)",
-  "var(--chart-warning)",
-  "var(--chart-destructive)",
-  "var(--chart-file-accent)",
+  "var(--chart-branch-1)",
+  "var(--chart-branch-2)",
+  "var(--chart-branch-3)",
+  "var(--chart-branch-4)",
+  "var(--chart-branch-5)",
+  "var(--chart-branch-6)",
+  "var(--chart-branch-7)",
+  "var(--chart-branch-8)",
+  "var(--chart-branch-9)",
+  "var(--chart-branch-10)",
+  "var(--chart-branch-11)",
+  "var(--chart-branch-12)",
 ] as const;
 
-/** Theme-isolated color var for a lane index (cycles the palette). */
+/** Theme-isolated color var for a lane index (cycles the 12-color palette). */
 export function laneColorVar(lane: number): string {
   const size = GRAPH_LANE_COLOR_VARS.length;
   return GRAPH_LANE_COLOR_VARS[((lane % size) + size) % size]!;
+}
+
+/** Dedicated branch color for a branch/lane index (same 12-color cycle as lanes). */
+export function branchColorVar(index: number): string {
+  return laneColorVar(index);
 }
 
 /** One drawable piece of the graph on a single commit row. */
@@ -97,6 +111,21 @@ export interface GitGraphSegment {
    * down the graph, including fork/merge curves landing in their lane.
    */
   colorVar: string;
+  /**
+   * Child commit at the top of this drawn edge. For curves it is always the
+   * row's own commit; for pass rails it is the previous commit placed in the
+   * lane (falling back to the row commit at the lane's first appearance).
+   */
+  fromHash?: string;
+  /**
+   * Commit this edge lands on: the parent hash for fork/merge curves, the
+   * next expected commit in the lane for pass rails, the row commit for `in`
+   * stubs. Together with `fromHash` this pins the exact parent edge, so
+   * lineage highlighting never has to guess from lane numbers.
+   */
+  targetHash?: string;
+  /** Branch owning the target commit when its refs name one, else null/undefined. */
+  branchName?: string | null;
 }
 
 export interface GitGraphRow {
@@ -110,8 +139,33 @@ export interface GitGraphRow {
   activeLanesBefore: number;
   /** Occupied lane count after this row was placed. */
   activeLanesAfter: number;
-  /** Widest lane span reached so far (same on every row; sizes the SVG). */
+  /** Final global widest lane span (identical on EVERY row; sizes the SVG). */
   maxLanes: number;
+  /** Branch/remote ref naming this commit when present, else null. */
+  branchName: string | null;
+}
+
+/** Lane-allocation strategy for `assignGitGraphLanes` (blueprint Addendum §4). */
+export type GitGraphLaneMode = "separate" | "compact";
+
+/** Optional trailing options for `assignGitGraphLanes`. */
+export interface AssignGitGraphLanesOptions {
+  /**
+   * `"separate"` (default): every distinct branch/lineage owns a dedicated,
+   * never-reused lane column. `"compact"`: classic freed-lane reuse.
+   */
+  mode?: GitGraphLaneMode;
+  /** Checked-out branch — claims the leftmost lane. */
+  currentBranch?: string | null;
+  /** Base branch — claims the next lane after `currentBranch`. */
+  baseBranch?: string | null;
+  /** Pinned branches — claim the lanes after current/base, in array order. */
+  pinnedBranches?: readonly string[];
+}
+
+/** First branch/remote ref name on a commit (its owning branch label), else null. */
+function branchRefName(commit: GitCommitNode): string | null {
+  return commit.refs.find((ref) => ref.kind === "branch" || ref.kind === "remote")?.name ?? null;
 }
 
 /**
@@ -119,58 +173,126 @@ export interface GitGraphRow {
  * output (newest first). Lanes are keyed by the parent hash each lane expects
  * next: a commit consumes the lane pointing at it, its first parent continues
  * that lane, and second+ parents open merge curves. Parents already tracked in
- * another lane produce fork curves; free lanes are reused before new ones open.
- * Orphan roots, octopus merges, and empty input are all safe — one pass, no loops.
+ * another lane produce fork curves.
+ *
+ * Modes (Addendum §4): `separate` (default) never recycles a freed lane for an
+ * unrelated branch — every fresh tip (new branch, untracked merge parent,
+ * orphan) appends a brand-new dedicated column, so each branch reads as its
+ * own continuous line; `compact` reuses freed lanes first (classic packing).
+ * `currentBranch`, then `baseBranch`, then `pinnedBranches` reserve the
+ * leftmost lanes. Every row is stamped with the FINAL global `maxLanes` in a
+ * second pass, so headers/cells share one uniform width. Orphan roots,
+ * octopus merges, and empty input are all safe — one pass, no loops.
  */
 export function assignGitGraphLanes(
   commits: readonly GitCommitNode[],
-  pinnedBranches?: readonly string[],
+  pinnedBranches?: readonly string[] | AssignGitGraphLanesOptions | null,
+  options?: AssignGitGraphLanesOptions,
 ): GitGraphRow[] {
-  const rows: GitGraphRow[] = [];
-  // Lane -> hash of the commit expected next in this lane, or null (free).
-  const tips: (string | null)[] = [];
-  let maxLanes = 0;
-
-  // Pinned-branch tips (commits carrying a pinned local-branch ref) get
-  // leftmost-lane priority: while any pinned tip is still unplaced, brand-new
-  // non-pinned tips skip lane 0 so the pinned branch lands there when it
-  // appears. With no pinned branches the layout is exactly the classic one.
-  const pinnedSet = new Set(pinnedBranches ?? []);
-  const remainingPinnedTips = new Set<string>();
-  if (pinnedSet.size > 0) {
-    for (const commit of commits) {
-      if (commit.refs.some((ref) => ref.kind === "branch" && pinnedSet.has(ref.name))) {
-        remainingPinnedTips.add(commit.hash);
-      }
-    }
+  // Flexible trailing args: (commits, pinned?, opts?) or (commits, opts).
+  let opts: AssignGitGraphLanesOptions = options ?? {};
+  let pinnedList: readonly string[] = [];
+  if (Array.isArray(pinnedBranches)) {
+    pinnedList = pinnedBranches;
+  } else if (pinnedBranches && typeof pinnedBranches === "object") {
+    opts = { ...pinnedBranches, ...opts };
   }
+  if (opts.pinnedBranches) pinnedList = opts.pinnedBranches;
+  const mode: GitGraphLaneMode = opts.mode === "compact" ? "compact" : "separate";
 
-  const countActive = (): number => tips.reduce((n, tip) => (tip !== null ? n + 1 : n), 0);
-
-  /** First free lane index, appending a new lane when none is free. */
-  const allocateFreeLane = (): number => {
-    const free = tips.indexOf(null);
-    if (free >= 0) return free;
-    tips.push(null);
-    return tips.length - 1;
+  const byHash = new Map(commits.map((c) => [c.hash, c] as const));
+  const branchNameOfHash = (hash: string): string | null => {
+    const target = byHash.get(hash);
+    return target ? branchRefName(target) : null;
   };
 
-  /** First free lane other than `skip` (used to reserve lane 0 for pinned tips). */
-  const allocateFreeLaneSkipping = (skip: number): number => {
-    for (let i = 0; i < tips.length; i += 1) {
-      if (i !== skip && tips[i] === null) return i;
+  // Priority branches (current → base → pinned) reserve the leftmost lanes,
+  // but only when they actually appear as refs inside the loaded window.
+  const priorityNames: string[] = [];
+  for (const name of [opts.currentBranch ?? null, opts.baseBranch ?? null, ...pinnedList]) {
+    if (name && !priorityNames.includes(name)) priorityNames.push(name);
+  }
+  const refNamesPresent = new Set<string>();
+  for (const commit of commits) {
+    for (const ref of commit.refs) {
+      if (ref.kind === "branch" || ref.kind === "remote") refNamesPresent.add(ref.name);
     }
-    while (tips.length <= skip) tips.push(null);
+  }
+  const priorityLaneByBranch = new Map<string, number>();
+  for (const name of priorityNames) {
+    if (refNamesPresent.has(name)) priorityLaneByBranch.set(name, priorityLaneByBranch.size);
+  }
+  const reservedCount = priorityLaneByBranch.size;
+  const claimedReserved = new Set<number>();
+
+  const rows: GitGraphRow[] = [];
+  // Lane -> hash of the commit expected next in this lane, or null (free/dead/reserved).
+  const tips: (string | null)[] = [];
+  // Lane -> hash of the last commit placed in that lane (top of its next pass rail).
+  const laneLastHash: (string | null)[] = [];
+
+  const countActive = (): number => tips.reduce((n, tip) => (tip !== null ? n + 1 : n), 0);
+  const ensureLane = (index: number): void => {
+    while (tips.length <= index) {
+      tips.push(null);
+      laneLastHash.push(null);
+    }
+  };
+
+  /** Reserved lane for a commit/parent hash's priority branch ref, if unclaimed+free. */
+  const reservedLaneFor = (hash: string): number | null => {
+    const target = byHash.get(hash);
+    if (!target) return null;
+    const names = target.refs
+      .filter((ref) => ref.kind === "branch" || ref.kind === "remote")
+      .map((ref) => ref.name);
+    let best: number | null = null;
+    for (const name of names) {
+      const lane = priorityLaneByBranch.get(name);
+      if (lane !== undefined && !claimedReserved.has(lane) && (best === null || lane < best)) best = lane;
+    }
+    if (best !== null) {
+      ensureLane(best);
+      if (tips[best] !== null) return null; // occupied — lineage continuity wins
+    }
+    return best;
+  };
+
+  /**
+   * Allocate a lane for a fresh (non-inbound) branch tip or merge parent.
+   * Separate mode always appends a new column (beyond reserved lanes);
+   * compact mode reuses the first freed lane outside unclaimed reservations.
+   */
+  const allocateFreshLane = (forHash: string): number => {
+    const reserved = reservedLaneFor(forHash);
+    if (reserved !== null) {
+      claimedReserved.add(reserved);
+      return reserved;
+    }
+    if (mode === "separate") {
+      ensureLane(reservedCount - 1);
+      tips.push(null);
+      laneLastHash.push(null);
+      return tips.length - 1;
+    }
+    ensureLane(reservedCount - 1);
+    for (let i = 0; i < tips.length; i += 1) {
+      // Reuse any freed lane except a still-unclaimed reservation.
+      if (tips[i] === null && (i >= reservedCount || claimedReserved.has(i))) return i;
+    }
+    // No reusable slot outside reservations: append (past any reserved lanes).
+    while (tips.length < reservedCount) {
+      tips.push(null);
+      laneLastHash.push(null);
+    }
     tips.push(null);
+    laneLastHash.push(null);
     return tips.length - 1;
   };
 
   for (const commit of commits) {
     const activeLanesBefore = countActive();
     const segments: GitGraphSegment[] = [];
-    const isPinnedTip =
-      pinnedSet.size > 0 && commit.refs.some((ref) => ref.kind === "branch" && pinnedSet.has(ref.name));
-    remainingPinnedTips.delete(commit.hash);
 
     // Inbound lanes: every lane whose tip points at this commit. The first
     // becomes the commit's lane; extras (defensive — the layout only ever
@@ -179,22 +301,28 @@ export function assignGitGraphLanes(
     for (let i = 0; i < tips.length; i += 1) {
       if (tips[i] === commit.hash) inbound.push(i);
     }
+    const previousInLane = inbound.length > 0 ? laneLastHash[inbound[0]!] ?? null : null;
     let lane: number;
     if (inbound.length > 0) {
       lane = inbound[0]!;
-    } else if (!isPinnedTip && remainingPinnedTips.size > 0) {
-      // Reserve the leftmost lane for the upcoming pinned branch tip.
-      lane = allocateFreeLaneSkipping(0);
+      // An inbound priority branch keeps its arriving lane (lineage continuity)
+      // but still claims its reservation so compact mode may reuse the slot.
+      for (const ref of commit.refs) {
+        const reserved = priorityLaneByBranch.get(ref.name);
+        if (reserved !== undefined) claimedReserved.add(reserved);
+      }
     } else {
-      lane = allocateFreeLane();
+      lane = allocateFreshLane(commit.hash);
     }
     for (const idx of inbound) tips[idx] = null;
 
     // Parents in order: first parent continues the commit's lane when
     // untracked; any parent already tracked elsewhere draws a curve; further
-    // parents open merge curves into free or new lanes. Every curve/pass
-    // carries its OWN landing lane's color so lines stay continuous.
+    // parents open merge curves (fresh dedicated lane in separate mode,
+    // reused/free lane in compact mode). Every curve/pass carries its OWN
+    // landing lane's color and its exact endpoint hashes.
     let firstParentLane: number | null = null;
+    const curvedInto = new Set<number>();
     commit.parents.forEach((parentHash, parentIdx) => {
       const existing = tips.findIndex((tip) => tip === parentHash);
       if (existing >= 0) {
@@ -206,7 +334,11 @@ export function assignGitGraphLanes(
             lane: existing,
             fromLane: lane,
             colorVar: laneColorVar(existing),
+            fromHash: commit.hash,
+            targetHash: parentHash,
+            branchName: branchNameOfHash(parentHash),
           });
+          curvedInto.add(existing);
         }
         if (parentIdx === 0) firstParentLane = existing;
         return;
@@ -217,27 +349,61 @@ export function assignGitGraphLanes(
         firstParentLane = lane;
         return;
       }
-      const target = allocateFreeLane();
+      const target = allocateFreshLane(parentHash);
       tips[target] = parentHash;
-      segments.push({ kind: "merge", lane: target, fromLane: lane, colorVar: laneColorVar(target) });
+      segments.push({
+        kind: "merge",
+        lane: target,
+        fromLane: lane,
+        colorVar: laneColorVar(target),
+        fromHash: commit.hash,
+        targetHash: parentHash,
+        branchName: branchNameOfHash(parentHash),
+      });
+      curvedInto.add(target);
     });
     // First parent already tracked elsewhere: the commit's lane dies here.
     if (firstParentLane !== null && firstParentLane !== lane) tips[lane] = null;
 
     // Straight rails for lanes that stay occupied through this row, each in
-    // its own lane's persistent color.
+    // its own lane's persistent color, pinned to the exact edge it draws
+    // (previous commit in the lane -> next expected commit in the lane).
     for (let i = 0; i < tips.length; i += 1) {
-      if (tips[i] !== null) segments.push({ kind: "pass", lane: i, fromLane: i, colorVar: laneColorVar(i) });
+      const nextHash = tips[i];
+      if (nextHash) {
+        segments.push({
+          kind: "pass",
+          lane: i,
+          fromLane: i,
+          colorVar: laneColorVar(i),
+          fromHash: laneLastHash[i] ?? commit.hash,
+          targetHash: nextHash,
+          branchName: branchNameOfHash(nextHash),
+        });
+      }
     }
     // The dot connects up to an arriving rail only when its lane does not
     // continue downward (otherwise the pass already covers the full row).
     const laneContinues = firstParentLane === lane;
     if (inbound.length > 0 && !laneContinues) {
-      segments.push({ kind: "in", lane, fromLane: lane, colorVar: laneColorVar(lane) });
+      segments.push({
+        kind: "in",
+        lane,
+        fromLane: lane,
+        colorVar: laneColorVar(lane),
+        fromHash: previousInLane ?? commit.hash,
+        targetHash: commit.hash,
+        branchName: branchRefName(commit),
+      });
     }
 
+    // This commit becomes the last placed commit of its own lane and of any
+    // lane it curved into, so the next row's pass rails start exactly here.
+    ensureLane(lane);
+    laneLastHash[lane] = commit.hash;
+    for (const target of curvedInto) laneLastHash[target] = commit.hash;
+
     const activeLanesAfter = countActive();
-    maxLanes = Math.max(maxLanes, tips.length);
     rows.push({
       commit,
       lane,
@@ -245,10 +411,57 @@ export function assignGitGraphLanes(
       segments,
       activeLanesBefore,
       activeLanesAfter,
-      maxLanes,
+      maxLanes: tips.length, // provisional — rewritten with the global max below
+      branchName: branchRefName(commit),
     });
   }
+
+  // Second pass: stamp the FINAL global maxLanes on every row so the sticky
+  // Graph header, the uncommitted cell, and every lane SVG share one width.
+  const globalMaxLanes = Math.max(1, ...rows.map((row) => row.maxLanes));
+  for (const row of rows) row.maxLanes = globalMaxLanes;
   return rows;
+}
+
+/**
+ * Whether a drawn segment belongs to a traced lineage (Addendum §4): curves
+ * are on the lineage iff their exact parent edge was traced; pass/in rails
+ * iff the commit they land on is in the lineage. Pure.
+ */
+export function segmentOnLineage(
+  segment: Pick<GitGraphSegment, "kind" | "fromHash" | "targetHash">,
+  lineage: { commitHashes: ReadonlySet<string>; edgeKeys: ReadonlySet<string> },
+): boolean {
+  if (!segment.targetHash) return false;
+  if (segment.kind === "fork" || segment.kind === "merge") {
+    return segment.fromHash != null && lineage.edgeKeys.has(`${segment.fromHash}->${segment.targetHash}`);
+  }
+  return lineage.commitHashes.has(segment.targetHash);
+}
+
+/**
+ * Lane index → owning branch label: the first branch/remote ref seen on a
+ * commit in that lane, falling back to the branch a curve/pass lands on.
+ * Used for per-lane tooltips (`title` / `data-branch`) in the graph.
+ */
+export function laneBranchLabels(rows: readonly GitGraphRow[]): Map<number, string> {
+  const labels = new Map<number, string>();
+  for (const row of rows) {
+    if (!labels.has(row.lane) && row.branchName) labels.set(row.lane, row.branchName);
+  }
+  for (const row of rows) {
+    for (const segment of row.segments) {
+      if (labels.has(segment.lane)) continue;
+      const label = segment.branchName ?? (segment.targetHash ? segment.targetHash.slice(0, 7) : null);
+      if (label) labels.set(segment.lane, label);
+    }
+  }
+  return labels;
+}
+
+/** Owning branch label for one lane, or null when the lane never got a name. */
+export function branchNameForLane(rows: readonly GitGraphRow[], lane: number): string | null {
+  return laneBranchLabels(rows).get(lane) ?? null;
 }
 
 // ---- Formatting (blueprint §4) ----
@@ -444,6 +657,31 @@ export function writeGitGraphStyle(style: GitGraphStyle, storage?: GitGraphStora
     store.setItem(GIT_GRAPH_STYLE_KEY, style);
   } catch {
     /* storage unavailable — style simply does not persist */
+  }
+}
+
+/** Global graph lane-mode storage key. */
+export const GIT_GRAPH_LANE_MODE_KEY = "noodlecup:git-graph-lane-mode";
+
+/** Persisted lane mode; missing/corrupt values fall back to `"separate"`. */
+export function readGitGraphLaneMode(storage?: GitGraphStorage | null): GitGraphLaneMode {
+  const store = storage === undefined ? defaultGitGraphStorage() : storage;
+  if (!store) return "separate";
+  try {
+    return store.getItem(GIT_GRAPH_LANE_MODE_KEY) === "compact" ? "compact" : "separate";
+  } catch {
+    return "separate";
+  }
+}
+
+/** Persist the lane mode; storage failures are swallowed. */
+export function writeGitGraphLaneMode(mode: GitGraphLaneMode, storage?: GitGraphStorage | null): void {
+  const store = storage === undefined ? defaultGitGraphStorage() : storage;
+  if (!store) return;
+  try {
+    store.setItem(GIT_GRAPH_LANE_MODE_KEY, mode);
+  } catch {
+    /* storage unavailable — mode simply does not persist */
   }
 }
 

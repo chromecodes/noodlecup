@@ -8,6 +8,7 @@ import {
   groupWorktreesByBranch,
   laneColorVar,
   pullRequestForBranch,
+  readGitGraphLaneMode,
   readPinnedBranches,
   sortBranchesPinnedFirst,
   worktreeBasename,
@@ -44,7 +45,7 @@ export function GitBranchesPanel({
   graph: ProjectGitGraph | null;
   loading: boolean;
 }) {
-  const { applyStatus, onError, loadingStatuses, setGraphBranch, setView, refresh, prs } = useGitModule();
+  const { applyStatus, onError, loadingStatuses, setGraphBranch, setView, refresh, prs, requestGraphFocus } = useGitModule();
   const [pinnedBranches, setPinnedBranches] = useState<string[]>(() => readPinnedBranches(project.id));
 
   useEffect(() => {
@@ -57,7 +58,16 @@ export function GitBranchesPanel({
   );
 
   const laneColorByBranch = useMemo(
-    () => (graph ? branchLaneColors(assignGitGraphLanes(graph.commits, pinnedBranches)) : new Map<string, string>()),
+    () =>
+      graph
+        ? branchLaneColors(
+            assignGitGraphLanes(graph.commits, pinnedBranches, {
+              mode: readGitGraphLaneMode(),
+              currentBranch: graph.currentBranch,
+              baseBranch: graph.baseBranch,
+            }),
+          )
+        : new Map<string, string>(),
     [graph, pinnedBranches],
   );
 
@@ -101,6 +111,12 @@ export function GitBranchesPanel({
     setView("graph");
   };
 
+  /** One-click Focus: full graph (filter cleared) with this branch's lineage lit. */
+  const focusInGraph = (branch: string) => {
+    setGraphBranch("");
+    requestGraphFocus({ branch });
+  };
+
   if (loading && !graph) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center">
@@ -135,7 +151,12 @@ export function GitBranchesPanel({
       >
         <span
           className="h-2 w-2 shrink-0 rounded-full"
-          style={{ backgroundColor: laneColorByBranch.get(branch) ?? laneColorVar(index) }}
+          title={branch}
+          style={{
+            backgroundColor:
+              laneColorByBranch.get(branch) ??
+              laneColorVar(branches.indexOf(branch) >= 0 ? branches.indexOf(branch) : index),
+          }}
           aria-hidden
         />
         <GitBranch
@@ -185,6 +206,9 @@ export function GitBranchesPanel({
           onClick={() => togglePin(branch)}
         >
           {pinned ? <PinOff className="h-3.5 w-3.5" aria-hidden /> : <Pin className="h-3.5 w-3.5" aria-hidden />}
+        </Button>
+        <Button variant="ghost" size="xs" className="shrink-0" onClick={() => focusInGraph(branch)} title={`Focus ${branch} in graph`}>
+          <span>Focus</span>
         </Button>
         <Button variant="ghost" size="xs" className="shrink-0" onClick={() => filterToBranch(branch)} title={`Filter graph to ${branch}`}>
           <span>Filter</span>

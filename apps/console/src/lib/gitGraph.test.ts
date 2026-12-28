@@ -3,6 +3,8 @@ import type { GitCommitNode, GitRef, GitStatus, GitWorktreeInfo, ProjectRecord }
 import {
   assignGitGraphLanes,
   authorInitials,
+  branchColorVar,
+  branchLaneColors,
   buildWorktreeOverlay,
   filterCommits,
   filterGitProjects,
@@ -10,6 +12,7 @@ import {
   formatRelativeTime,
   GRAPH_LANE_COLOR_VARS,
   groupWorktreesByBranch,
+  laneBranchLabels,
   laneColorVar,
   matchWorktreeProject,
   mergeFlowLabel,
@@ -18,13 +21,16 @@ import {
   pinnedBranchesKey,
   pullRequestForBranch,
   pullRequestForMergeCommit,
+  readGitGraphLaneMode,
   readGitGraphStyle,
   readPinnedBranches,
   simplifyGitGraphRows,
+  segmentOnLineage,
   sortBranchesPinnedFirst,
   splitUnifiedPatchByFile,
   traceBranchLineage,
   worktreeBasename,
+  writeGitGraphLaneMode,
   writeGitGraphStyle,
   writePinnedBranches,
   type GitGraphStorage,
@@ -126,18 +132,18 @@ describe("assignGitGraphLanes", () => {
     expect(lanesOf(rows)).toEqual([0, 0, 0]);
     expect(rows.every((row) => row.maxLanes === 1)).toBe(true);
     // Middle rows carry a straight pass; the root connects up via an "in" stub.
-    expect(rows[0]!.segments).toContainEqual({
+    expect(rows[0]!.segments).toContainEqual(expect.objectContaining({
       kind: "pass",
       lane: 0,
       fromLane: 0,
       colorVar: GRAPH_LANE_COLOR_VARS[0],
-    });
-    expect(rows[2]!.segments).toContainEqual({
+    }));
+    expect(rows[2]!.segments).toContainEqual(expect.objectContaining({
       kind: "in",
       lane: 0,
       fromLane: 0,
       colorVar: GRAPH_LANE_COLOR_VARS[0],
-    });
+    }));
     expect(rows[2]!.segments.some((s) => s.kind === "pass")).toBe(false);
   });
 
@@ -151,35 +157,35 @@ describe("assignGitGraphLanes", () => {
     expect(lanesOf(rows)).toEqual([0, 1, 0, 0]);
     expect(rows.every((row) => row.maxLanes === 2)).toBe(true);
     // M's second parent opens a merge curve into lane 1, in lane 1's color.
-    expect(rows[0]!.segments).toContainEqual({
+    expect(rows[0]!.segments).toContainEqual(expect.objectContaining({
       kind: "merge",
       lane: 1,
       fromLane: 0,
       colorVar: GRAPH_LANE_COLOR_VARS[1],
-    });
+    }));
     // B's first parent is already tracked in lane 0 → fork curve back, lane 0's color.
-    expect(rows[1]!.segments).toContainEqual({
+    expect(rows[1]!.segments).toContainEqual(expect.objectContaining({
       kind: "fork",
       lane: 0,
       fromLane: 1,
       colorVar: GRAPH_LANE_COLOR_VARS[0],
-    });
+    }));
     // B's lane no longer continues, so the arriving rail gets an "in" stub.
-    expect(rows[1]!.segments).toContainEqual({
+    expect(rows[1]!.segments).toContainEqual(expect.objectContaining({
       kind: "in",
       lane: 1,
       fromLane: 1,
       colorVar: GRAPH_LANE_COLOR_VARS[1],
-    });
+    }));
     // Every segment carries its OWN lane color, never the row dot's color:
     // lane 1's pass-through on M's row differs from M's lane-0 dot color.
     expect(rows[0]!.colorVar).toBe(GRAPH_LANE_COLOR_VARS[0]);
-    expect(rows[0]!.segments).toContainEqual({
+    expect(rows[0]!.segments).toContainEqual(expect.objectContaining({
       kind: "pass",
       lane: 1,
       fromLane: 1,
       colorVar: GRAPH_LANE_COLOR_VARS[1],
-    });
+    }));
     expect(rows[1]!.activeLanesBefore).toBe(2);
     expect(rows[1]!.activeLanesAfter).toBe(1);
   });
@@ -191,32 +197,38 @@ describe("assignGitGraphLanes", () => {
       makeCommit("root", []),
     ]);
     expect(lanesOf(rows)).toEqual([0, 1, 0]);
-    expect(rows[1]!.segments).toContainEqual({
+    expect(rows[1]!.segments).toContainEqual(expect.objectContaining({
       kind: "fork",
       lane: 0,
       fromLane: 1,
       colorVar: GRAPH_LANE_COLOR_VARS[0],
-    });
+    }));
     // While a1 sits on lane 1, lane 0's rail passes straight through its row —
     // painted in lane 0's color, not a1's lane-1 dot color.
-    expect(rows[1]!.segments).toContainEqual({
+    expect(rows[1]!.segments).toContainEqual(expect.objectContaining({
       kind: "pass",
       lane: 0,
       fromLane: 0,
       colorVar: GRAPH_LANE_COLOR_VARS[0],
-    });
+    }));
     expect(rows[1]!.colorVar).toBe(GRAPH_LANE_COLOR_VARS[1]);
   });
 
   it("places orphan roots in free lanes without loops", () => {
-    const rows = assignGitGraphLanes([
+    const commits = [
       makeCommit("o2", [], [{ kind: "branch", name: "orphan" }]),
       makeCommit("o1", ["o2"]),
       makeCommit("l1", ["l2"]),
       makeCommit("l2", []),
-    ]);
-    expect(lanesOf(rows)).toEqual([0, 0, 1, 1]);
+    ];
+    // Separate (default): each fresh tip appends its own lane, never reusing
+    // the dead lane 0 — o1 (listed after its parent in this synthetic,
+    // non-topo fixture) therefore lands on lane 1.
+    const rows = assignGitGraphLanes(commits);
+    expect(lanesOf(rows)).toEqual([0, 1, 2, 2]);
     expect(rows.every((row) => Number.isFinite(row.maxLanes))).toBe(true);
+    // Compact keeps the classic freed-lane reuse for the same fixture.
+    expect(lanesOf(assignGitGraphLanes(commits, [], { mode: "compact" }))).toEqual([0, 0, 1, 1]);
   });
 
   it("handles octopus merges with one merge curve per extra parent", () => {
@@ -354,20 +366,20 @@ describe("assignGitGraphLanes with pinned branches", () => {
     const rows = assignGitGraphLanes(commits(), ["feature-pinned"]);
     // Root lands in lane 1: p0 forked into m1's lane there, freeing lane 0.
     expect(lanesOf(rows)).toEqual([1, 0, 1, 0, 1]);
-    expect(rows[3]!.segments).toContainEqual({
+    expect(rows[3]!.segments).toContainEqual(expect.objectContaining({
       kind: "fork",
       lane: 1,
       fromLane: 0,
       colorVar: GRAPH_LANE_COLOR_VARS[1],
-    });
+    }));
     // The pinned branch keeps lane 0's color all the way down its rail.
     expect(rows[1]!.colorVar).toBe(GRAPH_LANE_COLOR_VARS[0]);
-    expect(rows[1]!.segments).toContainEqual({
+    expect(rows[1]!.segments).toContainEqual(expect.objectContaining({
       kind: "pass",
       lane: 0,
       fromLane: 0,
       colorVar: GRAPH_LANE_COLOR_VARS[0],
-    });
+    }));
   });
 
   it("exposes per-lane colors via laneColorVar (cycling, negative-safe)", () => {
@@ -612,5 +624,181 @@ describe("orderBranchLegendBranches + PR matching helpers", () => {
     expect(pullRequestForBranch(null, "feature")).toBeNull();
     expect(pullRequestForMergeCommit(prs, "ABC1234DEADBEEF")?.number).toBe(7);
     expect(pullRequestForMergeCommit(prs, "zzz")).toBeNull();
+  });
+});
+
+// ---- Addendum §4: separate-branch lanes, global maxLanes, 12-color palette ----
+
+/**
+ * Chronological chain where `n` feature branches each fork off the base
+ * spine and merge straight back before the next one starts:
+ * root → base0 → tip0 → merge0 → base1 → tip1 → merge1 → …
+ * Returned newest-first (topo order), tip_i carrying ref `feat-i`.
+ */
+function sequentialBranchCommits(n: number): GitCommitNode[] {
+  const chronological: GitCommitNode[] = [makeCommit("root", [])];
+  for (let i = 0; i < n; i += 1) {
+    const base = `base${i}`;
+    const tip = `tip${i}`;
+    const merge = `merge${i}`;
+    const spine = i === 0 ? "root" : `merge${i - 1}`;
+    chronological.push(makeCommit(base, [spine]));
+    chronological.push(makeCommit(tip, [base], [{ kind: "branch", name: `feat-${i}` }]));
+    chronological.push(makeCommit(merge, [base, tip]));
+  }
+  return chronological.reverse();
+}
+
+function tipLanes(rows: ReturnType<typeof assignGitGraphLanes>, n: number): number[] {
+  return Array.from({ length: n }, (_, i) => rows.find((r) => r.commit.hash === `tip${i}`)!.lane);
+}
+
+describe("Addendum §4 separate-branch lanes", () => {
+  it("stamps the final global maxLanes on EVERY row, including rows[0]", () => {
+    const rows = assignGitGraphLanes([
+      makeCommit("c1", ["c2"]),
+      makeCommit("c2", ["M"]),
+      makeCommit("M", ["a", "b", "c"]),
+      makeCommit("a", ["root"]),
+      makeCommit("b", ["root"]),
+      makeCommit("c", ["root"]),
+      makeCommit("root", []),
+    ]);
+    const global = Math.max(...rows.map((r) => r.lane)) + 1;
+    expect(global).toBeGreaterThan(1);
+    expect(rows.every((r) => r.maxLanes === global)).toBe(true);
+    expect(rows[0]!.maxLanes).toBe(global);
+  });
+
+  it.each([2, 5, 10])("separate mode gives %i sequential branches distinct lanes and colors", (n) => {
+    const commits = sequentialBranchCommits(n);
+    const rows = assignGitGraphLanes(commits, [], { mode: "separate" });
+    const tips = tipLanes(rows, n);
+    // No tip ever reuses another (already merged/ended) branch's lane.
+    expect(new Set(tips).size).toBe(n);
+    const colors = branchLaneColors(rows);
+    const tipColors = Array.from({ length: n }, (_, i) => colors.get(`feat-${i}`));
+    expect(new Set(tipColors).size).toBe(n);
+    expect(tipColors.every((c) => c !== undefined)).toBe(true);
+    // Each tip's legend color is exactly its own lane color.
+    for (let i = 0; i < n; i += 1) expect(colors.get(`feat-${i}`)).toBe(laneColorVar(tips[i]!));
+    // Main spine stays in lane 0 the whole way down.
+    expect(rows.find((r) => r.commit.hash === "root")!.lane).toBe(0);
+    expect(rows.every((r) => r.maxLanes === rows[0]!.maxLanes)).toBe(true);
+  });
+
+  it("defaults to separate mode when no mode is passed", () => {
+    const commits = sequentialBranchCommits(3);
+    expect(tipLanes(assignGitGraphLanes(commits), 3)).toEqual(
+      tipLanes(assignGitGraphLanes(commits, [], { mode: "separate" }), 3),
+    );
+  });
+
+  it("compact mode still reuses freed lanes for sequential branches", () => {
+    const commits = sequentialBranchCommits(3);
+    const compact = assignGitGraphLanes(commits, [], { mode: "compact" });
+    const tips = tipLanes(compact, 3);
+    expect(new Set(tips).size).toBe(1); // every merged branch's lane is recycled
+    expect(compact[0]!.maxLanes).toBeLessThan(assignGitGraphLanes(commits)[0]!.maxLanes);
+  });
+
+  it("keeps current/base/pinned on the leftmost lanes regardless of arrival order", () => {
+    const commits = [
+      makeCommit("other1", ["shared"], [{ kind: "branch", name: "other" }]),
+      makeCommit("pin1", ["shared"], [{ kind: "branch", name: "pin" }]),
+      makeCommit("base1", ["shared"], [{ kind: "branch", name: "base" }]),
+      makeCommit("cur1", ["shared"], [{ kind: "branch", name: "cur" }]),
+      makeCommit("shared", []),
+    ];
+    const rows = assignGitGraphLanes(commits, ["pin"], { currentBranch: "cur", baseBranch: "base" });
+    const laneOf = (hash: string) => rows.find((r) => r.commit.hash === hash)!.lane;
+    expect(laneOf("cur1")).toBe(0);
+    expect(laneOf("base1")).toBe(1);
+    expect(laneOf("pin1")).toBe(2);
+    expect(laneOf("other1")).toBe(3);
+    // Without priorities the same window lays out in arrival order instead.
+    expect(lanesOf(assignGitGraphLanes(commits))).toEqual([0, 1, 2, 3, 0]);
+  });
+
+  it("keeps branch colors consistent across legend colors and the worktree overlay", () => {
+    const commits = sequentialBranchCommits(3);
+    const rows = assignGitGraphLanes(commits);
+    const colors = branchLaneColors(rows);
+    const overlay = buildWorktreeOverlay(
+      [makeWorktree({ path: "/wt0", branch: "feat-0" }), makeWorktree({ path: "/wt2", branch: "feat-2" })],
+      ["feat-0", "feat-1", "feat-2"],
+      colors,
+    );
+    expect(overlay[0]!.colorVar).toBe(colors.get("feat-0"));
+    expect(overlay[1]!.colorVar).toBe(colors.get("feat-2"));
+    expect(overlay[0]!.colorVar).not.toBe(overlay[1]!.colorVar);
+    // Lane labels name the owning branch of each dedicated tip lane.
+    const labels = laneBranchLabels(rows);
+    for (let i = 0; i < 3; i += 1) {
+      const tipRow = rows.find((r) => r.commit.hash === `tip${i}`)!;
+      expect(labels.get(tipRow.lane)).toBe(`feat-${i}`);
+    }
+  });
+
+  it("labels curves with exact endpoint hashes for lineage highlighting", () => {
+    const commits = [
+      makeCommit("f2", ["f1"], [{ kind: "branch", name: "feature" }]),
+      makeCommit("m2", ["a"], [{ kind: "branch", name: "main" }]),
+      makeCommit("f1", ["a"]),
+      makeCommit("a", ["p"]),
+      makeCommit("p", []),
+    ];
+    const rows = assignGitGraphLanes(commits);
+    const fork = rows[2]!.segments.find((s) => s.kind === "fork")!;
+    expect(fork).toMatchObject({ fromHash: "f1", targetHash: "a", fromLane: 0, lane: 1 });
+    const lineage = traceBranchLineage(commits, "feature", { baseBranch: "main" });
+    // The feature rail passing through the unrelated m2 row stays lit: its
+    // target (f1) is in the lineage even though m2 sits in another lane.
+    const passThroughM2 = rows[1]!.segments.find((s) => s.kind === "pass" && s.targetHash === "f1")!;
+    expect(passThroughM2.lane).not.toBe(rows[1]!.lane);
+    expect(segmentOnLineage(passThroughM2, lineage)).toBe(true);
+    expect(segmentOnLineage(fork, lineage)).toBe(true);
+    // The rail below the fork point (a -> p) is not part of the lineage.
+    const belowFork = rows[3]!.segments.find((s) => s.kind === "pass" && s.targetHash === "p")!;
+    expect(segmentOnLineage(belowFork, lineage)).toBe(false);
+  });
+
+  it("lights merge curves by their exact parent edge, not lane numbers", () => {
+    const commits = [
+      makeCommit("M", ["A", "B"], [{ kind: "branch", name: "main" }]),
+      makeCommit("B", ["A"], [{ kind: "branch", name: "feature" }]),
+      makeCommit("A", ["P"]),
+      makeCommit("P", []),
+    ];
+    const rows = assignGitGraphLanes(commits);
+    const mergeCurve = rows[0]!.segments.find((s) => s.kind === "merge")!;
+    expect(mergeCurve).toMatchObject({ fromHash: "M", targetHash: "B", branchName: "feature" });
+    const lineage = traceBranchLineage(commits, "feature", { baseBranch: "main" });
+    expect(segmentOnLineage(mergeCurve, lineage)).toBe(true); // M->B edge is traced
+    const mainLineage = traceBranchLineage(commits, "main", { baseBranch: "main" });
+    expect(segmentOnLineage(mergeCurve, mainLineage)).toBe(false); // M->B not on main spine
+  });
+});
+
+describe("Addendum §4 palette + lane-mode persistence", () => {
+  it("ships 12 distinct branch colors cycled by laneColorVar/branchColorVar", () => {
+    expect(GRAPH_LANE_COLOR_VARS).toHaveLength(12);
+    expect(new Set(GRAPH_LANE_COLOR_VARS).size).toBe(12);
+    expect(new Set(Array.from({ length: 12 }, (_, i) => branchColorVar(i))).size).toBe(12);
+    expect(branchColorVar(12)).toBe(branchColorVar(0));
+    expect(branchColorVar(-1)).toBe(GRAPH_LANE_COLOR_VARS[11]);
+    expect(laneColorVar(3)).toBe(branchColorVar(3));
+  });
+
+  it("defaults lane mode to separate and round-trips compact", () => {
+    const storage = fakeStorage();
+    expect(readGitGraphLaneMode(storage)).toBe("separate");
+    writeGitGraphLaneMode("compact", storage);
+    expect(storage.map.get("noodlecup:git-graph-lane-mode")).toBe("compact");
+    expect(readGitGraphLaneMode(storage)).toBe("compact");
+    writeGitGraphLaneMode("separate", storage);
+    expect(readGitGraphLaneMode(storage)).toBe("separate");
+    expect(readGitGraphLaneMode(fakeStorage({ "noodlecup:git-graph-lane-mode": "wobbly" }))).toBe("separate");
+    expect(readGitGraphLaneMode(null)).toBe("separate");
   });
 });
