@@ -12,6 +12,7 @@ import {
   parseCheckErrors,
 } from "./devtools-mcp-server.js";
 import { detectSecretInText } from "./memory-guard.js";
+import { HealthMonitorService } from "./health-monitor.js";
 import { SecretRequestsService } from "./secret-requests.js";
 import { Scheduler } from "./scheduler.js";
 import { ServiceManager } from "./service-manager.js";
@@ -874,5 +875,146 @@ describe("devtools-mcp bridge forwarding", () => {
     expect(seenHeaders.every((h) => h.url === "/internal/mcp/devtools")).toBe(true);
     expect(seenHeaders.every((h) => h.authorization === "Bearer test-ephemeral-token")).toBe(true);
     expect(seenHeaders.every((h) => h.threadId === "thr-bridge-123")).toBe(true);
+  });
+});
+
+describe("devtools-mcp priority dev tools", () => {
+  async function callTool(handler: DevtoolsMcpHandler, name: string, args: Record<string, unknown>) {
+    const res = (await handler.handleMessage({
+      jsonrpc: "2.0",
+      id: Math.floor(Math.random() * 1e6),
+      method: "tools/call",
+      params: { name, arguments: args },
+    })) as any;
+    return { result: res.result };
+  }
+
+  it("perf_smoke benchmarks a loopback URL and persists a kind=perf test run", async () => {
+    const d = tempDir();
+    const dbPath = join(d, "perf.db");
+    const db = openDb(dbPath);
+    try {
+      const repos = createRepositories(db);
+      const calls: Array<{ kind: string; status: string }> = [];
+      const handler = new DevtoolsMcpHandler({
+        repos,
+        defaultDbPath: dbPath,
+        testRunService: {
+          record: (input: { kind: string; status: string }) => {
+            calls.push({ kind: input.kind, status: input.status });
+            return { id: "run-1", projectId: null, threadId: null, kind: input.kind, status: input.status, summary: {}, artifactIds: [], durationMs: 0, createdAt: 0 } as any;
+          },
+        } as any,
+      });
+      const server = createServer((_req, res) => {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("pong");
+      });
+      servers.push(server);
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const port = (server.address() as any).port as number;
+
+      const res = await callTool(handler, "perf_smoke", {
+        url: `http://127.0.0.1:${port}/`,
+        requests: 4,
+        concurrency: 2,
+        timeoutMs: 3000,
+      });
+      expect(res.result.isError).toBe(false);
+      const data = JSON.parse(res.result.content[0].text);
+      expect(data.ok).toBe(true);
+      expect(data.completed).toBe(4);
+      expect(data.failed).toBe(0);
+      expect(data.statusCounts).toEqual({ "200": 4 });
+      expect(data.p50Ms).not.toBeNull();
+      expect(calls).toEqual([{ kind: "perf", status: "passed" }]);
+
+      const rejected = await callTool(handler, "perf_smoke", { url: "https://example.com/" });
+      expect(rejected.result.isError).toBe(true);
+      expect(JSON.parse(rejected.result.content[0].text).error).toMatch(/loopback/i);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("bundle_size_check measures real bytes and persists a kind=perf run", async () => {
+    const d = tempDir();
+    const dbPath = join(d, "bundle.db");
+    const db = openDb(dbPath);
+    try {
+      const repos = createRepositories(db);
+      const handler = new DevtoolsMcpHandler({ repos, defaultDbPath: dbPath, defaultCwd: d });
+      const distDir = join(d, "dist");
+      mkdirSync(distDir, { recursive: true });
+      writeFileSync(join(distDir, "app.js"), "x".repeat(100));
+      writeFileSync(join(distDir, "style.css"), "y".repeat(50));
+
+      const res = await callTool(handler, "bundle_size_check", { dir: distDir });
+      expect(res.result.isError).toBe(false);
+      const data = JSON.parse(res.result.content[0].text);
+      expect(data.ok).toBe(true);
+      expect(data.totalBytes).toBe(150);
+      expect(data.fileCount).toBe(2);
+      expect(data.byExtension.find((b: any) => b.extension === ".js").bytes).toBe(100);
+
+      const missing = await callTool(handler, "bundle_size_check", { dir: join(d, "nope") });
+      expect(missing.result.isError).toBe(true);
+      expect(JSON.parse(missing.result.content[0].text).error).toMatch(/not found/i);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("health_monitors_list returns configured monitors; health_check_now runs a real check", async () => {
+    const d = tempDir();
+    const dbPath = join(d, "health.db");
+    const db = openDb(dbPath);
+    try {
+      const repos = createRepositories(db);
+      repos.healthMonitors.create({ actorId: "test", name: "api", url: "http://127.0.0.1:9/health" });
+      const handler = new DevtoolsMcpHandler({
+        repos,
+        defaultDbPath: dbPath,
+        healthMonitor: new HealthMonitorService({ repos }),
+      });
+
+      const listed = await callTool(handler, "health_monitors_list", {});
+      expect(listed.result.isError).toBe(false);
+      const listData = JSON.parse(listed.result.content[0].text);
+      expect(listData.ok).toBe(true);
+      expect(listData.count).toBe(1);
+      expect(listData.monitors[0].name).toBe("api");
+      expect(listData.monitors[0].lastOk).toBeNull();
+
+      const checked = await callTool(handler, "health_check_now", { id: listData.monitors[0].id });
+      expect(checked.result.isError).toBe(false);
+      const checkData = JSON.parse(checked.result.content[0].text);
+      expect(checkData.ok).toBe(true);
+      // Non-loopback-free URL on a closed loopback port: honest failure recorded.
+      expect(checkData.monitor.lastOk).toBe(false);
+      expect(checkData.monitor.lastError).toBeTruthy();
+      expect(checkData.monitor.lastCheckedAt).not.toBeNull();
+
+      const missing = await callTool(handler, "health_check_now", { id: "nope" });
+      expect(missing.result.isError).toBe(true);
+      expect(JSON.parse(missing.result.content[0].text).error).toMatch(/not found/i);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("health_check_now reports honestly when the service is absent", async () => {
+    const d = tempDir();
+    const dbPath = join(d, "health2.db");
+    const db = openDb(dbPath);
+    try {
+      const repos = createRepositories(db);
+      const handler = new DevtoolsMcpHandler({ repos, defaultDbPath: dbPath });
+      const res = await callTool(handler, "health_check_now", { id: "x" });
+      expect(res.result.isError).toBe(true);
+      expect(JSON.parse(res.result.content[0].text).error).toMatch(/not available/i);
+    } finally {
+      db.close();
+    }
   });
 });

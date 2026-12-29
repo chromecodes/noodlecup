@@ -19,6 +19,7 @@ import {
   MIGRATION_014_SQL,
   MIGRATION_015_SQL,
   MIGRATION_016_SQL,
+  MIGRATION_017_SQL,
 } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
@@ -41,6 +42,7 @@ export const MIGRATION_VERSIONS = [
   "014",
   "015",
   "016",
+  "017",
 ] as const;
 
 /**
@@ -244,6 +246,8 @@ export function migrate(db: SqliteDb): void {
   db.exec(MIGRATION_015_SQL);
   // App Connect MCP OAuth metadata index (columns ensured above).
   db.exec(MIGRATION_016_SQL);
+  // Endpoint health monitors (priority-dev-tools blueprint D3).
+  db.exec(MIGRATION_017_SQL);
   // Diagnostics + upgrade tracking (idempotent across reopens).
   recordMigrationVersions(db);
 }

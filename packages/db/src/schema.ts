@@ -648,3 +648,29 @@ export const calendarEvents = sqliteTable(
     index("idx_calendar_events_thread").on(t.threadId, t.startAt),
   ],
 );
+
+// ---- Endpoint health monitors (priority-dev-tools blueprint D3) ----
+
+export const healthMonitors = sqliteTable(
+  "health_monitors",
+  {
+    id: text("id").primaryKey(),
+    actorId: text("actor_id").notNull(),
+    projectId: text("project_id"),
+    name: text("name").notNull(),
+    url: text("url").notNull(),
+    expectedStatus: integer("expected_status").notNull().default(200),
+    intervalMs: integer("interval_ms").notNull().default(60_000),
+    timeoutMs: integer("timeout_ms").notNull().default(10_000),
+    enabled: integer("enabled").notNull().default(1),
+    /** NULL until the first real check ran — honest "not checked yet". */
+    lastStatus: integer("last_status"),
+    lastLatencyMs: integer("last_latency_ms"),
+    lastOk: integer("last_ok"),
+    lastError: text("last_error"),
+    lastCheckedAt: integer("last_checked_at"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [index("idx_health_monitors_due").on(t.enabled, t.lastCheckedAt)],
+);

@@ -145,31 +145,42 @@ describe("SQLite schema + readonly query", () => {
     expect(bad.rows).toEqual([]);
   });
 
-  it("Postgres/MySQL return honest driver_not_installed when drivers are absent", async () => {
+  it("Postgres/MySQL report driver_not_installed (driver absent) or a real connection error (driver present) — never fake success", async () => {
     const pgProbe = await probeDbConnection({ engine: "postgres", host: "127.0.0.1", port: 5432, databaseName: "x" });
     expect(pgProbe.engine).toBe("postgres");
     if (pgProbe.status !== "connected") {
-      expect(pgProbe.status).toBe("driver_not_installed");
       expect(pgProbe.ok).toBe(false);
-      expect(pgProbe.error).toMatch(/not installed/);
+      if (pgProbe.status === "driver_not_installed") {
+        expect(pgProbe.error).toMatch(/not installed/);
+      } else {
+        // pg is installed: the failure is a REAL connection/auth error.
+        expect(pgProbe.status).toBe("error");
+        expect(pgProbe.error).toBeTruthy();
+      }
     }
 
     const mysqlProbe = await probeDbConnection({ engine: "mysql", host: "127.0.0.1", port: 3306, databaseName: "x" });
     expect(mysqlProbe.engine).toBe("mysql");
     if (mysqlProbe.status !== "connected") {
-      expect(mysqlProbe.status).toBe("driver_not_installed");
       expect(mysqlProbe.ok).toBe(false);
+      if (mysqlProbe.status === "driver_not_installed") {
+        expect(mysqlProbe.error).toMatch(/not installed/);
+      } else {
+        expect(mysqlProbe.status).toBe("error");
+        expect(mysqlProbe.error).toBeTruthy();
+      }
     }
 
     const pgQuery = await runDbConnectionReadonlyQuery({ engine: "postgres" }, "SELECT 1");
     if (pgQuery.status !== "connected") {
-      expect(pgQuery.status).toBe("driver_not_installed");
-      expect(pgQuery.error).toMatch(/not installed/);
+      expect(pgQuery.ok).toBe(false);
+      expect(pgQuery.status === "driver_not_installed" || pgQuery.status === "error").toBe(true);
+      expect(pgQuery.error).toBeTruthy();
     }
     const mysqlQuery = await runDbConnectionReadonlyQuery({ engine: "mysql" }, "SELECT 1");
     if (mysqlQuery.status !== "connected") {
-      expect(mysqlQuery.status).toBe("driver_not_installed");
       expect(mysqlQuery.ok).toBe(false);
+      expect(mysqlQuery.status === "driver_not_installed" || mysqlQuery.status === "error").toBe(true);
     }
   });
 });

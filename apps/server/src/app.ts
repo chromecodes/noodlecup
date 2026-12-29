@@ -40,6 +40,7 @@ import {
   CreateScheduledTaskSchema,
   CreateSecretRequestSchema,
   CreateServiceInstanceSchema,
+  CreateHealthMonitorSchema,
   CreateSshHostSchema,
   CreateTerminalSchema,
   CreateThreadSchema,
@@ -61,6 +62,7 @@ import {
   OpenInAppInputSchema,
   PatchApiRequestInputSchema,
   PatchDbConnectionSchema,
+  PatchHealthMonitorSchema,
   PatchMcpServerSchema,
   PatchMemorySchema,
   PatchNoteSchema,
@@ -121,7 +123,7 @@ import {
 import { createSecretStore, type SecretStore } from "./secrets/store.js";
 import { installHttpGuards, SlidingWindowRateLimiter } from "./security/http-guards.js";
 import { safeErrorResponse } from "./security/redact.js";
-import { auditLog } from "./security/audit.js";
+import { auditLog, resolveAuditActor } from "./security/audit.js";
 import { importSessions, previewLocalSession, scanLocalSessionsAsync } from "./runtime/session-import/importer.js";
 import { mergeUsageSummaries, scanLocalUsage } from "./runtime/session-import/usage-scan.js";
 import {
@@ -275,6 +277,8 @@ import { TestRunError, TestRunService } from "./runtime/test-runs.js";
 import { ProcessMonitor, ProcessMonitorError } from "./runtime/process-monitor.js";
 import { InternalMcpBridge } from "./runtime/internal-mcp-bridge.js";
 import { SubagentService } from "./runtime/subagent-service.js";
+import { HealthMonitorService } from "./runtime/health-monitor.js";
+import { runPerfSmoke, measureBundleSizes } from "./runtime/perf-smoke.js";
 import { z } from "zod";
 
 const SpawnSubagentBodySchema = z.object({
@@ -369,6 +373,7 @@ export interface BuiltApp {
   leaseWatchdog: LeaseWatchdog;
   orchestrator: OrchestratorLoop;
   subagentService: SubagentService;
+  healthMonitor: HealthMonitorService;
   threadLifecycle: ThreadLifecycleWorker;
   /** Register the actual bound HTTP URL for the loopback internal MCP bridge (handles port 0). */
   setInternalMcpUrl: (url: string | null) => void;
@@ -774,6 +779,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   const portKiller = new PortKiller();
   const infraTools = new InfraTools();
   const testRunService = new TestRunService({ repos, browserService });
+  // Uptime / endpoint health monitors (priority-dev-tools blueprint D3):
+  // loopback-only checks unless NOODLECUP_HEALTH_ALLOW_REMOTE=1 opts in.
+  const healthMonitor = new HealthMonitorService({
+    repos,
+    onUpdate: (monitor) => broadcastAll({ type: "health_monitor_updated", monitor }),
+    allowRemote: process.env.NOODLECUP_HEALTH_ALLOW_REMOTE === "1",
+  });
 
   // Detached PTY registry shared by REST `/api/terminals` and `/ws` clients.
   // REST-created sessions have no owning socket and survive socket closes;
@@ -997,6 +1009,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     pluginScaffoldRoot: join(home, "plugins"),
     infraTools,
     testRunService,
+    healthMonitor,
     terminals,
     orchestrationConfig,
     switches,
@@ -4207,6 +4220,129 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     }
   });
 
+  // ---- Priority dev tools: perf smoke + bundle-size (blueprint D2) ----
+  app.post("/api/test-runs/perf-smoke", async (req, reply) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawUrl = typeof body.url === "string" ? body.url.trim() : "";
+    if (!rawUrl) return reply.code(400).send(bad(400, 'perf smoke requires "url"'));
+    const allowedOrigins = Array.isArray(body.allowedOrigins)
+      ? body.allowedOrigins.filter((o): o is string => typeof o === "string")
+      : undefined;
+    let result;
+    try {
+      result = await runPerfSmoke({
+        url: rawUrl,
+        ...(typeof body.requests === "number" ? { requests: body.requests } : {}),
+        ...(typeof body.concurrency === "number" ? { concurrency: body.concurrency } : {}),
+        ...(typeof body.timeoutMs === "number" ? { timeoutMs: body.timeoutMs } : {}),
+        ...(body.method === "HEAD" ? { method: "HEAD" as const } : {}),
+        ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
+      });
+    } catch (e) {
+      return reply.code(400).send(bad(400, e instanceof Error ? e.message : String(e)));
+    }
+    const okRun = result.completed > 0 && result.failed === 0;
+    const run = testRunService.record({
+      projectId: typeof body.projectId === "string" && body.projectId.trim() ? body.projectId.trim() : null,
+      threadId: typeof body.threadId === "string" && body.threadId.trim() ? body.threadId.trim() : null,
+      kind: "perf",
+      status: okRun ? "passed" : "failed",
+      summary: { benchmark: "perf_smoke", ...result },
+      durationMs: result.durationMs,
+    });
+    return reply.code(201).send({ run, result });
+  });
+
+  app.post("/api/test-runs/bundle-size", async (req, reply) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const projectId = typeof body.projectId === "string" ? body.projectId.trim() : "";
+    const rawDir = typeof body.dir === "string" ? body.dir.trim() : "";
+    if (!projectId) return reply.code(400).send(bad(400, 'bundle-size requires "projectId"'));
+    if (!rawDir) return reply.code(400).send(bad(400, 'bundle-size requires "dir"'));
+    const project = repos.projects.get(projectId);
+    if (!project) return reply.code(404).send(bad(404, "project not found"));
+    const dir = resolve(rawDir);
+    const root = resolve(project.rootPath);
+    // Project-root containment: traversal outside the project is rejected.
+    if (dir !== root && !dir.startsWith(root + sep)) {
+      return reply.code(400).send(bad(400, "dir must be contained within the project root"));
+    }
+    const baselinePath =
+      typeof body.baselinePath === "string" && body.baselinePath.trim()
+        ? resolve(body.baselinePath.trim())
+        : undefined;
+    if (baselinePath && baselinePath !== root && !baselinePath.startsWith(root + sep)) {
+      return reply.code(400).send(bad(400, "baselinePath must be contained within the project root"));
+    }
+    let result;
+    try {
+      result = measureBundleSizes(dir, baselinePath ? { baselinePath } : {});
+    } catch (e) {
+      return reply.code(400).send(bad(400, e instanceof Error ? e.message : String(e)));
+    }
+    const run = testRunService.record({
+      projectId,
+      threadId: typeof body.threadId === "string" && body.threadId.trim() ? body.threadId.trim() : null,
+      kind: "perf",
+      status: "passed",
+      summary: { benchmark: "bundle_size_check", ...result },
+      durationMs: 0,
+    });
+    return reply.code(201).send({ run, result });
+  });
+
+  // ---- Priority dev tools: endpoint health monitors (blueprint D3) ----
+  app.get("/api/health-monitors", async (req) => {
+    const q = req.query as { projectId?: string; enabled?: string };
+    return repos.healthMonitors.list({
+      ...(q.projectId ? { projectId: q.projectId } : {}),
+      ...(q.enabled === "true" || q.enabled === "false" ? { enabled: q.enabled === "true" } : {}),
+    });
+  });
+  app.post("/api/health-monitors", async (req, reply) => {
+    const p = parse(CreateHealthMonitorSchema, req.body);
+    if (!p.success) return reply.code(400).send(bad(400, "invalid health monitor payload"));
+    const data = p.data!;
+    const created = repos.healthMonitors.create({
+      actorId: resolveAuditActor(req),
+      name: data.name,
+      url: data.url,
+      ...(data.expectedStatus !== undefined ? { expectedStatus: data.expectedStatus } : {}),
+      ...(data.intervalMs !== undefined ? { intervalMs: data.intervalMs } : {}),
+      ...(data.timeoutMs !== undefined ? { timeoutMs: data.timeoutMs } : {}),
+      ...(data.enabled !== undefined ? { enabled: data.enabled } : {}),
+      ...(data.projectId !== undefined ? { projectId: data.projectId } : {}),
+    });
+    broadcastAll({ type: "health_monitor_updated", monitor: created });
+    return reply.code(201).send(created);
+  });
+  app.patch("/api/health-monitors/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const p = parse(PatchHealthMonitorSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid health monitor patch payload"));
+    const updated = repos.healthMonitors.patch(id, p.data!);
+    if (!updated) return reply.code(404).send(bad(404, "health monitor not found"));
+    broadcastAll({ type: "health_monitor_updated", monitor: updated });
+    return updated;
+  });
+  app.delete("/api/health-monitors/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const deleted = repos.healthMonitors.delete(id);
+    if (!deleted) return reply.code(404).send(bad(404, "health monitor not found"));
+    return { ok: true as const, deleted: id };
+  });
+  app.post("/api/health-monitors/:id/check", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      const monitor = await healthMonitor.checkNow(id);
+      return monitor;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/not found/i.test(msg)) return reply.code(404).send(bad(404, msg));
+      throw e;
+    }
+  });
+
   // ---- Phase T9 D8: Background Process & Memory Monitor (+ optional tmux) ----
   app.get("/api/processes", async () => processMonitor.list());
   app.get("/api/processes/:id/output", async (req, reply) => {
@@ -4770,6 +4906,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     prWatcher.stop();
     threadLifecycle.stop();
     conflictRadar.cancelAll();
+    healthMonitor.stop();
     for (const timer of gitDiffTimers.values()) clearTimeout(timer);
     gitDiffTimers.clear();
   };
@@ -4808,6 +4945,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   leaseWatchdog.start();
   prWatcher.start();
   threadLifecycle.start();
+  // Pauses itself in test environments (NODE_ENV=test / VITEST set).
+  healthMonitor.start();
   // Recover any tickets that were open/in_progress/verifying before restart
   // using SQLite state alone (blueprint §5.10). Fire-and-forget: boot never blocks.
   void orchestrator.resumePending().catch(() => undefined);
@@ -4835,6 +4974,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     orchestrator,
     subagentService: subagentService!,
     threadLifecycle,
+    healthMonitor,
     setInternalMcpUrl: (url) => internalMcpBridge?.setServerUrl(url),
     close,
   };

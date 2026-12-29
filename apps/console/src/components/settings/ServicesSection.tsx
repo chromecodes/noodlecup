@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  Activity,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -27,7 +28,9 @@ import type {
   ServiceInstanceRecord,
   ServiceLogsResult,
 } from "../../lib/connectionsTypes.js";
+import type { HealthMonitorRecord } from "@noodlecup/domain";
 import type { ProcessSummary, ProjectDevScript } from "../../lib/phaseT9Types.js";
+import { formatLatencyMs } from "../../lib/perfFormat.js";
 import { cn } from "../../lib/cn.js";
 import { Alert } from "../ui/alert.js";
 import { Badge } from "../ui/badge.js";
@@ -45,6 +48,7 @@ import {
   toSelectItems,
 } from "../ui/select.js";
 import { ProcessesCard } from "./ProcessesCard.js";
+import { HealthMonitorsCard } from "./HealthMonitorsCard.js";
 import { SettingsEmptyState, SettingsGroup } from "./SettingsPrimitives.js";
 
 const ENGINE_OPTIONS = [
@@ -927,6 +931,9 @@ export function ServicesSection({ projectId = null }: { projectId?: string | nul
         )}
         </div>
       </SettingsGroup>
+
+      {/* ================= Endpoint health monitors (priority dev tools) ================= */}
+      <HealthMonitorsCard />
 
       {/* ================= Phase T9 D7: Processes & Memory ================= */}
       <ProcessesCard />

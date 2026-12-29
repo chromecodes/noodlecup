@@ -29,6 +29,9 @@ import type {
   FileLockRecord,
   HandoverRecord,
   HeadscaleSubmode,
+  HealthMonitorRecord,
+  CreateHealthMonitorInput,
+  PatchHealthMonitorInput,
   InstalledPluginRecord,
   McpOauthClientRecord,
   McpOauthTokenKind,
@@ -4461,6 +4464,7 @@ export interface Repositories {
   apiCollections: ApiCollectionsRepository;
   apiRequests: ApiRequestsRepository;
   testRuns: TestRunsRepository;
+  healthMonitors: HealthMonitorsRepository;
   /** Live SQLite handle for DB maintenance/admin endpoints (zero SQL in server). */
   db: SqliteDb;
   /** Resolved on-disk path for the handle (`null` for `:memory:`). */
@@ -4506,7 +4510,193 @@ export function createRepositories(db: SqliteDb): Repositories {
     apiCollections: new ApiCollectionsRepository(db),
     apiRequests: new ApiRequestsRepository(db),
     testRuns: new TestRunsRepository(db),
+    healthMonitors: new HealthMonitorsRepository(db),
     db,
     dbPath: dbLocationPath(db),
   };
+}
+
+// ---- Endpoint health monitors (priority-dev-tools blueprint D3) ----
+
+function toHealthMonitor(r: any): HealthMonitorRecord {
+  return {
+    id: r.id,
+    actorId: r.actor_id,
+    projectId: r.project_id ?? null,
+    name: r.name,
+    url: r.url,
+    expectedStatus: Number(r.expected_status),
+    intervalMs: Number(r.interval_ms),
+    timeoutMs: Number(r.timeout_ms),
+    enabled: Number(r.enabled ?? 1) !== 0,
+    lastStatus: r.last_status === null || r.last_status === undefined ? null : Number(r.last_status),
+    lastLatencyMs:
+      r.last_latency_ms === null || r.last_latency_ms === undefined ? null : Number(r.last_latency_ms),
+    lastOk: r.last_ok === null || r.last_ok === undefined ? null : Number(r.last_ok) !== 0,
+    lastError: r.last_error ?? null,
+    lastCheckedAt:
+      r.last_checked_at === null || r.last_checked_at === undefined ? null : Number(r.last_checked_at),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+export class HealthMonitorsRepository {
+  constructor(private db: SqliteDb) {}
+
+  create(input: CreateHealthMonitorInput & { actorId: string }): HealthMonitorRecord {
+    const ts = now();
+    const rec: HealthMonitorRecord = {
+      id: uid(),
+      actorId: input.actorId || DEFAULT_ACTOR,
+      projectId: input.projectId ?? null,
+      name: input.name,
+      url: input.url,
+      expectedStatus: input.expectedStatus ?? 200,
+      intervalMs: input.intervalMs ?? 60_000,
+      timeoutMs: input.timeoutMs ?? 10_000,
+      enabled: input.enabled ?? true,
+      lastStatus: null,
+      lastLatencyMs: null,
+      lastOk: null,
+      lastError: null,
+      lastCheckedAt: null,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO health_monitors
+          (id, actor_id, project_id, name, url, expected_status, interval_ms, timeout_ms, enabled,
+           last_status, last_latency_ms, last_ok, last_error, last_checked_at, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        rec.id,
+        rec.actorId,
+        rec.projectId,
+        rec.name,
+        rec.url,
+        rec.expectedStatus,
+        rec.intervalMs,
+        rec.timeoutMs,
+        rec.enabled ? 1 : 0,
+        rec.lastStatus,
+        rec.lastLatencyMs,
+        rec.lastOk === null ? null : rec.lastOk ? 1 : 0,
+        rec.lastError,
+        rec.lastCheckedAt,
+        rec.createdAt,
+        rec.updatedAt,
+      );
+    return rec;
+  }
+
+  get(id: string): HealthMonitorRecord | null {
+    const r = this.db.prepare(`SELECT * FROM health_monitors WHERE id=?`).get(id) as any;
+    return r ? toHealthMonitor(r) : null;
+  }
+
+  list(filter: { actorId?: string; projectId?: string | null; enabled?: boolean } = {}): HealthMonitorRecord[] {
+    const clauses: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (filter.actorId) {
+      clauses.push(`actor_id=?`);
+      params.push(filter.actorId);
+    }
+    if (filter.projectId !== undefined) {
+      clauses.push(`project_id IS ?`);
+      params.push(filter.projectId);
+    }
+    if (filter.enabled !== undefined) {
+      clauses.push(`enabled=?`);
+      params.push(filter.enabled ? 1 : 0);
+    }
+    const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(`SELECT * FROM health_monitors${where} ORDER BY created_at ASC, id ASC`)
+      .all(...params) as any[];
+    return rows.map(toHealthMonitor);
+  }
+
+  /** Enabled monitors whose next check is due (`last_checked_at` NULL counts as due). */
+  listDue(nowMs: number): HealthMonitorRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM health_monitors
+         WHERE enabled=1 AND (last_checked_at IS NULL OR (last_checked_at + interval_ms) <= ?)
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all(nowMs) as any[];
+    return rows.map(toHealthMonitor);
+  }
+
+  patch(id: string, patch: PatchHealthMonitorInput): HealthMonitorRecord | null {
+    const existing = this.get(id);
+    if (!existing) return null;
+    const next = {
+      name: patch.name ?? existing.name,
+      url: patch.url ?? existing.url,
+      expectedStatus: patch.expectedStatus ?? existing.expectedStatus,
+      intervalMs: patch.intervalMs ?? existing.intervalMs,
+      timeoutMs: patch.timeoutMs ?? existing.timeoutMs,
+      enabled: patch.enabled ?? existing.enabled,
+    };
+    this.db
+      .prepare(
+        `UPDATE health_monitors
+         SET name=?, url=?, expected_status=?, interval_ms=?, timeout_ms=?, enabled=?, updated_at=?
+         WHERE id=?`,
+      )
+      .run(
+        next.name,
+        next.url,
+        next.expectedStatus,
+        next.intervalMs,
+        next.timeoutMs,
+        next.enabled ? 1 : 0,
+        now(),
+        id,
+      );
+    return this.get(id);
+  }
+
+  /**
+   * Persist one real check outcome. `lastOk=false` with `lastError` is the
+   * honest failure shape; a successful check clears `last_error`.
+   */
+  recordCheckResult(
+    id: string,
+    result: {
+      lastStatus: number | null;
+      lastLatencyMs: number | null;
+      lastOk: boolean;
+      lastError: string | null;
+      lastCheckedAt: number;
+    },
+  ): HealthMonitorRecord | null {
+    const existing = this.get(id);
+    if (!existing) return null;
+    this.db
+      .prepare(
+        `UPDATE health_monitors
+         SET last_status=?, last_latency_ms=?, last_ok=?, last_error=?, last_checked_at=?, updated_at=?
+         WHERE id=?`,
+      )
+      .run(
+        result.lastStatus,
+        result.lastLatencyMs,
+        result.lastOk ? 1 : 0,
+        result.lastError,
+        result.lastCheckedAt,
+        now(),
+        id,
+      );
+    return this.get(id);
+  }
+
+  delete(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM health_monitors WHERE id=?`).run(id);
+    return Number(res.changes) > 0;
+  }
 }
