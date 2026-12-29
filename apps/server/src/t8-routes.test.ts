@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createRepositories, openDb } from "@noodlecup/db";
@@ -197,6 +197,7 @@ describe("Phase T8 admin DB routes", () => {
         "014",
         "015",
         "016",
+        "017",
       ]);
       expect(status.json.tableCounts).toMatchObject({ audit_events: 0, waitlist_signups: 0 });
 
@@ -702,6 +703,106 @@ describe("Phase T8 security headers + host/origin guards on the live app", () =>
       });
       expect(tailscaleHost.statusCode).toBe(200);
       expect(tailscaleHost.headers["x-content-type-options"]).toBe("nosniff");
+    });
+  });
+});
+
+describe("Priority dev tools: health monitors, perf smoke, bundle size", () => {
+  it("CRUDs health monitors, runs an honest loopback check, and lists with real state", async () => {
+    await withBackend(async ({ built, j, repos, dir }) => {
+      const created = await j("POST", "/api/health-monitors", {
+        name: "self health",
+        url: "https://example.com/health",
+        expectedStatus: 200,
+        intervalMs: 60_000,
+      });
+      expect(created.status).toBe(201);
+      expect(created.json.lastOk).toBeNull();
+      expect(created.json.lastCheckedAt).toBeNull();
+      const id = created.json.id as string;
+
+      const listed = await j("GET", "/api/health-monitors");
+      expect(listed.status).toBe(200);
+      expect(listed.json).toHaveLength(1);
+      expect(listed.json[0].name).toBe("self health");
+
+      const patched = await j("PATCH", `/api/health-monitors/${id}`, { enabled: false, expectedStatus: 204 });
+      expect(patched.status).toBe(200);
+      expect(patched.json.enabled).toBe(false);
+      expect(patched.json.expectedStatus).toBe(204);
+
+      const check = await j("POST", `/api/health-monitors/${id}/check`);
+      expect(check.status).toBe(200);
+      expect(check.json.lastOk).toBe(false);
+      expect(check.json.lastStatus).toBeNull();
+      expect(String(check.json.lastError)).toMatch(/loopback/i);
+      expect(check.json.lastCheckedAt).not.toBeNull();
+      const persisted = repos.healthMonitors.get(id);
+      expect(persisted?.lastOk).toBe(false);
+
+      const invalidPatch = await j("PATCH", `/api/health-monitors/${id}`, {});
+      expect(invalidPatch.status).toBe(400);
+      const missingPatch = await j("PATCH", "/api/health-monitors/no-such-id", { enabled: true });
+      expect(missingPatch.status).toBe(404);
+
+      const deleted = await j("DELETE", `/api/health-monitors/${id}`);
+      expect(deleted.status).toBe(200);
+      expect(repos.healthMonitors.get(id)).toBeNull();
+      const missingDelete = await j("DELETE", `/api/health-monitors/${id}`);
+      expect(missingDelete.status).toBe(404);
+      void built;
+      void dir;
+    });
+  });
+
+  it("runs a real perf smoke against its own loopback server and persists a kind=perf run", async () => {
+    await withBackend(async ({ base, j, repos }) => {
+      const res = await j("POST", "/api/test-runs/perf-smoke", {
+        url: `${base}/api/health`,
+        requests: 4,
+        concurrency: 2,
+        timeoutMs: 5000,
+      });
+      expect(res.status).toBe(201);
+      expect(res.json.result.completed).toBe(4);
+      expect(res.json.result.failed).toBe(0);
+      expect(res.json.result.statusCounts).toEqual({ "200": 4 });
+      expect(res.json.result.p50Ms).not.toBeNull();
+      expect(res.json.run.kind).toBe("perf");
+      expect(res.json.run.status).toBe("passed");
+      expect(repos.testRuns.list({ kind: "perf" })).toHaveLength(1);
+
+      const rejected = await j("POST", "/api/test-runs/perf-smoke", { url: "https://example.com/" });
+      expect(rejected.status).toBe(400);
+      expect(rejected.json.error).toMatch(/loopback/i);
+    });
+  });
+
+  it("measures bundle sizes only inside the project root and persists a kind=perf run", async () => {
+    await withBackend(async ({ j, repos, dir }) => {
+      const project = repos.projects.create({ name: "BundleProj", rootPath: dir });
+      const distDir = join(dir, "dist");
+      mkdirSync(distDir, { recursive: true });
+      writeFileSync(join(distDir, "app.js"), "x".repeat(128));
+
+      const ok = await j("POST", "/api/test-runs/bundle-size", {
+        projectId: project.id,
+        dir: distDir,
+      });
+      expect(ok.status).toBe(201);
+      expect(ok.json.result.totalBytes).toBe(128);
+      expect(ok.json.result.fileCount).toBe(1);
+      expect(ok.json.run.kind).toBe("perf");
+
+      const traversal = await j("POST", "/api/test-runs/bundle-size", {
+        projectId: project.id,
+        dir: join(dir, ".."),
+      });
+      expect(traversal.status).toBe(400);
+      expect(traversal.json.error).toMatch(/contained/i);
+
+      const noProject = await j("POST", "/api/test-runs/bundle-size", { projectId: "gone", dir: distDir });
+      expect(noProject.status).toBe(404);
     });
   });
 });

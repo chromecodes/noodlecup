@@ -2629,7 +2629,9 @@ exit 1
       expect(pg.text).not.toContain("super-secret-pw");
       const pgProbe = await j("POST", `/api/connections/databases/${pg.json.id}/test`, {});
       expect(pgProbe.status).toBe(200);
-      expect(pgProbe.json).toMatchObject({ ok: false, engine: "postgres", status: "driver_not_installed" });
+      expect(pgProbe.json).toMatchObject({ ok: false, engine: "postgres" });
+      // Driver present: a real connection/auth error; driver absent: honest driver_not_installed.
+      expect(["error", "driver_not_installed"]).toContain(pgProbe.json.status);
       expect(pgProbe.json.error).toBeTruthy();
       expect(pgProbe.text).not.toContain("super-secret-pw");
 
@@ -2644,7 +2646,8 @@ exit 1
       expect(my.status).toBe(201);
       const myProbe = await j("POST", `/api/connections/databases/${my.json.id}/test`, {});
       expect(myProbe.status).toBe(200);
-      expect(myProbe.json).toMatchObject({ ok: false, engine: "mysql", status: "driver_not_installed" });
+      expect(myProbe.json).toMatchObject({ ok: false, engine: "mysql" });
+      expect(["error", "driver_not_installed"]).toContain(myProbe.json.status);
       expect(myProbe.text).not.toContain("mysql-pw-secret");
 
       expect((await j("POST", "/api/connections/databases", { label: "", engine: "sqlite" })).status).toBe(400);
