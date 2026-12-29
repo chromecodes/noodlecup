@@ -36,12 +36,11 @@ const common = {
 await build({
   ...common,
   format: "esm",
+  external: ["electron", "playwright-core"],
   entryPoints: [join(root, "src/main.ts")],
   outfile: join(dist, "main.mjs"),
-  // playwright-core is loaded lazily via dynamic import at runtime; bundling
-  // it works but keeping it external avoids optional native warnings. It is
-  // resolved from the workspace node_modules in dev and packaged via
-  // electron-builder in production.
+  // playwright-core is a CommonJS package that reads package.json/lib/bin/wasm
+  // relative to its own __dirname, so it must stay external in ESM main.mjs.
   banner: {
     js: "import { createRequire as __noodlecupCreateRequire } from 'node:module'; const require = __noodlecupCreateRequire(import.meta.url);",
   },

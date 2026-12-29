@@ -132,3 +132,24 @@ Three built-in MCP servers (`noodlecup-browser`, `noodlecup-devtools`, `noodlecu
   - `apps/console/src/lib/subagents.test.ts`
 - Commands: `pnpm -r build`, `pnpm -r typecheck`, `pnpm test`
 - Static audits: zero hex/rgb/hsl in touched console files, zero native `<select>`, zero SQL outside `packages/db/`, zero `NOODLECUP_INTERNAL_MCP_TOKEN` or secret values written to disk/JSON.
+
+---
+
+## 5. Addendum — Desktop `main.mjs` `playwright-core` ESM Bundling Fix
+
+**Symptom:** After shipping the loopback bridge (`79a65a9`), calling live browser tools inside the packed `@noodlecupdesktop` binary failed with `__dirname is not defined`.
+
+**Verified Root Cause:**
+- `browser-mcp-cli.js` itself contains `0` references to `__dirname` and correctly forwards requests over `POST /internal/mcp/browser` (verified live child processes receive `NOODLECUP_SERVER_URL`, `NOODLECUP_INTERNAL_MCP_TOKEN`, and `NOODLECUP_CDP_URL`).
+- In `apps/desktop/scripts/build.mjs`, `common` set `external: ["electron"]`, and only `browser-mcp-cli.js` overrode `external: ["electron", "playwright-core"]`. Despite the comment on `main.mjs` stating `playwright-core` should remain external, `main.mjs` did not override `external`.
+- Consequently, esbuild bundled CommonJS `playwright-core@1.66.1` directly into ESM `apps/desktop/dist/main.mjs`, producing bare `__dirname` calls inside `packages/playwright-core/src/package.ts` (`packageRoot = path.join(__dirname, "..")`), `webp_codec.wasm`, and `trace-viewer` (plus `scriptDirectory = __dirname + "/"`). Simply shimming `__dirname` in `main.mjs` would still break relative lookups for `package.json`, `lib/`, `bin/`, and `webp_codec.wasm`.
+- The earlier isolated smoke check missed this because it imported unbundled `apps/server/dist/`, not `app.asar/dist/main.mjs`.
+
+**Fix:**
+1. `apps/desktop/scripts/build.mjs`: add `external: ["electron", "playwright-core"]` to the `main.mjs` esbuild config so `await import("playwright-core")` resolves the real CJS package at runtime with real `__dirname` and package assets.
+2. `apps/desktop/package.json`: declare `"playwright-core": "^1.66.1"` directly in `dependencies` so dev-mode `apps/desktop/dist/main.mjs` resolves it consistently with packaged builds.
+3. `apps/desktop/electron-builder.json`: add `"node_modules/playwright-core/**/*"` to `asarUnpack` so both `main.mjs` (including executable helpers like `xdg-open` / `bin/`) and standalone `app.asar.unpacked/dist/browser-mcp-cli.js` resolve unpacked `playwright-core`.
+
+**Verification:**
+- Assert `apps/desktop/dist/main.mjs` has zero bundled `playwright-core` package-root `__dirname` references and preserves `import("playwright-core")`.
+- Repack `@noodlecup/desktop` and run a real `browser_open("https://example.com")` → `browser_snapshot` → `browser_close` smoke test through the **packed `app.asar/dist/main.mjs`** + `app.asar.unpacked/dist/browser-mcp-cli.js` under `ELECTRON_RUN_AS_NODE=1`.

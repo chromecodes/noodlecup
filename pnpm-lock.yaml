@@ -305,6 +305,9 @@ importers:
       '@noodlecup/server':
         specifier: workspace:*
         version: link:../server
+      playwright-core:
+        specifier: ^1.66.1
+        version: 1.66.1
     devDependencies:
       electron:
         specifier: ^45.8.2

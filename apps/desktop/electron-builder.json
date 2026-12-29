@@ -12,7 +12,8 @@
     "dist/pty-bridge.py",
     "dist/devtools-mcp-server.js",
     "dist/orchestration-mcp-server.js",
-    "dist/browser-mcp-cli.js"
+    "dist/browser-mcp-cli.js",
+    "node_modules/playwright-core/**/*"
   ],
   "extraResources": [
     {
