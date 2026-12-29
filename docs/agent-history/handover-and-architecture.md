@@ -7,6 +7,10 @@ Every fact here is sourced from the repo itself (`package.json`,
 [README.md](README.md) for the full thread catalog and
 [key-decisions-and-gotchas.md](key-decisions-and-gotchas.md) for pitfalls.
 
+> **Snapshot 2026-12-29:** `main` === `origin/main` === `2bd8622` (276 commits,
+> `git rev-list --count main`). Previous snapshot 2026-12-24 @ `b8e3395`.
+> Build/typecheck/test re-verified in a fresh worktree at `2bd8622` (see §2).
+
 ---
 
 ## 1. What Noodlecup is
@@ -60,40 +64,60 @@ apps/desktop/release/linux-unpacked/@noodlecupdesktop
 
 # MV3 browser extension (optional, pairs with the server bridge):
 #   chrome://extensions → Developer mode → Load unpacked → apps/extension/dist
+
+# Scriptable local CLI (Phase T3 §2.3 — loopback-only `layout`/`pane`/`agent`):
+node apps/cli/dist/index.js …   # apps/cli, bin name `noodlecup`; talks to the
+#   running server on 127.0.0.1:4317 only (NOODLECUP_SERVER_URL/NOODLECUP_PORT)
 ```
 
-Test baseline at this snapshot: **84/84 files, 855/855 tests passing**
-(verified 2026-12-24 by running `pnpm test` at `b8e3395`, exit 0;
-`pnpm build` first in fresh worktrees, then `pnpm test`).
+Test baseline at this snapshot (2026-12-29): **170 test files / 1,793 tests**.
+Verified in a fresh worktree at `2bd8622` (`pnpm install` → `pnpm -r build`
+→ `pnpm typecheck` exit 0 → `pnpm test`): full-suite run **169/170 files,
+1,792/1,793 tests** — the single failure is a reproducible parallel-run flake
+in `apps/server/src/runtime/subagent-service.test.ts` ("supports wait:true
+completion, non-destructive timeout, and worktree provisioning": unhandled
+rejection `database is not open` from `ThreadsRepository.patch` via
+`SubagentService.spawnSubagent` after teardown; **passes in isolation**,
+4/4). Reproduced 3× on full runs; not fixed here (docs-only scope). Previous
+baseline for reference: 84/84 files, 855/855 at `b8e3395` (2026-12-24).
 
 Gotcha: after installing new dependencies, **restart the Vite dev server**
 (it does not always pick up new deps hot). See gotchas doc.
 
-## 3. Workspace map (pnpm monorepo)
+## 3. Workspace map (pnpm monorepo — **11 workspaces**, verified from `pnpm-workspace.yaml` + `packages/*/package.json` + `apps/*/package.json` on `HEAD`)
+
+> The 2026-12-24 snapshot said "9 workspaces"; `docs/roadmap.md` says
+> "10-workspace". The verified count on `HEAD` is **11** (5 packages + 6 apps)
+> after `packages/plugin-sdk` and `apps/cli` landed in the T1–T9 window.
 
 | Package / App | Role |
 |---|---|
-| `packages/domain` | Zod schemas & contracts (`CreateProjectSchema`, `PatchThreadSchema`, `SendMessageSchema`, `ForkThreadSchema`, `HarnessId`, `ProfileRecord`, `ThreadEventRecord`, …). Single source of truth for API payload shapes. |
-| `packages/db` | Drizzle-modeled schema (`src/schema.ts`) + hand-written migration SQL + synchronous repositories on `node:sqlite` `DatabaseSync`. **Zero SQL anywhere else in the repo.** Migrations run through **`MIGRATION_005_SQL`**: 001 `projects`/`profiles`/`threads`/`thread_events` · 002 `thread_sessions` · 003 `browser_recipes` · 004 `notes` · 005 `tickets`, `ticket_steps`, `file_locks`, `handovers`, `prompts`, `thread_attachments`, `thread_queue` (all idempotent `CREATE TABLE IF NOT EXISTS`, append-only — earlier migrations are never rewritten). |
-| `packages/bridges` | Harness bridges: `pi` (RPC), `antigravity` (agy ACP), `opencode` (ACP), `mock` (test-only). Includes shared ACP client (with elicitation/`ask()` handling) and provider-key probe helpers. |
-| `packages/browser` | Browser-agent core: managed Chromium driver (CDP), extension bridge protocol (`extension-protocol.ts`), policy, recipes, extraction, Playwright MCP server, event-driven screencast (`Page.startScreencast`). |
-| `apps/server` | Fastify HTTP + `ws` WebSocket server, `SessionManager` (lazy sessions, per-(thread,profile) keys), `LoginRunner`, `SecretStore` (keychain → AES-256-GCM encrypted-file fallback), fs directory browser, git-info runtime, browser service + `/ws/browser-bridge` extension hub, PTY terminal runtime (`pty-bridge.py`), notes + vault services, **M0 orchestration runtime** (`src/runtime/orchestration/`: switch-engine, handover-engine, diff-guard, lease-watchdog, checkpoint-service, worktree-handoff, conflict-radar, mcp-server, orchestrator-loop), `/site/` static mount for `apps/web/dist`, chat power-user routes (attachments, skills, prompts, queue, retry, export, project files, git stage/unstage/commit/push), thread title derivation. Entry: `src/main.ts`, app factory: `src/app.ts`. |
-| `apps/console` | React 19-style Vite SPA, Tailwind v4 via `@tailwindcss/vite`, BB OKLCH CSS tokens in `src/theme.css`, feature-slice components in `src/components/` (incl. `markdown/` renderers), pure helpers in `src/lib/`, barrel exports. |
+| `packages/domain` | Zod schemas & contracts (`CreateProjectSchema`, `PatchThreadSchema`, `SendMessageSchema`, `ForkThreadSchema`, `HarnessId`, `ProfileRecord`, `ThreadEventRecord`, `InternalMcpServerName`, thread visibility/notify-parent types, `mcp-bridge-client.ts` …). Single source of truth for API payload shapes. |
+| `packages/db` | Drizzle-modeled schema (`src/schema.ts`, 39 `sqliteTable` definitions) + hand-written migration SQL + synchronous repositories on `node:sqlite` `DatabaseSync`. **Zero SQL anywhere else in the repo.** Migrations run through **`MIGRATION_016_SQL`** (16 total, append-only — earlier migrations are never rewritten): 001 `projects`/`profiles`/`threads`/`thread_events` · 002 `thread_sessions` · 003 `browser_recipes` · 004 `notes` · 005 `tickets`, `ticket_steps`, `file_locks`, `handovers`, `prompts`, `thread_attachments`, `thread_queue` · 006 `mcp_servers` (T1 gateway; key names only in `env_names_json`) · 007 `project_memories` (T3) · 008 `ssh_hosts`, `db_connections`, `service_instances`, `scheduled_tasks`, `secret_requests` (T4–T7) · 009 `schema_migrations`, `audit_events`, `waitlist_signups` (T8) · 010 `mesh_settings`, `mesh_nodes`, `mcp_oauth_clients`, `mcp_oauth_tokens`, `pr_watches`, `installed_plugins`, `plugin_marketplaces`, `thread_mcp_overrides`, `api_collections`, `api_requests`, `test_runs` (T9) · 011 `thread_settings` · 012 fork-importer indexes · 013 `harness_update_notices` · 014 `time_settings`, `calendar_events` · 015 fork-safe subagent indexes (`threads.origin_kind`, `threads.visibility`) · 016 App Connect OAuth metadata index (`mcp_servers.oauth_connected`). Idempotent column adds run through `ensureThreadColumns` / `ensureMcpServerColumns` in `client.ts` before the index SQL, so upgrades never fail on duplicate columns. |
+| `packages/bridges` | Harness bridges: `pi` (RPC — always `streamingBehavior:"steer"`, never `followUp`, since `44cc2d3`), `antigravity` (agy ACP), `opencode` (ACP), `mock` (test-only). Includes shared ACP client (with elicitation/`ask()` handling) and provider-key probe helpers. |
+| `packages/browser` | Browser-agent core: managed Chromium driver (CDP), extension bridge protocol (`extension-protocol.ts`), policy, recipes, extraction, Playwright MCP server (**27 tools**: `web_search`, `web_fetch` + 25 `browser_*`), event-driven screencast (`Page.startScreencast`). |
+| `packages/plugin-sdk` | `@noodlecup/plugin-sdk` — plugin contract package (T9.4); consumed by the VS Code-style icon-theme registry and the plugin marketplace. |
+| `apps/server` | Fastify HTTP + `ws` WebSocket server, `SessionManager` (lazy sessions, per-(thread,profile) keys, data-driven product-awareness preamble, cold-start resume), `LoginRunner`, `SecretStore` (keychain → AES-256-GCM encrypted-file fallback), fs directory browser, git-info runtime, browser service + `/ws/browser-bridge` extension hub, PTY terminal runtime (`pty-bridge.py`), notes + vault services (graph/clusters), **M0 orchestration runtime** (`src/runtime/orchestration/`: switch-engine, handover-engine, diff-guard, lease-watchdog, checkpoint-service, worktree-handoff, conflict-radar, mcp-server, orchestrator-loop), **T1–T9 runtime**: `mcp-gateway.ts`, `internal-mcp-bridge.ts` (loopback `POST /internal/mcp/:server`), `devtools-mcp-server.ts` (**38 tools**), `mcp-oauth-discovery.ts` + `mcp-oauth.ts` + `mcp-oauth-server.ts` (App Connect / mesh OAuth PKCE), `mcp-presets.ts` (**29 presets**, `n8n` intentionally excluded), `subagent-service.ts` (fork-safe thread-native subagents, max depth 4), `scheduler.ts`, `service-manager.ts`, `process-monitor.ts`, `pr-watcher.ts`, `artifacts.ts`, `plugins/`, `session-import/` (lossless bb/t3/pi/opencode/agy importers), `calendar-routes.ts`, `time-service.ts`, `project-graph.ts` (GraphRAG), `thread-lifecycle.ts`, `session-resume`, `harness-updater.ts`. Entry: `src/main.ts`, app factory: `src/app.ts`. |
+| `apps/console` | React 19-style Vite SPA, Tailwind v4 via `@tailwindcss/vite`, OKLCH CSS tokens in `src/theme.css` (**4 themes**: zinc dark/light + mono-dark/mono-light), feature-slice components in `src/components/` (incl. `markdown/` renderers, `settings/` with **17 data-driven sections in 4 nav groups** — Workspace / Agents & Tools / Infrastructure / Preferences — see `settings/sections.ts`), `panel/` Right Panel with **12 tab kinds** (`info`, `diff`, `terminal`, `browser`, `chat`, `module`, `subagents`, `files`, `logs`, `api`, `db`, `tests`), modules incl. the 4-column Git workspace (VS Code MIT swimlane graph, `lib/scmSwimlanes.ts`), calendar, Usage, Notes, Vault cluster map, Focus Mode (`lib/focusMode.ts`), pure helpers in `src/lib/`, barrel exports. |
 | `apps/extension` | Optional Chrome/Edge MV3 extension bridge (pair with the server's `/api/browser/extension/*` + `/ws/browser-bridge`); built to `apps/extension/dist`, loaded unpacked via `chrome://extensions`. |
-| `apps/desktop` | Thin Electron shell (`@noodlecup/desktop`): **frameless** window (`frame: false`, native menu bar removed) with keyboard-only window controls (`Ctrl+Shift+M` / `F11` / `Ctrl+Shift+Q` via `before-input-event` on every `webContents`), native `WebContentsView` browser host on the same Chromium engine, viewport modes, loopback ephemeral CDP, electron-builder packaging (`release/linux-unpacked`). |
+| `apps/cli` | `@noodlecup/cli` — scriptable local CLI (`layout` / `pane` / `agent`, bin `noodlecup`) talking to the running server over loopback HTTP only (Phase T3 §2.3). |
+| `apps/desktop` | Thin Electron shell (`@noodlecup/desktop`): **frameless** window (`frame: false`, native menu bar removed) with keyboard-only window controls (`Ctrl+Shift+M` / `F11` / `Ctrl+Shift+Q` via `before-input-event` on every `webContents`), native `WebContentsView` browser host on the same Chromium engine, viewport modes, loopback ephemeral CDP, bundled/unpacked built-in MCP server shims (`dist/browser-mcp-cli.js`, `playwright-core` external + `asarUnpack`ed), electron-builder packaging (`release/linux-unpacked`). |
 | `apps/web` | `@noodlecup/web` — static Vite landing page (minimal ARPG pitch + waitlist seam with local-only `submitWaitlistEmail()`): relative `base: "./"` so one build works at a Vercel root **and** under the server's `/site/` mount; `vercel.json` for 1-click deploy; bundled in-app React overlay mirrors it offline inside the console. |
 
-## 4. Branch & release state (at snapshot 2026-12-24)
+## 4. Branch & release state (at snapshot 2026-12-29)
 
-- **`origin/main` === `main` === `b8e3395`** — pushed and in sync ("docs(web+pitch+m0): minimal ARPG landing + waitlist seam, pitches, T3 research & §10 addendum"). 158 commits on `main`. Remote: `https://github.com/chromecodes/noodlecup.git`.
-- **Desktop repacked 2026-12-24** from `b8e3395` (includes frameless window + menu-bar removal): `apps/desktop/release/linux-unpacked/@noodlecupdesktop` binary is **225M** (whole `linux-unpacked` dir ≈ 327M; `release/` is gitignored). Launcher `~/.local/bin/noodlecup` unchanged (`--no-sandbox`, see gotchas).
-- `mobile` @ `c2cf985` — **HELD, UNMERGED** (confirmed at the 2026-12-24 snapshot). v3 mobile roadmap/blueprint docs + chat-onboarding sync merge.
-- `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` @ `e4d1c47` — **HELD, UNMERGED** (confirmed). v3 Mobile Connect phases 0–4 (migrations, device pairing/auth, Web Push/VAPID, single-port static serving + discovery, PWA shell) built on `mobile`.
-- Every other worker branch is merged into `main`: 4-column shell (`9024426`), Dispatch A frameless/landing (`32c168b`), Dispatch B workspace headers/Notes (`df64b82`), Track A M0 + chat backend (`01ea8a6`), Track B chat UI (`dc239a8`), plus all earlier feature branches.
+- **`origin/main` === `main` === `2bd8622`** — pushed and in sync ("feat(console): add Focus Mode UI, preview, and Ctrl+Shift+Z toggle"). **276 commits on `main`** (`git rev-list --count main`); 119 commits landed since the 2026-12-24 snapshot `b8e3395` (89 non-merge + 30 merge). Remote: `https://github.com/chromecodes/noodlecup.git`.
+- **Desktop repacked 2026-12-29 14:38 local** (mtime-verified; exact source commit not recorded — it sits between `3cbdb4e` 14:20 and `2bd8622` 15:10): `apps/desktop/release/linux-unpacked/@noodlecupdesktop` binary is **235,674,952 bytes (~225 MiB)**, whole `linux-unpacked` dir ≈ **334M** (`release/` is gitignored). Launcher `~/.local/bin/noodlecup` unchanged since 2026-12-23 (`--no-sandbox`, see gotchas).
+- `mobile` @ `c2cf985` — **HELD, UNMERGED** (re-confirmed 2026-12-29 via `git branch --no-merged main`). v3 mobile roadmap/blueprint docs + chat-onboarding sync merge.
+- `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` @ `e4d1c47` — **HELD, UNMERGED** (re-confirmed). v3 Mobile Connect phases 0–4 built on `mobile`; BB worktree `thr_gtm3474ty8-1` still on disk. These two are the **only** unmerged refs.
+- `mobile-connect-v2` @ `44cc2d3` — label on a commit already merged into `main` (steer-while-streaming fix); not an unmerged branch.
+- **Active T3 Code worktrees (parallel work, 2026-12-29):** `t3/implement-loopback-mcp-bridge-fork-safe` @ `7242510` (ancestor of `main`), `t3/build-priority-dev-tools-pg-mysql2` @ `2bd8622`, `t3/update-ui-guide-module-with-harness` @ `2bd8622`. **Orchestrator-reported (not verifiable from git):** 38 merged T3 worktrees were pruned on 2026-12-29 — their commits all survive in `main`; this is why most T3-era worktree branches from that day are gone locally.
+- Every other worker branch is merged into `main` (see README.md T3-era milestone tables for the full merge map).
 - Mermaid/chart polish chain (`8badeeb`…`d4426c8`, fullscreen viewer,
-  monochrome transparent fills, flicker fixes, compact charts) is still **not in `main`** (verified 2026-12-24); its former branch ref is gone locally (commits only reachable while referenced). Treat as dormant unless re-branched.
+  monochrome transparent fills, flicker fixes, compact charts) is still **not in `main`** (re-verified 2026-12-29); its former branch ref is gone locally. Treat as dormant unless re-branched.
 - Odd/even roadmap convention (from mobile-branch docs): odd = features,
-  even = stabilization. v1.0 shipped; v2 stabilization merged; v3 mobile held.
+  even = stabilization. Canonical pipeline now lives in `docs/roadmap.md`
+  (`0.1` core platform → `0.2` mobile/remote → `0.3` org orchestration).
 
 ## 5. Core invariants (do not violate)
 
@@ -103,7 +127,10 @@ Gotcha: after installing new dependencies, **restart the Vite dev server**
 2. **Zero hardcoded hex colors.** Strict 3-tone zinc surface palette
    (`950` workspace / `900` chrome / `850` borders) with softer whites; all
    styling via OKLCH/`color-mix` CSS custom properties in `theme.css`
-   (`docs/zinc-theme-blueprint.md`).
+   (`docs/archive/zinc-theme-blueprint.md`). Since `f88a3dc` the theme system
+   exposes **4 themes** (zinc dark/light + mono-dark/mono-light) sharing the
+   same token contract, plus a dedicated high-contrast `--switch-*` token set
+   and theme-isolated `--chart-*` palette (`f8892e4`).
 3. **Zero code duplication.** Pure helpers in `src/lib/` (no React/DOM/API)
    and prop-driven reusable components with barrel exports
    (`src/components/index.ts` pattern); reused across all views.
@@ -123,6 +150,14 @@ Gotcha: after installing new dependencies, **restart the Vite dev server**
 7. **Git safety.** Only plain `checkout` — never force/reset/rebase/merge via
    API; dirty working tree → 409. Always `spawn("git", args, { cwd })`, never
    shell interpolation.
+8. **Data-driven, zero hardcoding** (AGENTS.md Rule 8, `b471a0d`). Never
+   hardcode provider fields, categories, labels, plans, or UI sections when
+   structured data exists from the provider/server/registry — read and pass
+   real fields end-to-end (e.g. quota `window`/`name`/`group`, `979c05f`).
+9. **Fork-safe subagents.** Thread-native subagents carry `origin_kind`,
+   `visibility` (default `'visible'`) and `notify_parent` (default `'off'`)
+   (`MIGRATION_015_SQL` + `ensureThreadColumns`); the internal MCP bridge
+   token is never persisted (see gotchas doc §11).
 
 ## 6. Delegation & model routing policy
 
@@ -268,6 +303,30 @@ validation via `@noodlecup/domain` Zod schemas; errors as
 | POST | `/api/projects/:id/git/commit` | Commit staged changes. |
 | POST | `/api/projects/:id/git/push` | Plain push only — never `--force`. |
 
+### Phase T1–T9 surfaces & App Connect (added 2026-12-24 → 12-29; verified from `apps/server/src/app.ts` on `HEAD`)
+
+| Family | Routes (abridged) | Notes |
+|---|---|---|
+| MCP gateway (T1) | `/api/mcp/servers` (GET/POST/PATCH/DELETE `/:id`), `/api/mcp/presets`, `/api/mcp/import`, `/api/mcp/import-preview`, `/api/mcp/expose` (+ `/rotate-token`) | Registry stores key names only (`env_names_json`); raw secrets live in SecretStore. 29 bundled presets (`n8n` excluded). |
+| App Connect OAuth | `/api/mcp/servers/:id/oauth/start` / `status` / `discover` / `refresh`, `DELETE …/:id/oauth`, `GET …/:id/oauth/health`, `/api/mcp/oauth/clients` (+ `/:id`), `/api/mcp/oauth/callback` | RFC 9728/8414 auto-discovery, DCR, PKCE `S256`, RFC 7009 revoke; tokens strictly in SecretStore; SQLite holds non-secret metadata only (`MIGRATION_016_SQL`). |
+| Connections / services / schedules (T4–T7) | `/api/connections/ssh` (+ `/test`, `/:id/exec`, `/config-aliases`), `/api/connections/databases` (+ `/:id/test`), `/api/connections/tailscale/status` + `/serve[+/off]`, `/api/services` (+ `/:id/logs`), `/api/schedules`, `/api/secrets/requests`, `/api/terminals` (+ `/:id`, input/resize/close) | Detached PTY terminals; secret requests are name-only (values in SecretStore). |
+| Audit & waitlist (T8) | `/api/admin/audit`, `/api/waitlist`, `/api/waitlist/count` | Redacted append-only `audit_events` (`schema_migrations` tracking). |
+| Mesh / T9 (T9) | `/api/mesh/settings`, `/api/mesh/status`, `/api/mesh/nodes`, `/api/mesh/headscale/compose-template`, `/api/pr-watches` (+ `/:id`), `/api/plugins` (+ `/:id/skill`, `/marketplaces`), `/api/artifacts/:id` (+ `/image`), `/api/api-collections`, `/api/api-requests` (+ `/:id/run`), `/api/test-runs` (+ `/run`), `/api/processes`, `/api/webhooks/github` | OAuth 2.0 Bearer on `/mcp` when mesh-enabled; HTML artifacts served with a strict CSP. |
+| Time & calendar | `/api/time/now`, `/api/calendar/events` (GET/POST, update/delete by id), `calendar_updated` WS broadcast | `MIGRATION_014_SQL`; epoch-ms UTC integers, Intl math only at service edges. |
+| Threads settings & subagents | `/api/settings/threads` (GET/PUT), `/api/threads/:id/subagents` (GET/POST) | Server-backed thread lifecycle (`MIGRATION_011_SQL`); fork-safe subagent spawn (`MIGRATION_015_SQL`). |
+| Session import | `/api/sessions/import/scan`, `/api/sessions/import/preview`, `/api/sessions/import` | Lossless bb/t3/pi/opencode/agy import with atomic re-sync repair. |
+| Usage & memories | `/api/usage/summary`, `/api/memories` | Real persisted `usage` events only; persistent project memories (T3). |
+| OAuth metadata (mesh) | `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`, `/oauth/register`, `/oauth/authorize`, `/oauth/token` | Self-hosted OAuth for mesh-exposed `/mcp` (hashes only). |
+
+### Internal & MCP endpoints
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/internal/mcp/:server` | **Loopback-only** bridge for the built-in stdio MCP shims (`browser`, `devtools`, `orchestration`). Always active regardless of `NOODLECUP_EXPOSE_MCP`/mesh settings; hard loopback `remoteAddress` check (403 otherwise) + ephemeral per-boot 256-bit bearer token held strictly in memory (never written to `session-*.json`, SQLite, SecretStore, or logs). Caller context headers (`x-noodlecup-thread-id`, `x-noodlecup-project-id`, `x-noodlecup-browser-session`) validated against SQLite before reaching handlers. |
+| POST | `/mcp` | Opt-in HTTP MCP (legacy loopback bearer via `NOODLECUP_EXPOSE_MCP=1`, or mesh OAuth Bearer tokens). **4 tools**: `list_threads`, `launch_thread`, `read_thread`, `send_message`. 404 when disabled. |
+
+Built-in stdio shim tool counts (verified from source on `HEAD`): `packages/browser/src/mcp-server.ts` **27 tools** (`web_search`, `web_fetch` + 25 `browser_*`); `apps/server/src/runtime/devtools-mcp-server.ts` **38 tools** (calendar, read-only DB, docker/k8s, services, memory, time, GraphRAG `graph_overview`/`graph_context`, `html_preview`/`html_render`, PR watch, http_request, git_pr, plugin_scaffold, run_checks, deploy_smoke, env_check, processes, logs_tail, schedule_task, request_secret, watch/unwatch PR); `apps/server/src/runtime/orchestration/mcp-server.ts` **10 tools** (`delegate_task`, `worktree_handoff`, `spawn_subagent`, `subagent_list`/`status`/`cancel`, `lock_acquire`/`read`/`release`/`edit_temp`).
+
 ### WebSocket — `ws://<host>:<port>/ws`
 Client → server messages (JSON):
 - `{ type: "subscribe", threadId, afterSeq? }` — server replays events after
@@ -300,27 +359,38 @@ relays driver traffic. `ExtensionBridgeHub` on the server keeps one active
 extension connection and the browser service falls back to the managed
 Chromium driver when no extension is paired.
 
-## 8. Open / in-progress work (at snapshot 2026-12-24)
+## 8. Open / in-progress work (at snapshot 2026-12-29)
 
 1. **Held `mobile` branch + v3 phases 0–4 (`e4d1c47`):** complete but
    intentionally unmerged pending a decision; contains PWA shell, pairing,
    VAPID push, discovery. Merge requires reconciling with `main` drift.
-2. **`main` is fully pushed:** `origin/main` === `main` === `b8e3395` —
-   the earlier "unpushed `0291a3a`" gap is resolved (both refs advanced and
-   pushed together).
-3. **Dormant mermaid/chart polish chain** (`8badeeb`…`d4426c8`): fullscreen
-   Mermaid viewer, monochrome transparent fills, flicker fixes, compact
-   charts — still not in `main`, branch ref gone locally (see §4).
+   (`docs/roadmap.md` places Mobile Connect in `0.2`.)
+2. **`main` is fully pushed:** `origin/main` === `main` === `2bd8622`.
+3. **Dormant mermaid/chart polish chain** (`8badeeb`…`d4426c8`): still not in
+   `main`, branch ref gone locally (see §4). Note `bc0011b` already fixed the
+   Mermaid remount loop on `main` via `mermaidCache.ts`.
 4. **Waitlist DB hookup pending:** `apps/web/src/main.ts`
    `submitWaitlistEmail()` is a local-only localStorage seam with a
-   `TODO(db)` marker; connecting `POST /api/waitlist` is a one-function
-   swap (blueprint `docs/landing-page-copy-and-concept-blueprint.md` §4).
-5. **M0 orchestration core shipped; M1+ still planned:** Track A
-   (`f0e5b8e`) landed the engines, §10 T3 primitives and ticket routes;
-   the full auto-orchestration loop wiring and `delegate_task` consumer UX
-   remain per `docs/m0-blueprint.md` §1–§9 (Plan).
-6. Workspace Top Bar & Docked Right Panel (`thr_3kr82p5psn`) **merged**
-   (`10cd2bc`, `a001fb8` via `ea6d009`) — no longer in progress.
+   `TODO(db)` marker; the `POST /api/waitlist` + `/api/waitlist/count`
+   routes now exist (T8, `MIGRATION_009_SQL`) — connecting is still a
+   one-function swap (blueprint `docs/archive/landing-page-copy-and-concept-blueprint.md` §4).
+5. **M0 orchestration core shipped; M1+ still planned:** engines, §10 T3
+   primitives and ticket routes are in `main`; the full auto-orchestration
+   loop wiring remains per `docs/m0-blueprint.md` §1–§9 (Plan). The
+   fork-safe `SubagentService` (`79a65a9`) is the shipped thread-native
+   spawning seam (`spawn_subagent`, max depth 4, `notify_parent` default
+   `'off'`).
+6. **Known test flake:** `subagent-service.test.ts` fails on full-suite runs
+   (unhandled rejection `database is not open` after teardown) but passes in
+   isolation — reproduced 3× at `2bd8622` (see §2). Not fixed (docs-only scope).
+7. **Roadmap `0.1` remainder** (per `docs/roadmap.md`): live `pg`/`mysql2`
+   drivers, Kubernetes read-mostly tools wiring, production monitoring,
+   benchmarks/perf checks, real-browser `deploy_smoke`, waitlist DB hookup,
+   interactive OAuth consent polish.
+8. **Active parallel T3 worktrees** (do not touch): `t3/build-priority-dev-tools-pg-mysql2`,
+   `t3/update-ui-guide-module-with-harness` (both @ `2bd8622`), and
+   `t3/implement-loopback-mcp-bridge-fork-safe` (@ `7242510`, already an
+   ancestor of `main`).
 
 ## 9. How to work here (process)
 

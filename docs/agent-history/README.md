@@ -14,9 +14,9 @@ All data below was collected directly from `bb thread list`
 fabricated; where a fact could not be verified it is marked as such.
 
 - **Repo:** https://github.com/chromecodes/noodlecup.git (`origin`)
-- **Snapshot date:** 2026-12-24 (thread catalog, 158 commits on `main`;
-  `origin/main` === `main` === `b8e3395`, pushed and in sync)
-- **Thread statuses** are BB-reported (`idle` / `error` / `active`) at snapshot time.
+- **Snapshot date:** 2026-12-29 (276 commits on `main`; `origin/main` === `main` === `2bd8622`, pushed and in sync). Previous snapshot: 2026-12-24 @ `b8e3395`.
+- **Thread statuses** in the BB-era milestones below are BB-reported (`idle` / `error` / `active`) at the 2026-12-24 snapshot time.
+- **2026-12-24 → 12-29 milestone (bottom of this file):** worker agent work moved from BB threads to **T3 Code** threads. T3 thread UUIDs are not recorded in git history or blueprint headers for merged/pruned worktrees, so those rows carry `—` (not recorded in git) plus the surviving worktree branch name where one exists. Sources: `git log`, `git show`, `git branch -vv`, `git worktree list`, and blueprint headers on `HEAD`.
 
 ---
 
@@ -242,14 +242,103 @@ Post-merge, the orchestrator committed `b8e3395` ("docs(web+pitch+m0): minimal A
 
 ---
 
-## Unmerged branches at snapshot time (`git branch --no-merged main`)
+## Milestone: T3 Code era — docs router, Phase T1–T3 & shell fixes (2026-12-24 → 12-25)
+
+Worker agent work moved from BB threads to **T3 Code** threads in this window. No BB thread IDs are recorded for it; rows cite the surviving worktree branch name and commits. `—` = thread ID not recorded in git.
+
+| Workstream | Branch / Commits | Thread | Summary / Outcome |
+|---|---|---|---|
+| Docs router & archive hygiene | `9f236af`, `c64ad5a` (on `main`) | `—` | Root `AGENTS.md` router added; **47 shipped blueprints moved to `docs/archive/`**; `notes/{concepts,pitch,research}` folders moved; AGENTS.md rule cleanups (dropped phase-specific "local-first", clarified universal Rule 3/4 scope). |
+| Shell layout, About workspace & width locks | `9108541` (blueprint `shell-layout-and-landing-fixes`), `099d13a` (impl, merged `b13a66a`), `7c64c6b` (blueprint archived), `48f78c2` (Settings/Customize pin + per-module width locks, own blueprint) | `—` | Full-screen About workspace, seamless shell bars, shared widths with locks, ActivityRail Settings/Customize pinned at bottom. MIT `LICENSE` added (`2c0abdc`). |
+| Phase T1–T3 (MCP gateway, UI review loop, devtools MCP, project memory, CLI) | `84bbe1f` (blueprints), `dedb115` (impl), `e1eca67` (archive) | `—` | Unified `McpGateway` (`MIGRATION_006_SQL`), UI review loop, `devtools` MCP server, persistent `project_memories` (`MIGRATION_007_SQL`), `@noodlecup/cli` (`layout`/`pane`/`agent` loopback primitives). Blueprints archived same day. |
+
+## Milestone: T3 Code era — Phase T4–T9 & bug-bash wave (2026-12-26)
+
+| Workstream | Branch / Commits | Thread | Summary / Outcome |
+|---|---|---|---|
+| Phase T4–T7 backend (tools, connections, secrets, DB, services, schedules, terminals) | `0194d7a` (blueprint), `c64b348` (impl, merged `50452e8`) | `—` | SSH hosts, read-only DB connections, managed services, scheduler, secret requests (`MIGRATION_008_SQL`), detached PTY terminals. |
+| Phase T8 backend (security, DB completeness, audit, waitlist, OAuth PKCE) | `6235fb2` (blueprint), `1a9de95` (impl, merged `fd370c4`) | `—` | `schema_migrations` tracking, redacted `audit_events`, waitlist signups (`MIGRATION_009_SQL`), MCP OAuth 2.0 PKCE server. |
+| Phase T4–T7 Settings UI (Track B) | `0bd6a43` (impl, merged `ec30484`) | `—` | Connections, Services, Automations, Secrets & MCP gateway sections in Settings. |
+| T3 Code-style Provider Settings UI (P0+P1) | `ad9b647` (blueprint), `9745f7a` (impl, merged `ca34bc1`), `fb4ea11` (two-pane follow-up, merged `513e45f`) | T3 thread `c10604dc` (recorded in the 2026-12-24 index) | Harness-grouped two-pane Providers settings, resumable `SigninDialog` + shared `LoginFlowPanel`, 409-driven cascade `DeleteProfileDialog`, client-only model favorites. Console-only, zero backend changes. |
+| Roadmap & Phase T9 plans | `5a71eab` | `—` | `docs/roadmap.md` (`0.1 → 0.2 → 0.3` pipeline) + consolidated T9 backend/frontend plans. |
+| Phase T9 full backend | `1f0c613` (impl, merged `4dd5987`) | `—` | T9.1–T9.5 + D1–D8: HTML artifacts, mesh/Headscale settings + OAuth `/mcp` (`MIGRATION_010_SQL`), PR watches, plugin marketplace, per-thread MCP overrides, API collections, test runs, process monitor. |
+| Phase T9 full frontend UI | `01ecd55` (impl, merged `c8f23b1`) | `—` | Artifacts, mesh, PR watch, plugins, overrides, IDE/Dev tabs & Process Monitor UI. |
+| Provider discovery & desktop PATH fix | `c983e26` (on `main`) | `—` | Augment GUI PATH for CLI discovery, surface discover errors, fix stale cache shadowing. |
+| Inline tool screenshots | `c16d6a7` (on `main`) | `—` | Render inline tool screenshot previews in the chat timeline. |
+| Right Panel Files tab & native tab isolation | `8519bd7` (on `main`) | `—` | Normalize `projectFiles` response, isolate panel tabs, hide inactive native browser. |
+| Fix 8 reported bugs | `5d5ca2b` (impl, merged `b8024c4`) | `—` | Markdown, file tree, sidebar, handoff, read/unread fixes (blueprint shipped in the same commit). |
+| Thread nav hopping & read/unread state | `f4e3637` (impl, merged `227ba9d`) | `—` | Preserve `updatedAt` on metadata patches; stabilize read/unread + notifications. |
+| Fix 15 UI issues & bugs | `07e2833` (impl, merged `779e98c`), `c847cc6` (nvm EACCES follow-up) | `—` | Stream error, OpenCode model, Connections freeze, syntax highlight, harness updater; npm harness updates pinned to owning binary prefix. |
+
+## Milestone: T3 Code era — importers, Notes, Usage, Threads settings (2026-12-27)
+
+| Workstream | Branch / Commits | Thread | Summary / Outcome |
+|---|---|---|---|
+| Old Session Importer (Pi, OpenCode, Antigravity) | `dac55a6` (impl, merged `db906c8`) | `—` | Scan/preview/import legacy local harness sessions into threads. |
+| Notes module — Google Keep UI | `93f4e8a` (impl, merged `f0ca6ae`), `1ac9f6e` (autosave flush) | `—` (blueprint header records worktree branch `t3/rebuild-notes-module-ui-google-keep`) | Keep-style Notes rebuild; immediate autosave flush on focus-out/window leave. |
+| Usage module — T3 Code-style | `77f56cc` (impl, merged `9f65250`) | `—` | Tokens/Cost/Limits tabs, multi-range timelines, Recharts trends, heatmaps, SQLite aggregation over real `usage` events. |
+| Usage data visibility fixes | `51e7903` + `8a7f350` (merged `27ef247`) | `—` | Sparse bar chart, full heatmap padding, read-only local Pi/OpenCode/Antigravity scan; AreaChart with honest zero baseline. |
+| Usage wireframe layout + Thinking/Cache strip | `f1ae815` (impl, merged `cab22b9`) | `—` (blueprint header records branch `t3/rebuild-usage-module-to-exact-wireframe`) | Exact wireframe layout + real Thinking/Cache-read breakdown; supersedes the T3-popup analytics layout. |
+| Multi-provider AreaCharts + Notes autosave fix | `9429d77` (on `main`) | `—` | Tokens & cost AreaCharts across providers; Notes autosave fix. |
+| Unified updater & accumulated Limits tab | `a93e26d`, `adaeb75`, `07cefb0` (on `main`) | `—` | Unified overall updater, accumulated Limits tab with privacy toggle, accurate weekly/5h limits + 3-tier thresholds, persisted harness update notices + live stderr capture + global badges. |
+| Data-driven zero-hardcoding rule | `b471a0d` (on `main`) | `—` | AGENTS.md Rule 8: never hardcode provider fields/labels/plans when structured data exists. |
+| Provider quota honesty fix | `979c05f` (impl, merged `5ea1dde`) | `—` | Preserve provider quota `window`/`name`/`group` end-to-end; refresh stale snapshots. |
+| Settings → Threads runtime + importer redesign | `03c90c3`, `fd15337` (on `main`) | `—` | Server-backed thread settings (`MIGRATION_011_SQL`): lifecycle, snooze/settle, auto-resume, workspace mode — all runtime-enforced. |
+| BB & T3 thread-tree fork importer + subagent tree | `1d2c913` (blueprint), `2008b7e`, `07a6563`, `0d7ebc7`, `896ea1a`, `6ae1a1c` (on `main`) | `—` | Lossless fork-tree import of BB/T3 Code sessions, batch fork imports, subagent backfill, recursive Subagents tab + Right Panel Subagents tab. |
+
+## Milestone: T3 Code era — mono theme, Git module, icons, calendar, vault, resume & MCP bridge (2026-12-28)
+
+| Workstream | Branch / Commits | Thread | Summary / Outcome |
+|---|---|---|---|
+| Monochromatic theme + Settings revamp | `f88a3dc` (impl, merged `a6f4534`), `f8892e4` (addendum) | `—` (blueprint header records branch `t3/complete-settings-ui-revamp`) | `mono-dark`/`mono-light` zero-chroma OKLCH themes (4 total), `--border-strong`, complete Settings UI revamp; high-contrast switch tokens (`|ΔL| ≥ 0.55`) + theme-isolated `--chart-*` palette. |
+| Lossless bb + t3 import repair | `efd0c3e` (impl, merged `97b08e6`) | `—` (blueprint header records branch `t3/fix-lossless-thread-import-bb-t3-code`) | Atomic re-sync repair of truncated imports; batched transactions (verified read-only dry-run against `~/.bb/bb.db`; no live DB mutation). |
+| File links & icons end-to-end | `c5b3c7b`, `728c307` (on `main`) | `—` | Render and open file references across LLM responses; tightened guards, icons/links for plain paths & panel tabs. |
+| Time, Date & Calendar module | `c7d40c9` (blueprint), `4b2441b` (impl, merged `f9d3424`) | `—` | `MIGRATION_014_SQL` (`time_settings`, `calendar_events`), Settings → Time & Date, calendar module, agent `time_now`/`calendar_*` awareness. |
+| VS Code-style file & folder icon themes | `af0e331` (impl, merged `c316c37`), `0b1c735` + `2a25463` (merged `eb28892`) | `—` (blueprint header records branch `t3/add-vs-code-style-extensible-file-folder`) | Extensible icon-theme registry + plugin-SDK contract; `LanguagesToIcon` tier restored (409 language entries), variant-aware icons, regex capture-group guard for strict TS. |
+| Git module rebuild | `b00b6a7` (impl, merged `3995724`) | `—` (blueprint header records worktree `t3/rebuild-git-module-git-only-nav-graph`) | 4-column Git workspace: git-only nav, graph, branches, worktrees. |
+| Git Graph+ chain (5 iterations) | `f809ada` (merged `7473234`), `e8a27b1` (merged `dfa5a0e`), `65c5456` (merged `bdc5706`), `65179c1` (merged `531dbe9`), `6539b83` (merged `7da0813`) | `—` | Per-lane colors, tabular graph, commit detail drawer, branch legends, lineage highlight, worktrees & PRs, separate lanes + 12-color palette, and finally the **VS Code MIT `scmHistory.ts` swimlane engine** (`scmSwimlanes.ts`, clean-room port, zero AGPL code) with decluttered 22px UI. |
+| Vault Cluster Map + Graph RAG research | `65391f1` (impl, merged `030a764`), `cd3efa1` (follow-up) | `—` | Obsidian-style project cluster map, Graph RAG research doc, circular clusters, vault gitignore/venv ignores, `graph_overview`/`graph_context` GraphRAG MCP tools, trimmed ThreadMenu. |
+| Timeline raw inspector + transcript view | `27a4aed`, `543b444`, `662a530`, `12f34e6` (on `main`) | `—` | Raw/Processed processing toggle, clean Pi-style transcript view replacing the JSON wall, scroll-driven auto-loading, lazy-loading controls. |
+| In-app browser links + Mermaid remount fix | `bc0011b` (on `main`) | `—` | Thread links open in the Right Panel Browser tab; `mermaidCache.ts` stops the MarkdownRenderer remount loop. |
+| Browser tab cleanup | `1e15c22` (on `main`) | `—` | Removed redundant "Simple Preview" mode from BrowserTab. |
+| Resume where left off + cold-start fixes | `71ec651`, `074ab0a`, `98f08a6` (on `main`) | `—` | Restore last active thread/module, auto-resume running threads/subagents on startup, preserve running status across shutdown, await `SecretStore` on cold-start, auto-resume prompt as system notice. |
+| Filesystem-verified file links | `4dbcad6` (on `main`) | `—` | File links verified to exist on disk before rendering as clickable pills. |
+| App font scaling | `e12550a`, `6adf301` (on `main`) | `—` | Tailwind text tokens + chrome px utilities scale with the App Components font knob; slider range 8px–20px. |
+| Desktop MCP bundling + product awareness | `7242510` (on `main`) | `—` | Built-in MCP servers bundled/unpacked in the desktop app; data-driven one-shot environment preamble (never claims absent tools). |
+| Loopback internal MCP bridge + fork-safe subagents | `79a65a9` (on `main`) | `—` (blueprint header records branch `t3/implement-loopback-mcp-bridge-fork-safe-1`; live worktree `t3-491aa1c9-27a238d343c9b933`) | `POST /internal/mcp/:server` loopback bridge (ephemeral 256-bit in-memory token), `SubagentService` (`spawn_subagent`/`subagent_*` tools), `MIGRATION_015_SQL` fork-safe thread columns. |
+| Steer-while-streaming fix | `44cc2d3` (on `main`) | `—` | Pi bridge always sends `streamingBehavior:"steer"`; console stops double-flushing queued drafts; queue-flush dedupe. |
+
+## Milestone: T3 Code era — App Connect, desktop packaging & Focus Mode (2026-12-29)
+
+| Workstream | Branch / Commits | Thread | Summary / Outcome |
+|---|---|---|---|
+| Desktop `playwright-core` ESM fix | `cc718c4` (on `main`) | `—` | `playwright-core` kept external + `asarUnpack`ed (CJS package resolving `package.json`/`lib`/`bin`/wasm relative to its own `__dirname`); `createRequire` banner in `main.mjs`. |
+| Workbench font scaling | `6819ea0` (on `main`) | `—` | Workbench timeline text utilities scale with the font knob. |
+| App Connect MCP (OAuth auto-discovery, DCR, revoke) | `cbc8a34` (on `main`) | `—` | **29 verified presets** (explicitly excluding `n8n`), RFC 9728/8414 auto-discovery, DCR, PKCE `S256` consent, RFC 7009 revoke, `MIGRATION_016_SQL` OAuth metadata indexes, Settings → Integrations; tokens strictly in `SecretStore`, zero in SQLite. |
+| 29 bundled official integration SVGs | `3cbdb4e` (on `main`) | `—` | Official vendor logos bundled at `apps/console/src/assets/logos/integrations/` (zero runtime fetches). |
+| Focus Mode | `2bd8622` (on `main`) | `—` | Focus Mode UI in Settings → Appearance with live mini-shell preview; `Ctrl+Shift+Z` toggle; non-destructive `shellPrefs`/`rightPanelPrefs`; pure `lib/focusMode.ts` + tests. |
+
+Also on `main` in this window (no dedicated blueprint): `5e46efd` (the previous archive snapshot itself), `9745f7a`/`fb4ea11` provider-settings follow-ups, and the merge commits listed inline above (30 merges in `b8e3395..2bd8622`).
+
+---
+
+## Unmerged branches at snapshot time (`git branch --no-merged main`, verified 2026-12-29)
 
 | Branch | Tip | State |
 |---|---|---|
-| `mobile` | `c2cf985` | **HELD, UNMERGED** — v3 blueprints/roadmap docs + onboarding sync; confirmed unmerged at the 2026-12-24 snapshot. |
-| `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` | `e4d1c47` | **HELD, UNMERGED** — v3 Mobile Connect phases 0–4 on top of `mobile`; confirmed unmerged at the 2026-12-24 snapshot. |
+| `mobile` | `c2cf985` | **HELD, UNMERGED** — v3 blueprints/roadmap docs + onboarding sync; still unmerged at the 2026-12-29 snapshot. |
+| `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` | `e4d1c47` | **HELD, UNMERGED** — v3 Mobile Connect phases 0–4 on top of `mobile` (BB worktree `thr_gtm3474ty8-1`); still unmerged. |
 
-Note: the `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` branch listed in the 2026-12-22 snapshot has since been deleted; its code remains in `main` (`36aadb3`). Every worker branch in `dba539a..b8e3395` is merged (4-column shell `9024426`, Dispatch A `32c168b`, Dispatch B `df64b82`, Track A `01ea8a6`, Track B `dc239a8`); these two HELD branches are the only unmerged refs, and `origin/main` === `main` === `b8e3395` (pushed).
+These two HELD branches remain the **only** unmerged refs (`git branch --no-merged main`). Everything else in `b8e3395..2bd8622` is merged, and `origin/main` === `main` === `2bd8622` (pushed and in sync).
+
+### Other local refs & worktrees at the 2026-12-29 snapshot (`git branch -vv` / `git worktree list`)
+
+- `mobile-connect-v2` @ `44cc2d3` — a label on a commit that is already an ancestor of `main` (the steer-while-streaming fix); not an unmerged branch.
+- Active T3 Code worktrees (parallel work, untouched by this archive update): `t3/implement-loopback-mcp-bridge-fork-safe` @ `7242510` (ancestor of `main`), `t3/build-priority-dev-tools-pg-mysql2` @ `2bd8622`, `t3/update-ui-guide-module-with-harness` @ `2bd8622`, plus this archive thread's own worktree `t3/update-agent-history-archive-with`.
+- BB worktrees still on disk: `thr_gtm3474ty8-1` (`e4d1c47`, HELD) and `thr_wrfcvbbw7g-1` (`23ff01c`, merged).
+- **Orchestrator-reported (not verifiable from git):** 38 merged T3 worktrees were pruned on 2026-12-29, which is why most T3-era worktree branches from that day no longer exist locally; their commits all survive in `main`.
+
+Note: the `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` branch listed in the 2026-12-22 snapshot has since been deleted; its code remains in `main` (`36aadb3`). Every worker branch in `dba539a..b8e3395` is merged (4-column shell `9024426`, Dispatch A `32c168b`, Dispatch B `df64b82`, Track A `01ea8a6`, Track B `dc239a8`).
 
 ## Merged feature branches (for reference)
 
@@ -257,3 +346,5 @@ Note: the `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` br
 `fix/chat-onboarding` (`a1e1b7d`), `feat/context-management` (`0df5842`),
 `feat/project-folder-browser` (`6b66934`), `feat/project-selector` (`6f38770`),
 `feat/topbar-removal` (`775bfda`) — all merged into `main`.
+
+T3-era branches merged into `main` within `b8e3395..2bd8622` (where the branch name survives in a blueprint header): `t3/rebuild-notes-module-ui-google-keep`, `t3/rebuild-usage-module-to-exact-wireframe`, `t3/complete-settings-ui-revamp`, `t3/implement-bb-t3-code-thread-tree-fork`, `t3/fix-lossless-thread-import-bb-t3-code`, `t3/add-vs-code-style-extensible-file-folder`, `t3/rebuild-git-module-git-only-nav-graph`, `t3/implement-loopback-mcp-bridge-fork-safe(-1)`, `t3/b5560404` (provider settings UI). Their thread UUIDs are not recorded in git — see the honest-gap note in the header.

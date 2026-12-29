@@ -1,6 +1,8 @@
 # Noodlecup — Blueprints Index
 
-> **Layout note (2026-12-24):** shipped/superseded blueprints listed below now live under **`docs/archive/`**, while active/living docs remain at **`docs/`**. Non-active reference folders moved to **`notes/{concepts,research,pitch}/`**. See root [`AGENTS.md`](../../AGENTS.md) for the routing table.
+> **Layout note (2026-12-24, updated 2026-12-29):** shipped/superseded blueprints listed below now live under **`docs/archive/`**, while active/living docs remain at **`docs/`**. Non-active reference folders moved to **`notes/{concepts,research,pitch}/`**. See root [`AGENTS.md`](../../AGENTS.md) for the routing table. Archive moves inside `b8e3395..2bd8622`: `9f236af` archived 47 pre-snapshot blueprints; `e1eca67` archived the Phase T1–T3 blueprints; `7c64c6b` archived `shell-layout-and-landing-fixes-blueprint.md`. **All blueprints added after `b8e3395` (the T3 Code era, sections below) still live in `docs/` — none were archived yet.**
+>
+> **Snapshot 2026-12-29:** `main` === `origin/main` === `2bd8622` (276 commits). Worker threads moved from BB to T3 Code; T3 thread UUIDs are not recorded in git for merged/pruned worktrees, so those rows carry `—` plus the surviving worktree branch name where a blueprint header records one.
 
 Every `docs/*.md` blueprint/plan mapped to purpose, implementing thread(s),
 commit SHA(s), and status. Sources: the blueprint files themselves,
@@ -46,7 +48,7 @@ not yet started · `Living` = continuously updated reference doc.
 | `bb-process-loop-readability-blueprint.md` | Calm BB-style log format for `ProcessLoopBlock`/`ThoughtBlock`/`ToolRow`. | `thr_c3zu4v697y` (pi), retry `thr_yymx7q4pmy` (error) | `f7c4421` (docs); impl in `0614f4b` | Shipped |
 | `workspace-clean-loops-and-shimmer-blueprint.md` | Shimmering Working…/Cooking… loader; remove loop/turn backgrounds & borders onto zinc-950 canvas. | `thr_5z8npq3w3p` (acp-grok) | `a969c52` (docs), `c7225dc` (impl) | Shipped |
 | `zinc-theme-blueprint.md` | Strict 3-tone zinc surface palette (950/900/850), softer whites, dark + light modes. | `thr_fhh2bpgf3a` (pi) | `41c28d6` (docs), `4b566e1` (impl); merged `af22dde` | Shipped |
-| `t3-provider-settings-ui-blueprint.md` | T3 Code-style Providers settings rebuild (P0+P1): harness-grouped sections, expandable detail inspector (status/credentials/defaults incl. `defaultEffort`/model catalog), resumable `SigninDialog` + shared `LoginFlowPanel`, 409-driven cascade `DeleteProfileDialog`, client-only model favorites; `apps/console/src/**` only, zero backend changes. | T3 thread `c10604dc` (delegated impl) | blueprint `ad9b647`; impl on `t3/b5560404` | In Progress |
+| `t3-provider-settings-ui-blueprint.md` | T3 Code-style Providers settings rebuild (P0+P1): harness-grouped sections, expandable detail inspector (status/credentials/defaults incl. `defaultEffort`/model catalog), resumable `SigninDialog` + shared `LoginFlowPanel`, 409-driven cascade `DeleteProfileDialog`, client-only model favorites; `apps/console/src/**` only, zero backend changes. | T3 thread `c10604dc` (delegated impl) | blueprint `ad9b647`; impl `9745f7a` (merged `ca34bc1`) + two-pane follow-up `fb4ea11` (merged `513e45f`) | Shipped |
 
 ## Selectors, projects & git
 
@@ -146,6 +148,96 @@ All rows below landed in the single orchestrator commit `b8e3395` (12 files, +12
 | `pitch/01-arpg-freeloader-pitch.md` | ARPG/Freeloader/MMORPG pitch — one-liner + pitch points; primary voice source for the landing page (cross-reference). | orchestrator | `b8e3395` | Reference |
 | `pitch/02-full-product-pitch.md` | Full product pitch, concept & architecture edition — local-first anchor; cross-references `docs/agent-history/handover-and-architecture.md` and `docs/global-ui-landing-and-notes-ux-blueprint.md`. | orchestrator | `b8e3395` | Reference |
 | `research/t3code-orchestration.md` | Research comparison of `pingdotgg/t3code` multi-agent orchestration (delegate_task, orchestrator V2, checkpoints, conflict radar) vs Noodlecup's shipped codebase; source of the `m0-blueprint.md` §10 addendum (cross-reference). | orchestrator | `b8e3395` | Reference |
+
+## T3 Code era — blueprints added in `b8e3395..2bd8622` (2026-12-24 → 12-29)
+
+All rows below verified against `git log`/`git show` and the live files on `HEAD` (`2bd8622`). `—` = worker thread ID not recorded in git (T3-era); branch names come from blueprint headers where they survive.
+
+### Docs, shell & Phase T1–T3 (2026-12-24 → 12-25)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `shell-layout-and-landing-fixes-blueprint.md` *(now `docs/archive/`)* | Shell layout: About workspace, seamless bars, shared widths with locks. | `—` | `9108541` (blueprint), impl `099d13a` (merged `b13a66a`); archived `7c64c6b` | Shipped (archived) |
+| `shell-settings-and-module-width-lock-blueprint.md` | ActivityRail Settings/Customize pinned at bottom + per-module width locks (console-only). | `—` | `48f78c2` (blueprint + impl) | Shipped |
+| `phase-t1-mcp-gateway-blueprint.md` *(now `docs/archive/`)* | Unified MCP Gateway, Pi `mcpConfigPath` & built-in skills (header: unlocked 30 MCP tools across browser + orchestration after Phase T2). | `—` | `84bbe1f` (blueprint), impl `dedb115`; archived `e1eca67` | Shipped (archived) |
+| `phase-t2-ui-and-review-loop-blueprint.md` *(now `docs/archive/`)* | Frontend UI feedback loop & code review (`browser_preview_verify`, `browser_a11y_audit`, Element Picker, inline Diff Annotator, Multi-Model Review Gate). | `—` | `84bbe1f`, impl `dedb115`; archived `e1eca67` | Shipped (archived) |
+| `phase-t3-backend-deploy-and-cli-blueprint.md` *(now `docs/archive/`)* | Backend, deploy, memory & 3-primitive CLI (`noodlecup-devtools` MCP, `MIGRATION_007_SQL` `project_memories` + Settings → Memory, `apps/cli`). | `—` | `84bbe1f`, impl `dedb115`; archived `e1eca67` | Shipped (archived) |
+
+### Phase T4–T9 & roadmap (2026-12-26)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `phase-t4-t7-backend-tools-and-connections-blueprint.md` | Track A backend: tools, connections, secrets, DB, services, schedules, terminals (`MIGRATION_008_SQL`). | `—` (header targets `opencode/deepseek-v4.1-flash-free`) | `0194d7a` (blueprint), impl `c64b348` (merged `50452e8`) | Shipped |
+| `phase-t4-t7-settings-ui-blueprint.md` | Track B frontend: Settings UI for connections, services, automations, secrets & MCP gateway. | `—` (header targets `pi/nvidia/qwen/qwen4-35b-a3b`) | `0194d7a` (blueprint), impl `0bd6a43` (merged `ec30484`) | Shipped |
+| `phase-t8-backend-security-and-database-blueprint.md` | Security hardening, DB completeness, audit log, waitlist, MCP OAuth PKCE (`MIGRATION_009_SQL`). | `—` | `6235fb2` (blueprint), impl `1a9de95` (merged `fd370c4`) | Shipped |
+| `roadmap.md` | Canonical `0.1 → 0.2 → 0.3` product pipeline; status rule: `Done` only when merged on `main` and verified. | `—` | `5a71eab` | Living |
+| `phase-t9-backend-full-plan.md` | T9.1–T9.5 + D1–D8 backend: artifacts, mesh/Headscale + OAuth `/mcp`, PR watches, plugins, overrides, API collections, test runs, process monitor (`MIGRATION_010_SQL`). Header still says "Draft for user review"; implementation merged. | `—` | `5a71eab` (plan), impl `1f0c613` (merged `4dd5987`) | Shipped (header stale) |
+| `phase-t9-frontend-ui-full-plan.md` | T9 frontend: artifacts, mesh, PR watch, plugins, overrides, IDE/Dev tabs & Process Monitor. Header stale; implementation merged. | `—` | `5a71eab` (plan), impl `01ecd55` (merged `c8f23b1`) | Shipped (header stale) |
+
+Note: `docs/roadmap.md` links `phase-t9-visuals-mesh-pr-watch-plugins-blueprint.md`, which does not exist on `HEAD` (the shipped plans are the two files above) — a broken cross-link in `docs/roadmap.md`, left untouched here (outside this update's scope).
+
+### Bug-bash & console fixes (2026-12-26 → 12-28)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `fix-8-bugs-blueprint.md` | 8 reported UI/markdown/file-manager/handoff/unread bugs. | `—` | `5d5ca2b` (blueprint + impl); merged `b8024c4` | Shipped |
+| `fix-thread-navigation-and-read-state-blueprint.md` | Thread nav hopping, read/unread state & notification regressions (`updatedAt` preservation). | `—` | `f4e3637` (blueprint + impl); merged `227ba9d` | Shipped |
+| `fix-15-ui-and-bugs-blueprint.md` | 15 reported UI/stream/OpenCode-model/syntax-highlight/updater issues. | `—` | `07e2833` (blueprint + impl); merged `779e98c`; follow-up `c847cc6` | Shipped |
+| `fix-provider-discovery-and-desktop-path-blueprint.md` | GUI PATH augmentation for CLI discovery, discover-error surfacing, stale-cache shadowing. Header says "Executing"; all commits on `main`. | `—` | `c983e26` (blueprint + impl) | Shipped |
+| `inline-tool-screenshots-blueprint.md` | Inline tool screenshot previews in the chat timeline. Header says "Executing"; on `main`. | `—` | `c16d6a7` (blueprint + impl) | Shipped |
+| `fix-right-panel-files-and-tab-isolation-blueprint.md` | Right Panel Files tab normalization, native panel-tab isolation, inactive-browser hiding. Header says "Executing"; on `main`. | `—` | `8519bd7` (blueprint + impl) | Shipped |
+| `browser-tab-cleanup-blueprint.md` | Remove redundant "Simple Preview" mode from BrowserTab. | `—` | `1e15c22` (blueprint + impl) | Shipped |
+| `in-app-browser-links-blueprint.md` | Open `http(s)://` links from Timeline/ParallelChat/Subagents in the Right Panel Browser tab. | `—` | `bc0011b` (blueprint + impl) | Shipped |
+| `mermaid-rerender-fix-blueprint.md` | Stop the Mermaid remount loop (`mermaidCache.ts`, component-map identity churn). | `—` | `bc0011b` (blueprint + impl) | Shipped |
+
+### Modules: Notes, Usage, Threads, importers (2026-12-27)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `session-import-blueprint.md` | Old Session Importer — scan/preview/import Pi, OpenCode & Antigravity sessions. | `—` | `dac55a6` (blueprint + impl); merged `db906c8` | Shipped |
+| `notes-google-keep-ui-blueprint.md` | Google Keep-style Notes module rebuild. Header says "active"; merged. | `—` (header branch `t3/rebuild-notes-module-ui-google-keep`) | `93f4e8a` (blueprint + impl); merged `f0ca6ae`; autosave follow-up `1ac9f6e` | Shipped |
+| `usage-module-t3-popup-blueprint.md` | T3 Code-style Usage module (Tokens/Cost/Limits, timelines, Recharts trends, heatmaps, SQLite aggregation). Superseded by the wireframe layout below. | `—` | `77f56cc` (blueprint + impl); merged `9f65250` | Shipped (superseded) |
+| `fix-usage-data-visibility-blueprint.md` | Usage data visibility: sparse bars, heatmap padding, local harness scan, honest zero baseline. | `—` | `51e7903` + `8a7f350`; merged `27ef247` | Shipped |
+| `usage-module-wireframe-layout-blueprint.md` | Exact wireframe layout + real Thinking/Cache-read breakdown. | `—` (header branch `t3/rebuild-usage-module-to-exact-wireframe`) | `f1ae815` (blueprint + impl); merged `cab22b9` | Shipped |
+| `unified-updates-and-limits-ui-blueprint.md` | Unified overall updater + accumulated Limits tab with privacy toggle; accurate weekly/5h limits + 3-tier thresholds. Header says "In progress"; all commits merged. | `—` | `a93e26d`, `adaeb75`, `07cefb0` | Shipped (header stale) |
+| `threads-settings-and-import-redesign-blueprint.md` | Settings → Threads complete server-backed runtime (`MIGRATION_011_SQL`) + session importer redesign. | `—` | `03c90c3` (blueprint), impl `fd15337` | Shipped |
+| `bb-and-t3-fork-import-blueprint.md` | BB & T3 Code thread-tree fork importer: lossless import, batched transactions, atomic re-sync repair, subagent backfill, Subagents UI. | `—` (header branch `t3/implement-bb-t3-code-thread-tree-fork`; repair branch `t3/fix-lossless-thread-import-bb-t3-code`) | `1d2c913` (blueprint); impl `2008b7e`, `07a6563`, `0d7ebc7`, `896ea1a`, `6ae1a1c`, `efd0c3e` (merged `97b08e6`), `36b8320` | Shipped |
+
+### Theme, Git, icons, calendar, vault (2026-12-28)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `settings-revamp-and-mono-theme-blueprint.md` | Monochromatic theme (`mono-dark`/`mono-light`) + complete Settings UI revamp; addendum: high-contrast switch tokens + theme-isolated `--chart-*` palette. | `—` (header branch `t3/complete-settings-ui-revamp`) | `f88a3dc` (blueprint + impl); merged `a6f4534`; addendum `f8892e4` | Shipped |
+| `file-links-and-icons-end-to-end-blueprint.md` | End-to-end file links, file-type icons & click-to-open across LLM responses. Header says "Executing"; all commits on `main`. | `—` | `c5b3c7b`, `728c307` | Shipped |
+| `verified-file-links-blueprint.md` | Filesystem-verified file links (exist-on-disk check before clickable pills). | `—` | `4dbcad6` (blueprint + impl) | Shipped |
+| `vscode-file-icon-themes-blueprint.md` | VS Code-style file & folder icon themes, extensible registry + plugin-SDK contract; `LanguagesToIcon` tier fix + variant-aware icons. | `—` (header branch `t3/add-vs-code-style-extensible-file-folder`) | `af0e331` (blueprint + impl); merged `c316c37`; fixes `0b1c735` (merged `eb28892`), `2a25463` | Shipped |
+| `git-module-rebuild-blueprint.md` | Git module rebuild: 4-column workspace, git-only nav, graph/branches/worktrees. Header says "in progress"; merged. | `—` (header worktree `t3/rebuild-git-module-git-only-nav-graph`) | `b00b6a7` (blueprint + impl); merged `3995724`; Graph+ chain `f809ada`→`6539b83` (merges `7473234`, `dfa5a0e`, `bdc5706`, `531dbe9`, `7da0813`) | Shipped |
+| `time-date-calendar-blueprint.md` | Time, Date & Calendar module with agent awareness (`MIGRATION_014_SQL`). | `—` | `c7d40c9` (blueprint), impl `4b2441b`; merged `f9d3424` | Shipped |
+| `graph-rag-and-vault-graph-research.md` | Graph RAG & graph-datasets research grounding the Vault Cluster Map (research phase doc). | `—` | `65391f1` | Living (research) |
+| `vault-cluster-map-blueprint.md` | Obsidian-style Vault Cluster Map (Graph RAG Phase 1/2 contract). | `—` | `65391f1` (blueprint + impl); merged `030a764` | Shipped |
+| `vault-graphrag-and-menu-cleanup-blueprint.md` | ThreadMenu trim, vault gitignore/venv ignores, circular clusters & GraphRAG MCP tools (`graph_overview`, `graph_context`). | `—` | `cd3efa1` (blueprint + impl) | Shipped |
+| `timeline-raw-inspector-blueprint.md` | Raw/Processed thread UI processing toggle + clean transcript view + scroll-driven auto-loading. | `—` | `27a4aed` (blueprint); impl `543b444`, `662a530`, `12f34e6` | Shipped |
+
+### Runtime, MCP, fonts & Focus Mode (2026-12-28 → 12-29)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `resume-where-left-off-blueprint.md` | Restore last active thread/module, auto-resume running threads/subagents, running-status preservation across shutdown, cold-start `SecretStore` await. | `—` | `71ec651` (blueprint + impl), `074ab0a`, `98f08a6` | Shipped |
+| `app-font-size-fix-blueprint.md` | Scale Tailwind text tokens + chrome px utilities with the App Components font knob; slider 8px–20px. | `—` | `e12550a` (blueprint + impl), `6adf301` | Shipped |
+| `workbench-font-size-blueprint.md` | Scale workbench timeline text utilities with the font knob. Header says "uncommitted"; committed. | `—` | `6819ea0` (blueprint + impl) | Shipped |
+| `agent-product-awareness-and-mcp-bundle-blueprint.md` | Bundle/unpack built-in MCP servers in the desktop app + data-driven product-awareness preamble. | `—` | `7242510` (blueprint + impl) | Shipped |
+| `mcp-bridge-and-thread-subagents-blueprint.md` | Loopback internal MCP bridge (`POST /internal/mcp/:server`, ephemeral 256-bit in-memory token) + fork-safe thread-native subagents (`MIGRATION_015_SQL`); addendum §5: desktop `playwright-core` ESM fix. | `—` (header branch `t3/implement-loopback-mcp-bridge-fork-safe-1`) | `79a65a9` (blueprint + impl), `cc718c4` (addendum) | Shipped |
+| `steer-while-streaming-fix-blueprint.md` | Steer mid-turn input instead of erroring + queue-flush dedupe. Header says "active"; merged. | `—` | `44cc2d3` (blueprint + impl) | Shipped |
+| `app-connect-mcp-blueprint.md` | App Connect MCP: OAuth auto-discovery (RFC 9728/8414), DCR, PKCE `S256`, RFC 7009 revoke; **29 verified presets** (excluding `n8n`); Settings → Integrations; `MIGRATION_016_SQL`; tokens strictly in `SecretStore`. | `—` | `cbc8a34` (blueprint + impl), `3cbdb4e` (29 bundled official SVG logos) | Shipped |
+| `focus-mode-blueprint.md` | Focus Mode UI in Settings → Appearance with live mini-shell preview; `Ctrl+Shift+Z` toggle; non-destructive prefs. | `—` | `2bd8622` (blueprint + impl) | Shipped |
+
+### Living docs touched in the window
+
+| File | Notes | Commits |
+|---|---|---|
+| `AGENTS.md` (repo root) | Router table + mandatory rules; Rule 8 (data-driven, zero hardcoding) added. | `9f236af`, `c64ad5a`, `b471a0d` |
+| `m0-blueprint.md` | Unchanged scope (§1–§9 still Plan); §10 primitives shipped earlier via Track A. | touched by `9f236af` (docs hygiene only) |
+| `architecture-decisions.md`, `project-overview.md`, `what-is-it.md` | Living; no content changes in `b8e3395..2bd8622`. | — |
 
 ## Held (mobile branch only — not in `main`'s `docs/`)
 

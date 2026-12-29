@@ -1,7 +1,7 @@
 # Noodlecup — Key Decisions & Gotchas
 
 Consolidated ADR digest and troubleshooting gotchas. Primary sources:
-`docs/architecture-decisions.md` (living ADR), `docs/model-discovery-filtering-blueprint.md`,
+`docs/architecture-decisions.md` (living ADR), `docs/archive/model-discovery-filtering-blueprint.md`,
 commit history, and project memory. Verified against code where noted.
 
 ---
@@ -375,7 +375,7 @@ informed by `research/t3code-orchestration.md`):
   a deduplicated `localStorage["noodlecup:waitlist"]` array with honest
   status copy ("waitlist DB connects later"); swapping in
   `POST /api/waitlist` is a one-function change (blueprint
-  `docs/landing-page-copy-and-concept-blueprint.md` §4, `TODO(db)` marker).
+  `docs/archive/landing-page-copy-and-concept-blueprint.md` §4, `TODO(db)` marker).
 - **Gotcha (Vite `crossorigin` + `file://`):** Vite's built
   `apps/web/dist/index.html` tags its module script and stylesheet with
   `crossorigin` (verified in the built output). Module scripts carrying
@@ -383,3 +383,270 @@ informed by `research/t3code-orchestration.md`):
   load `dist/` via `file://` — it ships over HTTP (server `/site/` mount or
   Vercel), and the in-app experience is a bundled React overlay in the
   console, not a `file://` load.
+
+---
+
+# Part II — T3 Code era (2026-12-24 → 12-29, `b8e3395..2bd8622`)
+
+All decisions below verified from `git log`/`git show` and the live files on
+`HEAD` (`2bd8622`). Worker threads moved from BB to T3 Code in this window;
+thread UUIDs are not recorded in git for merged/pruned worktrees (see
+[README.md](README.md)).
+
+## 11. Loopback internal MCP bridge & fork-safe thread-native subagents (`79a65a9`)
+
+Blueprint: `docs/mcp-bridge-and-thread-subagents-blueprint.md`.
+
+### `POST /internal/mcp/:server` (loopback-only)
+- **Decision:** built-in stdio MCP shims (`browser`, `devtools`,
+  `orchestration`) execute against the **live server singletons** through an
+  in-memory loopback bridge instead of spawning duplicate MCP processes with
+  missing wiring. Always active regardless of `NOODLECUP_EXPOSE_MCP` or
+  `mesh_settings`.
+- **Security invariants (non-negotiable):**
+  - `NOODLECUP_INTERNAL_MCP_TOKEN` is a random **256-bit per-boot token**
+    (`randomBytes(32).toString("hex")`) held **strictly in memory** — never
+    written to `session-*.json`, SQLite, `SecretStore`, or logs; injected
+    exclusively into child process environments via `resolvedSecrets`/`spawn`
+    env.
+  - `buildSessionConfig(thread)` emits **only non-secret** env vars on disk
+    (`NOODLECUP_HOME`, `NOODLECUP_DB`, project/thread/browser-session ids,
+    `ELECTRON_RUN_AS_NODE` in Electron). The token key is **omitted entirely**
+    from `session-*.json` — omitting it avoids literal `${VAR}` shadowing in
+    MCP clients that don't interpolate placeholders.
+  - Hard loopback `remoteAddress` check (403 otherwise) + constant-time
+    bearer check (`verifyBearerToken`, 401 on missing/invalid).
+  - Caller context headers (`x-noodlecup-thread-id`,
+    `x-noodlecup-project-id`, `x-noodlecup-browser-session`) are validated
+    against SQLite before reaching handlers.
+  - `forwardMcpMessageToBridge` POSTs JSON-RPC with a generous abort timeout
+    (default `600_000` ms).
+- **Tool counts on `HEAD` (verified from source):** browser **27**
+  (`packages/browser/src/mcp-server.ts` `TOOL_NAMES`), devtools **38**
+  (`DEVTOOLS_TOOL_DEFINITIONS`), orchestration **10** (`TOOL_DEFINITIONS`:
+  `delegate_task`, `worktree_handoff`, `spawn_subagent`,
+  `subagent_list`/`status`/`cancel`, `lock_acquire`/`read`/`release`/
+  `edit_temp`). The opt-in HTTP `/mcp` endpoint carries **4** thread tools
+  (`list_threads`, `launch_thread`, `read_thread`, `send_message`).
+
+### Fork-safe subagents (`SubagentService`)
+- `spawn_subagent` creates **thread-native** subagents (real `threads` rows,
+  not ephemeral processes): `DEFAULT_SUBAGENT_MAX_DEPTH = 4`, wait-completion
+  timeout default 120 s (clamp 1 s–600 s), optional worktree provisioning via
+  `WorktreeHandoff`.
+- **`MIGRATION_015_SQL`** adds `idx_threads_origin_kind` +
+  `idx_threads_visibility`; the columns themselves (`visibility` default
+  `'visible'`, `notify_parent` default **`'off'`**, `origin_kind` nullable)
+  are added idempotently via `ensureThreadColumns` in `client.ts` **before**
+  the index SQL runs, so upgrades never fail on duplicate columns.
+- **Rule:** `notify_parent` defaults to `'off'` — a subagent never silently
+  notifies its parent; `origin_kind` distinguishes spawned vs imported
+  threads (console `SubagentTree` renders monochrome `Spawned`/`Imported`/
+  `Hidden` badges from `visibility`).
+
+## 12. Desktop packaging: MCP bundling & the `playwright-core` ESM fix (`7242510`, `cc718c4`)
+
+- Built-in MCP server shims are **bundled and unpacked** in the desktop app
+  (`apps/desktop/dist/browser-mcp-cli.js`, `asarUnpack`ed) so packaged builds
+  keep working.
+- **Gotcha (root cause, `cc718c4`):** `playwright-core` is a **CommonJS**
+  package that resolves `package.json`, `lib/`, `bin/` and `webp_codec.wasm`
+  relative to its **own `__dirname`**. esbuild bundling it into ESM
+  `main.mjs` produced bare `__dirname` calls; shimming `__dirname` alone
+  would still break the relative lookups. **Decision:** keep
+  `playwright-core` in `external: ["electron", "playwright-core"]`, declare
+  it directly in `apps/desktop/package.json` dependencies, and add
+  `node_modules/playwright-core/**/*` to `electron-builder.json` `asarUnpack`.
+  `main.mjs` carries a `createRequire(import.meta.url)` banner for the few
+  CJS requires that remain.
+- **Product awareness (`7242510`):** `buildNoodlecupEnvironmentContext()`
+  injects a one-shot, **strictly data-driven** preamble telling the agent
+  which project and which MCP servers are *actually attached*
+  (`attachedMcpServers` from live config). Never claim a tool is present when
+  its server is absent.
+
+## 13. App Connect MCP — OAuth auto-discovery, DCR & revoke (`cbc8a34`, `3cbdb4e`)
+
+Blueprint: `docs/app-connect-mcp-blueprint.md` (roadmap `0.1` Step 6).
+
+- **29 verified presets** in `apps/server/src/runtime/mcp-presets.ts`
+  (airtable … vercel); **`n8n` intentionally excluded** (comment in source).
+- One-click Connect: OAuth metadata **auto-discovery (RFC 9728 / RFC 8414)**
+  → **Dynamic Client Registration** when advertised (clean prompt for Client
+  ID otherwise; never bundle vendor client secrets in the repo) → system/in-app
+  browser consent → loopback callback with **PKCE `S256`** → tokens strictly
+  in `SecretStore` → auto-test `tools/list` → live status. Token lifecycle:
+  honest expiry, manual Refresh, Reconnect, **Disconnect = best-effort
+  RFC 7009 revoke** + delete all SecretStore refs.
+- **Zero secrets outside SecretStore:** tokens, client secrets and DCR
+  `client_secret` never touch SQLite, `session-*.json`, logs, or API
+  responses. **`MIGRATION_016_SQL`** indexes `mcp_servers(oauth_connected)`;
+  the OAuth metadata columns (`oauth_issuer`, `oauth_registration_url`,
+  `oauth_revocation_url`, `oauth_resource_url`, `oauth_last_error`,
+  `oauth_last_tested_at`, `last_tool_count`) are ensured via
+  `ensureMcpServerColumns` — non-secret metadata only.
+- **29 official vendor SVG logos** bundled at
+  `apps/console/src/assets/logos/integrations/` (`3cbdb4e`) — zero runtime
+  fetches, per the official-logos rule (brand logos stay full-color).
+- UI: **Settings → Integrations** (`IntegrationsSection.tsx`, registered in
+  `sections.ts` under the "Agents & Tools" group; the registry is now 17
+  sections in 4 groups).
+
+## 14. Steer-while-streaming & queue dedupe (`44cc2d3`)
+
+Blueprint: `docs/steer-while-streaming-fix-blueprint.md` (supersedes §4.1.2/
+§4.2.2 queue mechanics of the archived chat-ui-upgrades master blueprint —
+behavior fix only).
+
+- The **pi bridge always sends `streamingBehavior:"steer"`** (never
+  `followUp`); concurrent turn waiters resolve on **one** `agent_end`; the
+  event accumulator only resets on a new run.
+- The **console stopped syncing user-queued drafts to the server queue**,
+  removing the double-flush race that surfaced pi's rejection.
+- Gotcha: mid-turn user input is now *steered into the running turn*; do not
+  reintroduce a second flush path (client + server) for queued drafts.
+
+## 15. Resume, cold-start & shutdown semantics (`71ec651`, `074ab0a`, `98f08a6`)
+
+Blueprint: `docs/resume-where-left-off-blueprint.md`.
+
+- `lib/workspacePrefs.ts` persists the last active thread/module and restores
+  it on startup; running threads/subagents **auto-resume**.
+- **Running status is preserved across shutdown** (`session-manager.ts` +
+  `thread-lifecycle.ts`): a restart mid-turn does not erase the running
+  state; status/error notices render as **system notices** in the timeline
+  (never as user messages).
+- **Cold-start gotcha:** the server must **await `SecretStore` hydration**
+  before resume logic touches credentials (`98f08a6`) — racing the resume
+  path against an unhydrated store produced false auth failures on boot.
+
+## 16. Data-driven, zero hardcoding (AGENTS.md Rule 8, `b471a0d`, `979c05f`)
+
+- **Rule:** never hardcode provider fields, categories, labels, plans, or UI
+  sections/functions when structured data exists from the provider, server,
+  or registry. Read and pass real structured fields end-to-end; inspect live
+  schemas before designing parsers or fallbacks.
+- Applied concretely by `979c05f`: provider quota rows preserve the real
+  **`window`/`name`/`group`** fields and stale snapshots are refreshed —
+  Limits/Usage UIs render whatever the provider reports, never a fixed set.
+
+## 17. Font scaling & Focus Mode (`e12550a`, `6adf301`, `6819ea0`, `2bd8622`)
+
+- **App Components font knob** scales Tailwind text tokens **and** chrome px
+  utilities (`e12550a`); slider range fixed to **8px–20px** (`6adf301`).
+  **Workbench** timeline text utilities scale with the knob too (`6819ea0`).
+  New text-bearing components must use the scaled tokens, not fixed px.
+- **Focus Mode (`2bd8622`):** `Settings → Appearance` group with a live
+  mini-shell preview; **`Ctrl/Cmd+Shift+Z`** toggles (ignored inside
+  inputs). Pure helper `lib/focusMode.ts`: `effectiveFocusLayout()` masks
+  layout **non-destructively** (saved `shellPrefs`/`rightPanelPrefs` are never
+  mutated while focus is on), `applyFocusModeToElement()` sets
+  `data-focus-mode`/`data-focus-dim`/`data-focus-width` on `<html>`, storage
+  `localStorage["noodlecup:focus-mode"]` with corrupt-storage recovery. An
+  "Exit focus" affordance renders **only** when focus is enabled, so users
+  can never get trapped with all columns hidden.
+
+## 18. File links, VS Code icons & the swimlane Git graph
+
+### Filesystem-verified file links (`4dbcad6`, `c5b3c7b`, `728c307`)
+- A path in an LLM response renders as a **clickable pill only after an
+  exist-on-disk check** (`4dbcad6`); file references across responses render
+  and open (`c5b3c7b`), with tightened guards and icons/links for plain paths
+  and panel tabs (`728c307`).
+
+### VS Code icon themes (`af0e331`, `0b1c735`, `2a25463`)
+- Extensible file/folder icon-theme registry + plugin-SDK contract
+  (`af0e331`, merged `c316c37`).
+- **Root cause of missing md/ts/js/css/py icons:** `vscodeIconData.ts` never
+  imported `vscode-icons-js`' `LanguagesToIcon` (409 language entries) — the
+  generated `FileExtensions1/2ToIcon` maps alone don't carry core language
+  extensions. Fix (`0b1c735`): import `LanguagesToIcon` as the **lowest**
+  extension tier (mirroring `dist/Index.js` resolution), unwrap CJS
+  dynamic-import exports, **fail loudly** with missing map names instead of a
+  silent destructure TypeError; prefer `file_type_light_*` bodies on
+  light/mono-light surfaces where the pack ships both variants.
+- Strict-TS gotcha (`2a25463`): guard regex capture groups in
+  `pickVariantIconFile` (possible-undefined groups).
+
+### Git graph — VS Code MIT swimlane engine (`b00b6a7` → `6539b83`)
+- Git module rebuilt as a 4-column workspace (git-only nav, graph, branches,
+  worktrees, `b00b6a7`), then five Graph+ iterations (`f809ada`, `e8a27b1`,
+  `65c5456`, `65179c1`) culminating in `6539b83` (merged `7da0813`): a
+  **clean port of the layout model of VS Code's Source Control History graph**
+  (`microsoft/vscode`, `scmHistory.ts`, **MIT**). Dense swimlanes (previous
+  row's output lanes become the next row's input lanes verbatim; a consumed
+  lane is replaced by the commit's first parent or dropped), 22px decluttered
+  UI. Lives in pure `apps/console/src/lib/scmSwimlanes.ts` (React/DOM-free;
+  rendering in `GitGraphRowSvg.tsx`). **No AGPL-3.0 code is used.**
+
+## 19. Monochromatic theme, high-contrast switches & chart palette (`f88a3dc`, `f8892e4`)
+
+- `ThemeMode` extends to **`mono-dark`/`mono-light`**: zero-chroma OKLCH
+  `.theme-mono` palette (52 pure-neutral tokens + restrained neutral-tinted
+  status) in `theme.css`; new `--border-strong` token on all 4 themes;
+  corrupt-safe theme pref fallback to dark.
+- **Switches:** shared `<Switch />` primitive on dedicated
+  `--switch-{track,border,thumb}-{on,off}` tokens defined in all four theme
+  blocks, guaranteeing **|L_thumb − L_track| ≥ 0.55 in both on AND off
+  states** everywhere. Replaced every duplicated inline `role="switch"` pill.
+- **Charts:** dedicated `--chart-*` tokens as concrete OKLCH literals,
+  **theme-isolated** (round-trip verified) — chart colors never inherit a
+  theme's status tints.
+
+## 20. Session importers: lossless, batched, repairable (`dac55a6` → `efd0c3e`)
+
+Blueprint: `docs/bb-and-t3-fork-import-blueprint.md`.
+
+- **Root cause of the original crash:** unbatched per-event SQLite
+  transactions — importing a large bb tree (2,517 parent events + 85,464 raw
+  child events across 9 subagents) ran thousands of individual
+  `BEGIN IMMEDIATE`/`COMMIT` cycles synchronously on the Fastify event loop,
+  spiking Electron scope memory to ~639 MB and crashing mid-import.
+  **Decision:** batched transactions + yielding (`36b8320` made subagent sync
+  non-blocking with adaptive lazy loading).
+- **Atomic re-sync repair (`efd0c3e`):** a previously-truncated imported root
+  is now **repaired**, not skipped — `importSessions` compares imported
+  history against the source instead of treating any existing root as
+  `skippedAlreadyImported`.
+- **Honesty rule:** verification against real `~/.bb/bb.db` was a **read-only
+  dry-run** comparing before/after per-type counts; live SQLite databases
+  (`~/.noodlecup/noodlecup.db`, `~/.bb/bb.db`) are never mutated by tests or
+  doc work.
+- Old Session Importer (`dac55a6`) covers Pi `.jsonl`, OpenCode `opencode.db`
+  and Antigravity `transcript.jsonl`; Settings → Threads
+  (`03c90c3`/`fd15337`, `MIGRATION_011_SQL`) makes lifecycle/snooze/settle/
+  auto-resume/workspace-mode runtime-enforced (zero stub badges).
+
+## 21. Vault GraphRAG, clusters & menu cleanup (`65391f1`, `cd3efa1`)
+
+- Obsidian-style **Vault Cluster Map** (project graph clustering) grounded in
+  `docs/graph-rag-and-vault-graph-research.md`; `cd3efa1` added circular
+  cluster layout, vault **gitignore/venv ignores**, and the GraphRAG MCP
+  tools **`graph_overview` / `graph_context`** (devtools server) backed by
+  `project-graph.ts`.
+- ThreadMenu trimmed to essentials in the same commit.
+
+## 22. Misc runtime & tooling gotchas (this window)
+
+- **npm harness updates under nvm (`c847cc6`):** self-update must pin to the
+  **owning binary's prefix**, else EACCES when the binary lives under nvm.
+- **Harness update notices (`07cefb0`):** notices from CLI checks and live
+  session stderr are persisted (`harness_update_notices`,
+  `MIGRATION_013_SQL`) — zero secrets, parsed update metadata only — with
+  global badges and a release check.
+- **Usage honesty:** Usage module charts/heatmaps aggregate only real
+  persisted `usage` events (SQLite + read-only local harness scans); trend/
+  cost charts use AreaChart with an **honest zero baseline** (`8a7f350`).
+- **Limits accuracy (`adaeb75`):** weekly/5h accumulated limits computed from
+  real quota snapshots with 3-tier remaining thresholds; quota
+  `window`/`name`/`group` preserved (`979c05f`).
+- **Known test flake at `2bd8622`:** `subagent-service.test.ts` ("wait:true
+  completion…" test) fails on **full-suite** runs with an unhandled rejection
+  `database is not open` (`ThreadsRepository.patch` via
+  `SubagentService.spawnSubagent`, `ERR_INVALID_STATE`) after the test DB has
+  been torn down; it **passes in isolation** (4/4). Reproduced 3× on
+  2026-12-29; left unfixed (docs-only scope) — treat as a timing-sensitive
+  teardown race, not a logic failure, until proven otherwise.
+- **Test baseline moved:** 84 files/855 tests (`b8e3395`) → **170 files/
+  1,793 tests** (`2bd8622`); full-suite run 169/170 + the flake above.
+  Typecheck passes (exit 0).
