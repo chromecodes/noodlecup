@@ -650,3 +650,196 @@ Blueprint: `docs/bb-and-t3-fork-import-blueprint.md`.
 - **Test baseline moved:** 84 files/855 tests (`b8e3395`) → **170 files/
   1,793 tests** (`2bd8622`); full-suite run 169/170 + the flake above.
   Typecheck passes (exit 0).
+
+---
+
+# Part III — T3 Code era, window 2 (`2bd8622..ce17dae`, 2026-12-29 → 12-30)
+
+All decisions below verified from `git log`/`git show` and the live files on
+`HEAD` (`ce17dae`; `main` === `origin/main` === `ce17dae`, 290 commits).
+14 commits in range: 9 non-merge + 5 merge, every feature merged via a T3
+worktree branch (`Merge commit '<sha>': <subject>` convention).
+
+## 23. UI Guide Harness Environment — live data, honest catalogs (`20a2a04`, `b2f9370`, `ce17dae`)
+
+Blueprint: `docs/ui-guide-harness-environment-blueprint.md` (header cites the
+pre-merge worktree commit `61995f4`, which is **not** in `main` history — the
+merged commit is `20a2a04` via `e5d773d`; a small header-drift gotcha).
+
+- **4 live sections** in a new `harness` group (`UI_GUIDE_SECTION_GROUPS`):
+  `harnesses` (Harnesses & Runtime), `tools-mcp` (Tools & MCP Catalog),
+  `agent-playbook` (Agent Access & How-To), `env-snapshot` (Live Environment).
+  Components in `components/modules/ui-guide/`, shared loader in
+  `ui-guide/useHarnessSnapshot.ts`, pure helpers + catalogs in
+  `lib/uiGuideHarness.ts` (+colocated tests).
+- **Catalogs are verified counts, never guesses:** browser **27** /
+  devtools **42** / orchestration **10**; unknown counts stay em-dash and
+  unavailable sources render honest notices — zero fabricated data.
+- **Catalog-sync discipline (gotcha):** the UI Guide tool catalog is a
+  *snapshot* of the live MCP servers. `331d6df` grew devtools 38 → 42 without
+  touching the catalog; `ce17dae` exists solely to sync it (38 → 42). Earlier,
+  `b2f9370` added the missing `browser_a11y_audit` entry (26 → 27). **Rule:
+  every new built-in MCP tool must update `lib/uiGuideHarness.ts` in the same
+  change** — the test suite enforces parity.
+
+## 24. Priority dev tools batch — honest drivers, perf & health monitors (`331d6df`, merged `72442d1`)
+
+Blueprint: `docs/priority-dev-tools-blueprint.md` (worktree
+`t3/build-priority-dev-tools-pg-mysql2`, base `2bd8622`).
+
+- **Live `pg@^8` + `mysql2@^3`** added to `packages/db` dependencies;
+  `external-readonly.ts` loads both via ESM interop. **Honesty rule:** tests
+  accept either `driver_not_installed` (absent) or a real connection/auth
+  error (present) — never fake success. Live verification reached the real
+  local Postgres and honestly reported `password authentication failed` (the
+  probe holds no credentials); no live MySQL server exists on the host, so
+  mysql2 was verified at driver-load/interop level only.
+- **`perf_smoke`:** bounded (1..50 requests, concurrency 1..10, timeout
+  500..15000 ms, GET|HEAD) reusing the `http-request.ts` SSRF/allowlist
+  policy. Percentiles (nearest-rank min/p50/p95/max/avg) describe **completed
+  HTTP responses only**; transport failures count under `statusCounts.error`
+  and never fabricate latencies; percentiles stay `null` when nothing
+  completed. First hop only (`redirect: "manual"`).
+- **`bundle_size_check`:** bounded, traversal-safe dist sweep with real raw +
+  `zlib.gzipSync(level 6)` bytes; exact deltas vs a baseline snapshot, `null`
+  when no baseline exists.
+- **Health monitors (`MIGRATION_017_SQL`, `health_monitors`):** loopback-only
+  checks unless `NOODLECUP_HEALTH_ALLOW_REMOTE=1`; the scheduler
+  **self-pauses under `NODE_ENV=test`/`VITEST`**; WS broadcast
+  `health_monitor_updated`. UI: `HealthMonitorsCard` inside `ServicesSection`
+  (ui/select primitives, two-step Dialog delete — zero `window.confirm`,
+  zero native select).
+- **Honest waitlist (`apps/web`):** pure `waitlist.ts` (fetch seam, DOM-free)
+  posts to `POST /api/waitlist`; `persisted: true` **only** when the server
+  accepted; 429/network/server errors report `persisted: false` with a
+  machine-readable reason. **The localStorage fake-success seam was removed** —
+  a signup that did not reach the database is never reported as saved.
+
+## 25. 22-theme registry — pure OKLCH blocks + mathematical audits (`2b1805a`, merged `4017fda`)
+
+Blueprint: `docs/editor-and-coding-themes-blueprint.md` (worktree
+`t3/extend-console-themes-vs-code-cursor`).
+
+- **Registry-first:** `lib/themeRegistry.ts` is the single pure data source —
+  22 `ThemeDefinition`s (original 4 preserved **byte-for-byte** + 18 new:
+  vscode-dark/light, cursor-dark/light, codex-dark/light, claude-dark/light,
+  dracula, nord, tokyo-night, catppuccin-mocha/latte, gruvbox-dark/light,
+  one-dark, solarized-dark/light); `ThemeMode` is derived from the literal
+  data via `as const satisfies`. `prefs.ts` derives `THEME_MODES`,
+  `parseThemeMode`, `isLightThemeMode`, `themeRootClasses` and
+  `applyThemeToElement` from the registry — switching themes leaves **zero
+  stale `theme-*` classes**, and light-polarity themes automatically get light
+  file icons.
+- **`theme.css`:** 18 new pure-OKLCH blocks appended after the untouched
+  original 4; chart/SCM-graph palettes stay inherited everywhere.
+- **Test-enforced contract (`themeRegistry.test.ts`):** per-polarity block
+  existence, **zero hex/rgb/hsl** in new blocks, **no orphan variable names**,
+  and mathematical OKLCH contrast bounds (fg vs bg/canvas/raised ≥ 0.55;
+  switch thumb vs track ≥ 0.45 in both states) for all 22 themes. Keep new
+  themes inside this contract.
+- Settings → Appearance catalog is data-driven, grouped **Core / IDE & AI
+  Styles / Coding Themes** with an All/Dark/Light polarity filter.
+
+## 26. Plan A — observability & deploy modules, wiring deliberately deferred (`03e56d4`, merged `c1b40be`)
+
+Blueprint: `docs/observability-and-deploy-tools-blueprint.md` (worktree
+`t3/plan-a-observability-deploy-connectors`). Blueprint §8 guarantees
+zero-overlap file ownership: `app.ts`, `devtools-mcp-server.ts` and
+`internal-mcp-bridge.ts` were **not touched** — integration wiring lives in
+§7 and is **still pending on `main`**.
+
+- **Honest Sentry fetch:** SecretStore token ref, HTTPS-enforced base URL,
+  bounded limit 1..50, token-redacted errors. **OTel summaries:** OTLP
+  resourceSpans + Jaeger `data[]` + flat arrays; nearest-rank p50/p95;
+  **nulls stay null**; loopback-only endpoints unless `allowRemote`.
+- **Deploy connectors:** data-driven Vercel/Cloudflare/Fly/Railway; API mode
+  (SecretStore token, injectable fetch) and CLI fallback via explicit argv
+  (`runSpawnCapture`, bounded capture) with honest
+  `'<cli> CLI not installed'` results.
+- **Browser `deploy_smoke`:** injectable runner seam (open/consoleLogs/
+  networkErrors/perfMetrics/closeTab; tab always closed in `finally`);
+  vitals never fabricated; SSRF policy reused from `http-request.ts`.
+- **`ops-mcp-tools.ts`:** 5 tool definitions (schemas derived from zod v4 via
+  `z.toJSONSchema`) + `createOpsMcpHandler`; **`ops-routes.ts`:**
+  `registerOpsRoutes(app, ctx)` → `/api/ops/observability/sentry`,
+  `/api/ops/observability/otel`, `/api/ops/deploys/status`,
+  `/api/ops/deploys/logs`, `/api/ops/deploys/smoke`. 400 for invalid input &
+  SSRF-rejected targets; 200 with honest `ok:false` engine results otherwise.
+- Same commit refreshed `docs/roadmap.md` to the `b2f9370` state and **fixed
+  the broken T9 blueprint link** that earlier snapshots flagged.
+
+## 27. Plan B — HMAC webhooks, tool budget profiles & UI debug polish (`42e0fe9`, merged `d2a55b8`)
+
+Blueprint: `docs/webhooks-tool-profiles-and-ui-debug-blueprint.md` (worktree
+`t3/plan-b-hmac-webhooks-tool-budget`). Fully self-contained; **no integration
+wiring** — none of it is registered on `main` yet (see §29 inventory).
+
+- **Webhook sources:** `generic` / `github` / `sentry` providers with
+  `timingSafeEqual` HMAC verification (sentry = raw hex, no `sha256=`
+  prefix), ±5-minute replay window for `generic`, event allowlist,
+  sliding-window rate limiter, **256 KB payload cap**.
+- **Secret handling:** sources persist as an **atomic JSON file** (temp file
+  in the same directory, **mode `0600`**, then rename) holding **`secretRef`
+  only** — plaintext secrets live in `SecretStore` and never touch disk;
+  client-facing views never expose secret values or refs.
+- **Routes (unmounted):** `/api/webhooks/sources` CRUD (zod-validated,
+  `hasSecret` views) + `/api/webhooks/ingest/:sourceId` verifying exact raw
+  body bytes via encapsulated buffer parsers.
+- **Tool profiles:** `minimal` / `frontend` / `backend_infra` / `full`
+  context-budget profiles; `filterToolsByProfile` with layered include/exclude
+  overrides; token estimates are honestly marked `~` (chars/4 heuristic).
+- **UI debug polish:** `reactSourceGrab.ts` (React-runtime-free fiber walker
+  with honest `null` degradation), `previewAnnotations.ts` (percent coords,
+  clamp/create/markdown/serialize), `PreviewAnnotationsOverlay.tsx`
+  (stopPropagation pinning, inline edit card, two-step delete,
+  `onSendToComposer` seam), `ToolProfilesAndWebhooksCard.tsx` (standalone,
+  props-injected — **not registered in `settings/sections.ts`**).
+
+## 28. Deferred fleet & brainstorm blueprints (`ad6dd12`, docs-only)
+
+- **`docs/multi-node-fleet-blueprint.md` — Draft, Deferred (`0.2`):**
+  zero-config fault-isolated fleet from the MacBook Pro app — MacBook Pro,
+  Mac Studio ×2, 4× DGX Spark, 512 GB VPS, iPhone/Android. Core invariants:
+  **no mandatory hub** (every machine runs autonomous `apps/server`),
+  brokered introduction + direct runtime (orchestrator steps out of the data
+  path), separate `control` vs strictly-scoped `service` tokens,
+  loopback-by-default security, re-sync resume (`?sinceSeq=<n>`), held
+  branches untouched. Grounded in
+  `notes/research/multi-device-networking-and-fleet-research.md` (estimates
+  explicitly marked `~`).
+- **`docs/brainstorm-quota-benchmark-blueprint.md` — Draft, Deferred (`0.2.5`,
+  slot added to `docs/roadmap.md`):** Brainstorm Canvas (MIT Excalidraw or
+  custom SVG — never AGPL) → task splitter with calibrated `~` P50–P90 token
+  ranges → weekly quota-reset Calendar packer → 24h TTFT / tokens-per-sec /
+  429 heatmap (empty cells stay `—`).
+- **Do not implement either blueprint yet** — both headers say
+  "DO NOT implement yet"; migration note: next unused number after
+  `MIGRATION_017_SQL` is `MIGRATION_018_SQL`.
+
+## 29. Pending integration wiring inventory (NOT wired on `ce17dae` — honest!)
+
+Modules merged with full test coverage but **zero live wiring**; wire these
+in a dedicated pass (then repack the desktop app):
+
+| Module | From | What is missing |
+|---|---|---|
+| `ops-routes.ts` + 5 `OPS_MCP_TOOLS` | `03e56d4` | Not registered in `app.ts`; not exposed via `devtools-mcp-server.ts` / `internal-mcp-bridge.ts`. |
+| `webhook-routes.ts`, `event-webhooks.ts` | `42e0fe9` | No `/api/webhooks/*` routes mounted in `app.ts`. |
+| `tool-profiles.ts` | `42e0fe9` | No profile selection applied to MCP tool lists. |
+| `ToolProfilesAndWebhooksCard.tsx` | `42e0fe9` | Not registered in `settings/sections.ts`. |
+| `PreviewAnnotationsOverlay.tsx`, `reactSourceGrab.ts`, `previewAnnotations.ts` | `42e0fe9` | Not consumed by any component. |
+| `mcp_server_updated` WS listener | — | Server emits in **9 places** in `app.ts`; **zero listeners** in `apps/console/src/`. |
+
+## 30. Test baseline & gate at `ce17dae`
+
+- **Verified in a fresh worktree (2026-12-30):** `pnpm -r build` exit 0,
+  `pnpm -r typecheck` exit 0, `pnpm test` — **185 test files / 2,010 tests,
+  all passed**.
+- Baseline progression: 84 files/855 tests (`b8e3395`) → 170/1,793 (`2bd8622`,
+  1 flake) → **185/2,010 (`ce17dae`, clean)**.
+- The `subagent-service.test.ts` full-suite flake recorded at `2bd8622`
+  (§22) **did not reproduce** at `ce17dae` — still treat it as
+  timing-sensitive teardown until proven otherwise.
+- Held branches untouched throughout: `mobile` (`c2cf985`) &
+  `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` (`e4d1c47`),
+  both forked from `23ff01c` (merge-base re-verified).

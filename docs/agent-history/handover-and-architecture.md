@@ -7,9 +7,10 @@ Every fact here is sourced from the repo itself (`package.json`,
 [README.md](README.md) for the full thread catalog and
 [key-decisions-and-gotchas.md](key-decisions-and-gotchas.md) for pitfalls.
 
-> **Snapshot 2026-12-29:** `main` === `origin/main` === `2bd8622` (276 commits,
-> `git rev-list --count main`). Previous snapshot 2026-12-24 @ `b8e3395`.
-> Build/typecheck/test re-verified in a fresh worktree at `2bd8622` (see §2).
+> **Snapshot 2026-12-30:** `main` === `origin/main` === `ce17dae` (290 commits,
+> `git rev-list --count main`). Previous snapshots: 2026-12-29 @ `2bd8622`,
+> 2026-12-24 @ `b8e3395`. Build/typecheck/test re-verified in a fresh worktree
+> at `ce17dae` (see §2).
 
 ---
 
@@ -70,16 +71,13 @@ node apps/cli/dist/index.js …   # apps/cli, bin name `noodlecup`; talks to the
 #   running server on 127.0.0.1:4317 only (NOODLECUP_SERVER_URL/NOODLECUP_PORT)
 ```
 
-Test baseline at this snapshot (2026-12-29): **170 test files / 1,793 tests**.
-Verified in a fresh worktree at `2bd8622` (`pnpm install` → `pnpm -r build`
-→ `pnpm typecheck` exit 0 → `pnpm test`): full-suite run **169/170 files,
-1,792/1,793 tests** — the single failure is a reproducible parallel-run flake
-in `apps/server/src/runtime/subagent-service.test.ts` ("supports wait:true
-completion, non-destructive timeout, and worktree provisioning": unhandled
-rejection `database is not open` from `ThreadsRepository.patch` via
-`SubagentService.spawnSubagent` after teardown; **passes in isolation**,
-4/4). Reproduced 3× on full runs; not fixed here (docs-only scope). Previous
-baseline for reference: 84/84 files, 855/855 at `b8e3395` (2026-12-24).
+Test baseline at this snapshot (2026-12-30): **185 test files / 2,010 tests**.
+Verified in a fresh worktree at `ce17dae` (`pnpm install` → `pnpm -r build`
+exit 0 → `pnpm -r typecheck` exit 0 → `pnpm test`): **185/185 files,
+2,010/2,010 tests passed** — the `subagent-service.test.ts` full-suite flake
+recorded at the `2bd8622` snapshot did **not** reproduce in this run. Previous
+baselines for reference: 170 files/1,793 tests at `2bd8622` (2026-12-29, with
+1 flake), 84/84 files, 855/855 at `b8e3395` (2026-12-24).
 
 Gotcha: after installing new dependencies, **restart the Vite dev server**
 (it does not always pick up new deps hot). See gotchas doc.
@@ -93,25 +91,26 @@ Gotcha: after installing new dependencies, **restart the Vite dev server**
 | Package / App | Role |
 |---|---|
 | `packages/domain` | Zod schemas & contracts (`CreateProjectSchema`, `PatchThreadSchema`, `SendMessageSchema`, `ForkThreadSchema`, `HarnessId`, `ProfileRecord`, `ThreadEventRecord`, `InternalMcpServerName`, thread visibility/notify-parent types, `mcp-bridge-client.ts` …). Single source of truth for API payload shapes. |
-| `packages/db` | Drizzle-modeled schema (`src/schema.ts`, 39 `sqliteTable` definitions) + hand-written migration SQL + synchronous repositories on `node:sqlite` `DatabaseSync`. **Zero SQL anywhere else in the repo.** Migrations run through **`MIGRATION_016_SQL`** (16 total, append-only — earlier migrations are never rewritten): 001 `projects`/`profiles`/`threads`/`thread_events` · 002 `thread_sessions` · 003 `browser_recipes` · 004 `notes` · 005 `tickets`, `ticket_steps`, `file_locks`, `handovers`, `prompts`, `thread_attachments`, `thread_queue` · 006 `mcp_servers` (T1 gateway; key names only in `env_names_json`) · 007 `project_memories` (T3) · 008 `ssh_hosts`, `db_connections`, `service_instances`, `scheduled_tasks`, `secret_requests` (T4–T7) · 009 `schema_migrations`, `audit_events`, `waitlist_signups` (T8) · 010 `mesh_settings`, `mesh_nodes`, `mcp_oauth_clients`, `mcp_oauth_tokens`, `pr_watches`, `installed_plugins`, `plugin_marketplaces`, `thread_mcp_overrides`, `api_collections`, `api_requests`, `test_runs` (T9) · 011 `thread_settings` · 012 fork-importer indexes · 013 `harness_update_notices` · 014 `time_settings`, `calendar_events` · 015 fork-safe subagent indexes (`threads.origin_kind`, `threads.visibility`) · 016 App Connect OAuth metadata index (`mcp_servers.oauth_connected`). Idempotent column adds run through `ensureThreadColumns` / `ensureMcpServerColumns` in `client.ts` before the index SQL, so upgrades never fail on duplicate columns. |
+| `packages/db` | Drizzle-modeled schema (`src/schema.ts`, 39 `sqliteTable` definitions) + hand-written migration SQL + synchronous repositories on `node:sqlite` `DatabaseSync`. **Zero SQL anywhere else in the repo.** Migrations run through **`MIGRATION_017_SQL`** (17 total, append-only — earlier migrations are never rewritten): 001 `projects`/`profiles`/`threads`/`thread_events` · 002 `thread_sessions` · 003 `browser_recipes` · 004 `notes` · 005 `tickets`, `ticket_steps`, `file_locks`, `handovers`, `prompts`, `thread_attachments`, `thread_queue` · 006 `mcp_servers` (T1 gateway; key names only in `env_names_json`) · 007 `project_memories` (T3) · 008 `ssh_hosts`, `db_connections`, `service_instances`, `scheduled_tasks`, `secret_requests` (T4–T7) · 009 `schema_migrations`, `audit_events`, `waitlist_signups` (T8) · 010 `mesh_settings`, `mesh_nodes`, `mcp_oauth_clients`, `mcp_oauth_tokens`, `pr_watches`, `installed_plugins`, `plugin_marketplaces`, `thread_mcp_overrides`, `api_collections`, `api_requests`, `test_runs` (T9) · 011 `thread_settings` · 012 fork-importer indexes · 013 `harness_update_notices` · 014 `time_settings`, `calendar_events` · 015 fork-safe subagent indexes (`threads.origin_kind`, `threads.visibility`) · 016 App Connect OAuth metadata index (`mcp_servers.oauth_connected`) · 017 `health_monitors` + `(enabled, last_checked_at)` index (`331d6df`). Idempotent column adds run through `ensureThreadColumns` / `ensureMcpServerColumns` in `client.ts` before the index SQL, so upgrades never fail on duplicate columns. |
 | `packages/bridges` | Harness bridges: `pi` (RPC — always `streamingBehavior:"steer"`, never `followUp`, since `44cc2d3`), `antigravity` (agy ACP), `opencode` (ACP), `mock` (test-only). Includes shared ACP client (with elicitation/`ask()` handling) and provider-key probe helpers. |
 | `packages/browser` | Browser-agent core: managed Chromium driver (CDP), extension bridge protocol (`extension-protocol.ts`), policy, recipes, extraction, Playwright MCP server (**27 tools**: `web_search`, `web_fetch` + 25 `browser_*`), event-driven screencast (`Page.startScreencast`). |
 | `packages/plugin-sdk` | `@noodlecup/plugin-sdk` — plugin contract package (T9.4); consumed by the VS Code-style icon-theme registry and the plugin marketplace. |
-| `apps/server` | Fastify HTTP + `ws` WebSocket server, `SessionManager` (lazy sessions, per-(thread,profile) keys, data-driven product-awareness preamble, cold-start resume), `LoginRunner`, `SecretStore` (keychain → AES-256-GCM encrypted-file fallback), fs directory browser, git-info runtime, browser service + `/ws/browser-bridge` extension hub, PTY terminal runtime (`pty-bridge.py`), notes + vault services (graph/clusters), **M0 orchestration runtime** (`src/runtime/orchestration/`: switch-engine, handover-engine, diff-guard, lease-watchdog, checkpoint-service, worktree-handoff, conflict-radar, mcp-server, orchestrator-loop), **T1–T9 runtime**: `mcp-gateway.ts`, `internal-mcp-bridge.ts` (loopback `POST /internal/mcp/:server`), `devtools-mcp-server.ts` (**38 tools**), `mcp-oauth-discovery.ts` + `mcp-oauth.ts` + `mcp-oauth-server.ts` (App Connect / mesh OAuth PKCE), `mcp-presets.ts` (**29 presets**, `n8n` intentionally excluded), `subagent-service.ts` (fork-safe thread-native subagents, max depth 4), `scheduler.ts`, `service-manager.ts`, `process-monitor.ts`, `pr-watcher.ts`, `artifacts.ts`, `plugins/`, `session-import/` (lossless bb/t3/pi/opencode/agy importers), `calendar-routes.ts`, `time-service.ts`, `project-graph.ts` (GraphRAG), `thread-lifecycle.ts`, `session-resume`, `harness-updater.ts`. Entry: `src/main.ts`, app factory: `src/app.ts`. |
-| `apps/console` | React 19-style Vite SPA, Tailwind v4 via `@tailwindcss/vite`, OKLCH CSS tokens in `src/theme.css` (**4 themes**: zinc dark/light + mono-dark/mono-light), feature-slice components in `src/components/` (incl. `markdown/` renderers, `settings/` with **17 data-driven sections in 4 nav groups** — Workspace / Agents & Tools / Infrastructure / Preferences — see `settings/sections.ts`), `panel/` Right Panel with **12 tab kinds** (`info`, `diff`, `terminal`, `browser`, `chat`, `module`, `subagents`, `files`, `logs`, `api`, `db`, `tests`), modules incl. the 4-column Git workspace (VS Code MIT swimlane graph, `lib/scmSwimlanes.ts`), calendar, Usage, Notes, Vault cluster map, Focus Mode (`lib/focusMode.ts`), pure helpers in `src/lib/`, barrel exports. |
+| `apps/server` | Fastify HTTP + `ws` WebSocket server, `SessionManager` (lazy sessions, per-(thread,profile) keys, data-driven product-awareness preamble, cold-start resume), `LoginRunner`, `SecretStore` (keychain → AES-256-GCM encrypted-file fallback), fs directory browser, git-info runtime, browser service + `/ws/browser-bridge` extension hub, PTY terminal runtime (`pty-bridge.py`), notes + vault services (graph/clusters), **M0 orchestration runtime** (`src/runtime/orchestration/`: switch-engine, handover-engine, diff-guard, lease-watchdog, checkpoint-service, worktree-handoff, conflict-radar, mcp-server, orchestrator-loop), **T1–T9 runtime**: `mcp-gateway.ts`, `internal-mcp-bridge.ts` (loopback `POST /internal/mcp/:server`), `devtools-mcp-server.ts` (**42 tools** since `331d6df` — added `perf_smoke`, `bundle_size_check`, `health_monitors_list`, `health_check_now`),
+`health-monitor.ts` + `perf-smoke.ts` (wired in `app.ts` by `331d6df`), **staged-but-not-wired Plan A/B modules** (`observability-tools.ts`, `deploy-connectors.ts`, `deploy-smoke-browser.ts`, `ops-mcp-tools.ts`, `ops-routes.ts`, `event-webhooks.ts`, `webhook-routes.ts`, `tool-profiles.ts` — see §8), `mcp-oauth-discovery.ts` + `mcp-oauth.ts` + `mcp-oauth-server.ts` (App Connect / mesh OAuth PKCE), `mcp-presets.ts` (**29 presets**, `n8n` intentionally excluded), `subagent-service.ts` (fork-safe thread-native subagents, max depth 4), `scheduler.ts`, `service-manager.ts`, `process-monitor.ts`, `pr-watcher.ts`, `artifacts.ts`, `plugins/`, `session-import/` (lossless bb/t3/pi/opencode/agy importers), `calendar-routes.ts`, `time-service.ts`, `project-graph.ts` (GraphRAG), `thread-lifecycle.ts`, `session-resume`, `harness-updater.ts`. Entry: `src/main.ts`, app factory: `src/app.ts`. |
+| `apps/console` | React 19-style Vite SPA, Tailwind v4 via `@tailwindcss/vite`, OKLCH CSS tokens in `src/theme.css` (**22 themes** since `2b1805a`: original zinc dark/light + mono-dark/mono-light preserved byte-for-byte, plus 18 pure-OKLCH blocks — VS Code, Cursor, Codex, Claude Code, Dracula, Nord, Tokyo Night, Catppuccin mocha/latte, Gruvbox, One Dark, Solarized — all registered in the pure data-driven `lib/themeRegistry.ts` with contrast + orphan-var test audit), feature-slice components in `src/components/` (incl. `markdown/` renderers, `settings/` with **17 data-driven sections in 4 nav groups** — Workspace / Agents & Tools / Infrastructure / Preferences — see `settings/sections.ts`; `HealthMonitorsCard` wired inside `ServicesSection`; `ToolProfilesAndWebhooksCard` **not yet registered**), `panel/` Right Panel with **12 tab kinds** (`info`, `diff`, `terminal`, `browser`, `chat`, `module`, `subagents`, `files`, `logs`, `api`, `db`, `tests`), modules incl. the 4-column Git workspace (VS Code MIT swimlane graph, `lib/scmSwimlanes.ts`), calendar, Usage, Notes, Vault cluster map, Focus Mode (`lib/focusMode.ts`), UI Guide Harness Environment (`lib/uiGuideHarness.ts` + `ui-guide/useHarnessSnapshot.ts`), pure helpers in `src/lib/` (incl. `reactSourceGrab.ts`, `previewAnnotations.ts` — **not yet wired into components**), barrel exports. |
 | `apps/extension` | Optional Chrome/Edge MV3 extension bridge (pair with the server's `/api/browser/extension/*` + `/ws/browser-bridge`); built to `apps/extension/dist`, loaded unpacked via `chrome://extensions`. |
 | `apps/cli` | `@noodlecup/cli` — scriptable local CLI (`layout` / `pane` / `agent`, bin `noodlecup`) talking to the running server over loopback HTTP only (Phase T3 §2.3). |
 | `apps/desktop` | Thin Electron shell (`@noodlecup/desktop`): **frameless** window (`frame: false`, native menu bar removed) with keyboard-only window controls (`Ctrl+Shift+M` / `F11` / `Ctrl+Shift+Q` via `before-input-event` on every `webContents`), native `WebContentsView` browser host on the same Chromium engine, viewport modes, loopback ephemeral CDP, bundled/unpacked built-in MCP server shims (`dist/browser-mcp-cli.js`, `playwright-core` external + `asarUnpack`ed), electron-builder packaging (`release/linux-unpacked`). |
-| `apps/web` | `@noodlecup/web` — static Vite landing page (minimal ARPG pitch + waitlist seam with local-only `submitWaitlistEmail()`): relative `base: "./"` so one build works at a Vercel root **and** under the server's `/site/` mount; `vercel.json` for 1-click deploy; bundled in-app React overlay mirrors it offline inside the console. |
+| `apps/web` | `@noodlecup/web` — static Vite landing page (minimal ARPG pitch + **honest server-backed waitlist** since `331d6df`: pure `src/waitlist.ts` helper posts to `POST /api/waitlist` with a fetch seam; `persisted: true` only when the server accepted — network/rate-limit/server failures report `persisted: false`, zero localStorage fake success): relative `base: "./"` so one build works at a Vercel root **and** under the server's `/site/` mount; `vercel.json` for 1-click deploy; bundled in-app React overlay mirrors it offline inside the console. |
 
 ## 4. Branch & release state (at snapshot 2026-12-29)
 
-- **`origin/main` === `main` === `2bd8622`** — pushed and in sync ("feat(console): add Focus Mode UI, preview, and Ctrl+Shift+Z toggle"). **276 commits on `main`** (`git rev-list --count main`); 119 commits landed since the 2026-12-24 snapshot `b8e3395` (89 non-merge + 30 merge). Remote: `https://github.com/chromecodes/noodlecup.git`.
-- **Desktop repacked 2026-12-29 14:38 local** (mtime-verified; exact source commit not recorded — it sits between `3cbdb4e` 14:20 and `2bd8622` 15:10): `apps/desktop/release/linux-unpacked/@noodlecupdesktop` binary is **235,674,952 bytes (~225 MiB)**, whole `linux-unpacked` dir ≈ **334M** (`release/` is gitignored). Launcher `~/.local/bin/noodlecup` unchanged since 2026-12-23 (`--no-sandbox`, see gotchas).
-- `mobile` @ `c2cf985` — **HELD, UNMERGED** (re-confirmed 2026-12-29 via `git branch --no-merged main`). v3 mobile roadmap/blueprint docs + chat-onboarding sync merge.
-- `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` @ `e4d1c47` — **HELD, UNMERGED** (re-confirmed). v3 Mobile Connect phases 0–4 built on `mobile`; BB worktree `thr_gtm3474ty8-1` still on disk. These two are the **only** unmerged refs.
+- **`origin/main` === `main` === `ce17dae`** — pushed and in sync ("chore(console): sync UI Guide devtools tool catalog (38 -> 42)"). **290 commits on `main`** (`git rev-list --count main`); 14 commits landed in `2bd8622..ce17dae` (9 non-merge + 5 merge). Remote: `https://github.com/chromecodes/noodlecup.git`.
+- **Desktop pack is STALE (honest note):** `apps/desktop/release/linux-unpacked/@noodlecupdesktop` mtime **2026-12-29 14:38 local** (235,674,952 bytes; `linux-unpacked` ≈ 334M; `release/` is gitignored) — it predates `2bd8622` (15:10) and every commit in `2bd8622..ce17dae`. The packed app therefore still reflects pre-snapshot code; **repack after the next wiring pass** (Plan A/B integration, §8). Launcher `~/.local/bin/noodlecup` unchanged since 2026-12-23 (`--no-sandbox`, see gotchas).
+- `mobile` @ `c2cf985` — **HELD, UNMERGED** (re-confirmed 2026-12-30 via `git branch --no-merged main`). v3 mobile roadmap/blueprint docs + chat-onboarding sync merge.
+- `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` @ `e4d1c47` — **HELD, UNMERGED** (re-confirmed). v3 Mobile Connect phases 0–4 built on `mobile`; BB worktree `thr_gtm3474ty8-1` still on disk. Both HELD branches fork from `23ff01c` (merge-base with `main`, re-verified) and are the **only** unmerged refs.
 - `mobile-connect-v2` @ `44cc2d3` — label on a commit already merged into `main` (steer-while-streaming fix); not an unmerged branch.
-- **Active T3 Code worktrees (parallel work, 2026-12-29):** `t3/implement-loopback-mcp-bridge-fork-safe` @ `7242510` (ancestor of `main`), `t3/build-priority-dev-tools-pg-mysql2` @ `2bd8622`, `t3/update-ui-guide-module-with-harness` @ `2bd8622`. **Orchestrator-reported (not verifiable from git):** 38 merged T3 worktrees were pruned on 2026-12-29 — their commits all survive in `main`; this is why most T3-era worktree branches from that day are gone locally.
+- **T3 Code worktrees (2026-12-30, `git worktree list`):** every feature branch from this window is now merged into `main` — `t3/update-ui-guide-module-with-harness` @ `20a2a04`, `t3/build-priority-dev-tools-pg-mysql2` @ `331d6df`, `t3/extend-console-themes-vs-code-cursor` @ `2b1805a`, `t3/plan-a-observability-deploy-connectors` @ `03e56d4`, `t3/plan-b-hmac-webhooks-tool-budget` @ `42e0fe9`, `t3/update-agent-history-archive-with` @ `549b8dc`, `t3/implement-loopback-mcp-bridge-fork-safe` @ `7242510`; plus this archive's own `t3/update-agent-history-archive-through` @ `ce17dae`. **Orchestrator-reported (not verifiable from git):** 38 merged T3 worktrees were pruned on 2026-12-29 — their commits all survive in `main`.
 - Every other worker branch is merged into `main` (see README.md T3-era milestone tables for the full merge map).
 - Mermaid/chart polish chain (`8badeeb`…`d4426c8`, fullscreen viewer,
   monochrome transparent fills, flicker fixes, compact charts) is still **not in `main`** (re-verified 2026-12-29); its former branch ref is gone locally. Treat as dormant unless re-branched.
@@ -127,10 +126,14 @@ Gotcha: after installing new dependencies, **restart the Vite dev server**
 2. **Zero hardcoded hex colors.** Strict 3-tone zinc surface palette
    (`950` workspace / `900` chrome / `850` borders) with softer whites; all
    styling via OKLCH/`color-mix` CSS custom properties in `theme.css`
-   (`docs/archive/zinc-theme-blueprint.md`). Since `f88a3dc` the theme system
-   exposes **4 themes** (zinc dark/light + mono-dark/mono-light) sharing the
-   same token contract, plus a dedicated high-contrast `--switch-*` token set
-   and theme-isolated `--chart-*` palette (`f8892e4`).
+   (`docs/archive/zinc-theme-blueprint.md`). Since `2b1805a` the theme system
+   exposes **22 themes** (original zinc dark/light + mono-dark/mono-light
+   preserved byte-for-byte, plus 18 pure-OKLCH IDE/coding palettes) driven by
+   the pure data-driven `lib/themeRegistry.ts`, sharing the same token
+   contract, plus a dedicated high-contrast `--switch-*` token set
+   (`f8892e4`) and theme-isolated `--chart-*` palette. `themeRegistry.test.ts`
+   audits every theme for hex/rgb/hsl leaks, orphan variables, and OKLCH
+   contrast bounds — keep new themes inside that contract.
 3. **Zero code duplication.** Pure helpers in `src/lib/` (no React/DOM/API)
    and prop-driven reusable components with barrel exports
    (`src/components/index.ts` pattern); reused across all views.
@@ -310,7 +313,8 @@ validation via `@noodlecup/domain` Zod schemas; errors as
 | MCP gateway (T1) | `/api/mcp/servers` (GET/POST/PATCH/DELETE `/:id`), `/api/mcp/presets`, `/api/mcp/import`, `/api/mcp/import-preview`, `/api/mcp/expose` (+ `/rotate-token`) | Registry stores key names only (`env_names_json`); raw secrets live in SecretStore. 29 bundled presets (`n8n` excluded). |
 | App Connect OAuth | `/api/mcp/servers/:id/oauth/start` / `status` / `discover` / `refresh`, `DELETE …/:id/oauth`, `GET …/:id/oauth/health`, `/api/mcp/oauth/clients` (+ `/:id`), `/api/mcp/oauth/callback` | RFC 9728/8414 auto-discovery, DCR, PKCE `S256`, RFC 7009 revoke; tokens strictly in SecretStore; SQLite holds non-secret metadata only (`MIGRATION_016_SQL`). |
 | Connections / services / schedules (T4–T7) | `/api/connections/ssh` (+ `/test`, `/:id/exec`, `/config-aliases`), `/api/connections/databases` (+ `/:id/test`), `/api/connections/tailscale/status` + `/serve[+/off]`, `/api/services` (+ `/:id/logs`), `/api/schedules`, `/api/secrets/requests`, `/api/terminals` (+ `/:id`, input/resize/close) | Detached PTY terminals; secret requests are name-only (values in SecretStore). |
-| Audit & waitlist (T8) | `/api/admin/audit`, `/api/waitlist`, `/api/waitlist/count` | Redacted append-only `audit_events` (`schema_migrations` tracking). |
+| Audit & waitlist (T8) | `/api/admin/audit`, `/api/waitlist`, `/api/waitlist/count` | Redacted append-only `audit_events` (`schema_migrations` tracking). `apps/web` waitlist now posts here for real (`331d6df`). |
+| Dev tools batch (`331d6df`) | `/api/test-runs/perf-smoke` (POST), `/api/test-runs/bundle-size` (POST), `/api/health-monitors` (GET/POST) + `/:id` (PATCH/DELETE) + `/:id/check` (POST) | `perf_smoke`/`bundle_size_check` reuse the `http-request.ts` SSRF/allowlist policy; health checks loopback-only unless `NOODLECUP_HEALTH_ALLOW_REMOTE=1`; WS broadcast `health_monitor_updated`. |
 | Mesh / T9 (T9) | `/api/mesh/settings`, `/api/mesh/status`, `/api/mesh/nodes`, `/api/mesh/headscale/compose-template`, `/api/pr-watches` (+ `/:id`), `/api/plugins` (+ `/:id/skill`, `/marketplaces`), `/api/artifacts/:id` (+ `/image`), `/api/api-collections`, `/api/api-requests` (+ `/:id/run`), `/api/test-runs` (+ `/run`), `/api/processes`, `/api/webhooks/github` | OAuth 2.0 Bearer on `/mcp` when mesh-enabled; HTML artifacts served with a strict CSP. |
 | Time & calendar | `/api/time/now`, `/api/calendar/events` (GET/POST, update/delete by id), `calendar_updated` WS broadcast | `MIGRATION_014_SQL`; epoch-ms UTC integers, Intl math only at service edges. |
 | Threads settings & subagents | `/api/settings/threads` (GET/PUT), `/api/threads/:id/subagents` (GET/POST) | Server-backed thread lifecycle (`MIGRATION_011_SQL`); fork-safe subagent spawn (`MIGRATION_015_SQL`). |
@@ -325,7 +329,7 @@ validation via `@noodlecup/domain` Zod schemas; errors as
 | POST | `/internal/mcp/:server` | **Loopback-only** bridge for the built-in stdio MCP shims (`browser`, `devtools`, `orchestration`). Always active regardless of `NOODLECUP_EXPOSE_MCP`/mesh settings; hard loopback `remoteAddress` check (403 otherwise) + ephemeral per-boot 256-bit bearer token held strictly in memory (never written to `session-*.json`, SQLite, SecretStore, or logs). Caller context headers (`x-noodlecup-thread-id`, `x-noodlecup-project-id`, `x-noodlecup-browser-session`) validated against SQLite before reaching handlers. |
 | POST | `/mcp` | Opt-in HTTP MCP (legacy loopback bearer via `NOODLECUP_EXPOSE_MCP=1`, or mesh OAuth Bearer tokens). **4 tools**: `list_threads`, `launch_thread`, `read_thread`, `send_message`. 404 when disabled. |
 
-Built-in stdio shim tool counts (verified from source on `HEAD`): `packages/browser/src/mcp-server.ts` **27 tools** (`web_search`, `web_fetch` + 25 `browser_*`); `apps/server/src/runtime/devtools-mcp-server.ts` **38 tools** (calendar, read-only DB, docker/k8s, services, memory, time, GraphRAG `graph_overview`/`graph_context`, `html_preview`/`html_render`, PR watch, http_request, git_pr, plugin_scaffold, run_checks, deploy_smoke, env_check, processes, logs_tail, schedule_task, request_secret, watch/unwatch PR); `apps/server/src/runtime/orchestration/mcp-server.ts` **10 tools** (`delegate_task`, `worktree_handoff`, `spawn_subagent`, `subagent_list`/`status`/`cancel`, `lock_acquire`/`read`/`release`/`edit_temp`).
+Built-in stdio shim tool counts (verified from source on `HEAD` = `ce17dae`): `packages/browser/src/mcp-server.ts` **27 tools** (`web_search`, `web_fetch` + 25 `browser_*` incl. `browser_a11y_audit`); `apps/server/src/runtime/devtools-mcp-server.ts` **42 tools** (previous 38 — calendar, read-only DB, docker/k8s, services, memory, time, GraphRAG `graph_overview`/`graph_context`, `html_preview`/`html_render`, PR watch, http_request, git_pr, plugin_scaffold, run_checks, deploy_smoke, env_check, processes, logs_tail, schedule_task, request_secret, watch/unwatch PR — plus `331d6df`: `perf_smoke`, `bundle_size_check`, `health_monitors_list`, `health_check_now`); `apps/server/src/runtime/orchestration/mcp-server.ts` **10 tools** (`delegate_task`, `worktree_handoff`, `spawn_subagent`, `subagent_list`/`status`/`cancel`, `lock_acquire`/`read`/`release`/`edit_temp`). **Total wired: 79.** Additionally `ops-mcp-tools.ts` defines **5 `OPS_MCP_TOOLS`** (`observability_sentry_issues`, `observability_otel_summary`, `deploy_status`, `deploy_logs`, `deploy_smoke_browser`) that are **staged but NOT wired** into `devtools-mcp-server.ts` / `internal-mcp-bridge.ts` yet (see §8).
 
 ### WebSocket — `ws://<host>:<port>/ws`
 Client → server messages (JSON):
@@ -345,9 +349,12 @@ Server → client messages: `{ type: "event", record }` (thread events),
 `{ type: "error" }` / `{ type: "browser_error" }`,
 `{ type: "login_event", loginId, event }`, terminal
 `terminal_output { termId, data, stream }` / `terminal_exit { termId, code }`
-/ `terminal_error`, and the M0/Track B broadcasts: `ticket_updated { ticket }`,
+/ `terminal_error`, the M0/Track B broadcasts: `ticket_updated { ticket }`,
 `lock_updated { projectId, locks }`, `handover_updated { handover }`,
-`git_diff_changed { projectId }`, `conflicts_updated`, `queue_updated`.
+`git_diff_changed { projectId }`, `conflicts_updated`, `queue_updated`, and
+`health_monitor_updated { monitor }` (`331d6df`). Note: `mcp_server_updated`
+is emitted by the server in 9 places in `app.ts` but has **zero console
+listeners** (see §8).
 Terminal sessions are owned by the socket that opened them and killed when it
 closes. The Vite dev server proxies `/ws` with `ws: true`.
 
@@ -359,38 +366,54 @@ relays driver traffic. `ExtensionBridgeHub` on the server keeps one active
 extension connection and the browser service falls back to the managed
 Chromium driver when no extension is paired.
 
-## 8. Open / in-progress work (at snapshot 2026-12-29)
+## 8. Open / in-progress work (at snapshot 2026-12-30)
 
 1. **Held `mobile` branch + v3 phases 0–4 (`e4d1c47`):** complete but
    intentionally unmerged pending a decision; contains PWA shell, pairing,
    VAPID push, discovery. Merge requires reconciling with `main` drift.
-   (`docs/roadmap.md` places Mobile Connect in `0.2`.)
-2. **`main` is fully pushed:** `origin/main` === `main` === `2bd8622`.
-3. **Dormant mermaid/chart polish chain** (`8badeeb`…`d4426c8`): still not in
+   (`docs/roadmap.md` places Mobile Connect in `0.2`; the deferred
+   `docs/multi-node-fleet-blueprint.md` extends `0.2` to the full
+   multi-node fleet — **do not implement yet**.)
+2. **`main` is fully pushed:** `origin/main` === `main` === `ce17dae`.
+3. **Pending integration wiring (NOT wired on `main` — honest!):**
+   - **Plan A (`03e56d4`):** `ops-routes.ts` + the 5 `OPS_MCP_TOOLS` are not
+     registered in `app.ts` / `devtools-mcp-server.ts` /
+     `internal-mcp-bridge.ts`; the blueprint's §7 documents the exact wiring
+     steps (deferred until the parallel `331d6df` merge landed).
+   - **Plan B (`42e0fe9`):** `webhook-routes.ts`, `tool-profiles.ts`,
+     `PreviewAnnotationsOverlay.tsx`, `reactSourceGrab.ts` and
+     `ToolProfilesAndWebhooksCard.tsx` exist with full tests but are not
+     registered/wired anywhere (card is not in `settings/sections.ts`; no
+     `/api/webhooks/*` routes mounted; no profile filtering applied).
+   - **Console WS gap:** the server emits `mcp_server_updated` in **9 places**
+     in `apps/server/src/app.ts`, but `apps/console/src/` has **zero
+     listeners** for it — the UI never reactively refreshes on MCP server
+     changes.
+4. **Desktop repack pending:** the packed binary predates `2bd8622`
+   (mtime 2026-12-29 14:38; see §4) — repack after the wiring pass above.
+5. **Dormant mermaid/chart polish chain** (`8badeeb`…`d4426c8`): still not in
    `main`, branch ref gone locally (see §4). Note `bc0011b` already fixed the
    Mermaid remount loop on `main` via `mermaidCache.ts`.
-4. **Waitlist DB hookup pending:** `apps/web/src/main.ts`
-   `submitWaitlistEmail()` is a local-only localStorage seam with a
-   `TODO(db)` marker; the `POST /api/waitlist` + `/api/waitlist/count`
-   routes now exist (T8, `MIGRATION_009_SQL`) — connecting is still a
-   one-function swap (blueprint `docs/archive/landing-page-copy-and-concept-blueprint.md` §4).
-5. **M0 orchestration core shipped; M1+ still planned:** engines, §10 T3
+6. **Waitlist DB hookup — DONE (`331d6df`):** `apps/web/src/waitlist.ts`
+   posts to `POST /api/waitlist` with honest outcomes (`persisted: false` on
+   any failure); the old localStorage-only seam is gone.
+7. **M0 orchestration core shipped; M1+ still planned:** engines, §10 T3
    primitives and ticket routes are in `main`; the full auto-orchestration
    loop wiring remains per `docs/m0-blueprint.md` §1–§9 (Plan). The
    fork-safe `SubagentService` (`79a65a9`) is the shipped thread-native
    spawning seam (`spawn_subagent`, max depth 4, `notify_parent` default
    `'off'`).
-6. **Known test flake:** `subagent-service.test.ts` fails on full-suite runs
-   (unhandled rejection `database is not open` after teardown) but passes in
-   isolation — reproduced 3× at `2bd8622` (see §2). Not fixed (docs-only scope).
-7. **Roadmap `0.1` remainder** (per `docs/roadmap.md`): live `pg`/`mysql2`
-   drivers, Kubernetes read-mostly tools wiring, production monitoring,
-   benchmarks/perf checks, real-browser `deploy_smoke`, waitlist DB hookup,
-   interactive OAuth consent polish.
-8. **Active parallel T3 worktrees** (do not touch): `t3/build-priority-dev-tools-pg-mysql2`,
-   `t3/update-ui-guide-module-with-harness` (both @ `2bd8622`), and
-   `t3/implement-loopback-mcp-bridge-fork-safe` (@ `7242510`, already an
-   ancestor of `main`).
+8. **Test flake status:** `subagent-service.test.ts` flaked on full runs at
+   `2bd8622` but **did not reproduce** at `ce17dae` (185/185 green, §2) —
+   treat as timing-sensitive until proven otherwise.
+9. **Roadmap `0.1` remainder** (per `docs/roadmap.md`, refreshed in
+   `03e56d4`): Plan A/B integration wiring (item 3 above), T9.5 per-thread MCP
+   overrides UI completion, interactive OAuth consent polish, plugin
+   marketplace hardening.
+10. **Deferred blueprints (drafts — do not implement yet):**
+    `docs/multi-node-fleet-blueprint.md` (`0.2`) and
+    `docs/brainstorm-quota-benchmark-blueprint.md` (`0.2.5`), grounded in
+    `notes/research/multi-device-networking-and-fleet-research.md`.
 
 ## 9. How to work here (process)
 

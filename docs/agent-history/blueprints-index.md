@@ -2,7 +2,7 @@
 
 > **Layout note (2026-12-24, updated 2026-12-29):** shipped/superseded blueprints listed below now live under **`docs/archive/`**, while active/living docs remain at **`docs/`**. Non-active reference folders moved to **`notes/{concepts,research,pitch}/`**. See root [`AGENTS.md`](../../AGENTS.md) for the routing table. Archive moves inside `b8e3395..2bd8622`: `9f236af` archived 47 pre-snapshot blueprints; `e1eca67` archived the Phase T1–T3 blueprints; `7c64c6b` archived `shell-layout-and-landing-fixes-blueprint.md`. **All blueprints added after `b8e3395` (the T3 Code era, sections below) still live in `docs/` — none were archived yet.**
 >
-> **Snapshot 2026-12-29:** `main` === `origin/main` === `2bd8622` (276 commits). Worker threads moved from BB to T3 Code; T3 thread UUIDs are not recorded in git for merged/pruned worktrees, so those rows carry `—` plus the surviving worktree branch name where a blueprint header records one.
+> **Snapshot 2026-12-30:** `main` === `origin/main` === `ce17dae` (290 commits). Worker threads moved from BB to T3 Code; T3 thread UUIDs are not recorded in git for merged/pruned worktrees, so those rows carry `—` plus the surviving worktree branch name where a blueprint header records one. Previous snapshot: 2026-12-29 @ `2bd8622`.
 
 Every `docs/*.md` blueprint/plan mapped to purpose, implementing thread(s),
 commit SHA(s), and status. Sources: the blueprint files themselves,
@@ -174,7 +174,7 @@ All rows below verified against `git log`/`git show` and the live files on `HEAD
 | `phase-t9-backend-full-plan.md` | T9.1–T9.5 + D1–D8 backend: artifacts, mesh/Headscale + OAuth `/mcp`, PR watches, plugins, overrides, API collections, test runs, process monitor (`MIGRATION_010_SQL`). Header still says "Draft for user review"; implementation merged. | `—` | `5a71eab` (plan), impl `1f0c613` (merged `4dd5987`) | Shipped (header stale) |
 | `phase-t9-frontend-ui-full-plan.md` | T9 frontend: artifacts, mesh, PR watch, plugins, overrides, IDE/Dev tabs & Process Monitor. Header stale; implementation merged. | `—` | `5a71eab` (plan), impl `01ecd55` (merged `c8f23b1`) | Shipped (header stale) |
 
-Note: `docs/roadmap.md` links `phase-t9-visuals-mesh-pr-watch-plugins-blueprint.md`, which does not exist on `HEAD` (the shipped plans are the two files above) — a broken cross-link in `docs/roadmap.md`, left untouched here (outside this update's scope).
+Note: `docs/roadmap.md` linked `phase-t9-visuals-mesh-pr-watch-plugins-blueprint.md`, which does not exist on `main` — a broken cross-link that was **fixed in `03e56d4`** (roadmap refresh). The shipped plans are the two files above.
 
 ### Bug-bash & console fixes (2026-12-26 → 12-28)
 
@@ -238,6 +238,22 @@ Note: `docs/roadmap.md` links `phase-t9-visuals-mesh-pr-watch-plugins-blueprint.
 | `AGENTS.md` (repo root) | Router table + mandatory rules; Rule 8 (data-driven, zero hardcoding) added. | `9f236af`, `c64ad5a`, `b471a0d` |
 | `m0-blueprint.md` | Unchanged scope (§1–§9 still Plan); §10 primitives shipped earlier via Track A. | touched by `9f236af` (docs hygiene only) |
 | `architecture-decisions.md`, `project-overview.md`, `what-is-it.md` | Living; no content changes in `b8e3395..2bd8622`. | — |
+
+## T3 Code era — blueprints added in `2bd8622..ce17dae` (2026-12-29 → 12-30)
+
+All rows below verified against `git log`/`git show` and the live files on `HEAD` (`ce17dae`). `—` = worker thread ID not recorded in git (T3-era); branch names come from `git worktree list` and blueprint headers.
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `ui-guide-harness-environment-blueprint.md` | UI Guide **Harness Environment** group: 4 live sections (Harnesses & Runtime, Tools & MCP Catalog, Agent Access & How-To, Live Environment) built from real API data; pure `lib/uiGuideHarness.ts` catalogs (browser 27 / devtools 42 / orchestration 10) + colocated tests. Header cites pre-merge worktree commit `61995f4` (not in `main` history — the merged commit is `20a2a04`). | `—` (worktree `t3/update-ui-guide-module-with-harness`) | `20a2a04` (merged `e5d773d`); catalog parity fix `b2f9370` (`browser_a11y_audit`); catalog sync `ce17dae` (devtools 38→42) | Shipped |
+| `priority-dev-tools-blueprint.md` | Priority dev tools batch: live `pg@^8`/`mysql2@^3` drivers (honest outcomes), `perf_smoke` + `bundle_size_check`, uptime health monitors (`MIGRATION_017_SQL` `health_monitors`, loopback-only by default), `HealthMonitorsCard`, honest server-backed waitlist. | `—` (worktree `t3/build-priority-dev-tools-pg-mysql2`, base `2bd8622`) | `331d6df`; merged `72442d1` | Shipped |
+| `editor-and-coding-themes-blueprint.md` | 22-theme registry (`lib/themeRegistry.ts`): original 4 preserved + 18 pure-OKLCH blocks (VS Code, Cursor, Codex, Claude Code, Dracula, Nord, Tokyo Night, Catppuccin, Gruvbox, One Dark, Solarized); contrast + orphan-var test audit; data-driven Settings → Appearance catalog (Core / IDE & AI Styles / Coding Themes). | `—` (worktree `t3/extend-console-themes-vs-code-cursor`) | `2b1805a`; merged `4017fda` | Shipped |
+| `observability-and-deploy-tools-blueprint.md` | **Plan A:** honest Sentry issue fetch + OTel/Jaeger/Tempo span summaries, data-driven Vercel/Cloudflare/Fly/Railway deploy connectors (API + CLI fallback), browser-backed `deploy_smoke` seam, 5 `OPS_MCP_TOOLS` + `ops-routes` (`/api/ops/*`). Blueprint §7 documents the **deferred integration wiring** (`app.ts` / `devtools-mcp-server.ts` / `internal-mcp-bridge.ts` untouched). | `—` (worktree `t3/plan-a-observability-deploy-connectors`) | `03e56d4`; merged `c1b40be` | Shipped (modules; **integration wiring pending**) |
+| `webhooks-tool-profiles-and-ui-debug-blueprint.md` | **Plan B:** generic/github/sentry HMAC webhooks (timingSafeEqual, replay window, rate limit, 256 KB cap), atomic `0600` JSON source store (secretRef-only), MCP tool context-budget profiles (`minimal`/`frontend`/`backend_infra`/`full`), console debug polish (`reactSourceGrab`, `previewAnnotations` + overlay, `ToolProfilesAndWebhooksCard`). §Integration Wiring documents the **deferred wiring** — none of it is registered on `main` yet. | `—` (worktree `t3/plan-b-hmac-webhooks-tool-budget`) | `42e0fe9`; merged `d2a55b8` | Shipped (modules; **integration wiring pending**) |
+| `multi-node-fleet-blueprint.md` | **Deferred `0.2` blueprint:** independent multi-node fleet (MacBook Pro, Mac Studio ×2, 4× DGX Spark, 512 GB VPS, iPhone/Android) — no mandatory hub, brokered introduction + direct runtime, separate `control` vs `service` scopes, loopback-by-default, re-sync resume. Grounded in `notes/research/multi-device-networking-and-fleet-research.md`. | `—` (docs-only commit on `main`) | `ad6dd12` | **Plan — Draft, Deferred (DO NOT implement yet)** |
+| `brainstorm-quota-benchmark-blueprint.md` | **Deferred `0.2.5` blueprint:** Brainstorm Canvas (MIT Excalidraw or custom SVG — never AGPL) → task splitter with calibrated `~` P50–P90 token ranges → weekly quota-reset Calendar packer → 24h TTFT / tokens-per-sec / 429 heatmap. | `—` (docs-only commit on `main`) | `ad6dd12` | **Plan — Draft, Deferred (DO NOT implement yet)** |
+| `notes/research/multi-device-networking-and-fleet-research.md` | Research archive accompanying the fleet blueprint: SSH bottleneck analysis, low-bandwidth streaming, wireless WebSocket/casting, failure-probability & fleet-topology research; estimates explicitly marked `~`. | `—` | `ad6dd12` | Living (research) |
+| `roadmap.md` (updates) | `03e56d4`: roadmap refresh to `b2f9370` state (75 built-in MCP tools, App Connect 29 presets, UI Guide Harness, Focus Mode) + **fixed the broken T9 blueprint link**. `ad6dd12`: added the `0.2.5` slot (after `0.2`, before `0.3`). | `—` | `03e56d4`, `ad6dd12` | Living |
 
 ## Held (mobile branch only — not in `main`'s `docs/`)
 

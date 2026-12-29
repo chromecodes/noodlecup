@@ -14,7 +14,7 @@ All data below was collected directly from `bb thread list`
 fabricated; where a fact could not be verified it is marked as such.
 
 - **Repo:** https://github.com/chromecodes/noodlecup.git (`origin`)
-- **Snapshot date:** 2026-12-29 (276 commits on `main`; `origin/main` === `main` === `2bd8622`, pushed and in sync). Previous snapshot: 2026-12-24 @ `b8e3395`.
+- **Snapshot date:** 2026-12-30 (290 commits on `main`; `origin/main` === `main` === `ce17dae`, pushed and in sync). Previous snapshots: 2026-12-29 @ `2bd8622` (archive commit `549b8dc`), 2026-12-24 @ `b8e3395`.
 - **Thread statuses** in the BB-era milestones below are BB-reported (`idle` / `error` / `active`) at the 2026-12-24 snapshot time.
 - **2026-12-24 → 12-29 milestone (bottom of this file):** worker agent work moved from BB threads to **T3 Code** threads. T3 thread UUIDs are not recorded in git history or blueprint headers for merged/pruned worktrees, so those rows carry `—` (not recorded in git) plus the surviving worktree branch name where one exists. Sources: `git log`, `git show`, `git branch -vv`, `git worktree list`, and blueprint headers on `HEAD`.
 
@@ -320,16 +320,45 @@ Worker agent work moved from BB threads to **T3 Code** threads in this window. N
 
 Also on `main` in this window (no dedicated blueprint): `5e46efd` (the previous archive snapshot itself), `9745f7a`/`fb4ea11` provider-settings follow-ups, and the merge commits listed inline above (30 merges in `b8e3395..2bd8622`).
 
+## Milestone: T3 Code era — UI Guide Harness, priority dev tools, 22 themes, Plan A/B (2026-12-29 → 12-30, `2bd8622..ce17dae`)
+
+14 commits in range (`2bd8622..ce17dae`): 9 non-merge + 5 merge. All feature work landed via T3 Code worktree branches merged with the `Merge commit '<sha>': <subject>` convention. Thread UUIDs are not recorded in git (honest gap, as before); rows cite the surviving worktree branch names (`git worktree list`).
+
+| Workstream | Branch / Commits | Thread | Summary / Outcome |
+|---|---|---|---|
+| Archive snapshot through `2bd8622` | `549b8dc` (on `main`) | `—` (worktree `t3/update-agent-history-archive-with`) | Previous `docs/agent-history/` refresh (T3 era: Phases T1–T9, MCP bridge & subagents, App Connect, mono theme, Focus Mode). |
+| UI Guide — Harness Environment group | `20a2a04` (merged `e5d773d`), `b2f9370` (catalog parity), `ce17dae` (catalog sync 38→42) | `—` (worktree `t3/update-ui-guide-module-with-harness`) | 4 live sections (Harnesses & Runtime, Tools & MCP Catalog, Agent Access & How-To, Live Environment) + pure `lib/uiGuideHarness.ts` (+tests) + `ui-guide/useHarnessSnapshot.ts`; `b2f9370` added the missing `browser_a11y_audit` catalog entry (26→27 parity); `ce17dae` synced the devtools catalog after `331d6df` grew the server to 42 tools. Blueprint: `docs/ui-guide-harness-environment-blueprint.md`. |
+| Fleet research + deferred blueprints | `ad6dd12` (docs-only, on `main`) | `—` | `notes/research/multi-device-networking-and-fleet-research.md`; `docs/multi-node-fleet-blueprint.md` (**Draft — Deferred**, roadmap `0.2`); `docs/brainstorm-quota-benchmark-blueprint.md` (**Draft — Deferred**, roadmap `0.2.5`); `docs/roadmap.md` gained the `0.2.5` slot. |
+| Priority dev tools batch | `331d6df` (merged `72442d1`) | `—` (worktree `t3/build-priority-dev-tools-pg-mysql2`) | Live `pg@^8` + `mysql2@^3` drivers in `packages/db` (honest outcomes — never fake success), `perf_smoke` + `bundle_size_check` (MCP + REST), `MIGRATION_017_SQL` (`health_monitors`) + uptime health monitors (loopback-only unless `NOODLECUP_HEALTH_ALLOW_REMOTE=1`) + `HealthMonitorsCard` (wired in `ServicesSection`), and the **honest server-backed waitlist** (`apps/web/src/waitlist.ts` + `main.ts` rewire — `persisted: true` only when the server accepted; zero localStorage fake success). Blueprint: `docs/priority-dev-tools-blueprint.md`. |
+| Extended 22-theme registry | `2b1805a` (merged `4017fda`) | `—` (worktree `t3/extend-console-themes-vs-code-cursor`) | Pure data-driven `lib/themeRegistry.ts`: **22 themes** (original 4 preserved byte-for-byte + 18 new pure-OKLCH blocks: VS Code, Cursor, Codex, Claude Code dark/light, Dracula, Nord, Tokyo Night, Catppuccin mocha/latte, Gruvbox, One Dark, Solarized dark/light); `prefs.ts` derives all theme logic from the registry; `themeRegistry.test.ts` audits contrast bounds + orphan CSS vars; Settings → Appearance catalog grouped Core / IDE & AI Styles / Coding Themes. Blueprint: `docs/editor-and-coding-themes-blueprint.md`. |
+| Plan A — observability, deploy connectors & browser `deploy_smoke` | `03e56d4` (merged `c1b40be`) | `—` (worktree `t3/plan-a-observability-deploy-connectors`) | Self-contained server modules: `observability-tools` (honest Sentry issues + OTel/Jaeger/Tempo span summaries), `deploy-connectors` (data-driven Vercel/Cloudflare/Fly/Railway, API mode + CLI fallback), `deploy-smoke-browser` (injectable runner seam, vitals never fabricated), `ops-mcp-tools` (**5 `OPS_MCP_TOOLS`** + dispatcher), `ops-routes` (`/api/ops/*`). **Integration wiring deferred** (not registered in `app.ts` / `devtools-mcp-server.ts` / `internal-mcp-bridge.ts`). Roadmap refreshed + broken T9 blueprint link fixed. Blueprint: `docs/observability-and-deploy-tools-blueprint.md`. |
+| Plan B — HMAC webhooks, tool budget profiles & UI debug polish | `42e0fe9` (merged `d2a55b8`) | `—` (worktree `t3/plan-b-hmac-webhooks-tool-budget`) | `event-webhooks.ts` (generic/github/sentry HMAC verification, timingSafeEqual, replay window, rate limiter, 256 KB cap), `webhook-routes.ts` (`/api/webhooks/sources` CRUD + `/ingest/:sourceId`), atomic `0600` JSON source store (**secretRef-only**, plaintext secrets stay in SecretStore), `tool-profiles.ts` (`minimal`/`frontend`/`backend_infra`/`full` context-budget profiles, honest `~` token estimates), console `reactSourceGrab.ts` + `previewAnnotations.ts` + `PreviewAnnotationsOverlay.tsx` + `ToolProfilesAndWebhooksCard.tsx`. **Integration wiring deferred** (card not registered in `sections.ts`; no routes/profile wired into `app.ts`). Blueprint: `docs/webhooks-tool-profiles-and-ui-debug-blueprint.md`. |
+| UI Guide devtools catalog sync | `ce17dae` (on `main`) | `—` (this thread's predecessor worktree) | `uiGuideHarness.ts` devtools catalog 38 → 42 + test + blueprint touch-up, keeping the UI Guide honest after `331d6df`. |
+
+**MCP tool counts at `ce17dae` (verified from source):** built-in wired **79** = browser **27** (`packages/browser/src/mcp-server.ts` `TOOL_NAMES`, incl. `browser_a11y_audit`) + devtools **42** (`DEVTOOLS_TOOL_DEFINITIONS`) + orchestration **10**; opt-in HTTP `/mcp` **4** (`list_threads`, `launch_thread`, `read_thread`, `send_message`); **5 `OPS_MCP_TOOLS` staged but NOT wired** (`observability_sentry_issues`, `observability_otel_summary`, `deploy_status`, `deploy_logs`, `deploy_smoke_browser`). UI Guide catalog matches (27/42/10).
+
+**Test gate at `ce17dae` (re-verified in a fresh worktree):** `pnpm -r build` exit 0, `pnpm -r typecheck` exit 0, `pnpm test` — **185 test files / 2,010 tests, all passed** (the `subagent-service.test.ts` full-suite flake from the `2bd8622` snapshot did **not** reproduce in this run).
+
 ---
 
-## Unmerged branches at snapshot time (`git branch --no-merged main`, verified 2026-12-29)
+## Unmerged branches at snapshot time (`git branch --no-merged main`, re-verified 2026-12-30 @ `ce17dae`)
 
 | Branch | Tip | State |
 |---|---|---|
-| `mobile` | `c2cf985` | **HELD, UNMERGED** — v3 blueprints/roadmap docs + onboarding sync; still unmerged at the 2026-12-29 snapshot. |
+| `mobile` | `c2cf985` | **HELD, UNMERGED** — v3 blueprints/roadmap docs + onboarding sync; still unmerged at the 2026-12-30 snapshot. |
 | `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` | `e4d1c47` | **HELD, UNMERGED** — v3 Mobile Connect phases 0–4 on top of `mobile` (BB worktree `thr_gtm3474ty8-1`); still unmerged. |
 
-These two HELD branches remain the **only** unmerged refs (`git branch --no-merged main`). Everything else in `b8e3395..2bd8622` is merged, and `origin/main` === `main` === `2bd8622` (pushed and in sync).
+Both HELD branches branch from `23ff01c` (merge-base with `main`, re-verified) and remain the **only** unmerged refs (`git branch --no-merged main`). Everything else in `2bd8622..ce17dae` is merged, and `origin/main` === `main` === `ce17dae` (pushed and in sync).
+
+### T3 Code worktree branches at the 2026-12-30 snapshot (`git worktree list`)
+
+All T3 feature branches from this window are now ancestors of `main` (merged via the merge commits above); their worktrees still exist on disk:
+
+- `t3/update-ui-guide-module-with-harness` @ `20a2a04` · `t3/build-priority-dev-tools-pg-mysql2` @ `331d6df` · `t3/extend-console-themes-vs-code-cursor` @ `2b1805a` · `t3/plan-a-observability-deploy-connectors` @ `03e56d4` · `t3/plan-b-hmac-webhooks-tool-budget` @ `42e0fe9` · `t3/update-agent-history-archive-with` @ `549b8dc` · `t3/implement-loopback-mcp-bridge-fork-safe` @ `7242510` — all merged into `main`.
+- This archive thread's own worktree: `t3/update-agent-history-archive-through` @ `ce17dae`.
+- `mobile-connect-v2` @ `44cc2d3` — label on an already-merged commit (steer-while-streaming fix).
+- BB worktrees still on disk: `thr_gtm3474ty8-1` (`e4d1c47`, HELD) and `thr_wrfcvbbw7g-1` (`23ff01c`, merged).
+- **Desktop pack is stale:** `apps/desktop/release/linux-unpacked/@noodlecupdesktop` mtime 2026-12-29 14:38 local (235,674,952 bytes; `linux-unpacked` ≈ 334 MB) — it predates `2bd8622` (15:10) and every commit in `2bd8622..ce17dae`. **Repack required** after the next wiring pass (see handover doc §8).
 
 ### Other local refs & worktrees at the 2026-12-29 snapshot (`git branch -vv` / `git worktree list`)
 
@@ -337,6 +366,8 @@ These two HELD branches remain the **only** unmerged refs (`git branch --no-merg
 - Active T3 Code worktrees (parallel work, untouched by this archive update): `t3/implement-loopback-mcp-bridge-fork-safe` @ `7242510` (ancestor of `main`), `t3/build-priority-dev-tools-pg-mysql2` @ `2bd8622`, `t3/update-ui-guide-module-with-harness` @ `2bd8622`, plus this archive thread's own worktree `t3/update-agent-history-archive-with`.
 - BB worktrees still on disk: `thr_gtm3474ty8-1` (`e4d1c47`, HELD) and `thr_wrfcvbbw7g-1` (`23ff01c`, merged).
 - **Orchestrator-reported (not verifiable from git):** 38 merged T3 worktrees were pruned on 2026-12-29, which is why most T3-era worktree branches from that day no longer exist locally; their commits all survive in `main`.
+
+(Superseded by the 2026-12-30 worktree listing above; kept for history.)
 
 Note: the `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` branch listed in the 2026-12-22 snapshot has since been deleted; its code remains in `main` (`36aadb3`). Every worker branch in `dba539a..b8e3395` is merged (4-column shell `9024426`, Dispatch A `32c168b`, Dispatch B `df64b82`, Track A `01ea8a6`, Track B `dc239a8`).
 
