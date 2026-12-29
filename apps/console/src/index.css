@@ -68,6 +68,51 @@ html[style*="--nc-app-font-scale"] .text-\[14px\]:not(.nc-workbench-font *, .md-
   font-size: calc(14px * var(--nc-app-font-scale, 1));
 }
 
+/* Workbench-scope mirror of the mechanism above (docs/workbench-font-size-blueprint.md).
+   When Settings → Fonts → Workbench deviates from 14px, applyFontPrefsToRoot() writes
+   --nc-workbench-font-scale on <html>. Inside the workbench scope (.nc-workbench-font /
+   .md-body — including standalone .md-body readers) every fixed text size is rebased
+   onto that ratio so all thread-timeline content follows the knob. Rules stay inactive
+   at the default knob, so default rendering is untouched; the app-scope exclusions
+   above keep the two knobs strictly independent. */
+
+/* Tailwind scale utilities (text-xs..text-3xl) read the --text-* vars: re-anchor them
+   on the scope so descendants inherit workbench-scaled values (nearest-in-cascade wins
+   over the <html>-level app-scope overrides). Rem units match Tailwind v4 defaults. */
+html[style*="--nc-workbench-font-scale"] :is(.nc-workbench-font, .md-body) {
+  --text-xs: calc(0.75rem * var(--nc-workbench-font-scale, 1));
+  --text-sm: calc(0.875rem * var(--nc-workbench-font-scale, 1));
+  --text-base: calc(1rem * var(--nc-workbench-font-scale, 1));
+  --text-lg: calc(1.125rem * var(--nc-workbench-font-scale, 1));
+  --text-xl: calc(1.25rem * var(--nc-workbench-font-scale, 1));
+  --text-2xl: calc(1.5rem * var(--nc-workbench-font-scale, 1));
+  --text-3xl: calc(1.875rem * var(--nc-workbench-font-scale, 1));
+}
+
+/* Arbitrary px utilities inside the scope (exactly the sizes the timeline subtree
+   uses); each rule restates its utility's own literal, like the app-scope block. */
+html[style*="--nc-workbench-font-scale"] :is(.nc-workbench-font, .md-body) .text-\[10px\] {
+  font-size: calc(10px * var(--nc-workbench-font-scale, 1));
+}
+html[style*="--nc-workbench-font-scale"] :is(.nc-workbench-font, .md-body) .text-\[10\.5px\] {
+  font-size: calc(10.5px * var(--nc-workbench-font-scale, 1));
+}
+html[style*="--nc-workbench-font-scale"] :is(.nc-workbench-font, .md-body) .text-\[11px\] {
+  font-size: calc(11px * var(--nc-workbench-font-scale, 1));
+}
+html[style*="--nc-workbench-font-scale"] :is(.nc-workbench-font, .md-body) .text-\[11\.5px\] {
+  font-size: calc(11.5px * var(--nc-workbench-font-scale, 1));
+}
+html[style*="--nc-workbench-font-scale"] :is(.nc-workbench-font, .md-body) .text-\[12px\] {
+  font-size: calc(12px * var(--nc-workbench-font-scale, 1));
+}
+html[style*="--nc-workbench-font-scale"] :is(.nc-workbench-font, .md-body) .text-\[13px\] {
+  font-size: calc(13px * var(--nc-workbench-font-scale, 1));
+}
+html[style*="--nc-workbench-font-scale"] :is(.nc-workbench-font, .md-body) .text-\[14px\] {
+  font-size: calc(14px * var(--nc-workbench-font-scale, 1));
+}
+
 /* Subtle BB-style scrollbars */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }

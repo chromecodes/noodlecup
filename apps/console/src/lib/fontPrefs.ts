@@ -359,6 +359,10 @@ export const APP_TEXT_SCALE_DEFAULTS_PX: ReadonlyArray<readonly [string, number]
  * - when `app.sizePx` deviates from `13px`, also writes `--nc-app-font-scale`
  *   and scaled Tailwind `--text-xs`..`--text-3xl` vars so app chrome scales
  *   smoothly without warping spacing/layout or touching the workbench scope.
+ * - when `workbench.sizePx` deviates from `14px`, also writes
+ *   `--nc-workbench-font-scale` (ratio over the workbench default); index.css
+ *   uses it to rebase timeline text utilities onto the knob
+ *   (docs/workbench-font-size-blueprint.md §2).
  * - the color var is set only for a validated `#rrggbb` override; `null`
  *   (theme default) removes it so `.dark`/`.light` ink switching keeps
  *   working seamlessly.
@@ -385,6 +389,12 @@ export function applyFontPrefsToRoot(prefs: FontPrefs, rootEl?: FontPrefsStyleRo
         root.style.removeProperty("--nc-app-font-scale");
         for (const [token] of APP_TEXT_SCALE_DEFAULTS_PX) root.style.removeProperty(token);
       }
+      if (scope === "workbench") {
+        // Workbench-scope mirror (docs/workbench-font-size-blueprint.md §2):
+        // index.css scales timeline text utilities by this ratio; without it
+        // the rules stay inactive and default rendering is untouched.
+        root.style.removeProperty("--nc-workbench-font-scale");
+      }
     } else {
       root.style.setProperty(names.size, `${scopePrefs.sizePx}px`);
       if (scope === "app") {
@@ -393,6 +403,10 @@ export function applyFontPrefsToRoot(prefs: FontPrefs, rootEl?: FontPrefsStyleRo
         for (const [token, basePx] of APP_TEXT_SCALE_DEFAULTS_PX) {
           root.style.setProperty(token, `${(basePx * scale).toFixed(2)}px`);
         }
+      }
+      if (scope === "workbench") {
+        const scale = scopePrefs.sizePx / DEFAULT_FONT_SIZE_PX.workbench;
+        root.style.setProperty("--nc-workbench-font-scale", scale.toFixed(4));
       }
     }
 

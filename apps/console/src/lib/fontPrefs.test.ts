@@ -69,9 +69,11 @@ const ALL_VARS = [
   "--nc-app-font-family",
   "--nc-app-font-size",
   "--nc-app-font-color",
+  "--nc-app-font-scale",
   "--nc-workbench-font-family",
   "--nc-workbench-font-size",
   "--nc-workbench-font-color",
+  "--nc-workbench-font-scale",
 ] as const;
 
 describe("FONT_FAMILY_PRESETS", () => {
@@ -337,7 +339,7 @@ describe("applyFontPrefsToRoot", () => {
     expect(root.props.size).toBe(1);
   });
 
-  it("sets workbench size and color overrides, removing the theme-default color", () => {
+  it("sets workbench size, scale, and color overrides, removing the theme-default color", () => {
     const root = fakeStyleRoot();
     applyFontPrefsToRoot(
       {
@@ -348,9 +350,31 @@ describe("applyFontPrefsToRoot", () => {
       root,
     );
     expect(root.props.get("--nc-workbench-font-size")).toBe("16px");
+    expect(root.props.get("--nc-workbench-font-scale")).toBe((16 / 14).toFixed(4));
     expect(root.props.get("--nc-workbench-font-color")).toBe("#a1b2c3");
     expect(root.props.has("--nc-app-font-color")).toBe(false);
-    expect(root.props.size).toBe(2);
+    expect(root.props.size).toBe(3);
+  });
+
+  it("scales --nc-workbench-font-scale proportionally when the workbench size changes, and removes it on reset", () => {
+    const root = fakeStyleRoot();
+    applyFontPrefsToRoot(
+      {
+        version: 1,
+        app: defaultFontScopePrefs("app"),
+        workbench: { family: "system", customFamily: "", sizePx: 17, color: null },
+      },
+      root,
+    );
+    expect(root.props.get("--nc-workbench-font-size")).toBe("17px");
+    expect(root.props.get("--nc-workbench-font-scale")).toBe((17 / 14).toFixed(4));
+    // The workbench knob never writes app-scope vars, and vice versa.
+    expect(root.props.has("--nc-app-font-scale")).toBe(false);
+    expect(root.props.has("--text-xs")).toBe(false);
+
+    applyFontPrefsToRoot(defaultFontPrefs(), root);
+    expect(root.props.has("--nc-workbench-font-scale")).toBe(false);
+    expect(root.props.size).toBe(0);
   });
 
   it("removes the color var again when reset to theme default", () => {
