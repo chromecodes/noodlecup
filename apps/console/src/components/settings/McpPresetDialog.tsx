@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ExternalLink, Globe, Loader2, Terminal, Wrench } from "lucide-react";
+import { ExternalLink, Globe, Loader2, Terminal } from "lucide-react";
+import { IntegrationIcon } from "../IntegrationIcon.js";
 import { api } from "../../api.js";
 import type { McpPresetRecord } from "../../lib/connectionsTypes.js";
 import {
@@ -115,7 +116,7 @@ export function McpPresetDialog({ open, onOpenChange, onPick }: McpPresetDialogP
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Wrench className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" aria-hidden="true" />
+                        <IntegrationIcon id={preset.id} name={preset.name} size="sm" />
                         <span className="text-sm font-medium text-[var(--foreground)]">{preset.name}</span>
                         <Badge variant={authMeta.variant}>{authMeta.label}</Badge>
                         <Badge variant="outline" className="font-mono">

@@ -205,4 +205,12 @@ If split across two workers in isolated worktrees:
 1. **Execution mode:** Single agent on one worktree branch, or split Track A (Backend) + Track B (Frontend) in parallel?
 2. **Browser launch for OAuth consent:** Open the provider consent URL in the **system external browser** (recommended for existing logged-in Google/Notion/GitHub cookies + passkeys/2FA) vs. in-app Browser tab?
 3. **Obsidian default option:** Connect via **Local REST API plugin** (`@swarogan/obsidian-mcp-rest`), or also offer a direct read/write local vault-folder option alongside Noodlecup's existing Vault?
-4. **Update `docs/roadmap.md`:** Include the overdue status refresh (Steps 2–5 reflecting `main` @ `6819ea0`) in this commit?
+4. **Roadmap sync:** Update stale status markers in `docs/roadmap.md` to match `main` (`6819ea0`).
+
+---
+
+## 8. Addendum — Bundled Official Integration Brand Icons
+
+- Stored 29 local SVG brand logos under `apps/console/src/assets/logos/integrations/<presetId>.svg` (zero runtime external fetches; bundled cleanly by Vite; sourced from CC0/MIT Iconify `logos`, `simple-icons`, `gilbarbara/logos`, and MDI flame for Firecrawl).
+- Shared component `apps/console/src/components/IntegrationIcon.tsx` loads them data-driven via `import.meta.glob` (no manual switch/import sprawl), applies dark-theme contrast inversion only to monochrome dark-ink marks (`github`, `linear`, `sentry`, `vercel`), and falls back to monochrome `lucide-react` `Blocks` for custom servers.
+- Reused in `IntegrationsSection.tsx` (cards + Manage dialog) and `McpPresetDialog.tsx`.

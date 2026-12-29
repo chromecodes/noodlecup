@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Blocks,
   Check,
   ExternalLink,
   Globe,
@@ -10,6 +9,7 @@ import {
   Terminal,
   Wrench,
 } from "lucide-react";
+import { IntegrationIcon } from "../IntegrationIcon.js";
 import { api } from "../../api.js";
 import type {
   McpOauthHealthSnapshot,
@@ -384,18 +384,18 @@ export function IntegrationsSection({ onNavigate }: IntegrationsSectionProps) {
               <Card key={preset.id} className="flex flex-col justify-between gap-3 p-4">
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Blocks className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" aria-hidden="true" />
-                        <span className="text-sm font-medium text-[var(--foreground)]">{preset.name}</span>
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        <Badge variant={auth.variant}>{auth.label}</Badge>
-                        <Badge variant="outline" className="font-mono">
-                          <TransportIcon className="h-3 w-3" aria-hidden="true" />
-                          <span>{preset.transport}</span>
-                        </Badge>
-                        {statusBadge ? <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge> : null}
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <IntegrationIcon id={preset.id} name={preset.name} size="md" />
+                      <div className="min-w-0">
+                        <span className="block truncate text-sm font-medium text-[var(--foreground)]">{preset.name}</span>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <Badge variant={auth.variant}>{auth.label}</Badge>
+                          <Badge variant="outline" className="font-mono">
+                            <TransportIcon className="h-3 w-3" aria-hidden="true" />
+                            <span>{preset.transport}</span>
+                          </Badge>
+                          {statusBadge ? <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge> : null}
+                        </div>
                       </div>
                     </div>
                     {srv ? (
@@ -481,9 +481,12 @@ export function IntegrationsSection({ onNavigate }: IntegrationsSectionProps) {
       >
         {activePreset ? (
           <DialogContent title={activePreset.name} className="max-w-2xl">
-            <DialogDescription>
-              {describePresetAuth(activePreset).hint}
-            </DialogDescription>
+            <div className="flex items-center gap-3">
+              <IntegrationIcon id={activePreset.id} name={activePreset.name} size="lg" />
+              <DialogDescription className="min-w-0 flex-1">
+                {describePresetAuth(activePreset).hint}
+              </DialogDescription>
+            </div>
 
             <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-[var(--subtle-foreground)]">
               <span className="truncate font-mono">
