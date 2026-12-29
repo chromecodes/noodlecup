@@ -1,3 +1,17 @@
+import type { LucideIcon } from "lucide-react";
+import {
+  Activity,
+  BookOpen,
+  Columns3,
+  Cpu,
+  Keyboard,
+  ListChecks,
+  Palette,
+  ScrollText,
+  Shapes,
+  Wrench,
+} from "lucide-react";
+
 /**
  * Data-driven UI Guide catalog: canonical 4-column shell slots, shortcuts,
  * and the reusable component catalog. The UI Guide renders exclusively
@@ -161,20 +175,44 @@ export const COMPONENT_CATALOG: readonly ComponentCatalogEntry[] = [
   },
 ];
 
-export type UiGuideSectionId = "overview" | "slots" | "contract" | "theme" | "components" | "shortcuts";
+export type UiGuideSectionId =
+  | "overview"
+  | "slots"
+  | "contract"
+  | "theme"
+  | "components"
+  | "shortcuts"
+  | "harnesses"
+  | "tools-mcp"
+  | "agent-playbook"
+  | "env-snapshot";
 
 export interface UiGuideSection {
   id: UiGuideSectionId;
   label: string;
+  /** Nav group this section belongs to (`design` or `harness`). */
+  group: UiGuideSectionGroupId;
+  icon: LucideIcon;
 }
 
+export type UiGuideSectionGroupId = "design" | "harness";
+
+export const UI_GUIDE_SECTION_GROUPS: ReadonlyArray<{ id: UiGuideSectionGroupId; label: string }> = [
+  { id: "design", label: "Design" },
+  { id: "harness", label: "Harness Environment" },
+];
+
 export const UI_GUIDE_SECTIONS: readonly UiGuideSection[] = [
-  { id: "overview", label: "Overview & Anatomy" },
-  { id: "slots", label: "4-Column Slots" },
-  { id: "contract", label: "Module Contract" },
-  { id: "theme", label: "Theme & Typography" },
-  { id: "components", label: "Component Catalog" },
-  { id: "shortcuts", label: "Shortcuts & Actions" },
+  { id: "overview", label: "Overview & Anatomy", group: "design", icon: BookOpen },
+  { id: "slots", label: "4-Column Slots", group: "design", icon: Columns3 },
+  { id: "contract", label: "Module Contract", group: "design", icon: ScrollText },
+  { id: "theme", label: "Theme & Typography", group: "design", icon: Palette },
+  { id: "components", label: "Component Catalog", group: "design", icon: Shapes },
+  { id: "shortcuts", label: "Shortcuts & Actions", group: "design", icon: Keyboard },
+  { id: "harnesses", label: "Harnesses & Runtime", group: "harness", icon: Cpu },
+  { id: "tools-mcp", label: "Tools & MCP Catalog", group: "harness", icon: Wrench },
+  { id: "agent-playbook", label: "Agent Access & How-To", group: "harness", icon: ListChecks },
+  { id: "env-snapshot", label: "Live Environment", group: "harness", icon: Activity },
 ];
 
 /** The TypeScript slot contract shown on the Module Contract card. */
