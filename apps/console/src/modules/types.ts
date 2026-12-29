@@ -4,6 +4,7 @@ import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadR
 import type { HarnessInfo, ThreadContext } from "../api.js";
 import type { OpenFileInPanelHandler } from "../components/FileReferenceLink.js";
 import type { ThemeMode } from "../lib/prefs.js";
+import type { FocusModePrefs } from "../lib/focusMode.js";
 import type { SettingsSectionId } from "../components/settings/sections.js";
 
 /** Where a rail module comes from: always-present core, built-in extra, or external plugin. */
@@ -62,6 +63,9 @@ export interface ModuleContext {
   onToggleTheme?: () => void;
   /** Set the theme mode directly (Appearance section's 4-card selector). */
   onSetTheme?: (mode: ThemeMode) => void;
+  /** Focus Mode preferences and updater (Settings → Appearance). */
+  focusMode?: FocusModePrefs;
+  onChangeFocusMode?: (next: FocusModePrefs) => void;
   settingsNotice?: string | null;
   onDismissSettingsNotice?: () => void;
   onSettingsChanged?: () => Promise<void>;

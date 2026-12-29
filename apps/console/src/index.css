@@ -113,6 +113,27 @@ html[style*="--nc-workbench-font-scale"] :is(.nc-workbench-font, .md-body) .text
   font-size: calc(14px * var(--nc-workbench-font-scale, 1));
 }
 
+/* Focus Mode hooks (docs/focus-mode-blueprint.md).
+   Inactive unless html[data-focus-mode="on"]. */
+html[data-focus-mode="on"][data-focus-dim="on"] [data-slot="module-workspace"] > header {
+  opacity: 0.25;
+  transition: opacity 180ms ease;
+}
+html[data-focus-mode="on"][data-focus-dim="on"] [data-slot="module-workspace"] > header:hover,
+html[data-focus-mode="on"][data-focus-dim="on"] [data-slot="module-workspace"] > header:focus-within {
+  opacity: 1;
+}
+html[data-focus-mode="on"][data-focus-width="reading"] .nc-workbench-font {
+  max-width: 760px;
+  width: 100%;
+  margin-inline: auto;
+}
+html[data-focus-mode="on"][data-focus-width="normal"] .nc-workbench-font {
+  max-width: 1040px;
+  width: 100%;
+  margin-inline: auto;
+}
+
 /* Subtle BB-style scrollbars */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }

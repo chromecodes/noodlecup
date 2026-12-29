@@ -42,6 +42,13 @@ import {
 } from "./lib/notifications.js";
 import { evaluateThreadTransitions, shouldMarkReadOnSelect } from "./lib/threadReadState.js";
 import { applyThemeToElement, readThemePref, writeThemePref, type ThemeMode } from "./lib/prefs.js";
+import {
+  applyFocusModeToElement,
+  effectiveFocusLayout,
+  readFocusModePref,
+  writeFocusModePref,
+  type FocusModePrefs,
+} from "./lib/focusMode.js";
 import { readSelectedProjectPref, writeSelectedProjectPref } from "./lib/projects.js";
 import {
   addPanelTab,
@@ -118,6 +125,7 @@ export function App() {
     setError: ws.setError,
   };
   const [theme, setTheme] = useState<ThemeMode>(readThemePref);
+  const [focusMode, setFocusMode] = useState<FocusModePrefs>(readFocusModePref);
   // Canonical 4-column shell layout, persisted per module (`noodlecup:shell-layout`).
   const [shellPrefs, setShellPrefs] = useState<ShellLayoutPrefs>(() => readShellLayoutPrefs());
   const [railPrefs, setRailPrefs] = useState<RailPrefs>(() => readRailPrefs(builtinModules));
@@ -298,6 +306,11 @@ export function App() {
     applyThemeToElement(document.documentElement, theme);
     writeThemePref(theme);
   }, [theme]);
+
+  useEffect(() => {
+    applyFocusModeToElement(document.documentElement, focusMode);
+    writeFocusModePref(focusMode);
+  }, [focusMode]);
 
   // Fall back to "No project" when the drafted project no longer exists.
   useEffect(() => {
@@ -489,6 +502,11 @@ export function App() {
       if (e.key.toLowerCase() === "j") {
         e.preventDefault();
         toggleSubActionsColumn();
+        return;
+      }
+      if (e.shiftKey && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        setFocusMode((cur) => ({ ...cur, enabled: !cur.enabled }));
         return;
       }
       if (/^[1-9]$/.test(e.key)) {
@@ -1270,6 +1288,8 @@ export function App() {
     theme,
     onToggleTheme: toggleTheme,
     onSetTheme: setTheme,
+    focusMode,
+    onChangeFocusMode: setFocusMode,
     settingsNotice: ws.error,
     onDismissSettingsNotice: () => ws.setError(null),
     onSettingsChanged: ws.refreshAll,
@@ -1504,8 +1524,9 @@ export function App() {
 
   const shell = (
     <FourColumnShell
-      layout={activeLayout}
+      layout={effectiveFocusLayout(activeLayout, focusMode)}
       onLayoutChange={handleShellLayoutChange}
+      hideModuleColumn={focusMode.enabled && focusMode.hideRail}
       navLocked={activeLayout.navLocked}
       subActionsLocked={activeLayout.subActionsLocked}
       onToggleNavLock={toggleNavLock}
@@ -1540,7 +1561,18 @@ export function App() {
 
   return (
     <FileIconThemeProvider themeMode={theme}>
-    <div className="flex h-full flex-col bg-[var(--canvas)] text-[var(--foreground)]">
+    <div className="relative flex h-full flex-col bg-[var(--canvas)] text-[var(--foreground)]">
+      {focusMode.enabled ? (
+        <button
+          type="button"
+          onClick={() => setFocusMode((cur) => ({ ...cur, enabled: false }))}
+          title="Exit focus mode (Ctrl+Shift+Z)"
+          aria-label="Exit focus mode"
+          className="fixed top-2 right-2 z-50 cursor-pointer rounded-full border border-[var(--border)] bg-[var(--surface-raised)]/85 px-2.5 py-1 text-[11px] font-medium text-[var(--muted-foreground)] opacity-45 backdrop-blur-sm transition hover:bg-[var(--surface-raised)] hover:text-[var(--foreground)] hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:outline-none"
+        >
+          Exit focus · Ctrl+Shift+Z
+        </button>
+      ) : null}
       {errorBanner}
       <FolderBrowserDialog
         open={browseOpen}

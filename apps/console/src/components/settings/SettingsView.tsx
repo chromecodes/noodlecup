@@ -7,6 +7,7 @@ import { cn } from "../../lib/cn.js";
 import { SIDEBAR_WIDTH_CLASS } from "../../lib/layout.js";
 import { useHarnessUpdates } from "../../state/useHarnessUpdates.js";
 import type { ThemeMode } from "../../lib/prefs.js";
+import type { FocusModePrefs } from "../../lib/focusMode.js";
 import { SettingsPageHeader } from "./SettingsPrimitives.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
@@ -71,6 +72,9 @@ export interface SettingsSectionContentProps {
   onToggleTheme: () => void;
   /** Set a theme mode directly (Appearance 4-card selector). */
   onSetTheme?: (mode: ThemeMode) => void;
+  /** Focus Mode preferences and updater (Settings → Appearance). */
+  focusMode?: FocusModePrefs;
+  onChangeFocusMode?: (next: FocusModePrefs) => void;
   /** Jump to another section (used by Profile → Providers / Appearance). */
   onNavigate?: (section: SettingsSectionId) => void;
   /** P1 seam: live per-profile discoveries (Providers catalog); undefined → lazy fetch. */
@@ -175,6 +179,8 @@ function renderSettingsSection(props: SettingsSectionContentProps): ReactNode {
           theme={props.theme}
           onToggleTheme={props.onToggleTheme}
           {...(props.onSetTheme ? { onSetTheme: props.onSetTheme } : {})}
+          {...(props.focusMode ? { focusMode: props.focusMode } : {})}
+          {...(props.onChangeFocusMode ? { onChangeFocusMode: props.onChangeFocusMode } : {})}
         />
       );
     case "keyboard":
