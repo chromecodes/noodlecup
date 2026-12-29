@@ -16,6 +16,7 @@ import { AutomationsSection } from "./AutomationsSection.js";
 import { ConnectionsSection } from "./ConnectionsSection.js";
 import { GeneralSection } from "./GeneralSection.js";
 import { HelpSection } from "./HelpSection.js";
+import { IntegrationsSection } from "./IntegrationsSection.js";
 import { KeyboardSection } from "./KeyboardSection.js";
 import { ProfileSection } from "./ProfileSection.js";
 import { MemorySection } from "./MemorySection.js";
@@ -94,6 +95,7 @@ const FULL_WIDTH_SECTIONS: readonly SettingsSectionId[] = ["providers"];
 /** List-heavy sections that read better in a wider (but still bounded) column. */
 const WIDE_SECTIONS: readonly SettingsSectionId[] = [
   "threads",
+  "integrations",
   "tools",
   "plugins",
   "secrets",
@@ -149,6 +151,8 @@ function renderSettingsSection(props: SettingsSectionContentProps): ReactNode {
           onDiscoveryUpdated={props.onDiscoveryUpdated}
         />
       );
+    case "integrations":
+      return <IntegrationsSection onNavigate={props.onNavigate} />;
     case "tools":
       return <ToolsSection />;
     case "plugins":

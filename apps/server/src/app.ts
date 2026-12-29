@@ -103,6 +103,7 @@ import {
   WaitlistSchema,
   type HarnessBridge,
   type HarnessId,
+  type McpServerRecord,
   type ProfileRecord,
   type ThreadEventRecord,
   type ThreadStats,
@@ -131,11 +132,18 @@ import {
 import {
   McpOauthStateStore,
   exchangeMcpOauthCode,
+  parseStoredExpiresAt,
   refreshMcpOauthToken,
   renderOauthCallbackHtml,
+  shouldRefreshOauthToken,
   startMcpOauthFlow,
   validateOauthUrl,
 } from "./runtime/mcp-oauth.js";
+import {
+  discoverMcpOauthMetadata,
+  registerDynamicOauthClient,
+  revokeMcpOauthToken,
+} from "./runtime/mcp-oauth-discovery.js";
 import {
   ConflictError,
   SessionManager,
@@ -184,7 +192,13 @@ import {
 } from "./runtime/attachment-store.js";
 import { listProjectFiles } from "./runtime/project-files.js";
 import { registerProjectGraphRoutes } from "./runtime/project-graph-routes.js";
-import { McpGateway, mcpOauthAccessTokenRef } from "./runtime/mcp-gateway.js";
+import {
+  McpGateway,
+  mcpOauthAccessTokenRef,
+  mcpOauthClientSecretRef,
+  mcpOauthExpiresAtRef,
+  mcpOauthRefreshTokenRef,
+} from "./runtime/mcp-gateway.js";
 import { previewMcpImports } from "./runtime/mcp-importer.js";
 import { listMcpPresets } from "./runtime/mcp-presets.js";
 import {
@@ -2808,7 +2822,16 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   app.post("/api/mcp/servers/:id/test", async (req, reply) => {
     const { id } = req.params as { id: string };
     if (!mcpGateway.getServer(id)) return reply.code(404).send(bad(404, "MCP server not found"));
-    return mcpGateway.testServer(id);
+    const result = await mcpGateway.testServer(id);
+    if (repos.mcpServers.get(id)) {
+      const updated = repos.mcpServers.patch(id, {
+        lastToolCount: result.ok ? result.toolCount : null,
+        oauthLastTestedAt: Date.now(),
+        oauthLastError: result.ok ? null : (result.error ?? "MCP probe failed").slice(0, 240),
+      });
+      if (updated) broadcastAll({ type: "mcp_server_updated", server: updated });
+    }
+    return result;
   });
   app.get("/api/mcp/presets", async () => listMcpPresets());
   app.post("/api/mcp/import-preview", async () => {
@@ -2874,13 +2897,173 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         : Number(process.env.PORT ?? 4317) || 4317;
     return `http://127.0.0.1:${listenPort}/api/mcp/oauth/callback`;
   };
-  app.post("/api/mcp/servers/:id/oauth/start", async (req, reply) => {
+  const computeOauthHealth = async (server: McpServerRecord) => {
+    const [accessToken, refreshToken, expiresRaw] = await Promise.all([
+      secretStore.get(mcpOauthAccessTokenRef(server.id)),
+      secretStore.get(mcpOauthRefreshTokenRef(server.id)),
+      secretStore.get(mcpOauthExpiresAtRef(server.id)),
+    ]);
+    const hasAccess = Boolean(accessToken && accessToken.length > 0);
+    const hasRefreshToken = Boolean(refreshToken && refreshToken.length > 0);
+    const expiresAt = parseStoredExpiresAt(expiresRaw);
+    const nowMs = Date.now();
+    let state: "not_connected" | "configured" | "connected" | "expiring_soon" | "expired" | "needs_reauth";
+    if (server.oauthLastError && !server.oauthConnected) {
+      state = "needs_reauth";
+    } else if (server.oauthConnected && hasAccess) {
+      if (expiresAt !== null && expiresAt <= nowMs) {
+        state = hasRefreshToken ? "expired" : "needs_reauth";
+      } else if (shouldRefreshOauthToken(expiresAt, nowMs)) {
+        state = "expiring_soon";
+      } else {
+        state = "connected";
+      }
+    } else if (server.oauthConnected && !hasAccess) {
+      state = hasRefreshToken ? "expired" : "needs_reauth";
+    } else if (server.oauthClientId || server.oauthAuthUrl || server.oauthTokenUrl) {
+      state = "configured";
+    } else {
+      state = "not_connected";
+    }
+    return {
+      state,
+      expiresAt,
+      hasRefreshToken,
+      scopes: server.oauthScopes,
+      lastError: server.oauthLastError ?? null,
+      lastToolCount: server.lastToolCount ?? null,
+      lastTestedAt: server.oauthLastTestedAt ?? null,
+    };
+  };
+  const runDiscoverAndPersist = async (
+    server: McpServerRecord,
+    opts: { registerClient?: boolean; redirectUri?: string } = {},
+  ) => {
+    if (server.transport !== "http" || !server.url) {
+      return {
+        ok: false as const,
+        statusCode: 400,
+        reason: "not_http",
+        error: "OAuth discovery only applies to HTTP MCP servers",
+      };
+    }
+    const discovered = await discoverMcpOauthMetadata(server.url);
+    if (!discovered.ok) {
+      const patched = repos.mcpServers.patch(server.id, { oauthLastError: discovered.error.slice(0, 240) });
+      if (patched) broadcastAll({ type: "mcp_server_updated", server: patched });
+      return { ok: false as const, statusCode: 400, reason: discovered.reason, error: discovered.error };
+    }
+    const meta = discovered.metadata;
+    let nextClientId = server.oauthClientId;
+    let registeredClient = false;
+    let dcrError: string | null = null;
+    if (opts.registerClient && !nextClientId && meta.registrationEndpoint && opts.redirectUri) {
+      const dcr = await registerDynamicOauthClient(meta.registrationEndpoint, {
+        redirectUri: opts.redirectUri,
+        scopes: server.oauthScopes.length > 0 ? server.oauthScopes : meta.scopesSupported,
+      });
+      if (dcr.ok) {
+        nextClientId = dcr.clientId;
+        registeredClient = true;
+        if (dcr.clientSecret) {
+          await secretStore.set(mcpOauthClientSecretRef(server.id), dcr.clientSecret);
+        }
+      } else {
+        dcrError = dcr.error;
+      }
+    }
+    const updated = repos.mcpServers.patch(server.id, {
+      oauthAuthUrl: meta.authorizationEndpoint,
+      oauthTokenUrl: meta.tokenEndpoint,
+      oauthIssuer: meta.issuer,
+      oauthRegistrationUrl: meta.registrationEndpoint,
+      oauthRevocationUrl: meta.revocationEndpoint,
+      oauthResourceUrl: meta.resourceUrl,
+      oauthClientId: nextClientId ?? null,
+      ...(server.oauthScopes.length === 0 && meta.scopesSupported.length > 0
+        ? { oauthScopes: meta.scopesSupported }
+        : {}),
+      oauthLastError: dcrError ? dcrError.slice(0, 240) : null,
+    });
+    if (updated) broadcastAll({ type: "mcp_server_updated", server: updated });
+    return {
+      ok: true as const,
+      server: updated ?? server,
+      supportsDcr: Boolean(meta.registrationEndpoint),
+      registeredClient,
+      requiresClientId: !nextClientId,
+      scopesSupported: meta.scopesSupported,
+      dcrError,
+    };
+  };
+  app.post("/api/mcp/servers/:id/oauth/discover", async (req, reply) => {
     const { id } = req.params as { id: string };
     const existing = repos.mcpServers.get(id);
-    if (!existing) {
+    if (!existing) return reply.code(404).send(bad(404, "MCP server not found"));
+    const body = (req.body ?? {}) as { registerClient?: boolean };
+    const res = await runDiscoverAndPersist(existing, {
+      registerClient: body.registerClient !== false,
+      redirectUri: mcpOauthRedirectUri(),
+    });
+    if (!res.ok) {
+      return reply.code(res.statusCode).send({ error: res.error, reason: res.reason });
+    }
+    return res;
+  });
+  app.get("/api/mcp/servers/:id/oauth/health", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = repos.mcpServers.get(id);
+    if (!existing) return reply.code(404).send(bad(404, "MCP server not found"));
+    return computeOauthHealth(existing);
+  });
+  app.post("/api/mcp/servers/:id/oauth/refresh", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = repos.mcpServers.get(id);
+    if (!existing) return reply.code(404).send(bad(404, "MCP server not found"));
+    const refreshed = await refreshMcpOauthToken(existing, secretStore, { force: true });
+    if (!refreshed.ok) {
+      const msg = refreshed.error.slice(0, 240);
+      const patched = repos.mcpServers.patch(id, { oauthLastError: msg });
+      if (patched) broadcastAll({ type: "mcp_server_updated", server: patched });
+      auditLog(repos, req, "mcp.oauth.refresh", { type: "mcp_server", id }, "error", { reason: msg });
+      return reply.code(400).send({ error: msg, reason: "refresh_failed" });
+    }
+    if (!refreshed.refreshed) {
+      const msg =
+        refreshed.reason === "no_refresh_token"
+          ? "No refresh token stored — reconnect to sign in again."
+          : "Access token is still fresh.";
+      const patched =
+        refreshed.reason === "no_refresh_token"
+          ? repos.mcpServers.patch(id, { oauthConnected: false, oauthLastError: msg })
+          : existing;
+      if (patched && refreshed.reason === "no_refresh_token") {
+        broadcastAll({ type: "mcp_server_updated", server: patched });
+        return reply.code(400).send({ error: msg, reason: "no_refresh_token" });
+      }
+      return {
+        ok: true as const,
+        server: patched ?? existing,
+        health: await computeOauthHealth(patched ?? existing),
+      };
+    }
+    const updated = repos.mcpServers.patch(id, { oauthConnected: true, oauthLastError: null });
+    if (updated) broadcastAll({ type: "mcp_server_updated", server: updated });
+    auditLog(repos, req, "mcp.oauth.refresh", { type: "mcp_server", id }, "ok", { expiresAt: refreshed.expiresAt });
+    return {
+      ok: true as const,
+      server: updated ?? existing,
+      health: await computeOauthHealth(updated ?? existing),
+    };
+  });
+  app.post("/api/mcp/servers/:id/oauth/start", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const found = repos.mcpServers.get(id);
+    if (!found) {
       auditLog(repos, req, "mcp.oauth.start", { type: "mcp_server", id }, "error", { reason: "not_found" });
       return reply.code(404).send(bad(404, "MCP server not found"));
     }
+    let current: McpServerRecord = found;
     const redirectUri = mcpOauthRedirectUri();
     const redirectCheck = validateOauthUrl(redirectUri);
     if (!redirectCheck.ok) {
@@ -2889,13 +3072,33 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       });
       return reply.code(500).send(bad(500, "invalid OAuth redirect URI configuration"));
     }
-    const started = startMcpOauthFlow(existing, oauthStateStore, { redirectUri });
+    let discovered = false;
+    let registeredClient = false;
+    if (!current.oauthAuthUrl || !current.oauthTokenUrl || (!current.oauthClientId && current.transport === "http")) {
+      const disc = await runDiscoverAndPersist(current, { registerClient: true, redirectUri });
+      if (disc.ok) {
+        current = disc.server;
+        discovered = true;
+        registeredClient = disc.registeredClient;
+      } else if (!current.oauthAuthUrl || !current.oauthTokenUrl) {
+        auditLog(repos, req, "mcp.oauth.start", { type: "mcp_server", id }, "error", { reason: disc.reason });
+        return reply.code(disc.statusCode).send({ error: disc.error, reason: disc.reason });
+      }
+    }
+    if (!current.oauthClientId) {
+      auditLog(repos, req, "mcp.oauth.start", { type: "mcp_server", id }, "error", { reason: "client_id_required" });
+      return reply.code(400).send({
+        error: "OAuth Client ID is required for this server. Enter it in OAuth App Credentials and try again.",
+        reason: "client_id_required",
+      });
+    }
+    const started = startMcpOauthFlow(current, oauthStateStore, { redirectUri });
     if (!started.ok) {
       auditLog(repos, req, "mcp.oauth.start", { type: "mcp_server", id }, "error", { reason: started.error });
       return reply.code(started.statusCode).send(bad(started.statusCode, started.error));
     }
-    auditLog(repos, req, "mcp.oauth.start", { type: "mcp_server", id }, "ok", { serverName: existing.name });
-    return { authUrl: started.authUrl, state: started.state };
+    auditLog(repos, req, "mcp.oauth.start", { type: "mcp_server", id }, "ok", { serverName: current.name, discovered, registeredClient });
+    return { authUrl: started.authUrl, state: started.state, discovered, registeredClient };
   });
   app.get("/api/mcp/oauth/callback", async (req, reply) => {
     const q = req.query as { code?: unknown; state?: unknown; error?: unknown };
@@ -2945,12 +3148,26 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       secretStore,
     );
     if (!exchange.ok) {
+      const patched = repos.mcpServers.patch(existing.id, { oauthLastError: exchange.error.slice(0, 240) });
+      if (patched) broadcastAll({ type: "mcp_server_updated", server: patched });
       auditLog(repos, req, "mcp.oauth.callback", { type: "mcp_server", id: existing.id }, "error", {
         reason: exchange.error,
       });
       return respondError(400, exchange.error, existing.name);
     }
-    const updated = repos.mcpServers.patch(existing.id, { oauthConnected: true });
+    let updated = repos.mcpServers.patch(existing.id, { oauthConnected: true, oauthLastError: null });
+    // Best-effort post-connect tools/list probe so UI immediately displays live tool count.
+    try {
+      const probe = await mcpGateway.testServer(existing.id);
+      updated = repos.mcpServers.patch(existing.id, {
+        lastToolCount: probe.ok ? probe.toolCount : null,
+        oauthLastTestedAt: Date.now(),
+        oauthLastError: probe.ok ? null : (probe.error ?? "Post-connect probe failed").slice(0, 240),
+      }) ?? updated;
+    } catch {
+      /* token saved; probe can be retried from Settings */
+    }
+    if (updated) broadcastAll({ type: "mcp_server_updated", server: updated });
     auditLog(repos, req, "mcp.oauth.callback", { type: "mcp_server", id: existing.id }, "ok", {
       serverName: existing.name,
       expiresAt: exchange.expiresAt,
@@ -2966,6 +3183,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       ok: true as const,
       serverId: existing.id,
       oauthConnected: updated?.oauthConnected ?? true,
+      lastToolCount: updated?.lastToolCount ?? null,
     };
   });
   app.post("/api/mcp/servers/:id/oauth/status", async (req, reply) => {
@@ -2983,7 +3201,9 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       nextConnected = token !== null && token.length > 0;
     }
     const updated = repos.mcpServers.patch(id, { oauthConnected: nextConnected });
-    return updated ? updated : reply.code(404).send(bad(404, "MCP server not found"));
+    if (!updated) return reply.code(404).send(bad(404, "MCP server not found"));
+    const health = await computeOauthHealth(updated);
+    return { ...updated, health };
   });
   app.delete("/api/mcp/servers/:id/oauth", async (req, reply) => {
     const { id } = req.params as { id: string };
@@ -2992,9 +3212,33 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       auditLog(repos, req, "mcp.oauth.disconnect", { type: "mcp_server", id }, "error", { reason: "not_found" });
       return reply.code(404).send(bad(404, "MCP server not found"));
     }
+    if (existing.oauthRevocationUrl) {
+      const [accessToken, refreshToken, clientSecret] = await Promise.all([
+        secretStore.get(mcpOauthAccessTokenRef(id)),
+        secretStore.get(mcpOauthRefreshTokenRef(id)),
+        secretStore.get(mcpOauthClientSecretRef(id)),
+      ]);
+      if (refreshToken) {
+        await revokeMcpOauthToken(existing.oauthRevocationUrl, {
+          token: refreshToken,
+          tokenTypeHint: "refresh_token",
+          clientId: existing.oauthClientId,
+          clientSecret,
+        });
+      }
+      if (accessToken) {
+        await revokeMcpOauthToken(existing.oauthRevocationUrl, {
+          token: accessToken,
+          tokenTypeHint: "access_token",
+          clientId: existing.oauthClientId,
+          clientSecret,
+        });
+      }
+    }
     await mcpGateway.deleteOauthSecrets(id);
-    const updated = repos.mcpServers.patch(id, { oauthConnected: false });
+    const updated = repos.mcpServers.patch(id, { oauthConnected: false, oauthLastError: null });
     if (!updated) return reply.code(404).send(bad(404, "MCP server not found"));
+    broadcastAll({ type: "mcp_server_updated", server: updated });
     auditLog(repos, req, "mcp.oauth.disconnect", { type: "mcp_server", id }, "ok", { serverName: existing.name });
     return { ...updated, ok: true as const };
   });

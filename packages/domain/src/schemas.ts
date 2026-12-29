@@ -1290,6 +1290,25 @@ export type McpScope = z.infer<typeof McpScopeSchema>;
  * SQLite or returned by the API — `envNames` contains key names only; values
  * live exclusively in SecretStore under `mcp:<serverId>:env:<KEY>`.
  */
+export const McpAuthKindSchema = z.enum([
+  "oauth_auto",
+  "oauth_manual",
+  "api_key",
+  "local_creds",
+  "none",
+]);
+export type McpAuthKind = z.infer<typeof McpAuthKindSchema>;
+
+export const McpOauthHealthStateSchema = z.enum([
+  "not_connected",
+  "configured",
+  "connected",
+  "expiring_soon",
+  "expired",
+  "needs_reauth",
+]);
+export type McpOauthHealthState = z.infer<typeof McpOauthHealthStateSchema>;
+
 export const McpServerRecordSchema = z.object({
   id: z.string(),
   actorId: z.string(),
@@ -1309,6 +1328,13 @@ export const McpServerRecordSchema = z.object({
   oauthAuthUrl: z.string().nullable().default(null),
   oauthTokenUrl: z.string().nullable().default(null),
   oauthConnected: z.boolean().default(false),
+  oauthIssuer: z.string().nullable().default(null),
+  oauthRegistrationUrl: z.string().nullable().default(null),
+  oauthRevocationUrl: z.string().nullable().default(null),
+  oauthResourceUrl: z.string().nullable().default(null),
+  oauthLastError: z.string().nullable().default(null),
+  oauthLastTestedAt: z.number().nullable().default(null),
+  lastToolCount: z.number().int().nonnegative().nullable().default(null),
   allowedTools: z.array(z.string()).nullable().default(null),
   deniedTools: z.array(z.string()).default([]),
   createdAt: z.number(),
@@ -1454,6 +1480,9 @@ export const McpPresetRecordSchema = z.object({
   envNames: z.array(z.string()),
   headerNames: z.array(z.string()),
   docsUrl: z.string().nullable(),
+  authKind: McpAuthKindSchema.default("none"),
+  oauthScopes: z.array(z.string()).default([]),
+  oauthNotes: z.string().nullable().default(null),
 });
 export type McpPresetRecord = z.infer<typeof McpPresetRecordSchema>;
 

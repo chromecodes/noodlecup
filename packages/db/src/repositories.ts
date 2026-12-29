@@ -285,6 +285,13 @@ function toMcpServer(r: any): McpServerRecord {
     oauthAuthUrl: r.oauth_auth_url ?? null,
     oauthTokenUrl: r.oauth_token_url ?? null,
     oauthConnected: Number(r.oauth_connected ?? 0) !== 0,
+    oauthIssuer: r.oauth_issuer ?? null,
+    oauthRegistrationUrl: r.oauth_registration_url ?? null,
+    oauthRevocationUrl: r.oauth_revocation_url ?? null,
+    oauthResourceUrl: r.oauth_resource_url ?? null,
+    oauthLastError: r.oauth_last_error ?? null,
+    oauthLastTestedAt: r.oauth_last_tested_at ?? null,
+    lastToolCount: r.last_tool_count ?? null,
     allowedTools,
     deniedTools: parseJsonArray<string>(r.denied_tools_json),
     createdAt: r.created_at,
@@ -2139,6 +2146,13 @@ export class McpServersRepository {
       oauthAuthUrl?: string | null;
       oauthTokenUrl?: string | null;
       oauthConnected?: boolean;
+      oauthIssuer?: string | null;
+      oauthRegistrationUrl?: string | null;
+      oauthRevocationUrl?: string | null;
+      oauthResourceUrl?: string | null;
+      oauthLastError?: string | null;
+      oauthLastTestedAt?: number | null;
+      lastToolCount?: number | null;
       allowedTools?: string[] | null;
       deniedTools?: string[];
     },
@@ -2186,6 +2200,13 @@ export class McpServersRepository {
       ...(input.oauthAuthUrl !== undefined ? { oauthAuthUrl: input.oauthAuthUrl } : {}),
       ...(input.oauthTokenUrl !== undefined ? { oauthTokenUrl: input.oauthTokenUrl } : {}),
       ...(input.oauthConnected !== undefined ? { oauthConnected: input.oauthConnected } : {}),
+      ...(input.oauthIssuer !== undefined ? { oauthIssuer: input.oauthIssuer } : {}),
+      ...(input.oauthRegistrationUrl !== undefined ? { oauthRegistrationUrl: input.oauthRegistrationUrl } : {}),
+      ...(input.oauthRevocationUrl !== undefined ? { oauthRevocationUrl: input.oauthRevocationUrl } : {}),
+      ...(input.oauthResourceUrl !== undefined ? { oauthResourceUrl: input.oauthResourceUrl } : {}),
+      ...(input.oauthLastError !== undefined ? { oauthLastError: input.oauthLastError } : {}),
+      ...(input.oauthLastTestedAt !== undefined ? { oauthLastTestedAt: input.oauthLastTestedAt } : {}),
+      ...(input.lastToolCount !== undefined ? { lastToolCount: input.lastToolCount } : {}),
       allowedTools: nextAllowedTools,
       deniedTools: nextDeniedTools,
       updatedAt: now(),
@@ -2194,7 +2215,9 @@ export class McpServersRepository {
       `UPDATE mcp_servers
        SET name=?, transport=?, command=?, args_json=?, url=?, env_names_json=?, enabled=?, scope=?, project_id=?,
            header_names_json=?, oauth_client_id=?, oauth_scopes_json=?, oauth_auth_url=?, oauth_token_url=?,
-           oauth_connected=?, allowed_tools_json=?, denied_tools_json=?, updated_at=?
+           oauth_connected=?, oauth_issuer=?, oauth_registration_url=?, oauth_revocation_url=?, oauth_resource_url=?,
+           oauth_last_error=?, oauth_last_tested_at=?, last_tool_count=?,
+           allowed_tools_json=?, denied_tools_json=?, updated_at=?
        WHERE id=?`,
     ).run(
       next.name,
@@ -2212,6 +2235,13 @@ export class McpServersRepository {
       next.oauthAuthUrl,
       next.oauthTokenUrl,
       next.oauthConnected ? 1 : 0,
+      next.oauthIssuer,
+      next.oauthRegistrationUrl,
+      next.oauthRevocationUrl,
+      next.oauthResourceUrl,
+      next.oauthLastError,
+      next.oauthLastTestedAt,
+      next.lastToolCount,
       next.allowedTools === null ? null : JSON.stringify(next.allowedTools),
       JSON.stringify(next.deniedTools),
       next.updatedAt,

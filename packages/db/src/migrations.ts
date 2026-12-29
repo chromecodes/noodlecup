@@ -653,3 +653,15 @@ export const MIGRATION_015_SQL = `
 CREATE INDEX IF NOT EXISTS idx_threads_origin_kind ON threads(origin_kind);
 CREATE INDEX IF NOT EXISTS idx_threads_visibility ON threads(visibility);
 `;
+
+/**
+ * App Connect MCP OAuth metadata columns index (app-connect-mcp-blueprint §4.1).
+ * Columns (`oauth_issuer`, `oauth_registration_url`, `oauth_revocation_url`,
+ * `oauth_resource_url`, `oauth_last_error`, `oauth_last_tested_at`,
+ * `last_tool_count`) are ensured idempotently via `ensureMcpServerColumns`
+ * in `client.ts`. Non-secret metadata only — zero tokens in SQLite.
+ * Append-only: MIGRATION_001_SQL..015_SQL are never rewritten.
+ */
+export const MIGRATION_016_SQL = `
+CREATE INDEX IF NOT EXISTS idx_mcp_servers_oauth_connected ON mcp_servers(oauth_connected);
+`;

@@ -196,6 +196,7 @@ describe("Phase T8 admin DB routes", () => {
         "013",
         "014",
         "015",
+        "016",
       ]);
       expect(status.json.tableCounts).toMatchObject({ audit_events: 0, waitlist_signups: 0 });
 
@@ -524,7 +525,12 @@ describe("Phase T8 MCP OAuth PKCE routes", () => {
           `/api/mcp/oauth/callback?state=${encodeURIComponent(state1)}&code=CODE_SECRET_123`,
         );
         expect(callback1.status).toBe(200);
-        expect(callback1.json).toEqual({ ok: true, serverId, oauthConnected: true });
+        expect(callback1.json).toEqual({
+          ok: true,
+          serverId,
+          oauthConnected: true,
+          lastToolCount: null,
+        });
         expect(callback1.text).not.toContain("ACCESS_TOKEN_SECRET_XYZ");
         expect(callback1.text).not.toContain("REFRESH_TOKEN_SECRET_XYZ");
         expect(callback1.text).not.toContain("CODE_SECRET_123");

@@ -8,6 +8,8 @@ export type { ThreadsSectionProps } from "./ThreadsSection.js";
 export { ProfileSection } from "./ProfileSection.js";
 export type { ProfileSectionProps } from "./ProfileSection.js";
 export { ProvidersSection } from "./ProvidersSection.js";
+export { IntegrationsSection } from "./IntegrationsSection.js";
+export type { IntegrationsSectionProps } from "./IntegrationsSection.js";
 export { ToolsSection } from "./ToolsSection.js";
 export { SecretsSection } from "./SecretsSection.js";
 export { ConnectionsSection } from "./ConnectionsSection.js";

@@ -3,6 +3,9 @@ import type {
   McpServerCreateInput,
   McpServerPatchExtended,
   McpServerPatchInput,
+  McpOauthHealthSnapshot,
+  McpOauthDiscoverResult,
+  McpOauthStartResult,
   McpExposeRotateResult,
   McpExposeStatus,
   McpImportCandidate,
@@ -613,8 +616,36 @@ export const api = {
   rotateMcpExposeToken: () => req<McpExposeRotateResult>("POST", "/api/mcp/expose/rotate-token", {}),
   /** Updates OAuth metadata / tests the stored token ref for one server. */
   updateMcpOauthStatus: (id: string, body: McpServerPatchExtended) =>
-    req<McpServerRecordExtended>("POST", `/api/mcp/servers/${encodeURIComponent(id)}/oauth/status`, body),
-  /** Clears `mcp:<id>:oauth:*` secrets and marks the server disconnected. */
+    req<McpServerRecordExtended & { health?: McpOauthHealthSnapshot }>(
+      "POST",
+      `/api/mcp/servers/${encodeURIComponent(id)}/oauth/status`,
+      body,
+    ),
+  /** Auto-discovers RFC 9728 / RFC 8414 OAuth metadata (and runs DCR when available). */
+  discoverMcpOauth: (id: string, body: { registerClient?: boolean } = {}) =>
+    req<McpOauthDiscoverResult>(
+      "POST",
+      `/api/mcp/servers/${encodeURIComponent(id)}/oauth/discover`,
+      body,
+    ),
+  /** Starts OAuth 2.0 PKCE flow (auto-discovering / registering when possible). */
+  startMcpOauth: (id: string) =>
+    req<McpOauthStartResult>(
+      "POST",
+      `/api/mcp/servers/${encodeURIComponent(id)}/oauth/start`,
+      {},
+    ),
+  /** Returns non-secret OAuth health snapshot (state, expiry, scopes, last error). */
+  getMcpOauthHealth: (id: string) =>
+    optionalReq<McpOauthHealthSnapshot>("GET", `/api/mcp/servers/${encodeURIComponent(id)}/oauth/health`),
+  /** Forces a refresh-token exchange for an OAuth-connected HTTP MCP server. */
+  refreshMcpOauth: (id: string) =>
+    req<{ ok: true; server: McpServerRecordExtended; health: McpOauthHealthSnapshot }>(
+      "POST",
+      `/api/mcp/servers/${encodeURIComponent(id)}/oauth/refresh`,
+      {},
+    ),
+  /** Clears `mcp:<id>:oauth:*` secrets (with best-effort RFC 7009 revoke) and disconnects. */
   disconnectMcpOauth: (id: string) =>
     req<void>("DELETE", `/api/mcp/servers/${encodeURIComponent(id)}/oauth`),
 

@@ -241,6 +241,10 @@ export function startMcpOauthFlow(
   if (server.oauthScopes.length > 0) {
     authUrl.searchParams.set("scope", server.oauthScopes.join(" "));
   }
+  if (server.oauthResourceUrl && validateOauthUrl(server.oauthResourceUrl).ok) {
+    // RFC 8707 resource indicator required by several remote MCP OAuth servers.
+    authUrl.searchParams.set("resource", server.oauthResourceUrl);
+  }
   return { ok: true, authUrl: authUrl.toString(), state: entry.state };
 }
 

@@ -18,6 +18,7 @@ import {
   MIGRATION_013_SQL,
   MIGRATION_014_SQL,
   MIGRATION_015_SQL,
+  MIGRATION_016_SQL,
 } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
@@ -39,6 +40,7 @@ export const MIGRATION_VERSIONS = [
   "013",
   "014",
   "015",
+  "016",
 ] as const;
 
 /**
@@ -108,6 +110,13 @@ export const MCP_SERVER_ADDED_COLUMNS: ReadonlyArray<{ name: string; ddl: string
   { name: "oauth_connected", ddl: "INTEGER NOT NULL DEFAULT 0" },
   { name: "allowed_tools_json", ddl: "TEXT" },
   { name: "denied_tools_json", ddl: "TEXT NOT NULL DEFAULT '[]'" },
+  { name: "oauth_issuer", ddl: "TEXT" },
+  { name: "oauth_registration_url", ddl: "TEXT" },
+  { name: "oauth_revocation_url", ddl: "TEXT" },
+  { name: "oauth_resource_url", ddl: "TEXT" },
+  { name: "oauth_last_error", ddl: "TEXT" },
+  { name: "oauth_last_tested_at", ddl: "INTEGER" },
+  { name: "last_tool_count", ddl: "INTEGER" },
 ];
 
 /** Idempotently ensure every post-release `mcp_servers` column exists. */
@@ -233,6 +242,8 @@ export function migrate(db: SqliteDb): void {
   db.exec(MIGRATION_014_SQL);
   // Fork-safe thread-native subagent indexes (columns ensured above).
   db.exec(MIGRATION_015_SQL);
+  // App Connect MCP OAuth metadata index (columns ensured above).
+  db.exec(MIGRATION_016_SQL);
   // Diagnostics + upgrade tracking (idempotent across reopens).
   recordMigrationVersions(db);
 }
