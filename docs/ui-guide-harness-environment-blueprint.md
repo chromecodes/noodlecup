@@ -62,7 +62,7 @@ call fails; unknown tool counts stay `—` / `null`. Nothing is fabricated.
   honest `lastToolCount` (`—` when never probed), OAuth health badge via
   `deriveOauthHealthBadge()`, and the `global → project → thread` override policy note.
 - Built-in tool quick reference from `BUILTIN_TOOL_CATALOG` (names verified against
-  `apps/server/src/runtime/`): browser (27), devtools (38), orchestration (10).
+  `apps/server/src/runtime/`): browser (27), devtools (42), orchestration (10).
   Searchable via `Input`, server-filterable via the shared `Select` primitive
   (`All / Browser / Devtools / Orchestration`). Each entry: concise usage + example
   args + `CopyButton`.

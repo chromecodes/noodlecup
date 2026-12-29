@@ -197,7 +197,7 @@ export const BUILTIN_TOOL_CATALOG: readonly BuiltinToolDoc[] = [
   { server: "orchestration", name: "lock_edit_temp", usage: "Propose an edit to a locked file via the 3-way handover engine.", exampleArgs: `{"projectId": "p1", "ticketId": "t1", "path": "a.ts", "content": "..."}` },
   { server: "orchestration", name: "lock_release", usage: "Release a lock by id or ticket.", exampleArgs: `{"id": "lock-1"}` },
 
-  // --- noodlecup-devtools (38 tools, verified in apps/server/src/runtime/devtools-mcp-server.ts) ---
+  // --- noodlecup-devtools (42 tools, verified in apps/server/src/runtime/devtools-mcp-server.ts) ---
   { server: "devtools", name: "run_checks", usage: "Run lint / typecheck / build / test checks for a project.", exampleArgs: `{"projectId": "p1", "check": "typecheck"}` },
   { server: "devtools", name: "logs_tail", usage: "Tail recent server/service logs.", exampleArgs: `{"lines": 200}` },
   { server: "devtools", name: "service_status", usage: "Report managed service instances and health.", exampleArgs: `{}` },
@@ -236,6 +236,10 @@ export const BUILTIN_TOOL_CATALOG: readonly BuiltinToolDoc[] = [
   { server: "devtools", name: "calendar_delete_event", usage: "Delete a calendar event.", exampleArgs: `{"id": "ev-1"}` },
   { server: "devtools", name: "schedule_task", usage: "Schedule a recurring or one-shot task for this thread.", exampleArgs: `{"prompt": "Check CI", "schedule": {"type": "interval", "everyMs": 3600000}}` },
   { server: "devtools", name: "request_secret", usage: "Ask the user for a credential via a secure private card — never ask for keys in chat.", exampleArgs: `{"label": "Registry token", "reason": "docker pull"}` },
+  { server: "devtools", name: "perf_smoke", usage: "Bounded HTTP latency smoke benchmark (1..50 req, concurrency <=10) with honest p50/p95/max ms.", exampleArgs: `{"url": "http://127.0.0.1:4317/api/harnesses", "requests": 10}` },
+  { server: "devtools", name: "bundle_size_check", usage: "Measure raw and gzip(level 6) bytes of a built dist/ directory with optional baseline deltas.", exampleArgs: `{"dir": "apps/console/dist"}` },
+  { server: "devtools", name: "health_monitors_list", usage: "List configured endpoint health monitors with honest last status, latency, and error.", exampleArgs: `{}` },
+  { server: "devtools", name: "health_check_now", usage: "Run one immediate health check for a configured monitor (SSRF/allowlist policy applies).", exampleArgs: `{"id": "hm-1"}` },
 ];
 
 /** Filter the tool catalog by server (`null` = all) and a case-insensitive query. */
