@@ -156,7 +156,7 @@ export const BUILTIN_SERVER_LABELS: Readonly<Record<BuiltinMcpServerId, string>>
 };
 
 export const BUILTIN_TOOL_CATALOG: readonly BuiltinToolDoc[] = [
-  // --- noodlecup-browser (26 tools, verified in packages/browser/src/mcp-server.ts) ---
+  // --- noodlecup-browser (27 tools, verified in packages/browser/src/mcp-server.ts) ---
   { server: "browser", name: "web_search", usage: "Web search with summarized results.", exampleArgs: `{"query": "vite 6 release notes"}` },
   { server: "browser", name: "web_fetch", usage: "Fetch a URL and return readable main text.", exampleArgs: `{"url": "https://example.com/docs"}` },
   { server: "browser", name: "browser_tabs_list", usage: "List open browser tabs with ids and titles.", exampleArgs: `{}` },
@@ -179,6 +179,7 @@ export const BUILTIN_TOOL_CATALOG: readonly BuiltinToolDoc[] = [
   { server: "browser", name: "browser_eval_js", usage: "Run JavaScript in the page (per-project policy gate).", exampleArgs: `{"expression": "location.href"}` },
   { server: "browser", name: "browser_run_playwright", usage: "Run a Playwright snippet against the managed browser.", exampleArgs: `{"code": "await page.click('button')"}` },
   { server: "browser", name: "browser_preview_verify", usage: "Verify a rendered preview and report issues.", exampleArgs: `{"url": "http://localhost:5173"}` },
+  { server: "browser", name: "browser_a11y_audit", usage: "Run a lightweight in-page accessibility and responsive audit.", exampleArgs: `{}` },
   { server: "browser", name: "browser_perf_metrics", usage: "Collect page performance metrics.", exampleArgs: `{}` },
   { server: "browser", name: "browser_webmcp_list", usage: "List WebMCP tools offered by the current page.", exampleArgs: `{}` },
   { server: "browser", name: "browser_webmcp_call", usage: "Call a WebMCP tool exposed by the page.", exampleArgs: `{"name": "pageTool", "args": {}}` },
