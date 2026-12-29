@@ -27,7 +27,16 @@
 
 ---
 
-## `0.3` — Agentic Orchestration Module *(Org-Style, After `0.2`)*
+## `0.2.5` — Brainstorm, Quota Scheduling & Model Benchmarks *(After `0.2`, Before `0.3`)*
+
+- **Brainstorm module:** Infinite scratchpad/sketch canvas (MIT **Excalidraw** or custom SVG board — never AGPL) + linked research cards + compact semantic-graph export (no raw layout JSON sent to LLMs) → **Convert to Plan → Split Tasks** with dependency arrows and calibrated **`~` P50–P90 token ranges**.
+- **Weekly quota-reset calendar packer:** Reuse existing Calendar (`time_settings`, `calendar_events`, linked `scheduled_tasks`) to display provider/profile weekly reset deadlines, visually bin-pack tasks inside remaining weekly budget, and spill overflow cleanly into *next week*.
+- **Benchmarks & 24-hour TTFT/traffic heatmap:** Per-model/profile quality ratings (manual + pass rate) + real **24×7 TTFT (ms, lower = faster), tokens/sec, and 429/error heatmap** populated honestly from live runs (plus optional tiny scheduled micro-probes; empty cells stay `—`). Schedule task packs onto Calendar off-peak slots for best throughput & latency.
+- **Blueprint:** [brainstorm-quota-benchmark-blueprint.md](brainstorm-quota-benchmark-blueprint.md) *(Draft — Deferred)*.
+
+---
+
+## `0.3` — Agentic Orchestration Module *(Org-Style, After `0.2.5`)*
 
 - **Org rules & guidelines:** Agents operate strictly under predefined roles, policies, permissions, budgets, and approval gates like an engineering organization.
 - **Orchestration UI & workflows:** Surface the already-built M0 engines (`tickets`, `file_locks`, `handovers`, `checkpoints`, `conflict-radar`) in the console, plus multi-role sequence plans, dedicated test-agent & review gates, quota-aware routing, earned worktree auto-promotion, and future multi-user/org sync (`m0-blueprint.md` §8).
