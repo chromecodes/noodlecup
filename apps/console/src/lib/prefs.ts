@@ -1,13 +1,20 @@
-export type ThemeMode = "dark" | "light" | "mono-dark" | "mono-light";
+import {
+  DEFAULT_THEME_MODE,
+  THEME_MODES,
+  THEME_ROOT_CLASSES,
+  getThemeDefinition,
+} from "./themeRegistry.js";
+import type { ThemeMode } from "./themeRegistry.js";
+
+/** Every valid theme id — derived from the single registry (`themeRegistry.ts`). */
+export type { ThemeMode };
 
 const THEME_KEY = "noodlecup:theme";
 const THOUGHTS_KEY = "noodlecup:expand-thoughts";
 
-const THEME_MODES: readonly ThemeMode[] = ["dark", "light", "mono-dark", "mono-light"];
-
 /** Narrow an untrusted stored value to a valid {@link ThemeMode} (defaults to `"dark"`). */
 export function parseThemeMode(value: unknown): ThemeMode {
-  return THEME_MODES.find((mode) => mode === value) ?? "dark";
+  return THEME_MODES.find((mode) => mode === value) ?? DEFAULT_THEME_MODE;
 }
 
 export function readThemePref(): ThemeMode {
@@ -17,34 +24,30 @@ export function readThemePref(): ThemeMode {
   return "dark";
 }
 
-/** True when `mode` renders light surfaces (`light` / `mono-light`). */
+/** True when `mode` renders light surfaces — every registry light-polarity theme. */
 export function isLightThemeMode(mode: ThemeMode): boolean {
-  return mode === "light" || mode === "mono-light";
+  return getThemeDefinition(mode).polarity === "light";
 }
 
 /**
- * Classes applied to the theme root element (`<html>`) for each mode.
- * Monochromatic modes keep the base dark/light surface hierarchy and add the
- * zero-chroma `.theme-mono` palette from `theme.css`.
+ * Classes applied to the theme root element (`<html>`) for each mode, derived
+ * from the registry: the polarity class plus the theme's extra palette class
+ * when it has one (e.g. monochromatic modes keep the base dark/light surface
+ * hierarchy and add the zero-chroma `.theme-mono` palette from `theme.css`).
  */
 export function themeRootClasses(mode: ThemeMode): string[] {
-  switch (mode) {
-    case "light":
-      return ["light"];
-    case "mono-dark":
-      return ["dark", "theme-mono"];
-    case "mono-light":
-      return ["light", "theme-mono"];
-    case "dark":
-    default:
-      return ["dark"];
-  }
+  const theme = getThemeDefinition(mode);
+  return theme.themeClass ? [theme.polarity, theme.themeClass] : [theme.polarity];
 }
 
-/** Apply (or clear) the theme classes for `mode` on an element. */
+/**
+ * Apply (or clear) the theme classes for `mode` on an element. Toggles every
+ * class any registered theme can use (`THEME_ROOT_CLASSES`), so switching from
+ * any theme to any other theme leaves zero stale `theme-*` classes behind.
+ */
 export function applyThemeToElement(el: Element, mode: ThemeMode): void {
   const wanted = new Set(themeRootClasses(mode));
-  for (const cls of ["dark", "light", "theme-mono"]) {
+  for (const cls of THEME_ROOT_CLASSES) {
     el.classList.toggle(cls, wanted.has(cls));
   }
 }
