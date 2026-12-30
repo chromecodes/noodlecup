@@ -1,6 +1,6 @@
 # `0.1` Integration Wiring Pass — Blueprint
 
-> **Status:** Active blueprint — ready for execution (`pi_simplyflow` / `nvidia/z-ai/glm-5.3-flash`, `thinking: high`)  
+> **Status:** Wired — gate green (`pnpm -r build` ✓, `pnpm -r typecheck` ✓, `pnpm test` 2232/2232 ✓; uncommitted worktree pass)  
 > **Base commit:** `main` @ `d39a206` (pushed to `origin/main`)  
 > **Scope:** Wire the already-built, already-tested Plan A (`03e56d4`), Plan B (`42e0fe9`), and console `mcp_server_updated` WS listener onto live `main` — completing the core `0.1` integration gap with **zero DB migrations**, **zero duplication**, and **zero new dependencies**.
 

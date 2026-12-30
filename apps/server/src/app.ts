@@ -6,7 +6,7 @@ import { mkdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { WebSocketServer, type WebSocket } from "ws";
-import { BRIDGE_DEFAULT_SERVER_URL, BRIDGE_WS_PATH, BrowserPolicyError } from "@noodlecup/browser";
+import { BRIDGE_DEFAULT_SERVER_URL, BRIDGE_WS_PATH, BrowserPolicyError, TOOL_DEFINITIONS as BROWSER_TOOL_DEFINITIONS } from "@noodlecup/browser";
 import {
   AdminDbBackupInputSchema,
   AdminDbPruneInputSchema,
@@ -298,6 +298,20 @@ import { InfraToolError, InfraTools } from "./runtime/infra-tools.js";
 import { TestRunError, TestRunService } from "./runtime/test-runs.js";
 import { ProcessMonitor, ProcessMonitorError } from "./runtime/process-monitor.js";
 import { InternalMcpBridge } from "./runtime/internal-mcp-bridge.js";
+import { registerOpsRoutes } from "./runtime/ops-routes.js";
+import { createOpsMcpHandler } from "./runtime/ops-mcp-tools.js";
+import { createFileWebhookSourceStore } from "./runtime/event-webhooks.js";
+import { registerWebhookRoutes } from "./runtime/webhook-routes.js";
+import { summarizeToolProfiles } from "./runtime/tool-profiles.js";
+import { TOOL_DEFINITIONS as ORCHESTRATION_TOOL_DEFINITIONS } from "./runtime/orchestration/mcp-server.js";
+import { DEVTOOLS_TOOL_DEFINITIONS } from "./runtime/devtools-mcp-server.js";
+import type {
+  DeploySmokeBrowserRunner,
+  DeploySmokeConsoleEntry,
+  DeploySmokeNetworkError,
+  DeploySmokeOpenTab,
+  DeploySmokePerfMetrics,
+} from "./runtime/deploy-smoke-browser.js";
 import { SubagentService } from "./runtime/subagent-service.js";
 import { HealthMonitorService } from "./runtime/health-monitor.js";
 import { CodeIndexService } from "./runtime/code-index/service.js";
@@ -470,6 +484,46 @@ function isLoopbackRequest(req: {
   if (remote === undefined || remote === null) return true;
   if (isLoopbackRemoteAddress(remote)) return true;
   return typeof req.ip === "string" && isLoopbackRemoteAddress(req.ip);
+}
+
+/**
+ * Map the live `BrowserService` onto the injectable `DeploySmokeBrowserRunner`
+ * seam (observability-and-deploy-tools-blueprint §7): open/consoleLogs/
+ * networkErrors/perfMetrics/closeTab on the shared default session. The smoke
+ * runner always closes the tab it opened (`runDeploySmokeBrowser` guarantees
+ * it), so sharing the session is safe.
+ */
+function browserServiceDeploySmokeRunner(browserService: BrowserService): DeploySmokeBrowserRunner {
+  const session = DEFAULT_BROWSER_SESSION;
+  return {
+    open: async (url: string): Promise<DeploySmokeOpenTab> => {
+      const tab = await browserService.open(session, url);
+      return { tabId: tab.id, url: tab.url };
+    },
+    consoleLogs: async (opts?: { limit?: number }): Promise<DeploySmokeConsoleEntry[]> =>
+      (await browserService.consoleLogs(session, { ...(opts?.limit !== undefined ? { limit: opts.limit } : {}) })).map(
+        (e) => ({ level: e.level, text: e.text }),
+      ),
+    networkErrors: async (opts?: { limit?: number }): Promise<DeploySmokeNetworkError[]> =>
+      (await browserService.networkErrors(session, { ...(opts?.limit !== undefined ? { limit: opts.limit } : {}) })).map(
+        (e) => ({ url: e.url, ...(e.method !== undefined ? { method: e.method } : {}), ...(e.status !== undefined ? { status: e.status } : {}), ...(e.error !== undefined ? { error: e.error } : {}) }),
+      ),
+    perfMetrics: async (opts?: { tabId?: string }): Promise<DeploySmokePerfMetrics> => {
+      const m = await browserService.perfMetrics(session, { ...(opts?.tabId !== undefined ? { tabId: opts.tabId } : {}) });
+      return {
+        supported: m.supported,
+        ...(m.ttfbMs !== null ? { ttfbMs: m.ttfbMs } : {}),
+        ...(m.domContentLoadedMs !== null ? { domContentLoadedMs: m.domContentLoadedMs } : {}),
+        ...(m.loadMs !== null ? { loadMs: m.loadMs } : {}),
+        ...(m.lcpMs !== null ? { lcpMs: m.lcpMs } : {}),
+        ...(m.cls !== null ? { cls: m.cls } : {}),
+        ...(m.error !== undefined ? { error: m.error } : {}),
+      };
+    },
+    closeTab: async (tabId?: string) => {
+      await browserService.closeTab(session, tabId);
+    },
+  };
 }
 
 export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
@@ -726,6 +780,17 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   // Live browser agent (blueprint §4): one registry-backed service; drivers
   // launch only on explicit operations, and closeAll() runs on shutdown.
   const browserService = opts.browserService ?? new BrowserService({ home });
+
+  // Ops (observability & deploy) wiring — one shared smoke runner + MCP handler
+  // for the HTTP routes, the internal MCP bridge, and the devtools MCP server
+  // (0-1-integration-wiring-blueprint §2.A). allowRemote stays false: ops
+  // targets are loopback by default, per-call args can widen explicitly.
+  const deploySmokeRunner = browserServiceDeploySmokeRunner(browserService);
+  const opsMcpHandler = createOpsMcpHandler({
+    secretStore,
+    browserRunner: deploySmokeRunner,
+    allowRemote: false,
+  });
   const extensionBridgeHub = new ExtensionBridgeHub({
     allowNonLoopback: opts.extensionBridge?.allowNonLoopback === true,
     getPolicy: () => browserService.getPolicy(DEFAULT_BROWSER_SESSION),
@@ -1150,6 +1215,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     testRunService,
     healthMonitor,
     codeIndexService,
+    opsHandler: opsMcpHandler,
     terminals,
     orchestrationConfig,
     switches,
@@ -2999,6 +3065,16 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     return result;
   });
   app.get("/api/mcp/presets", async () => listMcpPresets());
+  // Live tool-profile summaries over the real built-in tool definitions
+  // (webhooks-tool-profiles-and-ui-debug blueprint §2 — zero hardcoded counts).
+  app.get("/api/mcp/tool-profiles", () => {
+    const liveTools = [
+      ...BROWSER_TOOL_DEFINITIONS.map((t) => ({ ...t, server: "browser" })),
+      ...DEVTOOLS_TOOL_DEFINITIONS.map((t) => ({ ...t, server: "devtools" })),
+      ...ORCHESTRATION_TOOL_DEFINITIONS.map((t) => ({ ...t, server: "orchestration" })),
+    ];
+    return { profiles: summarizeToolProfiles(liveTools) };
+  });
   app.post("/api/mcp/import-preview", async () => {
     const existingNames = [
       ...new Set([
@@ -3716,6 +3792,37 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     repos,
     scheduler,
     broadcast: (payload) => broadcastAll(payload),
+  });
+
+  // ---- Ops: observability & deploy endpoints (observability blueprint §3.5/§7) ----
+  registerOpsRoutes(app, {
+    secretStore,
+    browserRunner: deploySmokeRunner,
+    allowRemote: false,
+  });
+
+  // ---- Event webhooks: HMAC-verified ingest + source CRUD
+  // (webhooks-tool-profiles-and-ui-debug blueprint §Integration Wiring).
+  // Source metadata persists atomically (0600) under <home>/webhooks/sources.json;
+  // secret values live only in the SecretStore. Verified events append a
+  // redacted audit_events entry and broadcast a lightweight WS ping.
+  registerWebhookRoutes(app, {
+    store: createFileWebhookSourceStore({ file: join(home, "webhooks", "sources.json") }),
+    secretStore,
+    onVerifiedEvent: (event) => {
+      auditLog(repos, "webhook", "webhook.event", { type: "webhook_source", id: event.source.id }, "ok", {
+        provider: event.provider,
+        event: event.event,
+        byteLength: event.byteLength,
+      });
+      broadcastAll({
+        type: "webhook_event",
+        sourceId: event.source.id,
+        provider: event.provider,
+        event: event.event,
+        byteLength: event.byteLength,
+      });
+    },
   });
 
   // ---- Scheduled tasks ----

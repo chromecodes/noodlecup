@@ -82,6 +82,7 @@ export function SettingsWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
           {...(ctx.insertComposerText ? { insertComposerText: ctx.insertComposerText } : {})}
           {...(ctx.threadSettings ? { threadSettings: ctx.threadSettings } : {})}
           {...(ctx.onUpdateThreadSettings ? { onUpdateThreadSettings: ctx.onUpdateThreadSettings } : {})}
+          {...(ctx.mcpServersTick !== undefined ? { refreshTick: ctx.mcpServersTick } : {})}
         />
       </div>
     </div>

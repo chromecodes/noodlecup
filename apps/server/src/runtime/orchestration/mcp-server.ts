@@ -35,7 +35,8 @@ const SERVER_INFO = {
   version: "0.1.0",
 };
 
-const TOOL_DEFINITIONS = [
+/** The 10 orchestration tool definitions (exported for live tool-profile summaries). */
+export const TOOL_DEFINITIONS = [
   {
     name: "lock_read",
     description: "Read one lock or list active file locks for a project/ticket.",

@@ -13,6 +13,7 @@ import type { OrchestrationConfig } from "./orchestration/config.js";
 import type { HandoverEngine } from "./orchestration/handover-engine.js";
 import type { HealthMonitorService } from "./health-monitor.js";
 import type { CodeIndexService } from "./code-index/service.js";
+import type { OpsMcpHandler } from "./ops-mcp-tools.js";
 import { McpHandler } from "./orchestration/mcp-server.js";
 import type { OrchestratorLoop } from "./orchestration/orchestrator-loop.js";
 import type { SwitchEngine } from "./orchestration/switch-engine.js";
@@ -45,6 +46,8 @@ export interface InternalMcpBridgeDeps {
   testRunService: TestRunService;
   healthMonitor?: HealthMonitorService;
   codeIndexService?: CodeIndexService;
+  /** Optional shared ops handler for the 5 observability/deploy devtools tools. */
+  opsHandler?: OpsMcpHandler;
   terminals: TerminalManager;
   orchestrationConfig: OrchestrationConfig;
   switches: SwitchEngine;
@@ -167,6 +170,7 @@ export class InternalMcpBridge {
         testRunService: this.deps.testRunService,
         ...(this.deps.healthMonitor ? { healthMonitor: this.deps.healthMonitor } : {}),
         ...(this.deps.codeIndexService ? { codeIndexService: this.deps.codeIndexService } : {}),
+        ...(this.deps.opsHandler ? { opsHandler: this.deps.opsHandler } : {}),
         terminals: this.deps.terminals,
         browserCheck: async (url) => {
           const check = await this.deps.browserService.checkPage(browserSession, url);

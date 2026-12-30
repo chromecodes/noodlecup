@@ -13,6 +13,7 @@ import {
   Monitor,
   MousePointerClick,
   Pause,
+  Pin,
   Play,
   Plug,
   RefreshCw,
@@ -25,6 +26,9 @@ import type { BrowserExtensionStatus, BrowserPolicy, BrowserSessionState, Browse
 import { api, wsUrl, type BrowserWsMessage } from "../../api.js";
 import { mapClientPointToViewport, playwrightKey } from "../../lib/browserPointer.js";
 import { formatUiContextPrompt, normalizeUiContextChip, type UiContextChip } from "../../lib/uiContextChip.js";
+import { extractReactSourceFromElement, formatReactSourceChip } from "../../lib/reactSourceGrab.js";
+import { PreviewAnnotationsOverlay } from "../preview/PreviewAnnotationsOverlay.js";
+import type { PreviewAnnotation } from "../../lib/previewAnnotations.js";
 import { cn } from "../../lib/cn.js";
 import {
   getDesktopBridge,
@@ -167,6 +171,44 @@ export function BrowserTab({
 }
 
 // ---------------------------------------------------------------------------
+// Opt-in preview annotation layer (webhooks-tool-profiles-and-ui-debug
+// blueprint §Integration Wiring step 3): pins on the preview surface with a
+// composer hand-off, enriched with the console-DOM React source of the pinned
+// surface element when a real debug frame exists (honest `null` degradation
+// in production builds — never fabricated).
+// ---------------------------------------------------------------------------
+
+function BrowserAnnotationLayer({
+  onSendToComposer,
+  surfaceLabel,
+  imageUrl,
+  grabConsoleSource,
+}: {
+  onSendToComposer: (markdown: string) => void;
+  surfaceLabel: string;
+  imageUrl?: string | null;
+  /** Returns the copy-ready React source chip of the pinned console element, or null. */
+  grabConsoleSource?: () => string | null;
+}) {
+  const [annotations, setAnnotations] = useState<PreviewAnnotation[]>([]);
+  return (
+    <PreviewAnnotationsOverlay
+      annotations={annotations}
+      onCreate={(annotation) => setAnnotations((cur) => [...cur, annotation])}
+      onUpdate={(id, patch) => setAnnotations((cur) => cur.map((a) => (a.id === id ? { ...a, ...patch } : a)))}
+      onRemove={(id) => setAnnotations((cur) => cur.filter((a) => a.id !== id))}
+      onSendToComposer={(markdown) => {
+        const chip = grabConsoleSource?.() ?? null;
+        onSendToComposer(chip ? `${markdown}\n\nConsole source: ${chip}` : markdown);
+      }}
+      surfaceLabel={surfaceLabel}
+      imageUrl={imageUrl ?? null}
+      className="z-20"
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Shared BrowserTab controls: viewport switcher + login partition selector
 // ---------------------------------------------------------------------------
 
@@ -286,6 +328,8 @@ function NativeAgentBrowser({
   const [viewportMode, setViewportMode] = useState<DesktopViewportMode>(loadViewportMode);
   const [partition, setPartition] = useState<PartitionValue>(loadPartition);
   const [occluded, setOccluded] = useState(false);
+  /** Opt-in annotation mode (default off — existing preview interaction unchanged). */
+  const [annotateMode, setAnnotateMode] = useState(false);
   const slotRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<DesktopBrowserViewState | null>(null);
   viewRef.current = viewState;
@@ -535,17 +579,28 @@ function NativeAgentBrowser({
           return;
         }
         const chip = normalizeUiContextChip(raw);
+        // Shared copy-ready formatter (Plan B UI-debug wiring): the chip's
+        // `ReactSourcePointer` maps onto the grabber's frame shape; null when
+        // the picked page carries no React debug source — never fabricated.
+        const sourceChip = chip.reactSource
+          ? formatReactSourceChip({
+              componentName: chip.reactSource.component,
+              fileName: chip.reactSource.file,
+              lineNumber: chip.reactSource.line,
+              columnNumber: chip.reactSource.column,
+            })
+          : null;
         if (onAttachUiContextChip) {
           // Phase T9 D3: structured removable chip (keeps T3 #10366/#23139
           // partial-safe guarantees — a chip always exists, even w/o screenshot).
           onAttachUiContextChip(chip);
-          setHint(`Attached ${chip.selector}${chip.reactSource ? ` (${chip.reactSource.file}:${chip.reactSource.line})` : ""} as a composer chip.`);
+          setHint(`Attached ${chip.selector}${sourceChip ? ` (${sourceChip})` : ""} as a composer chip.`);
           return;
         }
         const prompt = formatUiContextPrompt(chip);
         if (onInsertComposerText) {
           onInsertComposerText(prompt);
-          setHint(`Inserted ${chip.selector}${chip.reactSource ? ` (${chip.reactSource.file}:${chip.reactSource.line})` : ""} into composer.`);
+          setHint(`Inserted ${chip.selector}${sourceChip ? ` (${sourceChip})` : ""} into composer.`);
         } else {
           setHint(`Picked ${chip.selector}, but no composer is active.`);
         }
@@ -632,6 +687,20 @@ function NativeAgentBrowser({
           </Button>
         ) : null}
         <Button
+          variant={annotateMode ? "default" : "ghost"}
+          size="icon-sm"
+          onClick={() => setAnnotateMode((v) => !v)}
+          aria-label="Toggle preview annotations"
+          aria-pressed={annotateMode}
+          title={
+            annotateMode
+              ? "Annotation mode on — drag to pin regions, then Send them into the composer"
+              : "Annotate preview regions for the composer"
+          }
+        >
+          <Pin className="h-3.5 w-3.5" />
+        </Button>
+        <Button
           variant="ghost"
           size="icon-sm"
           disabled={!hasView}
@@ -711,6 +780,23 @@ function NativeAgentBrowser({
           data-desktop-browser-slot={viewId}
           className={cn("h-full w-full", !hasView && "invisible")}
         />
+        {annotateMode ? (
+          <BrowserAnnotationLayer
+            onSendToComposer={(markdown) => {
+              if (onInsertComposerText) {
+                onInsertComposerText(markdown);
+                setHint("Annotations inserted into the composer.");
+              } else {
+                setHint("Annotations copied from the overlay — no composer is active.");
+              }
+            }}
+            surfaceLabel="Browser preview"
+            grabConsoleSource={() => {
+              const el = slotRef.current;
+              return el ? formatReactSourceChip(extractReactSourceFromElement(el)) : null;
+            }}
+          />
+        ) : null}
       </div>
     </div>
   );
@@ -748,6 +834,8 @@ function LiveAgentBrowser({
   const [keyboardCapture, setKeyboardCapture] = useState(false);
   const [recipesOpen, setRecipesOpen] = useState(false);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  /** Opt-in annotation mode (default off — existing preview interaction unchanged). */
+  const [annotateMode, setAnnotateMode] = useState(false);
   const [viewportMode, setViewportMode] = useState<DesktopViewportMode>(loadViewportMode);
   const [partition, setPartition] = useState<PartitionValue>(loadPartition);
   const appliedViewport = useRef<string>("");
@@ -1116,6 +1204,20 @@ function LiveAgentBrowser({
           <Maximize2 className="h-3.5 w-3.5" />
         </Button>
         <Button
+          variant={annotateMode ? "default" : "ghost"}
+          size="icon-sm"
+          onClick={() => setAnnotateMode((v) => !v)}
+          aria-label="Toggle preview annotations"
+          aria-pressed={annotateMode}
+          title={
+            annotateMode
+              ? "Annotation mode on — drag to pin regions, then Send them into the composer"
+              : "Annotate preview regions for the composer"
+          }
+        >
+          <Pin className="h-3.5 w-3.5" />
+        </Button>
+        <Button
           variant={recipesOpen ? "default" : "ghost"}
           size="icon-sm"
           onClick={() => setRecipesOpen((v) => !v)}
@@ -1244,6 +1346,24 @@ function LiveAgentBrowser({
               Take Over active — clicks, wheel and keys are forwarded to Chromium
             </span>
           </div>
+        ) : null}
+        {annotateMode ? (
+          <BrowserAnnotationLayer
+            onSendToComposer={(markdown) => {
+              if (onInsertComposerText) {
+                onInsertComposerText(markdown);
+                setHint("Annotations inserted into the composer.");
+              } else {
+                setHint("Annotations copied from the overlay — no composer is active.");
+              }
+            }}
+            surfaceLabel="Agent browser"
+            imageUrl={frame?.data ?? null}
+            grabConsoleSource={() => {
+              const el = imgRef.current;
+              return el ? formatReactSourceChip(extractReactSourceFromElement(el)) : null;
+            }}
+          />
         ) : null}
       </div>
       </div>
