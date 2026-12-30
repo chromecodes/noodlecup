@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import {
-  Activity,
   ArrowDown,
   ArrowUp,
   Brain,
@@ -30,7 +29,6 @@ import {
   type BenchmarkSortKey,
 } from "../../../lib/benchmarks.js";
 import { cn } from "../../../lib/cn.js";
-import { CopyButton } from "../../CopyButton.js";
 import { Alert } from "../../ui/alert.js";
 import { Badge } from "../../ui/badge.js";
 import { Button } from "../../ui/button.js";
@@ -46,6 +44,7 @@ import {
 } from "../../ui/select.js";
 import { ArtificialAnalysisKeyDialog } from "./ArtificialAnalysisKeyDialog.js";
 import { ArtificialAnalysisLiveTab } from "./ArtificialAnalysisLiveTab.js";
+import { LocalBenchmarksTab } from "./LocalBenchmarksTab.js";
 import { BENCHMARK_TABS, useBenchmarks } from "./BenchmarksContext.js";
 
 const SORT_OPTIONS: ReadonlyArray<{ value: BenchmarkSortKey; label: string }> = [
@@ -174,7 +173,7 @@ export function BenchmarksView() {
       {tab === "leaderboard" ? <LeaderboardTab /> : null}
       {tab === "suggestions" ? <SuggestionsTab /> : null}
       {tab === "live" ? <ArtificialAnalysisLiveTab active={tab === "live"} /> : null}
-      {tab === "local" ? <LocalRunsTab /> : null}
+      {tab === "local" ? <LocalBenchmarksTab /> : null}
 
       <ArtificialAnalysisKeyDialog />
     </div>
@@ -657,41 +656,4 @@ function SuggestionsTab() {
   );
 }
 
-function LocalRunsTab() {
-  const blueprintPath = "docs/brainstorm-quota-benchmark-blueprint.md";
-  return (
-    <div className="flex-1 overflow-y-auto p-4 md:p-6">
-      <div className="mx-auto max-w-2xl">
-        <Card className="space-y-4 p-5">
-          <div className="flex items-start gap-3">
-            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--background)] text-[var(--muted-foreground)]">
-              <Activity className="h-4 w-4" aria-hidden />
-            </span>
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-semibold text-[var(--foreground)]">Local Runs & Telemetry Heatmap</h2>
-                <Badge variant="outline">Planned · 0.2.5</Badge>
-              </div>
-              <p className="text-xs leading-relaxed text-[var(--muted-foreground)]">
-                Passive 24×7 local TTFT, output tok/s, and 429 rate-limit telemetry collection is not implemented yet.
-                No placeholder charts or synthetic runs are shown here.
-              </p>
-            </div>
-          </div>
 
-          <div className="rounded-md border border-[var(--border-hairline)] bg-[var(--background)] px-3 py-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[11px] font-medium text-[var(--foreground)]">Design Blueprint</div>
-                <code className="block truncate font-mono text-[11px] text-[var(--muted-foreground)]">
-                  {blueprintPath}
-                </code>
-              </div>
-              <CopyButton text={blueprintPath} label="Copy path" showLabel />
-            </div>
-          </div>
-        </Card>
-      </div>
-    </div>
-  );
-}

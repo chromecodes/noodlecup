@@ -82,6 +82,9 @@ import type {
   BenchmarkResponse,
   BenchmarkSourceQueryValue,
   BenchmarkSourceStatus,
+  LocalBenchmarkResponse,
+  LocalBenchmarkSourceId,
+  LocalBenchmarkSourceInfo,
   BrowserDriverSource,
   BrowserExtensionPairResult,
   BrowserExtensionStatus,
@@ -1113,6 +1116,33 @@ export const api = {
     req<{ ok: true; keyConfigured: boolean }>("POST", "/api/benchmarks/artificial-analysis-key", { apiKey }),
   clearArtificialAnalysisKey: () =>
     req<{ ok: true; keyConfigured: boolean }>("DELETE", "/api/benchmarks/artificial-analysis-key"),
+  localBenchmarks: (
+    opts: {
+      refresh?: boolean;
+      tzOffsetMin?: number;
+      source?: LocalBenchmarkSourceId | "all";
+      model?: string;
+      sinceDays?: number | null;
+    } = {},
+  ) => {
+    const params = new URLSearchParams();
+    if (opts.refresh) params.set("refresh", "1");
+    if (typeof opts.tzOffsetMin === "number" && Number.isFinite(opts.tzOffsetMin)) {
+      params.set("tzOffsetMin", String(Math.trunc(opts.tzOffsetMin)));
+    }
+    if (opts.source && opts.source !== "all") params.set("source", opts.source);
+    if (opts.model && opts.model.trim()) params.set("model", opts.model.trim());
+    if (typeof opts.sinceDays === "number" && opts.sinceDays > 0) {
+      params.set("sinceDays", String(Math.trunc(opts.sinceDays)));
+    }
+    const qs = params.toString();
+    return req<LocalBenchmarkResponse>("GET", qs ? `/api/benchmarks/local?${qs}` : "/api/benchmarks/local");
+  },
+  localBenchmarkSources: (refresh = false) =>
+    req<{ sources: LocalBenchmarkSourceInfo[] }>(
+      "GET",
+      refresh ? "/api/benchmarks/local/sources?refresh=1" : "/api/benchmarks/local/sources",
+    ),
 
   // ---- Developers D7: Background processes, tmux sessions & memory ----
   listProcesses: () => optionalReq<ProcessListResult>("GET", "/api/processes"),

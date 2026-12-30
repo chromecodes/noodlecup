@@ -1,5 +1,6 @@
 export const NOODLECUP_VERSION = "0.1.0";
 export * from "./benchmarks.js";
+export * from "./local-benchmarks.js";
 export * from "./calendar.js";
 export * from "./events.js";
 export * from "./schemas.js";

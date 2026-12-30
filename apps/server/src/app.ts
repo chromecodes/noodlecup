@@ -237,6 +237,8 @@ import { Scheduler } from "./runtime/scheduler.js";
 import { registerCalendarRoutes } from "./runtime/calendar-routes.js";
 import { BenchmarkService } from "./runtime/benchmark-service.js";
 import { registerBenchmarkRoutes } from "./runtime/benchmark-routes.js";
+import { LocalBenchmarkService } from "./runtime/local-benchmark-service.js";
+import { registerLocalBenchmarkRoutes } from "./runtime/local-benchmark-routes.js";
 import { formatAgentTimeContext, getEffectiveTimeSettings } from "./runtime/time-service.js";
 import { SshManager } from "./runtime/connections/ssh-manager.js";
 import {
@@ -4767,6 +4769,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   // ---- Public benchmarks module (docs/benchmark-module-blueprint.md §3.3) ----
   const benchmarkService = new BenchmarkService({ secretStore });
   registerBenchmarkRoutes(app, benchmarkService);
+  const localBenchmarkService = new LocalBenchmarkService();
+  registerLocalBenchmarkRoutes(app, localBenchmarkService);
   app.post("/api/projects/:id/git/stage", async (req, reply) => {
     const { id } = req.params as { id: string };
     const project = repos.projects.get(id);
