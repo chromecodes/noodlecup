@@ -1,4 +1,4 @@
-import { BookOpen, CalendarDays, Gauge, GitBranch, Home, Info, LayoutDashboard, MessageSquare, Settings, StickyNote, Vault } from "lucide-react";
+import { BarChart3, BookOpen, CalendarDays, Gauge, GitBranch, Home, Info, LayoutDashboard, MessageSquare, Settings, StickyNote, Vault } from "lucide-react";
 import { parseQuota } from "../api.js";
 import {
   AboutModuleProvider,
@@ -59,6 +59,12 @@ import {
   UiGuideWorkspaceHeaderSlot,
   UiGuideWorkspaceSlot,
 } from "../components/modules/ui-guide/UiGuideView.js";
+import {
+  BenchmarksModuleProvider,
+  BenchmarksNav,
+  BenchmarksView,
+  BenchmarksWorkspaceHeaderSlot,
+} from "../components/modules/benchmarks/index.js";
 import { UsageView } from "../components/modules/UsageView.js";
 import { isRunning, isUnread } from "../lib/sidebar.js";
 import type { ModuleBadge, NoodlecupModule } from "./types.js";
@@ -269,6 +275,24 @@ registerModule({
   renderSubActions: (ctx) => <VaultSubActionsSlot ctx={ctx} />,
   subActionsHeader: () => <VaultSubActionsHeaderSlot />,
   render: () => <VaultWorkspaceSlot />,
+});
+
+registerModule({
+  id: "benchmarks",
+  label: "Benchmarks",
+  description: "Public model leaderboards, suggestions, and live Artificial Analysis view",
+  icon: BarChart3,
+  category: "builtin",
+  defaultPinned: true,
+  defaultOrder: 8,
+  removable: true,
+  hasThreadSidebar: false,
+  wrapSlots: (children, ctx) => <BenchmarksModuleProvider ctx={ctx}>{children}</BenchmarksModuleProvider>,
+  renderNav: () => <BenchmarksNav />,
+  navHeader: () => null,
+  workspaceHeader: () => <BenchmarksWorkspaceHeaderSlot />,
+  renderWorkspace: () => <BenchmarksView />,
+  render: () => <BenchmarksView />,
 });
 
 registerModule({

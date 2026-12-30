@@ -79,6 +79,9 @@ import type {
   SessionScanResponse,
 } from "./lib/sessionImport.js";
 import type {
+  BenchmarkResponse,
+  BenchmarkSourceQueryValue,
+  BenchmarkSourceStatus,
   BrowserDriverSource,
   BrowserExtensionPairResult,
   BrowserExtensionStatus,
@@ -1095,6 +1098,21 @@ export const api = {
   /** Read-only query (SELECT-only enforced server-side; capped rows). */
   queryDbConnection: (id: string, sql: string) =>
     optionalReq<DbQueryResult>("POST", `/api/connections/databases/${encodeURIComponent(id)}/query`, { sql }),
+
+  // ---- Benchmarks (docs/benchmark-module-blueprint.md §3.4) ----
+  benchmarks: (opts: { refresh?: boolean; source?: BenchmarkSourceQueryValue } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.refresh) params.set("refresh", "1");
+    if (opts.source && opts.source !== "all") params.set("source", opts.source);
+    const qs = params.toString();
+    return req<BenchmarkResponse>("GET", qs ? `/api/benchmarks/models?${qs}` : "/api/benchmarks/models");
+  },
+  benchmarkStatus: () => req<{ sources: BenchmarkSourceStatus[] }>("GET", "/api/benchmarks/status"),
+  /** Write-only: stored strictly in the server SecretStore; never echoed back. */
+  setArtificialAnalysisKey: (apiKey: string) =>
+    req<{ ok: true; keyConfigured: boolean }>("POST", "/api/benchmarks/artificial-analysis-key", { apiKey }),
+  clearArtificialAnalysisKey: () =>
+    req<{ ok: true; keyConfigured: boolean }>("DELETE", "/api/benchmarks/artificial-analysis-key"),
 
   // ---- Developers D7: Background processes, tmux sessions & memory ----
   listProcesses: () => optionalReq<ProcessListResult>("GET", "/api/processes"),
