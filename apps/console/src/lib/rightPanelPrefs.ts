@@ -14,6 +14,8 @@ export type RightPanelTabKind =
   | "module"
   /** Recursive subagent tree of the active thread + in-panel subagent viewing. */
   | "subagents"
+  /** Dual-surface Brainstorm companion (quick sketch beside live chat). */
+  | "brainstorm"
   /** Phase T9 D2 developer tabs (Quick Code Viewer, Logs, API, DB, Tests). */
   | "files"
   | "logs"
@@ -63,6 +65,7 @@ const TAB_KINDS: ReadonlySet<string> = new Set<RightPanelTabKind>([
   "chat",
   "module",
   "subagents",
+  "brainstorm",
   "files",
   "logs",
   "api",

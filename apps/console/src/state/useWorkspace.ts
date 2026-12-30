@@ -10,7 +10,15 @@ import type {
   ThreadSettings,
 } from "@noodlecup/domain";
 import { defaultThreadSettings } from "@noodlecup/domain";
-import { api, ApiError, resolveAuthenticatedWsUrl, wsUrl, type HarnessInfo, type ThreadContext } from "../api.js";
+import {
+  api,
+  ApiError,
+  resolveAuthenticatedWsUrl,
+  wsUrl,
+  type BrainstormUpdateEvent,
+  type HarnessInfo,
+  type ThreadContext,
+} from "../api.js";
 import { shouldUseMobileShell } from "../lib/mobile.js";
 import { postServiceWorkerDismiss, updateAppBadge } from "../lib/mobileApi.js";
 import { isCapacitorNative } from "../lib/mobileConnection.js";
@@ -72,6 +80,14 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
    * Settings → Tools / Integrations MCP refreshes; 0.1 integration wiring).
    */
   const [mcpServersTick, setMcpServersTick] = useState(0);
+  /**
+   * Bumped whenever the WS broadcasts `brainstorm_updated` (drives live
+   * Brainstorm surface refreshes; dual-surface blueprint §5). The last
+   * payload lets surfaces show a targeted "Agent updated" pulse and ignore
+   * updates for other boards.
+   */
+  const [brainstormTick, setBrainstormTick] = useState(0);
+  const [lastBrainstormUpdate, setLastBrainstormUpdate] = useState<BrainstormUpdateEvent | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const lastSeqRef = useRef(0);
   const inflightDiscoverRef = useRef<Set<string>>(new Set());
@@ -234,6 +250,10 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
             title?: string;
             body?: string;
             tag?: string;
+            // `brainstorm_updated` payload fields (dual-surface blueprint §5).
+            boardId?: string;
+            version?: number;
+            updatedAt?: number;
           };
           if (msg.type === "settings_threads" && msg.settings) {
             setThreadSettings(msg.settings);
@@ -274,6 +294,19 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
           if (msg.type === "mcp_server_updated") {
             // MCP server create/patch/test/oauth refresh — sections re-fetch on the tick.
             setMcpServersTick((t) => t + 1);
+            return;
+          }
+          if (msg.type === "brainstorm_updated" && typeof msg.boardId === "string") {
+            // Board/decision/task mutation — Brainstorm surfaces re-fetch on
+            // the tick and pulse on their own boardId only (blueprint §5).
+            setLastBrainstormUpdate({
+              boardId: msg.boardId,
+              threadId: typeof msg.threadId === "string" ? msg.threadId : null,
+              projectId: typeof msg.projectId === "string" ? msg.projectId : null,
+              version: typeof msg.version === "number" ? msg.version : 0,
+              updatedAt: typeof msg.updatedAt === "number" ? msg.updatedAt : Date.now(),
+            });
+            setBrainstormTick((t) => t + 1);
             return;
           }
           if (msg.type === "event" && msg.record) {
@@ -587,6 +620,8 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
     activeCapabilities,
     gitDiffTick,
     mcpServersTick,
+    brainstormTick,
+    lastBrainstormUpdate,
     refreshThreadContext,
     error,
     setError,

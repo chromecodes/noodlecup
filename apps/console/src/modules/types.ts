@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadRecord, ThreadSettings } from "@noodlecup/domain";
-import type { HarnessInfo, ThreadContext } from "../api.js";
+import type { BrainstormUpdateEvent, HarnessInfo, ThreadContext } from "../api.js";
 import type { OpenFileInPanelHandler } from "../components/FileReferenceLink.js";
 import type { ThemeMode } from "../lib/prefs.js";
 import type { FocusModePrefs } from "../lib/focusMode.js";
@@ -83,6 +83,19 @@ export interface ModuleContext {
    * to refresh MCP server state live without a manual reload.
    */
   mcpServersTick?: number;
+  /**
+   * Bumped whenever the server broadcasts `brainstorm_updated` over `/ws`
+   * (dual-surface blueprint §5) — Brainstorm surfaces re-fetch live.
+   */
+  brainstormTick?: number;
+  /** Last `brainstorm_updated` payload — surfaces pulse on their own board only. */
+  lastBrainstormUpdate?: BrainstormUpdateEvent | null;
+  /** Open the standalone Brainstorm module focused on one board (thread-panel "Open Full Board"). */
+  openBrainstormBoard?: (boardId: string) => void;
+  /** The board the shell wants the Brainstorm module to focus (via `openBrainstormBoard`). */
+  brainstormFocusBoardId?: string | null;
+  /** Insert compiled sketch text into the active Chat composer ("Send to Thread"). */
+  sendToComposer?: (text: string) => void;
   /**
    * Open a project file reference in the right-panel Files tab (shell-owned).
    * Modules prefer this seam when present; the Vault Cluster Map falls back to

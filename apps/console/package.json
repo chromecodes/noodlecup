@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@base-ui/react": "1.10.0",
+    "@excalidraw/excalidraw": "^0.18.1",
     "@iconify-json/vscode-icons": "1.2.110",
     "@noodlecup/browser": "workspace:*",
     "@noodlecup/domain": "workspace:*",

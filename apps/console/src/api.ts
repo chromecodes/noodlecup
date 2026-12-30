@@ -642,6 +642,62 @@ export const api = {
   patchNote: (id: string, b: PatchNoteInput) => req<NoteRecord>("PATCH", `/api/notes/${encodeURIComponent(id)}`, b),
   deleteNote: (id: string) => req<void>("DELETE", `/api/notes/${encodeURIComponent(id)}`),
 
+  // ---- Brainstorm dual-surface boards (docs/brainstorm-dual-surface-blueprint.md §5) ----
+  // Read helpers degrade via `optional()` so older servers render a calm
+  // "not supported yet" state; mutations surface real errors honestly.
+  listBrainstorms: (opts: { projectId?: string | null; threadId?: string | null; q?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.projectId) params.set("projectId", opts.projectId);
+    if (opts.threadId) params.set("threadId", opts.threadId);
+    if (opts.q?.trim()) params.set("q", opts.q.trim());
+    const qs = params.toString();
+    return optionalReq<BrainstormBoardsResponse>("GET", qs ? `/api/brainstorms?${qs}` : "/api/brainstorms");
+  },
+  createBrainstorm: (b: BrainstormCreateInput) =>
+    req<{ board: BrainstormBoardRecord }>("POST", "/api/brainstorms", b),
+  getBrainstorm: (id: string) =>
+    optionalReq<BrainstormBoardDetail>("GET", `/api/brainstorms/${encodeURIComponent(id)}`),
+  patchBrainstorm: (id: string, b: BrainstormPatchInput) =>
+    req<{ board: BrainstormBoardRecord }>("PATCH", `/api/brainstorms/${encodeURIComponent(id)}`, b),
+  deleteBrainstorm: (id: string) =>
+    req<void>("DELETE", `/api/brainstorms/${encodeURIComponent(id)}`),
+  brainstormCompiled: (id: string, format: BrainstormCompileFormat) =>
+    optionalReq<BrainstormCompiledView>(
+      "GET",
+      `/api/brainstorms/${encodeURIComponent(id)}/compiled?format=${encodeURIComponent(format)}`,
+    ),
+  createBrainstormDecision: (id: string, b: BrainstormDecisionInput) =>
+    req<{ decision: BrainstormDecisionRecord }>("POST", `/api/brainstorms/${encodeURIComponent(id)}/decisions`, b),
+  patchBrainstormDecision: (id: string, decisionId: string, b: BrainstormDecisionInput) =>
+    req<{ decision: BrainstormDecisionRecord }>(
+      "PATCH",
+      `/api/brainstorms/${encodeURIComponent(id)}/decisions/${encodeURIComponent(decisionId)}`,
+      b,
+    ),
+  deleteBrainstormDecision: (id: string, decisionId: string) =>
+    req<void>("DELETE", `/api/brainstorms/${encodeURIComponent(id)}/decisions/${encodeURIComponent(decisionId)}`),
+  createBrainstormTask: (id: string, b: BrainstormTaskInput) =>
+    req<{ task: BrainstormTaskRecord }>("POST", `/api/brainstorms/${encodeURIComponent(id)}/tasks`, b),
+  patchBrainstormTask: (id: string, taskId: string, b: BrainstormTaskInput) =>
+    req<{ task: BrainstormTaskRecord }>(
+      "PATCH",
+      `/api/brainstorms/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}`,
+      b,
+    ),
+  deleteBrainstormTask: (id: string, taskId: string) =>
+    req<void>("DELETE", `/api/brainstorms/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}`),
+  /** Books a draft task onto the real calendar; links `calendarEventId` server-side. */
+  sendBrainstormTaskToCalendar: (
+    id: string,
+    taskId: string,
+    b: { startAt: number; endAt: number; timezone?: string },
+  ) =>
+    req<{ task: BrainstormTaskRecord; calendarEvent: CalendarEventRecord }>(
+      "POST",
+      `/api/brainstorms/${encodeURIComponent(id)}/tasks/${encodeURIComponent(taskId)}/send-to-calendar`,
+      b,
+    ),
+
   // ---- Vault (Obsidian-style; allowlisted roots enforced server-side) ----
   vaultTree: (source: VaultSource, opts: { projectId?: string; includeArchived?: boolean } = {}) => {
     const params = new URLSearchParams({ source });
@@ -1298,6 +1354,137 @@ export interface TicketRecord {
   title: string;
   status?: string;
   projectId?: string | null;
+}
+
+// ---- Brainstorm wire contract (frozen, mirrors @noodlecup/domain §3) ----
+// Local client types (never raw Excalidraw JSON leaves the app — compilation
+// to ASCII / Mermaid / Semantic IR happens server-side).
+
+export type BrainstormNodeKind = "box" | "container" | "decision" | "process" | "endpoint" | "note";
+export type BrainstormDecisionStatus = "open" | "accepted" | "rejected";
+export type BrainstormTaskStatus = "draft" | "scheduled" | "done";
+export type BrainstormCompileFormat = "ascii" | "mermaid" | "semantic";
+export type BrainstormTemplateId = "blank" | "ui_shell" | "flowchart" | "sequence";
+
+export interface BrainstormBoardRecord {
+  id: string;
+  projectId: string | null;
+  threadId: string | null;
+  title: string;
+  /** Excalidraw scene JSON string — rendered in the canvas, never sent to LLMs. */
+  sceneJson: string;
+  /** Compiled BrainstormSceneGraph JSON string (server-maintained cache). */
+  semanticJson: string;
+  /** Precompiled Box-Drawing ASCII wireframe (server-maintained cache). */
+  asciiCache: string;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BrainstormBoardSummary {
+  id: string;
+  projectId: string | null;
+  threadId: string | null;
+  title: string;
+  nodeCount: number;
+  edgeCount: number;
+  decisionCount: number;
+  taskCount: number;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BrainstormDecisionRecord {
+  id: string;
+  boardId: string;
+  nodeId: string | null;
+  title: string;
+  status: BrainstormDecisionStatus;
+  rationale: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BrainstormTaskRecord {
+  id: string;
+  boardId: string;
+  title: string;
+  description: string;
+  dependsOn: string[];
+  taskKind: string;
+  estTokensP50: number | null;
+  estTokensP90: number | null;
+  actualTokens: number | null;
+  calendarEventId: string | null;
+  status: BrainstormTaskStatus;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BrainstormBoardsResponse {
+  boards: BrainstormBoardSummary[];
+}
+
+export interface BrainstormBoardDetail {
+  board: BrainstormBoardRecord;
+  decisions: BrainstormDecisionRecord[];
+  tasks: BrainstormTaskRecord[];
+}
+
+export interface BrainstormCompiledView {
+  boardId: string;
+  version: number;
+  format: BrainstormCompileFormat;
+  content: string;
+  /** Honest `~` estimate (estimated: true) — never presented as exact. */
+  approxTokens: number;
+  estimated: true;
+}
+
+/** WS `brainstorm_updated` payload broadcast on every board/decision/task mutation. */
+export interface BrainstormUpdateEvent {
+  boardId: string;
+  threadId: string | null;
+  projectId: string | null;
+  version: number;
+  updatedAt: number;
+}
+
+export interface BrainstormCreateInput {
+  title: string;
+  projectId?: string | null;
+  threadId?: string | null;
+  templateId?: BrainstormTemplateId;
+  sceneJson?: string;
+}
+
+export interface BrainstormPatchInput {
+  title?: string;
+  projectId?: string | null;
+  threadId?: string | null;
+  sceneJson?: string;
+  /** Optimistic concurrency: `409 Conflict` when stale (clean reload prompt, never clobber). */
+  expectedVersion?: number;
+}
+
+export interface BrainstormDecisionInput {
+  title?: string;
+  status?: BrainstormDecisionStatus;
+  rationale?: string;
+  nodeId?: string | null;
+}
+
+export interface BrainstormTaskInput {
+  title?: string;
+  description?: string;
+  dependsOn?: string[];
+  taskKind?: string;
+  estTokensP50?: number | null;
+  estTokensP90?: number | null;
+  actualTokens?: number | null;
+  status?: BrainstormTaskStatus;
 }
 
 /** Server → client messages streamed on `/ws` for a subscribed browser session. */
