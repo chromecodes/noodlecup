@@ -105,6 +105,12 @@ import {
 } from "@noodlecup/domain";
 import type { SqliteDb } from "./client.js";
 import { dbLocationPath } from "./maintenance.js";
+import {
+  NotificationSettingsRepository,
+  PairedDevicesRepository,
+  PairingTokensRepository,
+  PushSubscriptionsRepository,
+} from "./mobile-repositories.js";
 import { DAY_MS, buildBucketTemplates, localDateKey, localDayLabel, localDayStartMs, localHour, localWeekday } from "./usage-window.js";
 
 const now = () => Date.now();
@@ -4431,6 +4437,10 @@ export interface Repositories {
   apiCollections: ApiCollectionsRepository;
   apiRequests: ApiRequestsRepository;
   testRuns: TestRunsRepository;
+  pairedDevices: PairedDevicesRepository;
+  pairingTokens: PairingTokensRepository;
+  pushSubscriptions: PushSubscriptionsRepository;
+  notificationSettings: NotificationSettingsRepository;
   /** Live SQLite handle for DB maintenance/admin endpoints (zero SQL in server). */
   db: SqliteDb;
   /** Resolved on-disk path for the handle (`null` for `:memory:`). */
@@ -4476,6 +4486,10 @@ export function createRepositories(db: SqliteDb): Repositories {
     apiCollections: new ApiCollectionsRepository(db),
     apiRequests: new ApiRequestsRepository(db),
     testRuns: new TestRunsRepository(db),
+    pairedDevices: new PairedDevicesRepository(db),
+    pairingTokens: new PairingTokensRepository(db),
+    pushSubscriptions: new PushSubscriptionsRepository(db),
+    notificationSettings: new NotificationSettingsRepository(db),
     db,
     dbPath: dbLocationPath(db),
   };

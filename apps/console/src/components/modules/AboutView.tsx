@@ -155,7 +155,7 @@ export function AboutWorkspaceSlot() {
   if (topic !== "intro") return null;
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-3xl p-6">
+      <div className="mx-auto w-full max-w-3xl p-4 md:p-6">
         <div className="flex items-center gap-4">
           <img
             src={noodlecupLogoUrl}

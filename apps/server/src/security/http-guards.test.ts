@@ -6,6 +6,7 @@ import {
   WAITLIST_RATE_LIMIT,
   frameOptionForPath,
   installHttpGuards,
+  isExplicitlyAllowedOrigin,
   isHostHeaderAllowed,
   isLoopbackHostname,
   isLoopbackListenAddress,
@@ -118,6 +119,32 @@ describe("pure host/origin helpers", () => {
       "http://a.test",
       "http://b.test",
     ]);
+  });
+
+  it("matches explicit allowlist origins strictly for scoped CORS reflection", () => {
+    expect(isExplicitlyAllowedOrigin(undefined, ["https://localhost"])).toBeNull();
+    expect(isExplicitlyAllowedOrigin(null, ["https://localhost"])).toBeNull();
+    expect(isExplicitlyAllowedOrigin("", ["https://localhost"])).toBeNull();
+    expect(isExplicitlyAllowedOrigin("null", ["https://localhost", "null"])).toBeNull();
+    expect(isExplicitlyAllowedOrigin("file://", ["https://localhost", "file://"])).toBeNull();
+    expect(isExplicitlyAllowedOrigin("https://localhost", [])).toBeNull();
+    expect(isExplicitlyAllowedOrigin("https://localhost", ["*"])).toBeNull();
+    expect(isExplicitlyAllowedOrigin("https://localhost", ["https://localhost"])).toBe(
+      "https://localhost",
+    );
+    expect(isExplicitlyAllowedOrigin(" HTTPS://LocalHost/ ", ["https://localhost/"])).toBe(
+      "https://localhost",
+    );
+    expect(isExplicitlyAllowedOrigin("https://localhost/path", ["https://localhost"])).toBeNull();
+    expect(
+      isExplicitlyAllowedOrigin("https://sub.example.com", ["https://*.example.com"]),
+    ).toBe("https://sub.example.com");
+    expect(
+      isExplicitlyAllowedOrigin("https://evil.example", ["https://localhost", "https://*.example.com"]),
+    ).toBeNull();
+    expect(
+      isExplicitlyAllowedOrigin("capacitor://localhost", ["https://localhost", "capacitor://localhost"]),
+    ).toBeNull();
   });
 
   it("classifies listen addresses and security headers per path", () => {
@@ -340,5 +367,124 @@ describe("installHttpGuards Fastify hooks", () => {
       (await app.inject({ method: "POST", url: "/api/waitlist", payload: {} })).statusCode,
     ).toBe(200);
     expect(limiter.size()).toBeGreaterThan(0);
+  });
+
+  it("handles scoped CORS OPTIONS preflight and reflection strictly for explicitly allowed origins", async () => {
+    const app = Fastify();
+    apps.push(app);
+    installHttpGuards(app, {
+      allowedOrigins: ["https://localhost", "capacitor://localhost"],
+    });
+    app.get("/api/ping", async () => ({ ok: true }));
+    app.post("/api/write", async () => ({ ok: true }));
+
+    // Explicit allowed origin preflight -> 204 with exact reflection (never "*")
+    const preflight = await app.inject({
+      method: "OPTIONS",
+      url: "/api/write",
+      headers: {
+        host: "127.0.0.1:4317",
+        origin: "https://localhost",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "Authorization, Content-Type",
+      },
+    });
+    expect(preflight.statusCode).toBe(204);
+    expect(preflight.headers["access-control-allow-origin"]).toBe("https://localhost");
+    expect(preflight.headers["access-control-allow-origin"]).not.toBe("*");
+    expect(preflight.headers["access-control-allow-methods"]).toBe(
+      "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    );
+    expect(preflight.headers["access-control-allow-headers"]).toContain("Authorization");
+    expect(preflight.headers["access-control-allow-credentials"]).toBe("true");
+    expect(preflight.headers["access-control-max-age"]).toBe("600");
+    expect(preflight.headers["vary"]).toBe("Origin");
+
+    // Actual GET and POST with explicitly allowed origin include reflected CORS headers
+    const getAllowed = await app.inject({
+      method: "GET",
+      url: "/api/ping",
+      headers: { host: "127.0.0.1:4317", origin: "https://localhost" },
+    });
+    expect(getAllowed.statusCode).toBe(200);
+    expect(getAllowed.headers["access-control-allow-origin"]).toBe("https://localhost");
+    expect(getAllowed.headers["access-control-allow-credentials"]).toBe("true");
+    expect(getAllowed.headers["vary"]).toBe("Origin");
+    expect(getAllowed.headers["x-content-type-options"]).toBe("nosniff");
+    expect(getAllowed.headers["x-frame-options"]).toBe("DENY");
+    expect(getAllowed.headers["referrer-policy"]).toBe("no-referrer");
+    expect(getAllowed.headers["cross-origin-resource-policy"]).toBe("same-origin");
+
+    const postAllowed = await app.inject({
+      method: "POST",
+      url: "/api/write",
+      headers: { host: "127.0.0.1:4317", origin: "https://localhost" },
+    });
+    expect(postAllowed.statusCode).toBe(200);
+    expect(postAllowed.headers["access-control-allow-origin"]).toBe("https://localhost");
+    expect(postAllowed.headers["access-control-allow-credentials"]).toBe("true");
+    expect(postAllowed.headers["vary"]).toBe("Origin");
+
+    // Disallowed origin gets NO CORS grant and mutating POST still returns 403
+    const evilPreflight = await app.inject({
+      method: "OPTIONS",
+      url: "/api/write",
+      headers: {
+        host: "127.0.0.1:4317",
+        origin: "https://evil.example",
+        "access-control-request-method": "POST",
+      },
+    });
+    expect(evilPreflight.statusCode).not.toBe(204);
+    expect(evilPreflight.headers["access-control-allow-origin"]).toBeUndefined();
+
+    const evilGet = await app.inject({
+      method: "GET",
+      url: "/api/ping",
+      headers: { host: "127.0.0.1:4317", origin: "https://evil.example" },
+    });
+    expect(evilGet.headers["access-control-allow-origin"]).toBeUndefined();
+
+    const evilPost = await app.inject({
+      method: "POST",
+      url: "/api/write",
+      headers: { host: "127.0.0.1:4317", origin: "https://evil.example" },
+    });
+    expect(evilPost.statusCode).toBe(403);
+    expect(evilPost.headers["access-control-allow-origin"]).toBeUndefined();
+
+    // Empty allowedOrigins does NOT reflect https://localhost
+    const emptyApp = Fastify();
+    apps.push(emptyApp);
+    installHttpGuards(emptyApp, { allowedOrigins: [] });
+    emptyApp.get("/api/ping", async () => ({ ok: true }));
+    emptyApp.post("/api/write", async () => ({ ok: true }));
+
+    const emptyPreflight = await emptyApp.inject({
+      method: "OPTIONS",
+      url: "/api/write",
+      headers: {
+        host: "127.0.0.1:4317",
+        origin: "https://localhost",
+        "access-control-request-method": "POST",
+      },
+    });
+    expect(emptyPreflight.statusCode).not.toBe(204);
+    expect(emptyPreflight.headers["access-control-allow-origin"]).toBeUndefined();
+
+    const emptyGet = await emptyApp.inject({
+      method: "GET",
+      url: "/api/ping",
+      headers: { host: "127.0.0.1:4317", origin: "https://localhost" },
+    });
+    expect(emptyGet.headers["access-control-allow-origin"]).toBeUndefined();
+
+    const emptyPost = await emptyApp.inject({
+      method: "POST",
+      url: "/api/write",
+      headers: { host: "127.0.0.1:4317", origin: "https://localhost" },
+    });
+    expect(emptyPost.statusCode).toBe(403);
+    expect(emptyPost.headers["access-control-allow-origin"]).toBeUndefined();
   });
 });

@@ -13,6 +13,7 @@ import {
   Palette,
   Server,
   SlidersHorizontal,
+  Smartphone,
   User,
   Wrench,
 } from "lucide-react";
@@ -28,6 +29,7 @@ export type SettingsSectionId =
   | "plugins"
   | "secrets"
   | "connections"
+  | "mobile"
   | "services"
   | "automations"
   | "memory"
@@ -133,6 +135,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: "Connections",
     description: "SSH hosts, ~/.ssh/config aliases, and opt-in Tailscale serve.",
     icon: Cable,
+    group: "system",
+  },
+  {
+    id: "mobile",
+    label: "Mobile Connect",
+    description: "Pair a phone PWA over Tailscale or LAN, manage devices, and configure Web Push alerts.",
+    icon: Smartphone,
     group: "system",
   },
   {

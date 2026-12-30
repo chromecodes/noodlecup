@@ -278,7 +278,7 @@ function CalendarWorkspaceHeader(): ReactNode {
       </span>
       {loading ? <span className="text-[10px] text-[var(--subtle-foreground)]">Loading…</span> : null}
       {error ? <span className="truncate text-[10px] text-[var(--destructive-text)]">{error}</span> : null}
-      <div className="ml-auto flex items-center gap-1.5">
+      <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
         <div className="flex overflow-hidden rounded-md border border-[var(--border)]" role="tablist" aria-label="Calendar view">
           {views.map((v) => (
             <button
@@ -355,8 +355,25 @@ function periodLabelFor(view: CalendarViewMode, anchorKey: string): string {
 
 function CalendarWorkspaceBody(): ReactNode {
   const { view } = useCalendar();
-  if (view === "month") return <CalendarMonthView />;
-  if (view === "week" || view === "day") return <CalendarTimeGrid mode={view} />;
+  if (view === "month") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-x-auto">
+        <div className="flex min-h-0 min-w-[560px] flex-1 flex-col md:min-w-0">
+          <CalendarMonthView />
+        </div>
+      </div>
+    );
+  }
+  if (view === "week") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-x-auto">
+        <div className="flex min-h-0 min-w-[640px] flex-1 flex-col md:min-w-0">
+          <CalendarTimeGrid mode="week" />
+        </div>
+      </div>
+    );
+  }
+  if (view === "day") return <CalendarTimeGrid mode="day" />;
   return <CalendarAgendaView />;
 }
 

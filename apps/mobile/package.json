@@ -1,0 +1,20 @@
+{
+  "name": "@noodlecup/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Noodlecup standalone Android shell (Capacitor) wrapping apps/console/dist.",
+  "scripts": {
+    "sync": "cap sync android",
+    "build:android": "cap sync android && cd android && JAVA_HOME=${JAVA_HOME:-/home/hameed/.jdks/jdk-17} ANDROID_HOME=${ANDROID_HOME:-/home/hameed/Android/Sdk} ./gradlew assembleDebug",
+    "open:android": "cap open android",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@capacitor/android": "6.2.4",
+    "@capacitor/core": "6.2.4"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "6.2.4"
+  }
+}

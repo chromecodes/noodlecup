@@ -109,6 +109,72 @@ export function isHostHeaderAllowed(
   return false;
 }
 
+function matchesAllowedOrigin(
+  url: URL,
+  normalized: string,
+  allowedOrigins: readonly string[],
+): boolean {
+  for (const allowed of allowedOrigins) {
+    const normalizedAllowed = normalizeOrigin(allowed);
+    if (!normalizedAllowed || normalizedAllowed === "*") continue;
+    if (normalizedAllowed === normalized) return true;
+    if (normalizedAllowed.includes("://*.")) {
+      const match = /^(https?):\/\/\*\.([^/:]+)(?::(\d{1,5}))?$/.exec(normalizedAllowed);
+      if (match) {
+        const scheme = `${match[1]}:`;
+        const baseDomain = match[2]!;
+        const requiredPort = match[3];
+        const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+        if (url.protocol !== scheme) continue;
+        if (!host.endsWith(`.${baseDomain}`) || host.length <= baseDomain.length + 1) continue;
+        if (requiredPort !== undefined) {
+          if (url.port !== requiredPort) continue;
+        } else {
+          const defaultPort = scheme === "https:" ? "443" : "80";
+          if (url.port !== "" && url.port !== defaultPort) continue;
+        }
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Return the normalized `http:`/`https:` Origin header ONLY when it matches an
+ * explicit entry in `allowedOrigins`. Never returns `*`, `null`, or `file://`.
+ */
+export function isExplicitlyAllowedOrigin(
+  origin: string | undefined | null,
+  allowedOrigins: readonly string[],
+): string | null {
+  if (origin === undefined || origin === null || allowedOrigins.length === 0) return null;
+  const trimmed = String(origin).trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === "null" || lower.startsWith("file://")) return null;
+
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.username || url.password || url.search || url.hash) return null;
+  if (url.pathname !== "/" && url.pathname !== "") return null;
+
+  const normalized = normalizeOrigin(trimmed);
+  const canonical = normalizeOrigin(url.origin);
+  if (
+    !matchesAllowedOrigin(url, normalized, allowedOrigins) &&
+    !matchesAllowedOrigin(url, canonical, allowedOrigins)
+  ) {
+    return null;
+  }
+  return canonical;
+}
+
 /**
  * CSRF Origin guard for mutating requests: absent Origin is allowed; same
  * origin (matching Host header), loopback dev console ports 5173/4317,
@@ -133,27 +199,8 @@ export function isOriginAllowed(
   if (url.protocol !== "http:" && url.protocol !== "https:") return false;
 
   const normalized = normalizeOrigin(trimmed);
-  for (const allowed of opts.allowedOrigins ?? []) {
-    const normalizedAllowed = normalizeOrigin(allowed);
-    if (normalizedAllowed === normalized) return true;
-    if (normalizedAllowed.includes("://*.")) {
-      const match = /^(https?):\/\/\*\.([^/:]+)(?::(\d{1,5}))?$/.exec(normalizedAllowed);
-      if (match) {
-        const scheme = `${match[1]}:`;
-        const baseDomain = match[2]!;
-        const requiredPort = match[3];
-        const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-        if (url.protocol !== scheme) continue;
-        if (!host.endsWith(`.${baseDomain}`) || host.length <= baseDomain.length + 1) continue;
-        if (requiredPort !== undefined) {
-          if (url.port !== requiredPort) continue;
-        } else {
-          const defaultPort = scheme === "https:" ? "443" : "80";
-          if (url.port !== "" && url.port !== defaultPort) continue;
-        }
-        return true;
-      }
-    }
+  if (matchesAllowedOrigin(url, normalized, opts.allowedOrigins ?? [])) {
+    return true;
   }
 
   const originHostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
@@ -338,6 +385,22 @@ function requestPath(req: FastifyRequest): string {
   return q >= 0 ? rawUrl.slice(0, q) : rawUrl;
 }
 
+function appendVaryOrigin(reply: FastifyReply): void {
+  const existing = reply.getHeader("vary");
+  if (!existing) {
+    reply.header("Vary", "Origin");
+    return;
+  }
+  const values = Array.isArray(existing) ? existing.map(String) : [String(existing)];
+  const tokens = values
+    .flatMap((v) => v.split(","))
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean);
+  if (!tokens.includes("origin")) {
+    reply.header("Vary", [...values, "Origin"].join(", "));
+  }
+}
+
 function denyHost(reply: FastifyReply) {
   return reply.code(403).send({ statusCode: 403, error: "forbidden host" });
 }
@@ -366,14 +429,26 @@ export function installHttpGuards(
     const method = req.method.toUpperCase();
     const path = requestPath(req);
     const hostHeader = typeof req.headers.host === "string" ? req.headers.host : undefined;
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
     const activeHosts = [...allowedHosts, ...(opts.getAllowedHosts?.() ?? [])];
     const activeOrigins = [...allowedOrigins, ...(opts.getAllowedOrigins?.() ?? [])];
 
     if (enforceHost() && !isHostHeaderAllowed(hostHeader, { allowedHosts: activeHosts })) {
       return denyHost(reply);
     }
+    if (method === "OPTIONS") {
+      const matchedOrigin = isExplicitlyAllowedOrigin(origin, activeOrigins);
+      if (matchedOrigin) {
+        reply.header("Access-Control-Allow-Origin", matchedOrigin);
+        reply.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+        reply.header("Access-Control-Allow-Headers", "Content-Type, Authorization");
+        reply.header("Access-Control-Allow-Credentials", "true");
+        reply.header("Access-Control-Max-Age", "600");
+        appendVaryOrigin(reply);
+        return reply.code(204).send();
+      }
+    }
     if (MUTATING_METHODS.has(method)) {
-      const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
       if (
         !isOriginAllowed(origin, {
           ...(hostHeader !== undefined ? { hostHeader } : {}),
@@ -399,6 +474,14 @@ export function installHttpGuards(
     const headers = securityHeadersForPath(requestPath(req));
     for (const [name, value] of Object.entries(headers)) {
       reply.header(name, value);
+    }
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    const activeOrigins = [...allowedOrigins, ...(opts.getAllowedOrigins?.() ?? [])];
+    const matchedOrigin = isExplicitlyAllowedOrigin(origin, activeOrigins);
+    if (matchedOrigin) {
+      reply.header("Access-Control-Allow-Origin", matchedOrigin);
+      reply.header("Access-Control-Allow-Credentials", "true");
+      appendVaryOrigin(reply);
     }
     return payload;
   });

@@ -51,7 +51,7 @@ const LIMITS_DISCOVER_COOLDOWN_MS = 5 * 60_000;
 
 function ChartCard({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
   return (
-    <div className="flex h-full flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)] p-3">
+    <div className="flex h-full min-w-0 flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)] p-3">
       <div className="mb-2 flex items-baseline justify-between gap-2 px-0.5">
         <span className="text-[12px] font-medium text-[var(--foreground)]">{title}</span>
         {note ? <span className="truncate text-[10px] text-[var(--subtle-foreground)]">{note}</span> : null}
@@ -373,11 +373,11 @@ export function UsageView({
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--background)]">
-      <div className="mx-auto w-full max-w-6xl px-5 py-5">
+      <div className="mx-auto w-full max-w-6xl px-4 py-4 md:px-5 md:py-5">
         {/* ---- Header & controls (wireframe: compact title + right-side controls) ---- */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-lg font-semibold tracking-tight text-[var(--foreground)]">Usage</h1>
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-start gap-2 sm:justify-end">
             <div
               className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-recessed)] p-0.5"
               role="group"
@@ -508,7 +508,7 @@ export function UsageView({
                   : "Usage summary failed to load. Try Refresh."}
               </div>
             ) : summary && !hasUsageData(summary) ? (
-              <div className="rounded-xl border border-dashed border-[var(--border)] px-6 py-10 text-center">
+              <div className="rounded-xl border border-dashed border-[var(--border)] px-4 py-8 text-center md:px-6 md:py-10">
                 <BarChart3 className="mx-auto h-6 w-6 text-[var(--subtle-foreground)]" aria-hidden />
                 <p className="mt-2 text-sm font-medium text-[var(--foreground)]">
                   No harness reported usage events in this {usageRangeMeta(range).label} window.

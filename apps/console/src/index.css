@@ -20,7 +20,10 @@
   --note-tint-dusk: color-mix(in oklch, oklch(0.66 0.16 302) 16%, transparent);
 }
 
-html, body, #root { height: 100%; }
+html, body, #root {
+  height: 100%;
+  height: 100dvh;
+}
 
 /* Frameless Electron window chrome: shell top bars drag the window
    (`.nc-drag-region`); every interactive child opts out so clicks, inputs,
@@ -313,4 +316,26 @@ html[style*="--nc-app-font-scale"] .text-\[14px\]:not(.nc-workbench-font *, .md-
 .mermaid-svg svg .edgeLabel,
 .mermaid-svg svg .edgeLabels {
   background-color: transparent !important;
+}
+
+/* Mobile viewport & touch hygiene (unified responsive shell, < 768px) */
+@media (max-width: 767px) {
+  html,
+  body,
+  #root {
+    overscroll-behavior-y: contain;
+  }
+
+  /* Prevent iOS Safari auto-zoom on form field focus */
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea,
+  select {
+    font-size: max(16px, 1rem);
+  }
+
+  .overflow-y-auto,
+  .overflow-x-auto,
+  .overflow-auto {
+    -webkit-overflow-scrolling: touch;
+  }
 }

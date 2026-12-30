@@ -64,11 +64,11 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
  * Show a desktop notification. Returns false (without throwing) when the
  * API is unsupported, permission is not granted, or the constructor fails.
  */
-export function showAgentNotification(title: string, body: string): boolean {
+export function showAgentNotification(title: string, body: string, tag?: string): boolean {
   if (!isNotificationSupported()) return false;
   if (window.Notification.permission !== "granted") return false;
   try {
-    new window.Notification(title, { body });
+    new window.Notification(title, tag ? { body, tag } : { body });
     return true;
   } catch {
     return false;

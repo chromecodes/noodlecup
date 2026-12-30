@@ -153,8 +153,8 @@ export function DashboardView({
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--background)]">
-      <div className="mx-auto w-full max-w-5xl px-5 py-5">
-        <div className="mb-4 flex items-center justify-between gap-2">
+      <div className="mx-auto w-full max-w-5xl px-4 py-4 md:px-5 md:py-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-lg font-semibold tracking-tight text-[var(--foreground)]">Dashboard</h1>
           <Button variant="default" size="sm" onClick={() => newThread()}>
             <Plus className="h-3.5 w-3.5" />
@@ -233,7 +233,7 @@ export function DashboardView({
                 return (
                   <div
                     key={project.id}
-                    className="group rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)] p-3.5"
+                    className="group min-w-0 rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-raised)] p-3.5"
                   >
                     <div className="flex items-center gap-2">
                       <span className="min-w-0 flex-1 truncate text-sm font-medium text-[var(--foreground)]" title={project.rootPath}>
@@ -258,14 +258,14 @@ export function DashboardView({
                     <div className="mt-1 truncate font-mono text-[11px] text-[var(--muted-foreground)]" title={project.rootPath}>
                       {compactPath(project.rootPath)}
                     </div>
-                    <div className="mt-2.5 flex items-center justify-between gap-2">
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] text-[var(--subtle-foreground)]">
                         {count} {count === 1 ? "thread" : "threads"}
                       </span>
                       <Button
                         variant="ghost"
                         size="xs"
-                        className="opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100"
+                        className="transition focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100"
                         onClick={() => newThread(project.id)}
                         aria-label={`New thread in ${project.name}`}
                       >

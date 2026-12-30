@@ -20,10 +20,15 @@ export interface ActivityRailProps {
   /** Gear button: opens the `settings` module inside the 4-column shell. */
   onOpenSettings: () => void;
   onCustomizeRail: () => void;
+  /** Layout direction: vertical desktop sidebar rail (default) or horizontal mobile bottom dock. */
+  orientation?: "vertical" | "horizontal";
 }
 
 const railButtonClass =
   "relative inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]";
+
+const horizontalRailButtonClass =
+  "relative inline-flex h-11 w-11 min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg transition outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]";
 
 function badgeToneClass(tone: ModuleBadge["tone"]): string {
   switch (tone) {
@@ -61,9 +66,12 @@ export function ActivityRail({
   showBadges = true,
   onOpenSettings,
   onCustomizeRail,
+  orientation = "vertical",
 }: ActivityRailProps) {
   const [overflowOpen, setOverflowOpen] = useState(false);
   const { totalAvailableUpdates } = useHarnessUpdates({ watchGlobal: true });
+  const isHorizontal = orientation === "horizontal";
+  const buttonSizeClass = isHorizontal ? horizontalRailButtonClass : railButtonClass;
 
   const openCustomize = () => {
     setOverflowOpen(false);
@@ -73,23 +81,44 @@ export function ActivityRail({
   return (
     <nav
       aria-label="Activity"
-      className="flex min-h-0 w-full flex-1 flex-col bg-[var(--sidebar)]"
+      className={
+        isHorizontal
+          ? "flex h-[52px] w-full items-center gap-1 bg-[var(--sidebar)] px-2"
+          : "flex min-h-0 w-full flex-1 flex-col bg-[var(--sidebar)]"
+      }
       onContextMenu={(e) => {
         e.preventDefault();
         onCustomizeRail();
       }}
     >
-      {/* Top/middle scrollable customizable module list (order/badges/active indicator unchanged) */}
-      <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto px-1 py-2">
+      {/* Top/middle (or left scrollable in horizontal mode) customizable module list */}
+      <div
+        className={
+          isHorizontal
+            ? "flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+            : "flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto px-1 py-2"
+        }
+      >
         {modules.map((mod, index) => {
           const active = mod.id === activeModuleId;
           const badge = showBadges ? badges[mod.id] : null;
           const Icon = mod.icon;
           return (
-            <div key={mod.id} className="relative flex w-full justify-center">
+            <div
+              key={mod.id}
+              className={
+                isHorizontal
+                  ? "relative flex h-full shrink-0 items-center"
+                  : "relative flex w-full justify-center"
+              }
+            >
               {active ? (
                 <span
-                  className="absolute top-1/2 left-0 h-5 w-0.5 -translate-y-1/2 rounded-full bg-[var(--primary)]"
+                  className={
+                    isHorizontal
+                      ? "absolute bottom-0 left-1/2 h-0.5 w-5 -translate-x-1/2 rounded-full bg-[var(--primary)]"
+                      : "absolute top-1/2 left-0 h-5 w-0.5 -translate-y-1/2 rounded-full bg-[var(--primary)]"
+                  }
                   aria-hidden
                 />
               ) : null}
@@ -100,7 +129,7 @@ export function ActivityRail({
                 aria-current={active ? "page" : undefined}
                 title={`${mod.label} (⌘${index + 1})`}
                 className={cn(
-                  railButtonClass,
+                  buttonSizeClass,
                   active
                     ? "bg-[var(--state-active)] text-[var(--foreground)]"
                     : "text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
@@ -111,7 +140,8 @@ export function ActivityRail({
                   badge.kind === "count" ? (
                     <span
                       className={cn(
-                        "absolute -top-0.5 -right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-0.5 text-[9px] leading-none font-semibold tabular-nums",
+                        "absolute inline-flex h-4 min-w-4 items-center justify-center rounded-full px-0.5 text-[9px] leading-none font-semibold tabular-nums",
+                        isHorizontal ? "top-0.5 right-0.5" : "-top-0.5 -right-0.5",
                         badgeToneClass(badge.tone),
                       )}
                       role="img"
@@ -122,7 +152,11 @@ export function ActivityRail({
                     </span>
                   ) : (
                     <span
-                      className={cn("absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full", badgeToneClass(badge.tone))}
+                      className={cn(
+                        "absolute h-1.5 w-1.5 rounded-full",
+                        isHorizontal ? "top-1.5 right-1.5" : "top-0.5 right-0.5",
+                        badgeToneClass(badge.tone),
+                      )}
                       role="img"
                       aria-label={badge.label}
                       title={badge.label}
@@ -135,11 +169,17 @@ export function ActivityRail({
         })}
       </div>
 
-      {/* Lower utility group: pushed down with mt-auto above a subtle divider;
-          holds ONLY Customize (hidden-module overflow popover + Customize
-          action) and the Settings gear. Profile & Theme live in Settings;
-          the logo lives in the h-11 footer bar below this rail. */}
-      <div className="mt-auto flex shrink-0 flex-col items-center gap-1 border-t border-[var(--border-hairline)] px-1 py-2">
+      {/* Lower (or right-pinned in horizontal mode) utility group: holds ONLY
+          Customize (hidden-module overflow popover + Customize action) and the
+          Settings gear. Profile & Theme live in Settings; the logo lives in
+          the h-11 footer bar below the vertical rail. */}
+      <div
+        className={
+          isHorizontal
+            ? "ml-auto flex shrink-0 items-center gap-1 border-l border-[var(--border-hairline)] pl-1.5"
+            : "mt-auto flex shrink-0 flex-col items-center gap-1 border-t border-[var(--border-hairline)] px-1 py-2"
+        }
+      >
         <Popover
           open={overflowOpen}
           onOpenChange={(next) => setOverflowOpen(next)}
@@ -148,14 +188,19 @@ export function ActivityRail({
             aria-label="Customize sidebar"
             title="Customize sidebar"
             className={cn(
-              railButtonClass,
+              buttonSizeClass,
               "text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
               overflowOpen && "bg-[var(--state-active)] text-[var(--foreground)]",
             )}
           >
             <SlidersHorizontal className="h-4 w-4" aria-hidden />
           </PopoverTrigger>
-          <PopoverContent side="right" align="end" sideOffset={8} className="w-56 p-1">
+          <PopoverContent
+            side={isHorizontal ? "top" : "right"}
+            align="end"
+            sideOffset={8}
+            className="w-56 p-1"
+          >
             {hiddenModules.length > 0 ? (
               <>
                 {hiddenModules.map((mod) => {
@@ -218,7 +263,7 @@ export function ActivityRail({
           }
           aria-current={activeModuleId === "settings" ? "page" : undefined}
           className={cn(
-            railButtonClass,
+            buttonSizeClass,
             activeModuleId === "settings"
               ? "bg-[var(--state-active)] text-[var(--foreground)]"
               : "text-[var(--subtle-foreground)] hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]",
@@ -227,7 +272,10 @@ export function ActivityRail({
           <Settings className="h-4 w-4" aria-hidden />
           {showBadges && totalAvailableUpdates > 0 ? (
             <span
-              className="pointer-events-none absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[var(--warning)] ring-2 ring-[var(--sidebar)]"
+              className={cn(
+                "pointer-events-none absolute h-2 w-2 rounded-full bg-[var(--warning)] ring-2 ring-[var(--sidebar)]",
+                isHorizontal ? "top-2 right-2" : "top-1.5 right-1.5",
+              )}
               aria-hidden="true"
             />
           ) : null}

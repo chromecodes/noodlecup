@@ -1049,7 +1049,7 @@ function LiveAgentBrowser({
           <RefreshCw className={cn("h-3.5 w-3.5", state?.loading && "animate-spin")} />
         </Button>
         <form
-          className="flex min-w-[140px] flex-1"
+          className="flex min-w-[110px] flex-1 overflow-hidden"
           onSubmit={(e) => {
             e.preventDefault();
             submitUrl(draft);
@@ -1060,7 +1060,7 @@ function LiveAgentBrowser({
             onChange={(e) => setDraft(e.target.value)}
             placeholder="example.com or localhost:3000 — opens in the isolated agent browser"
             aria-label="Agent browser URL"
-            className="h-6 flex-1 px-2 font-mono text-[11px]"
+            className="h-6 w-full min-w-0 flex-1 px-2 font-mono text-[11px]"
           />
         </form>
         <ViewportSwitcher mode={viewportMode} onChange={changeViewport} />

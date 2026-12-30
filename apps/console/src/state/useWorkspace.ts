@@ -10,7 +10,12 @@ import type {
   ThreadSettings,
 } from "@noodlecup/domain";
 import { defaultThreadSettings } from "@noodlecup/domain";
-import { api, wsUrl, type HarnessInfo, type ThreadContext } from "../api.js";
+import { api, ApiError, resolveAuthenticatedWsUrl, wsUrl, type HarnessInfo, type ThreadContext } from "../api.js";
+import { shouldUseMobileShell } from "../lib/mobile.js";
+import { postServiceWorkerDismiss, updateAppBadge } from "../lib/mobileApi.js";
+import { isCapacitorNative } from "../lib/mobileConnection.js";
+import { showAgentNotification } from "../lib/notifications.js";
+import { isUnread } from "../lib/sidebar.js";
 import { foldTimeline } from "../lib/timeline.js";
 import {
   DEFAULT_LAZY_RESPONSES,
@@ -32,11 +37,18 @@ import {
 
 export type WsState = "connecting" | "open" | "closed";
 
+export interface UseWorkspaceOptions {
+  /** Invoked when the server closes `/ws` with code 4001 (unauthorized / revoked device). */
+  onUnauthorized?: () => void;
+}
+
 /**
  * Centralized workspace state + WebSocket replay hook for projects, profiles,
  * threads, discoveries, and active thread event streaming.
  */
-export function useWorkspace() {
+export function useWorkspace(options?: UseWorkspaceOptions) {
+  const onUnauthorizedRef = useRef(options?.onUnauthorized);
+  onUnauthorizedRef.current = options?.onUnauthorized;
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [profiles, setProfiles] = useState<ProfileRecord[]>([]);
   const [threads, setThreads] = useState<ThreadRecord[]>([]);
@@ -195,8 +207,9 @@ export function useWorkspace() {
     if (!activeThreadId) return;
     let closed = false;
     let retry: ReturnType<typeof setTimeout> | null = null;
-    const connect = () => {
-      const ws = new WebSocket(wsUrl());
+    const attach = (url: string) => {
+      if (closed) return;
+      const ws = new WebSocket(url);
       wsRef.current = ws;
       setWsState("connecting");
       ws.onopen = () => {
@@ -211,9 +224,34 @@ export function useWorkspace() {
             projectId?: string;
             thread?: ThreadRecord;
             settings?: ThreadSettings;
+            threadId?: string;
+            readAt?: number;
+            title?: string;
+            body?: string;
+            tag?: string;
           };
           if (msg.type === "settings_threads" && msg.settings) {
             setThreadSettings(msg.settings);
+            return;
+          }
+          if (msg.type === "thread_read" && typeof msg.threadId === "string") {
+            const readAt = typeof msg.readAt === "number" ? msg.readAt : Date.now();
+            setThreads((cur) =>
+              cur.map((x) =>
+                x.id === msg.threadId
+                  ? { ...x, lastReadAt: Math.max(x.lastReadAt ?? 0, readAt) }
+                  : x,
+              ),
+            );
+            postServiceWorkerDismiss(msg.tag ?? `noodlecup-thread-${msg.threadId}`);
+            return;
+          }
+          if (msg.type === "notification" && msg.title && msg.body) {
+            if (showAgentNotification(msg.title, msg.body, msg.tag) && msg.tag && ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send(JSON.stringify({ type: "notif_ack", tag: msg.tag }));
+              } catch { /* dropped */ }
+            }
             return;
           }
           if (msg.type === "thread_updated" && msg.thread) {
@@ -242,13 +280,37 @@ export function useWorkspace() {
           }
         } catch { /* ignore malformed frame */ }
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         setWsState("closed");
+        if (ev.code === 4001) {
+          closed = true;
+          onUnauthorizedRef.current?.();
+          return;
+        }
         if (!closed) retry = setTimeout(connect, 1000);
       };
       ws.onerror = () => {
         try { ws.close(); } catch { /* noop */ }
       };
+    };
+    const connect = () => {
+      if (closed) return;
+      if (!isCapacitorNative()) {
+        attach(wsUrl());
+        return;
+      }
+      setWsState("connecting");
+      void resolveAuthenticatedWsUrl()
+        .then((url) => attach(url))
+        .catch((err: unknown) => {
+          setWsState("closed");
+          if (err instanceof ApiError && err.status === 401) {
+            closed = true;
+            onUnauthorizedRef.current?.();
+            return;
+          }
+          if (!closed) retry = setTimeout(connect, 1000);
+        });
     };
     connect();
     return () => {
@@ -257,6 +319,39 @@ export function useWorkspace() {
       try { wsRef.current?.close(); } catch { /* noop */ }
     };
   }, [activeThreadId, refreshAll, refreshThreadContext]);
+
+  // Throttled activity heartbeat for `activeDeviceFirst` notification routing.
+  useEffect(() => {
+    let lastSent = 0;
+    const send = () => {
+      const now = Date.now();
+      if (now - lastSent < 30_000) return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      lastSent = now;
+      try {
+        const channel = shouldUseMobileShell(window.innerWidth, window.location.search)
+          ? "mobile"
+          : "desktop";
+        ws.send(JSON.stringify({ type: "activity", channel }));
+      } catch { /* dropped */ }
+    };
+    window.addEventListener("pointerdown", send, { passive: true });
+    window.addEventListener("keydown", send, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", send);
+      window.removeEventListener("keydown", send);
+    };
+  }, []);
+
+  // Keep the installed PWA app badge synchronized with non-archived unread threads.
+  useEffect(() => {
+    let unreadCount = 0;
+    for (const t of threads) {
+      if (t.archivedAt == null && isUnread(t)) unreadCount += 1;
+    }
+    updateAppBadge(unreadCount);
+  }, [threads]);
 
   // Safety poll for thread status dots in sidebar
   useEffect(() => {

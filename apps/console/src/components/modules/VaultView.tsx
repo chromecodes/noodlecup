@@ -786,7 +786,7 @@ export function VaultWorkspaceHeaderSlot() {
           <span className="truncate text-[13px] text-[var(--muted-foreground)]">· {selectedProjectName}</span>
         ) : null}
         {graph ? (
-          <div className="ml-1 flex items-center gap-1.5">
+          <div className="ml-1 flex flex-wrap items-center gap-1.5">
             <Badge variant="outline">
               {graph.stats.totalFiles} files
             </Badge>
@@ -932,7 +932,7 @@ export function VaultWorkspaceSlot() {
   if (vaultTab === "projects") {
     if (projectCount === 0 || !graphProjectId) {
       return (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center md:px-6">
           <Network className="h-6 w-6 text-[var(--subtle-foreground)]" aria-hidden />
           <p className="text-sm text-[var(--muted-foreground)]">Add a project to visualize its linked file graph.</p>
           <p className="max-w-sm text-xs text-[var(--subtle-foreground)]">
@@ -944,7 +944,7 @@ export function VaultWorkspaceSlot() {
     }
     if (graphError) {
       return (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-4 text-center md:px-6">
           <p className="text-sm text-[var(--destructive-text)]">{graphError}</p>
           <Button variant="secondary" size="sm" onClick={() => void reloadGraph(true)}>
             <RefreshCw className="h-3.5 w-3.5" aria-hidden />
@@ -955,7 +955,7 @@ export function VaultWorkspaceSlot() {
     }
     if (!graph && graphLoading) {
       return (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center md:px-6">
           <RefreshCw className="h-5 w-5 animate-spin text-[var(--subtle-foreground)]" aria-hidden />
           <p className="text-xs text-[var(--muted-foreground)]">Scanning project files and links…</p>
         </div>
@@ -976,7 +976,7 @@ export function VaultWorkspaceSlot() {
 
   if (!file) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center md:px-6">
         <FileText className="h-6 w-6 text-[var(--subtle-foreground)]" aria-hidden />
         <p className="text-sm text-[var(--muted-foreground)]">Select a file in the Module Nav Column to preview it.</p>
         <p className="max-w-sm text-xs text-[var(--subtle-foreground)]">
@@ -1015,7 +1015,7 @@ export function VaultWorkspaceSlot() {
   );
 
   const preview = (
-    <div className="md-body min-h-0 flex-1 overflow-y-auto px-5 py-4">
+    <div className="md-body min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-5 md:py-4">
       <MarkdownRenderer text={draft} />
     </div>
   );
@@ -1023,7 +1023,7 @@ export function VaultWorkspaceSlot() {
   if (mode === "edit") return <div className="flex min-h-0 flex-1 flex-col p-3">{editor}</div>;
   if (mode === "split") {
     return (
-      <div className="grid min-h-0 flex-1 grid-cols-2 divide-x divide-[var(--border-hairline)]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-[var(--border-hairline)] md:grid-cols-2 md:divide-x md:divide-y-0">
         <div className="flex min-h-0 flex-col">{preview}</div>
         <div className="flex min-h-0 flex-col p-3">{editor}</div>
       </div>

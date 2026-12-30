@@ -641,3 +641,64 @@ export const calendarEvents = sqliteTable(
     index("idx_calendar_events_thread").on(t.threadId, t.startAt),
   ],
 );
+
+// ---- Mobile Connect v2 (mobile-connect-blueprint §3, MIGRATION_016_SQL) ----
+
+export const pairedDevices = sqliteTable(
+  "paired_devices",
+  {
+    id: text("id").primaryKey(),
+    actorId: text("actor_id").notNull(),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    scopesJson: text("scopes_json").notNull(),
+    lastSeenAt: integer("last_seen_at"),
+    revokedAt: integer("revoked_at"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [index("idx_paired_devices_actor").on(t.actorId)],
+);
+
+export const pairingTokens = sqliteTable(
+  "pairing_tokens",
+  {
+    id: text("id").primaryKey(),
+    actorId: text("actor_id").notNull(),
+    codeHash: text("code_hash").notNull().unique(),
+    pinHash: text("pin_hash"),
+    expiresAt: integer("expires_at").notNull(),
+    consumedAt: integer("consumed_at"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    index("idx_pairing_tokens_expires").on(t.expiresAt),
+    index("idx_pairing_tokens_pin_hash").on(t.pinHash),
+  ],
+);
+
+export const pushSubscriptions = sqliteTable(
+  "push_subscriptions",
+  {
+    id: text("id").primaryKey(),
+    deviceId: text("device_id")
+      .notNull()
+      .references(() => pairedDevices.id),
+    endpoint: text("endpoint").notNull().unique(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    platform: text("platform"),
+    lastSeenAt: integer("last_seen_at"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [index("idx_push_subscriptions_device").on(t.deviceId)],
+);
+
+export const notificationSettings = sqliteTable("notification_settings", {
+  id: text("id").primaryKey(),
+  defaultLevel: text("default_level").notNull().default("all"),
+  childLevel: text("child_level").notNull().default("input-only"),
+  webEnabled: integer("web_enabled").notNull().default(1),
+  mobileEnabled: integer("mobile_enabled").notNull().default(1),
+  activeDeviceFirst: integer("active_device_first").notNull().default(0),
+  updatedAt: integer("updated_at").notNull(),
+});
