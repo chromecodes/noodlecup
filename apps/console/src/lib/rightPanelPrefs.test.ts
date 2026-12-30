@@ -172,11 +172,12 @@ describe("parseRightPanelState", () => {
         { id: "api", kind: "api", title: "API" },
         { id: "db", kind: "db", title: "DB" },
         { id: "tests", kind: "tests", title: "Tests" },
+        { id: "brainstorm", kind: "brainstorm", title: "Brainstorm" },
         { id: "nope", kind: " hologram", title: "Nope" },
       ],
     });
     const parsed = parseRightPanelState(raw);
-    expect(parsed.tabs.map((t) => t.kind)).toEqual(["files", "logs", "api", "db", "tests"]);
+    expect(parsed.tabs.map((t) => t.kind)).toEqual(["files", "logs", "api", "db", "tests", "brainstorm"]);
     expect(parsed.activeTabId).toBe("files");
   });
 });

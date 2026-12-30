@@ -10,6 +10,7 @@ import {
   Maximize2,
   MessagesSquare,
   Minimize2,
+  PenTool,
   Plus,
   ScrollText,
   Send,
@@ -17,7 +18,8 @@ import {
   X,
 } from "lucide-react";
 import type { GitStatus, ProfileDiscovery, ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
-import type { ThreadContext } from "../api.js";
+import type { BrainstormUpdateEvent, ThreadContext } from "../api.js";
+import type { ThemeMode } from "../lib/prefs.js";
 import type { ModuleContext, NoodlecupModule } from "../modules/types.js";
 import { getModules } from "../modules/registry.js";
 import { cn } from "../lib/cn.js";
@@ -43,6 +45,7 @@ import { InfoTab } from "./panel/InfoTab.js";
 import { LogsTab } from "./panel/LogsTab.js";
 import { ModuleTab } from "./panel/ModuleTab.js";
 import { ParallelChatTab } from "./panel/ParallelChatTab.js";
+import { BrainstormTab } from "./panel/BrainstormTab.js";
 import { SubagentsTab } from "./panel/SubagentsTab.js";
 import { TerminalTab } from "./panel/TerminalTab.js";
 import { TestsTab } from "./panel/TestsTab.js";
@@ -68,6 +71,14 @@ export interface RightPanelDeps {
   fileOpenRequest?: FileOpenRequest | null;
   /** Transient request to navigate the Browser tab to a clicked thread link. */
   browserOpenRequest?: BrowserOpenRequest | null;
+  /** Bumped by the shell on WS `brainstorm_updated` (auto-refreshes BrainstormTab). */
+  brainstormTick: number;
+  /** Last `brainstorm_updated` payload — BrainstormTab pulses on its own board. */
+  lastBrainstormUpdate: BrainstormUpdateEvent | null;
+  /** Shell theme mode — drives the Excalidraw canvas light/dark polarity. */
+  theme: ThemeMode;
+  /** Open the standalone Brainstorm module focused on one board ("Open Full Board"). */
+  openBrainstormBoard?: (boardId: string) => void;
   ensureAllDiscovered: () => void;
   /** Shell creates a fresh thread and opens it in a new chat tab; resolves its id. */
   createParallelThread: () => Promise<string | null>;
@@ -104,6 +115,7 @@ const TAB_ICON: Record<RightPanelTabKind, typeof Info> = {
   chat: MessagesSquare,
   module: Info,
   subagents: GitBranch,
+  brainstorm: PenTool,
   files: Files,
   logs: ScrollText,
   api: Send,
@@ -118,6 +130,7 @@ const KIND_LABEL: Record<Exclude<RightPanelTabKind, "module">, string> = {
   browser: "Browser",
   chat: "Parallel Chat",
   subagents: "Subagents",
+  brainstorm: "Brainstorm",
   files: "Files",
   logs: "Logs",
   api: "API",
@@ -316,6 +329,18 @@ export function RightPanel({
             {...(deps.onOpenUrl ? { onOpenUrl: deps.onOpenUrl } : {})}
           />
         );
+      case "brainstorm":
+        return (
+          <BrainstormTab
+            threadId={deps.thread?.id ?? null}
+            theme={deps.theme}
+            refreshTick={deps.brainstormTick}
+            lastUpdate={deps.lastBrainstormUpdate}
+            {...(deps.openBrainstormBoard ? { onOpenFullBoard: deps.openBrainstormBoard } : {})}
+            onSendToComposer={deps.onInsertComposerText}
+            onError={deps.onError}
+          />
+        );
       case "module":
         return tab.moduleId ? <ModuleTab moduleId={tab.moduleId} moduleContext={moduleContext} /> : null;
       default:
@@ -428,6 +453,10 @@ export function RightPanel({
             <MenuItem onClick={() => addTab("subagents")}>
               <GitBranch className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
               <span>Subagents</span>
+            </MenuItem>
+            <MenuItem onClick={() => addTab("brainstorm")}>
+              <PenTool className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+              <span>Brainstorm</span>
             </MenuItem>
             <MenuSeparator />
             <div className="px-2.5 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">

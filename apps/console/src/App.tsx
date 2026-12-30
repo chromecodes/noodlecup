@@ -266,6 +266,9 @@ export function App() {
   /** Transient request that opens a clicked web link inside the Browser tab. */
   const [browserOpenRequest, setBrowserOpenRequest] = useState<BrowserOpenRequest | null>(null);
   const browserOpenTokenRef = useRef(0);
+  // Dual-surface Brainstorm (blueprint §6): the board the shell wants the
+  // standalone module to focus — set by the thread panel's "Open Full Board".
+  const [brainstormFocusBoardId, setBrainstormFocusBoardId] = useState<string | null>(null);
 
   // --- Per-thread composer draft persistence (blueprint §4.2.1) ---
   // Restore on thread switch, debounced save on change, clear on send. The
@@ -891,6 +894,18 @@ export function App() {
     }
   };
 
+  /** Open the standalone Brainstorm module focused on one board (thread-panel "Open Full Board"). */
+  const openBrainstormBoard = (boardId: string) => {
+    setBrainstormFocusBoardId(boardId);
+    selectModule("brainstorm");
+  };
+
+  /** Shared composer-insertion seam (right panel, modules, brainstorm surfaces). */
+  const insertComposerDraft = useCallback((text: string) => {
+    composerDirtyRef.current = true;
+    setComposer((cur) => (cur.trim().length > 0 ? `${cur}\n\n${text}` : text));
+  }, []);
+
   const handleSelectThread = (id: string) => {
     setComposingNew(false);
     const target = ws.threads.find((t) => t.id === id);
@@ -1404,10 +1419,12 @@ export function App() {
     onGitStatusChange: handleGitStatusChange,
     renderHome: renderStartPage,
     renderChat: renderChatSurface,
-    insertComposerText: (text: string) => {
-      composerDirtyRef.current = true;
-      setComposer((cur) => (cur.trim().length > 0 ? `${cur}\n\n${text}` : text));
-    },
+    insertComposerText: insertComposerDraft,
+    sendToComposer: insertComposerDraft,
+    brainstormTick: ws.brainstormTick,
+    lastBrainstormUpdate: ws.lastBrainstormUpdate,
+    openBrainstormBoard,
+    brainstormFocusBoardId,
     threadSettings: ws.threadSettings,
     onUpdateThreadSettings: ws.updateThreadSettings,
     hasActiveThread: ws.activeThreadId !== null,
@@ -1452,11 +1469,13 @@ export function App() {
     createParallelThread,
     activeModuleId,
     onError: (message) => ws.setError(message),
-    // Browser recipes "Run in chat": append the prompt to the composer draft.
-    onInsertComposerText: (text: string) => {
-      composerDirtyRef.current = true;
-      setComposer((cur) => (cur.trim().length > 0 ? `${cur}\n\n${text}` : text));
-    },
+    // Browser recipes "Run in chat" + Brainstorm "Send to Composer": append
+    // the text to the composer draft (shared seam).
+    onInsertComposerText: insertComposerDraft,
+    brainstormTick: ws.brainstormTick,
+    lastBrainstormUpdate: ws.lastBrainstormUpdate,
+    theme,
+    openBrainstormBoard,
     // Phase T9 D3: Element Picker attaches structured, removable UI chips.
     onAttachUiContextChip: (chip) => {
       setUiChips((cur) => [...cur, { ...chip, id: newTabId() }]);

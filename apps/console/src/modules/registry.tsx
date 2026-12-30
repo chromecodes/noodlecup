@@ -1,4 +1,4 @@
-import { BarChart3, BookOpen, CalendarDays, Gauge, GitBranch, Home, Info, LayoutDashboard, MessageSquare, Settings, StickyNote, Vault } from "lucide-react";
+import { BarChart3, BookOpen, CalendarDays, Gauge, GitBranch, Home, Info, LayoutDashboard, MessageSquare, PenTool, Settings, StickyNote, Vault } from "lucide-react";
 import { parseQuota } from "../api.js";
 import {
   AboutModuleProvider,
@@ -65,6 +65,12 @@ import {
   BenchmarksView,
   BenchmarksWorkspaceHeaderSlot,
 } from "../components/modules/benchmarks/index.js";
+import {
+  BrainstormModuleProvider,
+  BrainstormNav,
+  BrainstormSubActionsSlot,
+  BrainstormWorkspaceSlot,
+} from "../components/modules/brainstorm/index.js";
 import { UsageView } from "../components/modules/UsageView.js";
 import { isRunning, isUnread } from "../lib/sidebar.js";
 import type { ModuleBadge, NoodlecupModule } from "./types.js";
@@ -293,6 +299,30 @@ registerModule({
   workspaceHeader: () => <BenchmarksWorkspaceHeaderSlot />,
   renderWorkspace: () => <BenchmarksView />,
   render: () => <BenchmarksView />,
+});
+
+// Dual-surface Brainstorm module (docs/brainstorm-dual-surface-blueprint.md
+// §6.5): boards grouped by project in the nav, the shared full
+// `<BrainstormSurface />` in the workspace, and a board inspector in Sub
+// Actions. Selection follows the shell's `openBrainstormBoard` focus seam so
+// the thread panel's "Open Full Board" lands on the exact same board.
+registerModule({
+  id: "brainstorm",
+  label: "Brainstorm",
+  description: "Visual boards: wireframes, flowcharts, decisions, and compiled sketches",
+  icon: PenTool,
+  category: "builtin",
+  defaultPinned: true,
+  defaultOrder: 8,
+  removable: true,
+  hasThreadSidebar: false,
+  wrapSlots: (children, ctx) => <BrainstormModuleProvider ctx={ctx}>{children}</BrainstormModuleProvider>,
+  renderNav: () => <BrainstormNav />,
+  navHeader: () => null,
+  workspaceHeader: () => null,
+  renderWorkspace: () => <BrainstormWorkspaceSlot />,
+  renderSubActions: () => <BrainstormSubActionsSlot />,
+  render: () => <BrainstormWorkspaceSlot />,
 });
 
 registerModule({
