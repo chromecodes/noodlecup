@@ -6,6 +6,7 @@ import type { HarnessInfo } from "../../api.js";
 import { cn } from "../../lib/cn.js";
 import { useHarnessUpdates } from "../../state/useHarnessUpdates.js";
 import type { ThemeMode } from "../../lib/prefs.js";
+import type { FocusModePrefs } from "../../lib/focusMode.js";
 import { SettingsPageHeader } from "./SettingsPrimitives.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
@@ -15,6 +16,7 @@ import { AutomationsSection } from "./AutomationsSection.js";
 import { ConnectionsSection } from "./ConnectionsSection.js";
 import { GeneralSection } from "./GeneralSection.js";
 import { HelpSection } from "./HelpSection.js";
+import { IntegrationsSection } from "./IntegrationsSection.js";
 import { KeyboardSection } from "./KeyboardSection.js";
 import { ProfileSection } from "./ProfileSection.js";
 import { MemorySection } from "./MemorySection.js";
@@ -70,6 +72,9 @@ export interface SettingsSectionContentProps {
   onToggleTheme: () => void;
   /** Set a theme mode directly (Appearance 4-card selector). */
   onSetTheme?: (mode: ThemeMode) => void;
+  /** Focus Mode preferences and updater (Settings → Appearance). */
+  focusMode?: FocusModePrefs;
+  onChangeFocusMode?: (next: FocusModePrefs) => void;
   /** Jump to another section (used by Profile → Providers / Appearance). */
   onNavigate?: (section: SettingsSectionId) => void;
   /** P1 seam: live per-profile discoveries (Providers catalog); undefined → lazy fetch. */
@@ -94,6 +99,7 @@ const FULL_WIDTH_SECTIONS: readonly SettingsSectionId[] = ["providers"];
 /** List-heavy sections that read better in a wider (but still bounded) column. */
 const WIDE_SECTIONS: readonly SettingsSectionId[] = [
   "threads",
+  "integrations",
   "tools",
   "plugins",
   "secrets",
@@ -150,6 +156,8 @@ function renderSettingsSection(props: SettingsSectionContentProps): ReactNode {
           onDiscoveryUpdated={props.onDiscoveryUpdated}
         />
       );
+    case "integrations":
+      return <IntegrationsSection onNavigate={props.onNavigate} />;
     case "tools":
       return <ToolsSection />;
     case "plugins":
@@ -174,6 +182,8 @@ function renderSettingsSection(props: SettingsSectionContentProps): ReactNode {
           theme={props.theme}
           onToggleTheme={props.onToggleTheme}
           {...(props.onSetTheme ? { onSetTheme: props.onSetTheme } : {})}
+          {...(props.focusMode ? { focusMode: props.focusMode } : {})}
+          {...(props.onChangeFocusMode ? { onChangeFocusMode: props.onChangeFocusMode } : {})}
         />
       );
     case "keyboard":

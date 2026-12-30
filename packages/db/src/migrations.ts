@@ -655,11 +655,51 @@ CREATE INDEX IF NOT EXISTS idx_threads_visibility ON threads(visibility);
 `;
 
 /**
- * Mobile Connect v2: revocable paired devices, single-use hashed pairing
- * tokens, Web Push subscriptions, and singleton notification settings.
+ * App Connect MCP OAuth metadata columns index (app-connect-mcp-blueprint §4.1).
+ * Columns (`oauth_issuer`, `oauth_registration_url`, `oauth_revocation_url`,
+ * `oauth_resource_url`, `oauth_last_error`, `oauth_last_tested_at`,
+ * `last_tool_count`) are ensured idempotently via `ensureMcpServerColumns`
+ * in `client.ts`. Non-secret metadata only — zero tokens in SQLite.
  * Append-only: MIGRATION_001_SQL..015_SQL are never rewritten.
  */
 export const MIGRATION_016_SQL = `
+CREATE INDEX IF NOT EXISTS idx_mcp_servers_oauth_connected ON mcp_servers(oauth_connected);
+`;
+
+/**
+ * Endpoint health monitors (priority-dev-tools blueprint D3). Honest
+ * last-check result columns stay NULL until the first check actually ran —
+ * never fabricated. Non-secret metadata only. Append-only:
+ * MIGRATION_001_SQL..016_SQL are never rewritten.
+ */
+export const MIGRATION_017_SQL = `
+CREATE TABLE IF NOT EXISTS health_monitors (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  project_id TEXT,
+  name TEXT NOT NULL,
+  url TEXT NOT NULL,
+  expected_status INTEGER NOT NULL DEFAULT 200,
+  interval_ms INTEGER NOT NULL DEFAULT 60000,
+  timeout_ms INTEGER NOT NULL DEFAULT 10000,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  last_status INTEGER,
+  last_latency_ms INTEGER,
+  last_ok INTEGER,
+  last_error TEXT,
+  last_checked_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_health_monitors_due ON health_monitors(enabled, last_checked_at);
+`;
+
+/**
+ * Mobile Connect v2: revocable paired devices, single-use hashed pairing
+ * tokens, Web Push subscriptions, and singleton notification settings.
+ * Append-only: MIGRATION_001_SQL..017_SQL are never rewritten.
+ */
+export const MIGRATION_018_SQL = `
 CREATE TABLE IF NOT EXISTS paired_devices (
   id TEXT PRIMARY KEY,
   actor_id TEXT NOT NULL,

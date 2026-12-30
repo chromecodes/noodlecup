@@ -34,9 +34,53 @@ export interface McpServerExtendedFields {
   oauthAuthUrl: string | null;
   oauthTokenUrl: string | null;
   oauthConnected: boolean;
+  oauthIssuer: string | null;
+  oauthRegistrationUrl: string | null;
+  oauthRevocationUrl: string | null;
+  oauthResourceUrl: string | null;
+  oauthLastError: string | null;
+  oauthLastTestedAt: number | null;
+  lastToolCount: number | null;
   /** `null` = all tools allowed; array = explicit allowlist. */
   allowedTools: string[] | null;
   deniedTools: string[];
+}
+
+export type McpAuthKind = "oauth_auto" | "oauth_manual" | "api_key" | "local_creds" | "none";
+
+export type McpOauthHealthState =
+  | "not_connected"
+  | "configured"
+  | "connected"
+  | "expiring_soon"
+  | "expired"
+  | "needs_reauth";
+
+export interface McpOauthHealthSnapshot {
+  state: McpOauthHealthState;
+  expiresAt: number | null;
+  hasRefreshToken: boolean;
+  scopes: string[];
+  lastError: string | null;
+  lastToolCount: number | null;
+  lastTestedAt: number | null;
+}
+
+export interface McpOauthDiscoverResult {
+  ok: true;
+  server: McpServerRecordExtended;
+  supportsDcr: boolean;
+  registeredClient: boolean;
+  requiresClientId: boolean;
+  scopesSupported: string[];
+  dcrError: string | null;
+}
+
+export interface McpOauthStartResult {
+  authUrl: string;
+  state: string;
+  discovered?: boolean;
+  registeredClient?: boolean;
 }
 
 /** Convenience alias: a server record as Track A returns it (extended fields optional). */
@@ -59,6 +103,13 @@ export interface McpServerPatchExtended {
   oauthAuthUrl?: string | null;
   oauthTokenUrl?: string | null;
   oauthConnected?: boolean;
+  oauthIssuer?: string | null;
+  oauthRegistrationUrl?: string | null;
+  oauthRevocationUrl?: string | null;
+  oauthResourceUrl?: string | null;
+  oauthLastError?: string | null;
+  oauthLastTestedAt?: number | null;
+  lastToolCount?: number | null;
   allowedTools?: string[] | null;
   deniedTools?: string[];
 }
@@ -82,6 +133,9 @@ export interface McpPresetRecord {
   envNames: string[];
   headerNames: string[];
   docsUrl: string | null;
+  authKind?: McpAuthKind;
+  oauthScopes?: string[];
+  oauthNotes?: string | null;
 }
 
 /** Structural MCP server candidate parsed from a host CLI config (Track A §2.1 item 3). */

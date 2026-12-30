@@ -33,8 +33,8 @@ describe("mobile connect v2 migration + repositories", () => {
     const migrations = db2
       .prepare(`SELECT version FROM schema_migrations ORDER BY version ASC`)
       .all() as Array<{ version: string }>;
-    expect(migrations.map((m) => m.version)).toContain("016");
-    expect(MIGRATION_VERSIONS).toContain("016");
+    expect(migrations.map((m) => m.version)).toContain("018");
+    expect(MIGRATION_VERSIONS).toContain("018");
 
     for (const table of [
       "paired_devices",
@@ -46,7 +46,7 @@ describe("mobile connect v2 migration + repositories", () => {
     }
 
     const status = getDbStatus(db2, dbPath);
-    expect(status.appliedMigrations).toContain("016");
+    expect(status.appliedMigrations).toContain("018");
     expect(status.tableCounts.paired_devices).toBe(0);
     expect(status.tableCounts.pairing_tokens).toBe(0);
     expect(status.tableCounts.push_subscriptions).toBe(0);

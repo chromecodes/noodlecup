@@ -63,6 +63,8 @@ import { InfraTools } from "./infra-tools.js";
 import { TestRunService } from "./test-runs.js";
 import { ProcessMonitor } from "./process-monitor.js";
 import { TerminalManager } from "./terminal-manager.js";
+import { runPerfSmoke, measureBundleSizes } from "./perf-smoke.js";
+import { HealthMonitorService } from "./health-monitor.js";
 
 export { parseCheckErrors, isAllowedHttpTarget, isAllowedHttpTargetWithOrigins, redactValues };
 
@@ -636,6 +638,63 @@ const DEVTOOLS_TOOL_DEFINITIONS = [
     },
   },
   {
+    name: "perf_smoke",
+    description: "Benchmark a loopback (or explicitly allowlisted) URL with bounded HTTP requests (1..50, concurrency<=10): honest completed/failed counts, min/p50/p95/max/avg latency ms, and status counts. Persists a kind=perf test run when the run service is present.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        requests: { type: "integer", minimum: 1, maximum: 50 },
+        concurrency: { type: "integer", minimum: 1, maximum: 10 },
+        timeoutMs: { type: "integer", minimum: 500, maximum: 15000 },
+        method: { type: "string", enum: ["GET", "HEAD"] },
+        allowedOrigins: { type: "array", items: { type: "string" } },
+        projectId: { type: "string" },
+        threadId: { type: "string" },
+      },
+      required: ["url"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "bundle_size_check",
+    description: "Measure real raw + gzip(level 6) bytes of a built dist/ directory (bounded, traversal-safe) with optional exact byte deltas vs a previous baseline snapshot. Persists a kind=perf test run when the run service is present.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        dir: { type: "string" },
+        baselinePath: { type: "string" },
+        projectId: { type: "string" },
+        threadId: { type: "string" },
+      },
+      required: ["dir"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "health_monitors_list",
+    description: "List configured endpoint health monitors with their honest last status, latency, and error (null fields mean never checked).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "health_check_now",
+    description: "Run one immediate health check for a configured monitor (same SSRF/allowlist rules as http_request) and return the updated record with the real result.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "graph_overview",
     description: "GraphRAG overview of a project's real file-dependency and markdown-link graph (gitignore, package/lockfiles, and Python venvs excluded): node/edge counts, communities/clusters, and top hub files by degree.",
     inputSchema: {
@@ -763,6 +822,8 @@ export interface DevtoolsMcpContext {
   testRunService?: TestRunService;
   processMonitor?: ProcessMonitor;
   terminals?: TerminalManager;
+  /** Optional health monitor service for `health_check_now` (uptime blueprint D3). */
+  healthMonitor?: HealthMonitorService;
   /** Optional default project/thread/actor binding for context-aware tools. */
   projectId?: string;
   threadId?: string;
@@ -1831,6 +1892,88 @@ export class DevtoolsMcpHandler {
         );
         return { ok: true, deleted: delId, scheduleCancelled };
       }
+      case "perf_smoke": {
+        const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+        if (!rawUrl) throw new Error('perf_smoke requires "url"');
+        const allowedOrigins = Array.isArray(args.allowedOrigins)
+          ? args.allowedOrigins.filter((o): o is string => typeof o === "string")
+          : undefined;
+        const result = await runPerfSmoke({
+          url: rawUrl,
+          ...(typeof args.requests === "number" ? { requests: args.requests } : {}),
+          ...(typeof args.concurrency === "number" ? { concurrency: args.concurrency } : {}),
+          ...(typeof args.timeoutMs === "number" ? { timeoutMs: args.timeoutMs } : {}),
+          ...(args.method === "HEAD" ? { method: "HEAD" as const } : {}),
+          ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
+        });
+        const okRun = result.completed > 0 && result.failed === 0;
+        if (this.ctx.testRunService) {
+          const projectId =
+            typeof args.projectId === "string" && args.projectId.trim()
+              ? args.projectId.trim()
+              : (this.ctx.projectId ?? null);
+          const threadId =
+            typeof args.threadId === "string" && args.threadId.trim()
+              ? args.threadId.trim()
+              : (this.ctx.threadId ?? null);
+          this.ctx.testRunService.record({
+            projectId,
+            threadId,
+            kind: "perf",
+            status: okRun ? "passed" : "failed",
+            summary: { benchmark: "perf_smoke", ...result },
+            durationMs: result.durationMs,
+          });
+        }
+        return { ok: okRun, ...result };
+      }
+      case "bundle_size_check": {
+        const rawDir = typeof args.dir === "string" ? args.dir.trim() : "";
+        if (!rawDir) throw new Error('bundle_size_check requires "dir"');
+        const dir = resolve(this.ctx.defaultCwd ?? process.cwd(), rawDir);
+        const result = measureBundleSizes(dir, {
+          ...(typeof args.baselinePath === "string" && args.baselinePath.trim()
+            ? { baselinePath: args.baselinePath.trim() }
+            : {}),
+        });
+        if (this.ctx.testRunService) {
+          const projectId =
+            typeof args.projectId === "string" && args.projectId.trim()
+              ? args.projectId.trim()
+              : (this.ctx.projectId ?? null);
+          const threadId =
+            typeof args.threadId === "string" && args.threadId.trim()
+              ? args.threadId.trim()
+              : (this.ctx.threadId ?? null);
+          this.ctx.testRunService.record({
+            projectId,
+            threadId,
+            kind: "perf",
+            status: "passed",
+            summary: { benchmark: "bundle_size_check", ...result },
+            durationMs: 0,
+          });
+        }
+        return { ok: true, ...result };
+      }
+      case "health_monitors_list": {
+        const projectId = typeof args.projectId === "string" && args.projectId.trim()
+          ? args.projectId.trim()
+          : undefined;
+        const monitors = this.ctx.repos.healthMonitors.list({
+          ...(projectId !== undefined ? { projectId } : {}),
+        });
+        return { ok: true, monitors, count: monitors.length };
+      }
+      case "health_check_now": {
+        if (!this.ctx.healthMonitor) {
+          throw new Error("Health monitor service is not available");
+        }
+        const id = typeof args.id === "string" ? args.id.trim() : "";
+        if (!id) throw new Error('health_check_now requires "id"');
+        const monitor = await this.ctx.healthMonitor.checkNow(id);
+        return { ok: true, monitor };
+      }
       case "graph_overview":
       case "graph_context": {
         const requestedProjectId = typeof args.projectId === "string" && args.projectId.trim()
@@ -2010,6 +2153,8 @@ async function main(): Promise<void> {
   const secretStore = await createSecretStore({ homeDir: home });
   const serviceManager = new ServiceManager({ repos });
   const scheduler = new Scheduler({ repos });
+  // Check-only service instance (scheduler never started in stdio mode).
+  const healthMonitor = new HealthMonitorService({ repos });
   try {
     await serveDevtoolsMcpStdio({
       repos,
@@ -2020,6 +2165,7 @@ async function main(): Promise<void> {
         secretStore,
         serviceManager,
         scheduler,
+        healthMonitor,
         ...(threadId ? { threadId } : {}),
       },
     });

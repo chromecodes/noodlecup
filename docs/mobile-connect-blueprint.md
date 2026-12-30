@@ -2,7 +2,7 @@
 
 > Status: **Active blueprint — building on branch `mobile-connect-v2` (from `main` `44cc2d3`).**
 > Historical refs preserved untouched (do **not** merge/push unless instructed): `mobile` (`c2cf985`), `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` (`e4d1c47`).
-> Supersedes the Dec 20 v3 blueprint by reconciling onto current `main` (`MIGRATION_001..015`, `http-guards.ts`, `MeshCard` / Headscale, `staticDir`, modular Settings, and strict 3-tone OKLCH zinc UI tokens).
+> Supersedes the Dec 20 v3 blueprint by reconciling onto current `main` (`MIGRATION_001..017`, `http-guards.ts`, `MeshCard` / Headscale, `staticDir`, modular Settings, 22-theme registry, Focus Mode, and strict 3-tone OKLCH zinc UI tokens).
 
 ---
 
@@ -35,16 +35,16 @@ Supervise and drive Noodlecup from a phone while developing inside Noodlecup —
 
 ---
 
-## 3. Data Model (`packages/db` — `MIGRATION_016_SQL`)
+## 3. Data Model (`packages/db` — `MIGRATION_018_SQL`)
 
-Append-only. `MIGRATION_001_SQL..015_SQL` are never rewritten. `threads.last_read_at`, `threads.notification_level`, and `schema_migrations` already exist on `main`.
+Append-only. `MIGRATION_001_SQL..017_SQL` are never rewritten. `threads.last_read_at`, `threads.notification_level`, and `schema_migrations` already exist on `main`.
 
 - **`paired_devices`**: `id PK`, `actor_id`, `name`, `token_hash UNIQUE` (SHA-256 hex), `scopes_json` (`["chat","permissions","cancel"]`), `last_seen_at`, `revoked_at`, `created_at`.
 - **`pairing_tokens`**: `id PK`, `actor_id`, `code_hash UNIQUE` (SHA-256 of ≥128-bit QR secret), `pin_hash` (SHA-256 of 6-digit PIN), `expires_at`, `consumed_at`, `created_at`.
 - **`push_subscriptions`**: `id PK`, `device_id FK → paired_devices(id)`, `endpoint UNIQUE`, `p256dh`, `auth`, `platform`, `last_seen_at`, `created_at`.
 - **`notification_settings`** (singleton `id = 'default'`): `id PK`, `default_level` (`all`), `child_level` (`input-only`), `web_enabled` (`1`), `mobile_enabled` (`1`), `active_device_first` (`0`), `updated_at`.
 
-Zero SQL outside `packages/db/`. Register tables in `DB_STATUS_TABLE_ALLOWLIST` (`maintenance.ts`) and `"016"` in `MIGRATION_VERSIONS` (`client.ts`).
+Zero SQL outside `packages/db/`. Register tables in `DB_STATUS_TABLE_ALLOWLIST` (`maintenance.ts`) and `"018"` in `MIGRATION_VERSIONS` (`client.ts`).
 
 ---
 

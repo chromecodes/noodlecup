@@ -10,6 +10,9 @@ import type {
   McpServerCreateInput,
   McpServerPatchExtended,
   McpServerPatchInput,
+  McpOauthHealthSnapshot,
+  McpOauthDiscoverResult,
+  McpOauthStartResult,
   McpExposeRotateResult,
   McpExposeStatus,
   McpImportCandidate,
@@ -62,6 +65,11 @@ import type {
   TestRunRecord,
   ThreadMcpOverrideInput,
   ThreadMcpOverrideRow,
+  PerfSmokeInput,
+  PerfSmokeResult,
+  BundleSizeInput,
+  BundleSizeResult,
+  TestRunWithResult,
 } from "./lib/phaseT9Types.js";
 import type {
   SessionImportItem,
@@ -110,6 +118,9 @@ import type {
   ProjectGitInfo,
   ProjectGitPrs,
   ProjectGitBranches,
+  HealthMonitorRecord,
+  CreateHealthMonitorInput,
+  PatchHealthMonitorInput,
   PatchCalendarEventInput,
   ProjectGraph,
   ProjectGraphContext,
@@ -650,8 +661,36 @@ export const api = {
   rotateMcpExposeToken: () => req<McpExposeRotateResult>("POST", "/api/mcp/expose/rotate-token", {}),
   /** Updates OAuth metadata / tests the stored token ref for one server. */
   updateMcpOauthStatus: (id: string, body: McpServerPatchExtended) =>
-    req<McpServerRecordExtended>("POST", `/api/mcp/servers/${encodeURIComponent(id)}/oauth/status`, body),
-  /** Clears `mcp:<id>:oauth:*` secrets and marks the server disconnected. */
+    req<McpServerRecordExtended & { health?: McpOauthHealthSnapshot }>(
+      "POST",
+      `/api/mcp/servers/${encodeURIComponent(id)}/oauth/status`,
+      body,
+    ),
+  /** Auto-discovers RFC 9728 / RFC 8414 OAuth metadata (and runs DCR when available). */
+  discoverMcpOauth: (id: string, body: { registerClient?: boolean } = {}) =>
+    req<McpOauthDiscoverResult>(
+      "POST",
+      `/api/mcp/servers/${encodeURIComponent(id)}/oauth/discover`,
+      body,
+    ),
+  /** Starts OAuth 2.0 PKCE flow (auto-discovering / registering when possible). */
+  startMcpOauth: (id: string) =>
+    req<McpOauthStartResult>(
+      "POST",
+      `/api/mcp/servers/${encodeURIComponent(id)}/oauth/start`,
+      {},
+    ),
+  /** Returns non-secret OAuth health snapshot (state, expiry, scopes, last error). */
+  getMcpOauthHealth: (id: string) =>
+    optionalReq<McpOauthHealthSnapshot>("GET", `/api/mcp/servers/${encodeURIComponent(id)}/oauth/health`),
+  /** Forces a refresh-token exchange for an OAuth-connected HTTP MCP server. */
+  refreshMcpOauth: (id: string) =>
+    req<{ ok: true; server: McpServerRecordExtended; health: McpOauthHealthSnapshot }>(
+      "POST",
+      `/api/mcp/servers/${encodeURIComponent(id)}/oauth/refresh`,
+      {},
+    ),
+  /** Clears `mcp:<id>:oauth:*` secrets (with best-effort RFC 7009 revoke) and disconnects. */
   disconnectMcpOauth: (id: string) =>
     req<void>("DELETE", `/api/mcp/servers/${encodeURIComponent(id)}/oauth`),
 
@@ -699,6 +738,18 @@ export const api = {
   /** Real probe; Postgres/MySQL report `driver_not_installed` honestly when the driver is missing. */
   testDbConnection: (id: string) =>
     req<DbTestResult>("POST", `/api/connections/databases/${encodeURIComponent(id)}/test`, {}),
+
+  // ---- Priority dev tools: endpoint health monitors ----
+  listHealthMonitors: () => optionalReq<HealthMonitorRecord[]>("GET", "/api/health-monitors"),
+  createHealthMonitor: (b: CreateHealthMonitorInput) =>
+    req<HealthMonitorRecord>("POST", "/api/health-monitors", b),
+  patchHealthMonitor: (id: string, b: PatchHealthMonitorInput) =>
+    req<HealthMonitorRecord>("PATCH", `/api/health-monitors/${encodeURIComponent(id)}`, b),
+  deleteHealthMonitor: (id: string) =>
+    req<void>("DELETE", `/api/health-monitors/${encodeURIComponent(id)}`),
+  /** One immediate real check; the record's last_* fields update honestly. */
+  checkHealthMonitorNow: (id: string) =>
+    req<HealthMonitorRecord>("POST", `/api/health-monitors/${encodeURIComponent(id)}/check`, {}),
 
   // ---- Phase T4–T7: Managed local services ----
   listServices: () => optionalReq<ServiceInstanceRecord[]>("GET", "/api/services"),
@@ -1031,6 +1082,12 @@ export const api = {
   /** Re-run endpoint degrades to a calm notice while unavailable. */
   runTestRun: (b: TestRunInput) =>
     optionalReq<TestRunRecord>("POST", "/api/test-runs/run", b),
+  /** Bounded HTTP benchmark against a loopback/allowlisted URL (honest stats). */
+  runPerfSmoke: (b: PerfSmokeInput) =>
+    req<TestRunWithResult>("POST", "/api/test-runs/perf-smoke", b),
+  /** Real raw + gzip bytes of a project-contained dist dir (deltas vs baseline). */
+  checkBundleSize: (b: BundleSizeInput) =>
+    req<TestRunWithResult>("POST", "/api/test-runs/bundle-size", b),
 
   // ---- Read-only DB explorer (DbTab) ----
   listDbTables: (id: string) =>

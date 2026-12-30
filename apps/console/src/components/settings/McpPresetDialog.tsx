@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ExternalLink, Globe, Loader2, Terminal, Wrench } from "lucide-react";
+import { ExternalLink, Globe, Loader2, Terminal } from "lucide-react";
+import { IntegrationIcon } from "../IntegrationIcon.js";
 import { api } from "../../api.js";
 import type { McpPresetRecord } from "../../lib/connectionsTypes.js";
 import {
@@ -7,6 +8,7 @@ import {
   PRESET_CATEGORY_FILTERS,
   type PresetCategoryFilter,
 } from "../../lib/mcpPresets.js";
+import { describePresetAuth } from "../../lib/mcpOauthUi.js";
 import { cn } from "../../lib/cn.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
@@ -108,13 +110,15 @@ export function McpPresetDialog({ open, onOpenChange, onPick }: McpPresetDialogP
           <div className="max-h-[60vh] space-y-2 overflow-y-auto pr-1">
             {visiblePresets.map((preset) => {
               const TransportIcon = preset.transport === "http" ? Globe : Terminal;
+              const authMeta = describePresetAuth(preset);
               return (
                 <Card key={preset.id} className="p-3 transition hover:bg-[var(--state-hover)]">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Wrench className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" aria-hidden="true" />
+                        <IntegrationIcon id={preset.id} name={preset.name} size="sm" />
                         <span className="text-sm font-medium text-[var(--foreground)]">{preset.name}</span>
+                        <Badge variant={authMeta.variant}>{authMeta.label}</Badge>
                         <Badge variant="outline" className="font-mono">
                           <TransportIcon className="h-3 w-3" aria-hidden="true" />
                           <span>{preset.transport}</span>

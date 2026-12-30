@@ -50,6 +50,8 @@ export interface FourColumnShellProps {
   layout: ModuleShellLayout;
   /** Persist a layout patch for the active module. */
   onLayoutChange: (patch: Partial<ModuleShellLayout>) => void;
+  /** Focus Mode: optionally hide the 48px Module Column / Activity Rail. */
+  hideModuleColumn?: boolean;
   /** Module Nav Column resize border is locked (width frozen). */
   navLocked?: boolean;
   /** Module Sub Actions Column resize border is locked (width frozen). */
@@ -95,6 +97,7 @@ export function FourColumnShell({
   subActionsFooter,
   layout,
   onLayoutChange,
+  hideModuleColumn = false,
   navLocked,
   subActionsLocked,
   onToggleNavLock,
@@ -211,27 +214,27 @@ export function FourColumnShell({
 
   return (
     <div className="flex h-full min-w-0 flex-1 text-[var(--foreground)]">
-      {/* 1 · Module Column — fixed 48px, always visible. The border-r lives on
-          the <section> itself so header, body, and footer share ONE crisp
-          vertical seam with the adjacent column. */}
-      <section
-        data-slot={SHELL_SLOTS.moduleColumn}
-        data-column={SHELL_COLUMN_NAMES.moduleColumn}
-        aria-label={SHELL_COLUMN_NAMES.moduleColumn}
-        className="flex shrink-0 flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar)]"
-        style={{ width: MODULE_COLUMN_WIDTH }}
-      >
-        {/* Always rendered (h-10) so the Module Column top bar aligns with every other column. */}
-        <ColumnHeader label="Module Column top bar" className="justify-center px-1.5">
-          {moduleColumnHeader}
-        </ColumnHeader>
-        <div className="flex min-h-0 flex-1 flex-col">{moduleColumn}</div>
-        {/* alwaysShow: the logo-only footer bar keeps the bottom seam unbroken;
-            centered with tight padding so the 32px mark sits in the 48px column. */}
-        <ColumnFooter label="Module Column footer bar" alwaysShow className="justify-center px-1.5">
-          {moduleColumnFooter}
-        </ColumnFooter>
-      </section>
+      {/* 1 · Module Column — fixed 48px (hidden only during Focus Mode). */}
+      {!hideModuleColumn ? (
+        <section
+          data-slot={SHELL_SLOTS.moduleColumn}
+          data-column={SHELL_COLUMN_NAMES.moduleColumn}
+          aria-label={SHELL_COLUMN_NAMES.moduleColumn}
+          className="flex shrink-0 flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar)]"
+          style={{ width: MODULE_COLUMN_WIDTH }}
+        >
+          {/* Always rendered (h-10) so the Module Column top bar aligns with every other column. */}
+          <ColumnHeader label="Module Column top bar" className="justify-center px-1.5">
+            {moduleColumnHeader}
+          </ColumnHeader>
+          <div className="flex min-h-0 flex-1 flex-col">{moduleColumn}</div>
+          {/* alwaysShow: the logo-only footer bar keeps the bottom seam unbroken;
+              centered with tight padding so the 32px mark sits in the 48px column. */}
+          <ColumnFooter label="Module Column footer bar" alwaysShow className="justify-center px-1.5">
+            {moduleColumnFooter}
+          </ColumnFooter>
+        </section>
+      ) : null}
 
       {/* 2 · Module Nav Column — Ctrl/Cmd+B, drag-resizable, shared unlocked width */}
       {showNav ? (

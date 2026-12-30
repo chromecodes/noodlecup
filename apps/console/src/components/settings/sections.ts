@@ -1,4 +1,5 @@
 import {
+  Blocks,
   BookOpen,
   Cable,
   CalendarClock,
@@ -25,6 +26,7 @@ export type SettingsSectionId =
   | "threads"
   | "profile"
   | "providers"
+  | "integrations"
   | "tools"
   | "plugins"
   | "secrets"
@@ -106,6 +108,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: "Providers",
     description: "Provider profiles, API keys, default models, and quotas.",
     icon: KeyRound,
+    group: "agents",
+  },
+  {
+    id: "integrations",
+    label: "Integrations",
+    description: "Connect Notion, Obsidian, Google Calendar, Gmail, Drive, Outlook, Slack, Linear, Figma, Stripe, and more.",
+    icon: Blocks,
     group: "agents",
   },
   {

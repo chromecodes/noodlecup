@@ -499,3 +499,79 @@ export interface ProcessOutputResult {
   lines: string[];
   error?: string | null;
 }
+// ---------------------------------------------------------------------------
+// Priority dev tools — perf smoke & bundle size (priority-dev-tools blueprint)
+// ---------------------------------------------------------------------------
+
+/** Result of `POST /api/test-runs/perf-smoke` — every stat is a real measurement. */
+export interface PerfSmokeResult {
+  url: string;
+  method: string;
+  requested: number;
+  completed: number;
+  failed: number;
+  errorRate: number;
+  minMs: number | null;
+  p50Ms: number | null;
+  p95Ms: number | null;
+  maxMs: number | null;
+  avgMs: number | null;
+  statusCounts: Record<string, number>;
+  latenciesMs: number[];
+  errors: string[];
+  durationMs: number;
+}
+
+export interface BundleExtensionBucket {
+  extension: string;
+  files: number;
+  bytes: number;
+  gzipBytes: number;
+}
+
+export interface BundleSizeDelta {
+  extension: string;
+  previousBytes: number | null;
+  currentBytes: number;
+  deltaBytes: number | null;
+  deltaPct: number | null;
+}
+
+/** Result of `POST /api/test-runs/bundle-size` — real raw + gzip level-6 bytes. */
+export interface BundleSizeResult {
+  dir: string;
+  fileCount: number;
+  totalBytes: number;
+  totalGzipBytes: number;
+  byExtension: BundleExtensionBucket[];
+  truncated: boolean;
+  gzipSkippedCount: number;
+  measuredAt: number;
+  baseline: { path: string; measuredAt: number } | null;
+  deltas: BundleSizeDelta[];
+  totalDelta: BundleSizeDelta | null;
+}
+
+/** Wrapper responses (run record + result) used by both new endpoints. */
+export interface TestRunWithResult {
+  run: TestRunRecord;
+  result: PerfSmokeResult | BundleSizeResult;
+}
+
+export interface PerfSmokeInput {
+  url: string;
+  requests?: number;
+  concurrency?: number;
+  timeoutMs?: number;
+  method?: "GET" | "HEAD";
+  allowedOrigins?: string[];
+  projectId?: string | null;
+  threadId?: string | null;
+}
+
+export interface BundleSizeInput {
+  projectId: string;
+  dir: string;
+  baselinePath?: string;
+  threadId?: string | null;
+}

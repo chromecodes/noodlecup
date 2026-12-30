@@ -285,6 +285,13 @@ export const mcpServers = sqliteTable("mcp_servers", {
   oauthAuthUrl: text("oauth_auth_url"),
   oauthTokenUrl: text("oauth_token_url"),
   oauthConnected: integer("oauth_connected").notNull().default(0),
+  oauthIssuer: text("oauth_issuer"),
+  oauthRegistrationUrl: text("oauth_registration_url"),
+  oauthRevocationUrl: text("oauth_revocation_url"),
+  oauthResourceUrl: text("oauth_resource_url"),
+  oauthLastError: text("oauth_last_error"),
+  oauthLastTestedAt: integer("oauth_last_tested_at"),
+  lastToolCount: integer("last_tool_count"),
   allowedToolsJson: text("allowed_tools_json"),
   deniedToolsJson: text("denied_tools_json").notNull().default("[]"),
   createdAt: integer("created_at").notNull(),
@@ -642,7 +649,33 @@ export const calendarEvents = sqliteTable(
   ],
 );
 
-// ---- Mobile Connect v2 (mobile-connect-blueprint §3, MIGRATION_016_SQL) ----
+// ---- Endpoint health monitors (priority-dev-tools blueprint D3) ----
+
+export const healthMonitors = sqliteTable(
+  "health_monitors",
+  {
+    id: text("id").primaryKey(),
+    actorId: text("actor_id").notNull(),
+    projectId: text("project_id"),
+    name: text("name").notNull(),
+    url: text("url").notNull(),
+    expectedStatus: integer("expected_status").notNull().default(200),
+    intervalMs: integer("interval_ms").notNull().default(60_000),
+    timeoutMs: integer("timeout_ms").notNull().default(10_000),
+    enabled: integer("enabled").notNull().default(1),
+    /** NULL until the first real check ran — honest "not checked yet". */
+    lastStatus: integer("last_status"),
+    lastLatencyMs: integer("last_latency_ms"),
+    lastOk: integer("last_ok"),
+    lastError: text("last_error"),
+    lastCheckedAt: integer("last_checked_at"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [index("idx_health_monitors_due").on(t.enabled, t.lastCheckedAt)],
+);
+
+// ---- Mobile Connect v2 (mobile-connect-blueprint §3, MIGRATION_018_SQL) ----
 
 export const pairedDevices = sqliteTable(
   "paired_devices",

@@ -186,23 +186,27 @@ export function filterImportableCandidates(
 // Preset category filters (Phase T9 plan D5)
 // ---------------------------------------------------------------------------
 
-/** Filter chip ids for the preset browser (`McpPresetDialog`). */
+/** Filter chip ids for the preset browser & Integrations page. */
 export type PresetCategoryFilter =
   | "all"
+  | "comms-productivity"
+  | "storage"
+  | "design-payments"
   | "dev"
   | "database"
   | "deploy-infra"
-  | "observability"
-  | "comms-productivity";
+  | "observability";
 
-/** Chip order + labels, rendered verbatim by the dialog. */
+/** Chip order + labels, rendered verbatim by the dialog and Integrations page. */
 export const PRESET_CATEGORY_FILTERS: ReadonlyArray<{ id: PresetCategoryFilter; label: string }> = [
   { id: "all", label: "All" },
-  { id: "dev", label: "Dev" },
+  { id: "comms-productivity", label: "Apps & Comms" },
+  { id: "storage", label: "Storage" },
+  { id: "design-payments", label: "Design & Payments" },
+  { id: "dev", label: "Dev & Docs" },
   { id: "database", label: "Database" },
   { id: "deploy-infra", label: "Deploy & Infra" },
   { id: "observability", label: "Observability" },
-  { id: "comms-productivity", label: "Comms & Productivity" },
 ];
 
 /**
@@ -211,11 +215,13 @@ export const PRESET_CATEGORY_FILTERS: ReadonlyArray<{ id: PresetCategoryFilter; 
  * unmatched presets still appear under "All" (never hidden).
  */
 const CATEGORY_PATTERNS: Record<Exclude<PresetCategoryFilter, "all">, RegExp> = {
-  dev: /\b(dev|develop|development|code|coding|git|github|test|testing|debug|lint|build|ci)\b/i,
-  database: /\b(database|databases|db|sql|postgres|postgresql|mysql|sqlite|redis|mongo|mongodb)\b/i,
-  "deploy-infra": /\b(deploy|deployment|infra|infrastructure|kubernetes|k8s|docker|container|containers|cloud|aws|azure|gcp|vercel|netlify|terraform|helm)\b/i,
+  "comms-productivity": /\b(comm|comms|communication|productivity|calendar|notion|obsidian|slack|discord|gmail|email|mail|outlook|jira|linear|asana|airtable|hubspot|workspace|confluence)\b/i,
+  storage: /\b(storage|drive|dropbox|box|files)\b/i,
+  "design-payments": /\b(design|figma|payment|payments|billing|stripe)\b/i,
+  dev: /\b(dev|develop|development|code|coding|git|github|context7|firecrawl|test|testing|debug|lint|build|ci|browser|playwright)\b/i,
+  database: /\b(database|databases|db|sql|postgres|postgresql|mysql|sqlite|redis|mongo|mongodb|supabase)\b/i,
+  "deploy-infra": /\b(deploy|deployment|infra|infrastructure|kubernetes|k8s|docker|container|containers|cloud|cloudflare|aws|azure|gcp|vercel|netlify|terraform|helm)\b/i,
   observability: /\b(observ|observability|monitor|monitoring|metric|metrics|prometheus|grafana|logging|logs|tracing|traces|sentry|apm|alerting)\b/i,
-  "comms-productivity": /\b(comm|comms|communication|productivity|calendar|notion|slack|discord|gmail|email|mail|jira|linear|asana|trello|docs|documentation|wiki)\b/i,
 };
 
 /**

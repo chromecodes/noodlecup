@@ -11,6 +11,7 @@ import type { InfraTools } from "./infra-tools.js";
 import { verifyBearerToken } from "./mcp-http.js";
 import type { OrchestrationConfig } from "./orchestration/config.js";
 import type { HandoverEngine } from "./orchestration/handover-engine.js";
+import type { HealthMonitorService } from "./health-monitor.js";
 import { McpHandler } from "./orchestration/mcp-server.js";
 import type { OrchestratorLoop } from "./orchestration/orchestrator-loop.js";
 import type { SwitchEngine } from "./orchestration/switch-engine.js";
@@ -41,6 +42,7 @@ export interface InternalMcpBridgeDeps {
   pluginScaffoldRoot?: string;
   infraTools: InfraTools;
   testRunService: TestRunService;
+  healthMonitor?: HealthMonitorService;
   terminals: TerminalManager;
   orchestrationConfig: OrchestrationConfig;
   switches: SwitchEngine;
@@ -161,6 +163,7 @@ export class InternalMcpBridge {
         pluginScaffoldRoot: this.pluginScaffoldRoot,
         infraTools: this.deps.infraTools,
         testRunService: this.deps.testRunService,
+        ...(this.deps.healthMonitor ? { healthMonitor: this.deps.healthMonitor } : {}),
         terminals: this.deps.terminals,
         browserCheck: async (url) => {
           const check = await this.deps.browserService.checkPage(browserSession, url);

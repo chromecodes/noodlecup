@@ -1290,6 +1290,25 @@ export type McpScope = z.infer<typeof McpScopeSchema>;
  * SQLite or returned by the API — `envNames` contains key names only; values
  * live exclusively in SecretStore under `mcp:<serverId>:env:<KEY>`.
  */
+export const McpAuthKindSchema = z.enum([
+  "oauth_auto",
+  "oauth_manual",
+  "api_key",
+  "local_creds",
+  "none",
+]);
+export type McpAuthKind = z.infer<typeof McpAuthKindSchema>;
+
+export const McpOauthHealthStateSchema = z.enum([
+  "not_connected",
+  "configured",
+  "connected",
+  "expiring_soon",
+  "expired",
+  "needs_reauth",
+]);
+export type McpOauthHealthState = z.infer<typeof McpOauthHealthStateSchema>;
+
 export const McpServerRecordSchema = z.object({
   id: z.string(),
   actorId: z.string(),
@@ -1309,6 +1328,13 @@ export const McpServerRecordSchema = z.object({
   oauthAuthUrl: z.string().nullable().default(null),
   oauthTokenUrl: z.string().nullable().default(null),
   oauthConnected: z.boolean().default(false),
+  oauthIssuer: z.string().nullable().default(null),
+  oauthRegistrationUrl: z.string().nullable().default(null),
+  oauthRevocationUrl: z.string().nullable().default(null),
+  oauthResourceUrl: z.string().nullable().default(null),
+  oauthLastError: z.string().nullable().default(null),
+  oauthLastTestedAt: z.number().nullable().default(null),
+  lastToolCount: z.number().int().nonnegative().nullable().default(null),
   allowedTools: z.array(z.string()).nullable().default(null),
   deniedTools: z.array(z.string()).default([]),
   createdAt: z.number(),
@@ -1454,6 +1480,9 @@ export const McpPresetRecordSchema = z.object({
   envNames: z.array(z.string()),
   headerNames: z.array(z.string()),
   docsUrl: z.string().nullable(),
+  authKind: McpAuthKindSchema.default("none"),
+  oauthScopes: z.array(z.string()).default([]),
+  oauthNotes: z.string().nullable().default(null),
 });
 export type McpPresetRecord = z.infer<typeof McpPresetRecordSchema>;
 
@@ -2300,3 +2329,82 @@ export const CloneProjectInputSchema = z.object({
   name: z.string().trim().max(200).optional(),
 });
 export type CloneProjectInput = z.infer<typeof CloneProjectInputSchema>;
+
+// ---- Priority dev tools: endpoint health monitors (priority-dev-tools blueprint D3) ----
+
+export const HEALTH_MONITOR_INTERVAL_MIN_MS = 10_000;
+export const HEALTH_MONITOR_INTERVAL_MAX_MS = 3_600_000;
+export const HEALTH_MONITOR_TIMEOUT_MIN_MS = 500;
+export const HEALTH_MONITOR_TIMEOUT_MAX_MS = 60_000;
+
+export const HealthMonitorRecordSchema = z.object({
+  id: z.string(),
+  actorId: z.string(),
+  projectId: z.string().nullable(),
+  name: z.string().trim().min(1).max(200),
+  url: z.string().trim().min(1).max(2048),
+  expectedStatus: z.number().int().min(100).max(599),
+  intervalMs: z
+    .number()
+    .int()
+    .min(HEALTH_MONITOR_INTERVAL_MIN_MS)
+    .max(HEALTH_MONITOR_INTERVAL_MAX_MS),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(HEALTH_MONITOR_TIMEOUT_MIN_MS)
+    .max(HEALTH_MONITOR_TIMEOUT_MAX_MS),
+  enabled: z.boolean(),
+  /** Last HTTP status observed; `null` until the first check ran. */
+  lastStatus: z.number().int().min(100).max(599).nullable(),
+  lastLatencyMs: z.number().int().min(0).nullable(),
+  lastOk: z.boolean().nullable(),
+  lastError: z.string().max(500).nullable(),
+  lastCheckedAt: z.number().int().positive().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type HealthMonitorRecord = z.infer<typeof HealthMonitorRecordSchema>;
+
+export const CreateHealthMonitorSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  url: z.string().trim().min(1).max(2048),
+  expectedStatus: z.number().int().min(100).max(599).optional(),
+  intervalMs: z
+    .number()
+    .int()
+    .min(HEALTH_MONITOR_INTERVAL_MIN_MS)
+    .max(HEALTH_MONITOR_INTERVAL_MAX_MS)
+    .optional(),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(HEALTH_MONITOR_TIMEOUT_MIN_MS)
+    .max(HEALTH_MONITOR_TIMEOUT_MAX_MS)
+    .optional(),
+  enabled: z.boolean().optional(),
+  projectId: z.string().trim().min(1).max(128).nullable().optional(),
+});
+export type CreateHealthMonitorInput = z.infer<typeof CreateHealthMonitorSchema>;
+
+export const PatchHealthMonitorSchema = z
+  .object({
+    name: z.string().trim().min(1).max(200).optional(),
+    url: z.string().trim().min(1).max(2048).optional(),
+    expectedStatus: z.number().int().min(100).max(599).optional(),
+    intervalMs: z
+      .number()
+      .int()
+      .min(HEALTH_MONITOR_INTERVAL_MIN_MS)
+      .max(HEALTH_MONITOR_INTERVAL_MAX_MS)
+      .optional(),
+    timeoutMs: z
+      .number()
+      .int()
+      .min(HEALTH_MONITOR_TIMEOUT_MIN_MS)
+      .max(HEALTH_MONITOR_TIMEOUT_MAX_MS)
+      .optional(),
+    enabled: z.boolean().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, { message: "at least one field is required" });
+export type PatchHealthMonitorInput = z.infer<typeof PatchHealthMonitorSchema>;
