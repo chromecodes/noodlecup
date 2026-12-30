@@ -1,14 +1,27 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   buildMonthGrid,
   eventColorClass,
   groupItemsByDateKey,
   todayDateKeyInZone,
 } from "../../../lib/calendar.js";
+import {
+  calendarQuotaItemTitle,
+  quotaItemsForDateKey,
+  type CalendarQuotaItem,
+} from "../../../lib/calendarQuota.js";
+import { readLimitsPrivacyPref } from "../../../lib/prefs.js";
+import {
+  formatRemainingPct,
+  maskSensitiveText,
+  quotaToneBarClass,
+  quotaToneTextClass,
+} from "../../../lib/quotaSummary.js";
 import { cn } from "../../../lib/cn.js";
 import { useCalendar } from "../CalendarModule.js";
 
 const MAX_CHIPS = 3;
+const MAX_RESET_CHIPS = 2;
 
 /** Jump target used by "+N more" — switches to the day view for that date. */
 export interface CalendarChipTarget {
@@ -28,6 +41,7 @@ export function CalendarMonthView(): ReactNode {
     anchorKey,
     settings,
     items,
+    visibleQuotaItems,
     openCreate,
     openEdit,
     events,
@@ -35,6 +49,7 @@ export function CalendarMonthView(): ReactNode {
     setAnchorKey,
     setView,
   } = useCalendar();
+  const [hideSensitive] = useState(() => readLimitsPrivacyPref());
   const timezone = settings?.timezone ?? "UTC";
   const parts = anchorKey.split("-").map(Number);
   const todayKey = todayDateKeyInZone(timezone);
@@ -51,6 +66,17 @@ export function CalendarMonthView(): ReactNode {
   const workingDays = settings?.workingDays ?? [1, 2, 3, 4, 5];
 
   const byDay = useMemo(() => groupItemsByDateKey(items, timezone), [items, timezone]);
+
+  // Read-only quota reset markers per day (blueprint §4.4): reused helper
+  // keeps the resetMs → leftPct sort order consistent everywhere.
+  const resetsByDay = useMemo(() => {
+    const map = new Map<string, CalendarQuotaItem[]>();
+    for (const qi of visibleQuotaItems) {
+      if (!qi.resetDateKey || map.has(qi.resetDateKey)) continue;
+      map.set(qi.resetDateKey, quotaItemsForDateKey(visibleQuotaItems, qi.resetDateKey));
+    }
+    return map;
+  }, [visibleQuotaItems]);
 
   const headLabels = useMemo(() => {
     const names = Array.from({ length: 7 }, (_, i) =>
@@ -88,6 +114,8 @@ export function CalendarMonthView(): ReactNode {
           const dayItems = byDay.get(cell.dateKey) ?? [];
           const visible = dayItems.slice(0, MAX_CHIPS);
           const overflow = dayItems.length - visible.length;
+          const resetChips = (resetsByDay.get(cell.dateKey) ?? []).slice(0, MAX_RESET_CHIPS);
+          const resetOverflow = (resetsByDay.get(cell.dateKey) ?? []).length - resetChips.length;
           const isWorkingDay = workingDays.includes(cell.weekday);
           return (
             <div
@@ -152,6 +180,40 @@ export function CalendarMonthView(): ReactNode {
                     aria-label={`${overflow} more on ${cell.dateKey}`}
                   >
                     +{overflow} more
+                  </button>
+                ) : null}
+                {resetChips.map((qi) => (
+                  <button
+                    key={`rq-${qi.id}`}
+                    type="button"
+                    onClick={() => {
+                      setAnchorKey(cell.dateKey);
+                      setView("day");
+                    }}
+                    title={calendarQuotaItemTitle(qi, hideSensitive)}
+                    aria-label={`Limit reset for ${qi.entry.profileName} on ${cell.dateKey}`}
+                    className="flex cursor-pointer items-center gap-1 truncate rounded border-l-2 border-[var(--chart-muted)] bg-[var(--surface-recessed)] px-1 py-0.5 text-left text-[10px] leading-tight outline-none transition hover:bg-[var(--state-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                  >
+                    <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", quotaToneBarClass(qi.tone))} aria-hidden />
+                    <span className="truncate text-[var(--muted-foreground)]">
+                      {maskSensitiveText(qi.entry.profileName, hideSensitive)}
+                    </span>
+                    <span className={cn("ml-auto shrink-0 font-mono tabular-nums", quotaToneTextClass(qi.tone))}>
+                      {formatRemainingPct(qi.entry.leftPct)}
+                    </span>
+                  </button>
+                ))}
+                {resetOverflow > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAnchorKey(cell.dateKey);
+                      setView("day");
+                    }}
+                    className="cursor-pointer px-1 text-left text-[10px] text-[var(--muted-foreground)] outline-none hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                    aria-label={`${resetOverflow} limit resets on ${cell.dateKey}`}
+                  >
+                    +{resetOverflow} limit resets
                   </button>
                 ) : null}
               </div>
