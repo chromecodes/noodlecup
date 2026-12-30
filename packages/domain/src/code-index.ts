@@ -11,6 +11,7 @@
  * token estimates are always labeled approximate (`estimated: true`).
  */
 import { z } from "zod";
+import { estimateTokens } from "./usage.js";
 
 /** Bump when the per-project index schema changes incompatibly; a mismatch wipes and rebuilds the disposable DB. */
 export const CODE_INDEX_SCHEMA_VERSION = "1";
@@ -118,10 +119,7 @@ function splitCamelChunk(chunk: string): string[] {
   return out;
 }
 
-/** Honest approximate token count (~ chars/4 heuristic, always labeled estimated). */
-export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 4);
-}
+// Reuses `estimateTokens` from `./usage.js` (single source of truth in @noodlecup/domain).
 
 /**
  * Deterministic budget packing: formats items in the given (already ranked)

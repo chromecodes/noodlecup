@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { estimateTokens } from "./usage.js";
 import {
   CODE_INDEX_BATCH_FILES_PER_TX,
   CODE_INDEX_MAX_FILES,
@@ -10,7 +11,6 @@ import {
   SymbolReadInputSchema,
   SymbolRefsInputSchema,
   SymbolSearchInputSchema,
-  estimateTokens,
   firstDocLine,
   isSecretIndexPath,
   makeSymbolId,
