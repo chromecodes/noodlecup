@@ -14,7 +14,7 @@ All data below was collected directly from `bb thread list`
 fabricated; where a fact could not be verified it is marked as such.
 
 - **Repo:** https://github.com/chromecodes/noodlecup.git (`origin`)
-- **Snapshot date:** 2026-12-30 (290 commits on `main`; `origin/main` === `main` === `ce17dae`, pushed and in sync). Previous snapshots: 2026-12-29 @ `2bd8622` (archive commit `549b8dc`), 2026-12-24 @ `b8e3395`.
+- **Snapshot date:** 2026-12-30 (295 commits on `main`; `origin/main` === `main` === `820ddd0`, pushed and in sync — post Mobile Connect v2 merge). Previous snapshots: 2026-12-30 @ `ce17dae` (290 commits), 2026-12-29 @ `2bd8622` (archive commit `549b8dc`), 2026-12-24 @ `b8e3395`.
 - **Thread statuses** in the BB-era milestones below are BB-reported (`idle` / `error` / `active`) at the 2026-12-24 snapshot time.
 - **2026-12-24 → 12-29 milestone (bottom of this file):** worker agent work moved from BB threads to **T3 Code** threads. T3 thread UUIDs are not recorded in git history or blueprint headers for merged/pruned worktrees, so those rows carry `—` (not recorded in git) plus the surviving worktree branch name where one exists. Sources: `git log`, `git show`, `git branch -vv`, `git worktree list`, and blueprint headers on `HEAD`.
 
@@ -339,26 +339,41 @@ Also on `main` in this window (no dedicated blueprint): `5e46efd` (the previous 
 
 **Test gate at `ce17dae` (re-verified in a fresh worktree):** `pnpm -r build` exit 0, `pnpm -r typecheck` exit 0, `pnpm test` — **185 test files / 2,010 tests, all passed** (the `subagent-service.test.ts` full-suite flake from the `2bd8622` snapshot did **not** reproduce in this run).
 
+## Milestone: T3 Code era — Mobile Connect v2 merge (2026-12-30, `ce17dae..820ddd0`)
+
+5 commits in range: `05bfde6` (archive snapshot through `ce17dae`), `0d65baf` (WIP snapshot), `d288499` (reconcile merge), `fc026a8` (merge into `main`), `820ddd0` (AGENTS.md count fix). Thread UUIDs not recorded in git (honest gap, as before); worktree branches from `git worktree list`.
+
+| Workstream | Branch / Commits | Thread | Summary / Outcome |
+|---|---|---|---|
+| Mobile Connect v2 snapshot | `0d65baf` (on `mobile-connect-v2`) | `—` (worktree `noodlecup-mobile-v2`) | WIP snapshot: responsive shell, Web Push/VAPID, Capacitor Android shell. Migration renumbered `016` → `MIGRATION_018_SQL` during reconcile to preserve `main`'s `016`/`017`. |
+| Mobile Connect v2 reconcile | `d288499` (merge of `main` `05bfde6` into `mobile-connect-v2`) | `—` (same worktree) | Reconciled onto `main`: `MIGRATION_018_SQL` (`paired_devices`, `pairing_tokens`, `push_subscriptions`, `notification_settings`), **18 settings sections** (`mobile` under Infrastructure), unified responsive `FourColumnShell` (< 768px bottom nav + drawers, no duplicate `MobileApp.tsx`), `/pair` (`PairScreen.tsx`) + `ThreadNotificationSelect.tsx`, `lib/mobile.ts`/`mobileApi.ts`/`mobileConnection.ts`, PWA assets, `apps/mobile` Capacitor 6.2.4 shell (`app.noodlecup.mobile`, shares `apps/console/dist`). Test baseline at this tip: **193 files / 2,096 tests** (full run 192/193 — `subagent-service.test.ts` 5 s timeout flake, passed 4/4 in isolation, 1.1 s). |
+| Merge into `main` | `fc026a8` (`--no-ff`, parents `05bfde6` + `d288499`) | `—` | Mobile Connect v2 merged; held `mobile` (`c2cf985`) & `e4d1c47` superseded in full, kept HELD. `pnpm install --frozen-lockfile && pnpm -r build && pnpm --filter @noodlecup/desktop run pack` passed; desktop pack repacked (mtime 2026-12-30 04:20:53 +0400, 235,674,952 bytes — **FRESH**). |
+| AGENTS.md workspace count | `820ddd0` (on `main`) | `—` | Workspace count 9 → 12 (5 packages + 7 apps incl. `apps/mobile`). |
+
+Backup branch `backup/mobile-connect-v2-pre-merge` (`0d65baf`) preserves the pre-merge WIP snapshot. Blueprint: `docs/mobile-connect-blueprint.md` (Shipped).
+
 ---
 
-## Unmerged branches at snapshot time (`git branch --no-merged main`, re-verified 2026-12-30 @ `ce17dae`)
+## Unmerged branches at snapshot time (`git branch --no-merged main`, re-verified 2026-12-30 @ `820ddd0`)
 
 | Branch | Tip | State |
 |---|---|---|
-| `mobile` | `c2cf985` | **HELD, UNMERGED** — v3 blueprints/roadmap docs + onboarding sync; still unmerged at the 2026-12-30 snapshot. |
-| `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` | `e4d1c47` | **HELD, UNMERGED** — v3 Mobile Connect phases 0–4 on top of `mobile` (BB worktree `thr_gtm3474ty8-1`); still unmerged. |
+| `mobile` | `c2cf985` | **HELD, UNMERGED** — v3 blueprints/roadmap docs + onboarding sync; still unmerged at the `820ddd0` snapshot; **superseded in full by Mobile Connect v2** (merged `fc026a8`), zero missing features. |
+| `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` | `e4d1c47` | **HELD, UNMERGED** — v3 Mobile Connect phases 0–4 on top of `mobile` (BB worktree `thr_gtm3474ty8-1`); still unmerged; superseded in full by `fc026a8`. |
 
-Both HELD branches branch from `23ff01c` (merge-base with `main`, re-verified) and remain the **only** unmerged refs (`git branch --no-merged main`). Everything else in `2bd8622..ce17dae` is merged, and `origin/main` === `main` === `ce17dae` (pushed and in sync).
+Both HELD branches branch from `23ff01c` (merge-base with `main`, re-verified at `820ddd0`) and remain the **only** unmerged refs (`git branch --no-merged main`). Everything else in `ce17dae..820ddd0` is merged, and `origin/main` === `main` === `820ddd0` (pushed and in sync).
 
-### T3 Code worktree branches at the 2026-12-30 snapshot (`git worktree list`)
+### Worktree inventory at the 2026-12-30 snapshot (`git worktree list` @ `820ddd0`)
 
-All T3 feature branches from this window are now ancestors of `main` (merged via the merge commits above); their worktrees still exist on disk:
+5 worktrees on disk (pre-cleanup inventory):
 
-- `t3/update-ui-guide-module-with-harness` @ `20a2a04` · `t3/build-priority-dev-tools-pg-mysql2` @ `331d6df` · `t3/extend-console-themes-vs-code-cursor` @ `2b1805a` · `t3/plan-a-observability-deploy-connectors` @ `03e56d4` · `t3/plan-b-hmac-webhooks-tool-budget` @ `42e0fe9` · `t3/update-agent-history-archive-with` @ `549b8dc` · `t3/implement-loopback-mcp-bridge-fork-safe` @ `7242510` — all merged into `main`.
-- This archive thread's own worktree: `t3/update-agent-history-archive-through` @ `ce17dae`.
-- `mobile-connect-v2` @ `44cc2d3` — label on an already-merged commit (steer-while-streaming fix).
-- BB worktrees still on disk: `thr_gtm3474ty8-1` (`e4d1c47`, HELD) and `thr_wrfcvbbw7g-1` (`23ff01c`, merged).
-- **Desktop pack is stale:** `apps/desktop/release/linux-unpacked/@noodlecupdesktop` mtime 2026-12-29 14:38 local (235,674,952 bytes; `linux-unpacked` ≈ 334 MB) — it predates `2bd8622` (15:10) and every commit in `2bd8622..ce17dae`. **Repack required** after the next wiring pass (see handover doc §8).
+- Main checkout: `main` @ `820ddd0`.
+- `noodlecup-mobile-v2` — branch `mobile-connect-v2` @ `d288499`, **merged into `main` at `fc026a8`**, clean; backup branch `backup/mobile-connect-v2-pre-merge` (`0d65baf`) holds the pre-merge snapshot. **Safe to prune/remove once user confirms.**
+- `t3-491aa1c9-27a238d343c9b933` — branch `t3/implement-loopback-mcp-bridge-fork-safe` @ `7242510`, already merged into `main`; only dirty file is the untracked older draft `docs/mcp-bridge-and-thread-subagents-blueprint.md` (superseded by `main`'s newer copy). **Safe to remove once user confirms.**
+- `thr_wrfcvbbw7g-1` — branch `bb/output-specific-confirmation-string-thr_wrfcvbbw7g` @ `23ff01c`, merged; old base ancestor already in `main`; clean.
+- `thr_gtm3474ty8-1` — branch `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` @ `e4d1c47`, **HELD, UNMERGED** (superseded in full by `fc026a8`); keep untouched.
+- Earlier T3-era worktrees (`t3/update-ui-guide-module-with-harness`, `t3/build-priority-dev-tools-pg-mysql2`, `t3/extend-console-themes-vs-code-cursor`, `t3/plan-a-observability-deploy-connectors`, `t3/plan-b-hmac-webhooks-tool-budget`, `t3/update-agent-history-archive-with`, this archive's `t3/update-agent-history-archive-through`) were pruned 2026-12-29/30 (**orchestrator-reported**); all their commits survive in `main`.
+- **Desktop pack is FRESH:** `apps/desktop/release/linux-unpacked/@noodlecupdesktop` mtime 2026-12-30 04:20:53 +0400 (235,674,952 bytes; `release/` gitignored) — repacked post-`fc026a8` (commit 04:20:34; `820ddd0` is `AGENTS.md`-only). No repack required.
 
 ### Other local refs & worktrees at the 2026-12-29 snapshot (`git branch -vv` / `git worktree list`)
 

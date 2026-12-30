@@ -2,7 +2,7 @@
 
 > **Layout note (2026-12-24, updated 2026-12-29):** shipped/superseded blueprints listed below now live under **`docs/archive/`**, while active/living docs remain at **`docs/`**. Non-active reference folders moved to **`notes/{concepts,research,pitch}/`**. See root [`AGENTS.md`](../../AGENTS.md) for the routing table. Archive moves inside `b8e3395..2bd8622`: `9f236af` archived 47 pre-snapshot blueprints; `e1eca67` archived the Phase T1–T3 blueprints; `7c64c6b` archived `shell-layout-and-landing-fixes-blueprint.md`. **All blueprints added after `b8e3395` (the T3 Code era, sections below) still live in `docs/` — none were archived yet.**
 >
-> **Snapshot 2026-12-30:** `main` === `origin/main` === `ce17dae` (290 commits). Worker threads moved from BB to T3 Code; T3 thread UUIDs are not recorded in git for merged/pruned worktrees, so those rows carry `—` plus the surviving worktree branch name where a blueprint header records one. Previous snapshot: 2026-12-29 @ `2bd8622`.
+> **Snapshot 2026-12-30:** `main` === `origin/main` === `820ddd0` (295 commits, post Mobile Connect v2 merge `fc026a8`). Worker threads moved from BB to T3 Code; T3 thread UUIDs are not recorded in git for merged/pruned worktrees, so those rows carry `—` plus the surviving worktree branch name where a blueprint header records one. Previous snapshot: 2026-12-30 @ `ce17dae` (290 commits), 2026-12-29 @ `2bd8622`.
 
 Every `docs/*.md` blueprint/plan mapped to purpose, implementing thread(s),
 commit SHA(s), and status. Sources: the blueprint files themselves,
@@ -255,8 +255,14 @@ All rows below verified against `git log`/`git show` and the live files on `HEAD
 | `notes/research/multi-device-networking-and-fleet-research.md` | Research archive accompanying the fleet blueprint: SSH bottleneck analysis, low-bandwidth streaming, wireless WebSocket/casting, failure-probability & fleet-topology research; estimates explicitly marked `~`. | `—` | `ad6dd12` | Living (research) |
 | `roadmap.md` (updates) | `03e56d4`: roadmap refresh to `b2f9370` state (75 built-in MCP tools, App Connect 29 presets, UI Guide Harness, Focus Mode) + **fixed the broken T9 blueprint link**. `ad6dd12`: added the `0.2.5` slot (after `0.2`, before `0.3`). | `—` | `03e56d4`, `ad6dd12` | Living |
 
+## T3 Code era — blueprints added in `ce17dae..820ddd0` (2026-12-30, Mobile Connect v2)
+
+| File | Purpose | Thread(s) | Commits | Status |
+|---|---|---|---|---|
+| `mobile-connect-blueprint.md` | **Mobile Connect v2** (reconciled on `main`): dark-first PWA (`manifest.webmanifest` + `sw.js`), QR `#code=` + 6-digit PIN pairing (single-use hashed, `#code=` scrubbing), revocable device tokens, Web Push/VAPID (keys strictly in `SecretStore`; no silent APNs dismiss pushes; user-gesture permission), `network-info` Tailscale/Headscale guidance, proxy-header anti-spoofing, WS `Origin` CSWSH guard, scoped CORS (`NOODLECUP_ALLOWED_ORIGINS`), unified responsive `FourColumnShell` (< 768px), `MIGRATION_018_SQL` (`paired_devices`, `pairing_tokens`, `push_subscriptions`, `notification_settings`), Settings → Mobile Connect (18th section), Capacitor 6.2.4 Android shell `apps/mobile` (`app.noodlecup.mobile`). | `—` (worktree `noodlecup-mobile-v2`, branch `mobile-connect-v2`) | `0d65baf` (WIP snapshot), `d288499` (reconcile merge), `fc026a8` (merge into `main`); backup `backup/mobile-connect-v2-pre-merge` (`0d65baf`) | **Shipped** (merged `fc026a8`; next unused migration `MIGRATION_019_SQL`) |
+
 ## Held (mobile branch only — not in `main`'s `docs/`)
 
 | File (on `mobile`) | Purpose | Thread(s) | Commits | Status |
 |---|---|---|---|---|
-| mobile-branch roadmap/blueprint docs (odd/even roadmap; v3 PWA + Tailscale + QR + VAPID + BB notification UX) | v3 Mobile Connect plan: pairing, device auth, Web Push/VAPID, PWA shell, network discovery. | `thr_gtm3474ty8` (acp-opencode) | `8d1e3bc`, `f49d654`, `8901495` (docs); impl `4f93881`…`e4d1c47` | **Held** — complete, unmerged on `mobile` + worktree branch |
+| mobile-branch roadmap/blueprint docs (odd/even roadmap; v3 PWA + Tailscale + QR + VAPID + BB notification UX) | v3 Mobile Connect plan: pairing, device auth, Web Push/VAPID, PWA shell, network discovery. | `thr_gtm3474ty8` (acp-opencode) | `8d1e3bc`, `f49d654`, `8901495` (docs); impl `4f93881`…`e4d1c47` | **Held** — complete, unmerged on `mobile` (`c2cf985`) + worktree branch (`e4d1c47`); **superseded in full by Mobile Connect v2** (merged `fc026a8`, zero missing features); refs kept HELD per instruction |

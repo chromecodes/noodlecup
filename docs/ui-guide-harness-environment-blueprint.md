@@ -1,6 +1,6 @@
 # Blueprint: UI Guide — Harness Environment Group
 
-Status: **Implemented** (commit `61995f4` — build/typecheck exit 0, 79 console test files / 937 tests green, static audit clean)
+Status: **Implemented and SHIPPED** — worktree commit `61995f4` (**not** in `main` history; merged into `main` as `20a2a04` via `e5d773d`, verified 2026-12-30); at implementation: build/typecheck exit 0, 79 console test files / 937 tests green, static audit clean
 
 ## Goal
 

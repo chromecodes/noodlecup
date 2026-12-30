@@ -1,6 +1,6 @@
 # Blueprint: Priority Dev Tools Batch (`pg`/`mysql2`, `perf_smoke`, Health Monitor, Waitlist)
 
-> Status: **Implemented** on worktree branch `t3/build-priority-dev-tools-pg-mysql2` (base `2bd8622`)
+> Status: **Implemented and SHIPPED** — worktree branch `t3/build-priority-dev-tools-pg-mysql2` (base `2bd8622`), commit `331d6df`, **merged into `main` via `72442d1`** (2026-12-29; verified: `git merge-base --is-ancestor 72442d1 main`)
 > Base commit: `2bd8622` (`main`)
 >
 > Implementation notes (honest):

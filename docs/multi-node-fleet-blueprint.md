@@ -3,7 +3,7 @@
 > **Status:** **Draft — Deferred (DO NOT implement yet)**  
 > **Research context:** [multi-device-networking-and-fleet-research.md](../notes/research/multi-device-networking-and-fleet-research.md)  
 > **Held branches untouched:** Do NOT merge, push, or modify `mobile` (`c2cf985`) or `e4d1c47` (`thr_gtm3474ty8`).  
-> **Migration note:** `main` currently ends at `MIGRATION_016_SQL`. Pending unmerged commit `331d6df` adds `MIGRATION_017_SQL` (`health_monitors`). **Before writing code**, inspect `packages/db/src/migrations.ts` and append the next unused sequential migration number (tentatively `MIGRATION_018_SQL`).
+> **Migration note (updated 2026-12-30 @ `820ddd0`):** `main` currently ends at `MIGRATION_018_SQL` — which **already includes** the Mobile Connect v2 tables (`paired_devices`, `pairing_tokens`, `push_subscriptions`, `notification_settings`, merged `fc026a8`); `MIGRATION_017_SQL` (`health_monitors`) landed earlier via `331d6df`/`72442d1`. **Before writing code**, inspect `packages/db/src/migrations.ts` and append the next unused sequential migration number (currently `MIGRATION_019_SQL`).
 
 ---
 
@@ -93,7 +93,7 @@ When a mobile client negotiates `mode=compact` (flaky cellular):
 
 ## 4. Data Model (Additive, Append-Only Migration)
 
-> **Never modify prior migrations.** Pick the next unused migration version after checking `packages/db/src/migrations.ts` (tentative `MIGRATION_018_SQL`). Zero plaintext tokens in SQLite — store **SHA-256 hashes** for *inbound* issued tokens and **`SecretStore` refs** for *outbound* consumed tokens.
+> **Never modify prior migrations.** Pick the next unused migration version after checking `packages/db/src/migrations.ts` (currently `MIGRATION_019_SQL` — `main` ends at `MIGRATION_018_SQL`). Zero plaintext tokens in SQLite — store **SHA-256 hashes** for *inbound* issued tokens and **`SecretStore` refs** for *outbound* consumed tokens.
 
 ### New Tables
 

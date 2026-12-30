@@ -1,7 +1,7 @@
 # Noodlecup — Mobile App Connect Blueprint (v2, Reconciled on `main`)
 
-> Status: **Active blueprint — building on branch `mobile-connect-v2` (from `main` `44cc2d3`).**
-> Historical refs preserved untouched (do **not** merge/push unless instructed): `mobile` (`c2cf985`), `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` (`e4d1c47`).
+> Status: **Shipped — merged into `main` via `fc026a8`** (2026-12-30), from `mobile-connect-v2` @ `d288499` (reconciled on `main` `05bfde6`; branch originally cut from `44cc2d3`). Pre-merge WIP snapshot preserved on `backup/mobile-connect-v2-pre-merge` (`0d65baf`). Next unused migration: `MIGRATION_019_SQL`.
+> Historical refs preserved untouched (do **not** merge/push unless instructed): `mobile` (`c2cf985`), `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` (`e4d1c47`) — superseded in full by this merge, kept HELD.
 > Supersedes the Dec 20 v3 blueprint by reconciling onto current `main` (`MIGRATION_001..017`, `http-guards.ts`, `MeshCard` / Headscale, `staticDir`, modular Settings, 22-theme registry, Focus Mode, and strict 3-tone OKLCH zinc UI tokens).
 
 ---

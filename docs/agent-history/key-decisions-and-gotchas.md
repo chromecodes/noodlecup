@@ -813,10 +813,12 @@ wiring** — none of it is registered on `main` yet (see §29 inventory).
   ranges → weekly quota-reset Calendar packer → 24h TTFT / tokens-per-sec /
   429 heatmap (empty cells stay `—`).
 - **Do not implement either blueprint yet** — both headers say
-  "DO NOT implement yet"; migration note: next unused number after
-  `MIGRATION_017_SQL` is `MIGRATION_018_SQL`.
+  "DO NOT implement yet"; migration note (written at `ad6dd12`): next unused
+  number after `MIGRATION_017_SQL` was `MIGRATION_018_SQL`. **Update at the
+  `820ddd0` snapshot:** `MIGRATION_018_SQL` is now taken by Mobile Connect v2
+  — the next unused number is **`MIGRATION_019_SQL`** (see Part IV).
 
-## 29. Pending integration wiring inventory (NOT wired on `ce17dae` — honest!)
+## 29. Pending integration wiring inventory (NOT wired on `820ddd0` — re-verified 2026-12-30 — honest!)
 
 Modules merged with full test coverage but **zero live wiring**; wire these
 in a dedicated pass (then repack the desktop app):
@@ -843,3 +845,112 @@ in a dedicated pass (then repack the desktop app):
 - Held branches untouched throughout: `mobile` (`c2cf985`) &
   `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` (`e4d1c47`),
   both forked from `23ff01c` (merge-base re-verified).
+
+---
+
+# Part IV — Mobile Connect v2 merge (`0d65baf` → `d288499` → `fc026a8`, snapshot `820ddd0`, 2026-12-30)
+
+All facts below verified from `git log` / live files at `main` ===
+`origin/main` === `820ddd0` (295 commits, `git rev-list --count main`).
+
+## 31. Reconciliation decisions
+
+- **Why the held `mobile` (`c2cf985`) and `e4d1c47` refs are superseded:**
+  Mobile Connect v2 (`docs/mobile-connect-blueprint.md`, built on
+  `mobile-connect-v2` from `44cc2d3`) re-implemented the full v3 scope on
+  current `main` — QR+PIN pairing, device auth, WS guard, notification
+  router, Web Push/VAPID, PWA shell, pair screen, network discovery — plus
+  the v2 additions (reconciled onto `MIGRATION_001..017`, modular Settings,
+  22-theme registry, Focus Mode, strict zinc tokens). **Zero v3 features are
+  missing from the merge.** Both held refs fork from `23ff01c`
+  (merge-base re-verified at `820ddd0`) and remain **HELD, UNMERGED** — the
+  only two unmerged refs (`git branch --no-merged main`) — until the user
+  explicitly decides otherwise.
+- **Migration renumbering (`016` → `018`):** the WIP snapshot (`0d65baf`)
+  carried the mobile tables as `MIGRATION_016_SQL`, colliding with `main`'s
+  shipped `016` (App Connect OAuth index, `cbc8a34`) and `017`
+  (`health_monitors`, `331d6df`). The reconcile merge (`d288499`) renumbered
+  them to **`MIGRATION_018_SQL`** — append-only rule preserved; `016`/`017`
+  were never rewritten. `MIGRATION_018_SQL` adds `paired_devices`,
+  `pairing_tokens`, `push_subscriptions`, `notification_settings` (+3
+  indexes). **Next unused number: `MIGRATION_019_SQL`.**
+- **Merge shape:** `d288499` merged `main` (`05bfde6`) into
+  `mobile-connect-v2`; `fc026a8` merged `d288499` into `main` with `--no-ff`
+  (parents `05bfde6` + `d288499`). Backup branch
+  `backup/mobile-connect-v2-pre-merge` (`0d65baf`) preserves the pre-merge WIP
+  snapshot; `mobile-connect-v2` + worktree `noodlecup-mobile-v2` are clean and
+  prunable after user confirmation.
+
+## 32. Key security & platform invariants (Mobile Connect v2)
+
+- **Unified responsive shell:** one `FourColumnShell
+  (apps/console/src/components/shell/FourColumnShell.tsx)` renders desktop
+  (≥ 768px) and mobile (< 768px, or `?view=mobile`; `?view=desktop` forces
+  desktop — `App.tsx`) — bottom navigation dock + slide-over drawers with
+  safe-area insets. There is **no duplicate `MobileApp.tsx`** (verified absent
+  via `find`); `apps/mobile` is a thin **Capacitor 6.2.4** wrapper
+  (`app.noodlecup.mobile`, `webDir: ../console/dist`) over the same console
+  build — one codebase.
+- **No silent APNs dismiss pushes:** Web Push never sends
+  `{ action: "dismiss" }` to Apple endpoints (`*.push.apple.com` / iOS) —
+  APNs forces a visible banner and throttles/blacklists silent pushes.
+  iOS dismissal goes through the live WS `thread_read` → SW `postMessage`
+  + Badging API `clearAppBadge()`.
+- **Push permission is user-gesture-only:** `PairScreen` never calls
+  `Notification.requestPermission()` after `await api.pair(...)`; an explicit
+  "Enable Push Notifications" button (plus iOS Share → Add-to-Home-Screen
+  hint when not standalone) is required.
+- **`#code=` URL scrubbing:** the pair screen reads `location.hash`, captures
+  the code in memory, and immediately `history.replaceState(null, "",
+  "/pair")` — the pairing secret never lingers in history or URL bars.
+- **WS `Origin` CSWSH guard:** the `/ws` upgrade handler validates `Origin`
+  via `isOriginAllowed()` (`security/http-guards.ts`) against
+  `NOODLECUP_ALLOWED_ORIGINS` + mesh origins; `null` origins and disallowed
+  origins get **403 before upgrade** (`app.ts`).
+- **Proxy-header anti-spoofing:** `runtime/mobile-auth.ts` never trusts
+  `X-Forwarded-*`/`Tailscale-*` headers on non-loopback requests (leftmost
+  `X-Forwarded-For` spoofing blocked — reading the leftmost entry would let
+  attackers spoof `127.0.0.1`); forwarding headers force "remote" unless
+  `NOODLECUP_TRUST_PROXY=1` explicitly opts in.
+- **Scoped CORS:** `NOODLECUP_ALLOWED_ORIGINS` (`app.ts`) scopes the allowed
+  origin list for the mobile/mesh surfaces.
+- **Headscale guidance:** `network-info.ts` inspects `tailscale status
+  --json` and `mesh_settings` and surfaces honest reverse-proxy (e.g. Caddy
+  DNS-01 wildcard) guidance — self-hosted Headscale does not auto-provision
+  node-level certs; `tailscale serve` (SaaS) does.
+- **VAPID strictly in `SecretStore`:** lazily generated ECDSA P-256 pair
+  stored as `vapid:private_key` / `vapid:public_key` (refs in
+  `notification-router.ts`); never logged; subject defaults to a valid
+  `mailto:` (`mailto:noodlecup@example.com`, APNs validates it).
+- **Capacitor single-codebase seam:**
+  `apps/console/src/lib/mobileConnection.ts` is the only
+  platform-detection/native seam; Android build outputs
+  (`apps/mobile/android/app/build/...`, debug APK at
+  `.../outputs/apk/debug/app-debug.apk`) are gitignored — artifacts, never
+  committed.
+- **SW cache hygiene:** only `res.ok && res.type === "basic"` static assets
+  are cached; `/api/*`, `/ws*`, `/mcp*`, `/sw.js` and non-GET requests are
+  never cached; server sends `Cache-Control: no-cache` on `/sw.js` and
+  `/index.html` and `application/manifest+json` for `.webmanifest`.
+
+## 33. Worktree, flake & pack status at the merge
+
+- **Worktrees (5, verified `git worktree list` at `820ddd0`):** main checkout
+  (`820ddd0`); `noodlecup-mobile-v2` (`d288499`, merged at `fc026a8`, clean —
+  prunable after user confirmation); `t3-491aa1c9-27a238d343c9b933` (`7242510`,
+  merged; only untracked older draft `docs/mcp-bridge-and-thread-subagents-
+  blueprint.md`, superseded by `main`'s newer copy); `thr_wrfcvbbw7g-1`
+  (`23ff01c`, merged, clean); `thr_gtm3474ty8-1` (`e4d1c47`, HELD, clean).
+- **Test flake:** `subagent-service.test.ts` reproduced **once** in the
+  full-suite run at `d288499` (5 s timeout; full run 192/193 files,
+  2,095/2,096 tests) and passed **4/4 (1.1 s)** in isolation — same
+  timing-sensitive teardown class as §22; still unfixed (docs-only scope).
+  Baseline: **193 test files / 2,096 tests** at `d288499` (file count
+  re-verified via `git ls-tree`; 2,096 is the recorded run count). `pnpm -r
+  build` + `pnpm -r typecheck` passed across all 12 workspaces; on `fc026a8` /
+  `main`: `pnpm install --frozen-lockfile` + `pnpm -r build` +
+  `pnpm --filter @noodlecup/desktop run pack` passed.
+- **Desktop pack FRESH:** `@noodlecupdesktop` mtime 2026-12-30 04:20:53
+  +0400, 235,674,952 bytes — repacked post-`fc026a8` (commit 04:20:34;
+  `820ddd0` is `AGENTS.md`-only, 1 file). The stale-pack note from Part III
+  no longer applies.
