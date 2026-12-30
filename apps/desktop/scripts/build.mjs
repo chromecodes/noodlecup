@@ -36,11 +36,11 @@ const common = {
 await build({
   ...common,
   format: "esm",
-  external: ["electron", "playwright-core"],
+  external: ["electron", "playwright-core", "typescript"],
   entryPoints: [join(root, "src/main.ts")],
   outfile: join(dist, "main.mjs"),
-  // playwright-core is a CommonJS package that reads package.json/lib/bin/wasm
-  // relative to its own __dirname, so it must stay external in ESM main.mjs.
+  // playwright-core and typescript are CommonJS packages that read files
+  // relative to __dirname / __filename, so they must stay external in ESM main.mjs.
   banner: {
     js: "import { createRequire as __noodlecupCreateRequire } from 'node:module'; const require = __noodlecupCreateRequire(import.meta.url);",
   },
@@ -72,6 +72,7 @@ const mcpBanner = {
 await build({
   ...common,
   format: "esm",
+  external: ["electron", "typescript"],
   entryPoints: [join(repoRoot, "apps/server/src/runtime/devtools-mcp-server.ts")],
   outfile: join(dist, "devtools-mcp-server.js"),
   banner: mcpBanner,

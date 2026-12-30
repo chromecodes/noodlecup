@@ -18,7 +18,8 @@
     "@noodlecup/browser": "workspace:*",
     "@noodlecup/domain": "workspace:*",
     "@noodlecup/server": "workspace:*",
-    "playwright-core": "^1.66.1"
+    "playwright-core": "^1.66.1",
+    "typescript": "^5.8.0"
   },
   "devDependencies": {
     "electron": "^45.8.2",
