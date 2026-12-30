@@ -13,6 +13,7 @@ import {
 } from "./devtools-mcp-server.js";
 import { detectSecretInText } from "./memory-guard.js";
 import { HealthMonitorService } from "./health-monitor.js";
+import { CodeIndexService } from "./code-index/service.js";
 import { SecretRequestsService } from "./secret-requests.js";
 import { Scheduler } from "./scheduler.js";
 import { ServiceManager } from "./service-manager.js";
@@ -1011,6 +1012,110 @@ describe("devtools-mcp priority dev tools", () => {
       const repos = createRepositories(db);
       const handler = new DevtoolsMcpHandler({ repos, defaultDbPath: dbPath });
       const res = await callTool(handler, "health_check_now", { id: "x" });
+      expect(res.result.isError).toBe(true);
+      expect(JSON.parse(res.result.content[0].text).error).toMatch(/not available/i);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("devtools-mcp Code Symbol Index tools", () => {
+  it("lists 47 tools and runs symbol_search, symbol_read, symbol_refs, repo_map, and index_status end-to-end", async () => {
+    const d = tempDir("nc-symidx-mcp-");
+    const home = tempDir("nc-symidx-home-");
+    mkdirSync(join(d, "src"), { recursive: true });
+    writeFileSync(
+      join(d, "src", "math.ts"),
+      "/** Add two numbers together. */\nexport function addNumbers(a: number, b: number): number {\n  return a + b;\n}\n",
+    );
+    writeFileSync(
+      join(d, "src", "app.ts"),
+      'import { addNumbers } from "./math.js";\nexport function computeTotal(x: number): number {\n  return addNumbers(x, 1);\n}\n',
+    );
+    const dbPath = join(home, "app.db");
+    const db = openDb(dbPath);
+    const codeIndexService = new CodeIndexService({ noodlecupHome: home });
+    try {
+      const repos = createRepositories(db);
+      const project = repos.projects.create({ name: "SymProj", rootPath: d });
+      const handler = new DevtoolsMcpHandler({
+        repos,
+        defaultDbPath: dbPath,
+        projectId: project.id,
+        defaultCwd: d,
+        codeIndexService,
+      });
+
+      const listRes = (await handler.handleMessage({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+      })) as any;
+      const names = listRes.result.tools.map((t: any) => t.name);
+      expect(names).toHaveLength(47);
+      for (const expected of ["symbol_search", "symbol_read", "symbol_refs", "repo_map", "index_status"]) {
+        expect(names).toContain(expected);
+      }
+
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const res = (await handler.handleMessage({
+          jsonrpc: "2.0",
+          id: Math.floor(Math.random() * 1e6),
+          method: "tools/call",
+          params: { name, arguments: args },
+        })) as any;
+        return { isError: Boolean(res.result?.isError), data: JSON.parse(res.result.content[0].text) };
+      };
+
+      const search = await call("symbol_search", { query: "addNumbers" });
+      expect(search.isError).toBe(false);
+      expect(search.data.ok).toBe(true);
+      expect(search.data.estimated).toBe(true);
+      expect(search.data.results.some((r: any) => r.name === "addNumbers" && r.source === "ts-ast")).toBe(true);
+      const addId = search.data.results.find((r: any) => r.name === "addNumbers").id;
+
+      const read = await call("symbol_read", { id: addId });
+      expect(read.isError).toBe(false);
+      expect(read.data.content).toContain("return a + b;");
+      expect(read.data.source).toBe("ts-ast");
+
+      const refs = await call("symbol_refs", { symbol: "addNumbers", direction: "callers" });
+      expect(refs.isError).toBe(false);
+      expect(refs.data.callers).toBeGreaterThanOrEqual(1);
+      expect(refs.data.lines.some((l: string) => l.includes("computeTotal"))).toBe(true);
+
+      const map = await call("repo_map", { tokenBudget: 600 });
+      expect(map.isError).toBe(false);
+      expect(map.data.estimated).toBe(true);
+      expect(map.data.map).toContain("addNumbers");
+      expect(map.data.map).toContain("computeTotal");
+
+      const status = await call("index_status", {});
+      expect(status.isError).toBe(false);
+      expect(status.data.backend).toBe("sqlite-fts5");
+      expect(status.data.filesIndexed).toBe(2);
+      expect(status.data.state).toBe("current");
+    } finally {
+      await codeIndexService.closeAll();
+      db.close();
+    }
+  });
+
+  it("reports honestly when codeIndexService is absent", async () => {
+    const d = tempDir();
+    const dbPath = join(d, "sym-absent.db");
+    const db = openDb(dbPath);
+    try {
+      const repos = createRepositories(db);
+      const project = repos.projects.create({ name: "NoIdx", rootPath: d });
+      const handler = new DevtoolsMcpHandler({ repos, defaultDbPath: dbPath, projectId: project.id });
+      const res = (await handler.handleMessage({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "symbol_search", arguments: { query: "foo" } },
+      })) as any;
       expect(res.result.isError).toBe(true);
       expect(JSON.parse(res.result.content[0].text).error).toMatch(/not available/i);
     } finally {

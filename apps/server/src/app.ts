@@ -295,6 +295,7 @@ import { ProcessMonitor, ProcessMonitorError } from "./runtime/process-monitor.j
 import { InternalMcpBridge } from "./runtime/internal-mcp-bridge.js";
 import { SubagentService } from "./runtime/subagent-service.js";
 import { HealthMonitorService } from "./runtime/health-monitor.js";
+import { CodeIndexService } from "./runtime/code-index/service.js";
 import { runPerfSmoke, measureBundleSizes } from "./runtime/perf-smoke.js";
 import { z } from "zod";
 
@@ -917,6 +918,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     onUpdate: (monitor) => broadcastAll({ type: "health_monitor_updated", monitor }),
     allowRemote: process.env.NOODLECUP_HEALTH_ALLOW_REMOTE === "1",
   });
+  // Per-project disposable SQLite WAL+FTS5 code symbol index (code-symbol-index blueprint §7.3).
+  const codeIndexService = new CodeIndexService({ noodlecupHome: home });
 
   // Detached PTY registry shared by REST `/api/terminals` and `/ws` clients.
   // REST-created sessions have no owning socket and survive socket closes;
@@ -1141,6 +1144,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     infraTools,
     testRunService,
     healthMonitor,
+    codeIndexService,
     terminals,
     orchestrationConfig,
     switches,
@@ -5095,6 +5099,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     await pluginLoader.closeAll().catch(() => {});
     await headscaleService.stopManaged().catch(() => {});
     await serviceManager.closeAll().catch(() => {});
+    await codeIndexService.closeAll().catch(() => {});
     await loginRunner.cancelAll().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
     await extensionBridgeHub.close().catch(() => {});
@@ -5114,6 +5119,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     await pluginLoader.closeAll().catch(() => {});
     await headscaleService.stopManaged().catch(() => {});
     await serviceManager.closeAll().catch(() => {});
+    await codeIndexService.closeAll().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
     await extensionBridgeHub.close().catch(() => {});
     await browserService.closeAll().catch(() => {});

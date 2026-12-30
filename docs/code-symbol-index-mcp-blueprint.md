@@ -1,6 +1,6 @@
 # Enterprise Code Symbol Index & Repo-Map MCP — Blueprint
 
-> **Status:** Active blueprint — ready for Phase 1 execution (`pi` / `nvidia/z-ai/glm-5.3-flash`, `thinking: high`)  
+> **Status:** Phase 1 implemented and verified (`pnpm -r build`, `pnpm -r typecheck`, `pnpm test` green — 47 devtools tools / 84 total wired)
 > **Base commit:** `main` @ `3ffae5d`  
 > **Scope:** General-purpose, multi-language, token-budgeted **code symbol index MCP** inside Noodlecup (`noodlecup-devtools` `42 → 47` tools), designed for **any** repository from small apps to enterprise monorepos (50k–500k+ files).
 
