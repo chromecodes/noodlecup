@@ -235,6 +235,8 @@ import {
 import { ServiceManager } from "./runtime/service-manager.js";
 import { Scheduler } from "./runtime/scheduler.js";
 import { registerCalendarRoutes } from "./runtime/calendar-routes.js";
+import { BenchmarkService } from "./runtime/benchmark-service.js";
+import { registerBenchmarkRoutes } from "./runtime/benchmark-routes.js";
 import { formatAgentTimeContext, getEffectiveTimeSettings } from "./runtime/time-service.js";
 import { SshManager } from "./runtime/connections/ssh-manager.js";
 import {
@@ -4757,6 +4759,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   // Project file graph (Vault Cluster Map / Graph RAG phase 1) — modular
   // route helper keeps this shared registration file additive.
   registerProjectGraphRoutes(app, repos);
+
+  // ---- Public benchmarks module (docs/benchmark-module-blueprint.md §3.3) ----
+  const benchmarkService = new BenchmarkService({ secretStore });
+  registerBenchmarkRoutes(app, benchmarkService);
   app.post("/api/projects/:id/git/stage", async (req, reply) => {
     const { id } = req.params as { id: string };
     const project = repos.projects.get(id);
