@@ -8,9 +8,11 @@ import { defaultTimeSettings, serveStdioViaBridge } from "@noodlecup/domain";
 import { PassThrough } from "node:stream";
 import {
   checkEnvKeys,
+  DEVTOOLS_TOOL_DEFINITIONS,
   DevtoolsMcpHandler,
   parseCheckErrors,
 } from "./devtools-mcp-server.js";
+import { OPS_MCP_TOOLS } from "./ops-mcp-tools.js";
 import { detectSecretInText } from "./memory-guard.js";
 import { HealthMonitorService } from "./health-monitor.js";
 import { CodeIndexService } from "./code-index/service.js";
@@ -1021,7 +1023,7 @@ describe("devtools-mcp priority dev tools", () => {
 });
 
 describe("devtools-mcp Code Symbol Index tools", () => {
-  it("lists 47 tools and runs symbol_search, symbol_read, symbol_refs, repo_map, and index_status end-to-end", async () => {
+  it("lists 52 tools and runs symbol_search, symbol_read, symbol_refs, repo_map, and index_status end-to-end", async () => {
     const d = tempDir("nc-symidx-mcp-");
     const home = tempDir("nc-symidx-home-");
     mkdirSync(join(d, "src"), { recursive: true });
@@ -1053,7 +1055,7 @@ describe("devtools-mcp Code Symbol Index tools", () => {
         method: "tools/list",
       })) as any;
       const names = listRes.result.tools.map((t: any) => t.name);
-      expect(names).toHaveLength(47);
+      expect(names).toHaveLength(52);
       for (const expected of ["symbol_search", "symbol_read", "symbol_refs", "repo_map", "index_status"]) {
         expect(names).toContain(expected);
       }
@@ -1118,6 +1120,78 @@ describe("devtools-mcp Code Symbol Index tools", () => {
       })) as any;
       expect(res.result.isError).toBe(true);
       expect(JSON.parse(res.result.content[0].text).error).toMatch(/not available/i);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("devtools-mcp ops tools (observability & deploy wiring)", () => {
+  const OPS_NAMES = OPS_MCP_TOOLS.map((t) => t.name);
+
+  it("exposes 52 definitions including all 5 ops tools (in sync with OPS_MCP_TOOLS)", () => {
+    expect(DEVTOOLS_TOOL_DEFINITIONS).toHaveLength(52);
+    expect(OPS_MCP_TOOLS).toHaveLength(5);
+    for (const ops of OPS_MCP_TOOLS) {
+      const def = DEVTOOLS_TOOL_DEFINITIONS.find((t) => t.name === ops.name);
+      expect(def, `missing ops tool definition: ${ops.name}`).toBeTruthy();
+      expect(def?.description).toBe(ops.description);
+      expect(def?.inputSchema).toEqual(ops.inputSchema);
+    }
+  });
+
+  it("dispatches all 5 ops tool calls to the shared opsHandler", async () => {
+    const d = tempDir();
+    const dbPath = join(d, "ops-wired.db");
+    const db = openDb(dbPath);
+    try {
+      const repos = createRepositories(db);
+      const calls: Array<{ name: string; args: unknown }> = [];
+      const handler = new DevtoolsMcpHandler({
+        repos,
+        defaultDbPath: dbPath,
+        opsHandler: {
+          tools: OPS_MCP_TOOLS,
+          call: async (name, args) => {
+            calls.push({ name, args });
+            return { ok: true, tool: name };
+          },
+        },
+      });
+
+      for (const name of OPS_NAMES) {
+        const res = (await handler.handleMessage({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: {} },
+        })) as any;
+        expect(res.result.isError, `${name} should dispatch cleanly`).toBe(false);
+        expect(JSON.parse(res.result.content[0].text)).toEqual({ ok: true, tool: name });
+      }
+      expect(calls.map((c) => c.name)).toEqual(OPS_NAMES);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("returns an honest wiring error for ops tools when no opsHandler is configured", async () => {
+    const d = tempDir();
+    const dbPath = join(d, "ops-absent.db");
+    const db = openDb(dbPath);
+    try {
+      const repos = createRepositories(db);
+      const handler = new DevtoolsMcpHandler({ repos, defaultDbPath: dbPath });
+      for (const name of OPS_NAMES) {
+        const res = (await handler.handleMessage({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: {} },
+        })) as any;
+        expect(res.result.isError).toBe(true);
+        expect(JSON.parse(res.result.content[0].text).error).toMatch(/not wired/i);
+      }
     } finally {
       db.close();
     }

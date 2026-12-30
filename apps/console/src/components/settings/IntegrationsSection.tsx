@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ExternalLink,
@@ -43,6 +43,11 @@ import type { SettingsSectionId } from "./sections.js";
 export interface IntegrationsSectionProps {
   /** Optional jump back to Settings → Tools for granular allow/deny filters. */
   onNavigate?: (section: SettingsSectionId) => void;
+  /**
+   * Bumped whenever the server broadcasts `mcp_server_updated` (WS) so the
+   * gallery refreshes live without a manual reload (0.1 integration wiring).
+   */
+  refreshTick?: number;
 }
 
 /**
@@ -53,7 +58,7 @@ export interface IntegrationsSectionProps {
  * zero hardcoded app lists or secrets. Reuses `McpServerSecretsPanel` for HTTP
  * OAuth & headers and stores all keys write-only in `SecretStore`.
  */
-export function IntegrationsSection({ onNavigate }: IntegrationsSectionProps) {
+export function IntegrationsSection({ onNavigate, refreshTick }: IntegrationsSectionProps) {
   const [presets, setPresets] = useState<McpPresetRecord[] | null>(null);
   const [servers, setServers] = useState<McpServerRecordExtended[]>([]);
   const [healthById, setHealthById] = useState<Record<string, McpOauthHealthSnapshot>>({});
@@ -112,6 +117,15 @@ export function IntegrationsSection({ onNavigate }: IntegrationsSectionProps) {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  // Live refresh when the server broadcasts `mcp_server_updated` (WS tick).
+  // The ref skips the mount run — the initial load above already covers it.
+  const lastTickRef = useRef(refreshTick);
+  useEffect(() => {
+    if (refreshTick === undefined || refreshTick === lastTickRef.current) return;
+    lastTickRef.current = refreshTick;
+    void loadAll();
+  }, [refreshTick, loadAll]);
 
   // Refresh status automatically when returning from the OAuth browser tab.
   useEffect(() => {

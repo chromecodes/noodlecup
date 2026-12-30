@@ -78,6 +78,12 @@ export interface ModuleContext {
   /** Sync an explicit refresh back into the shared discovery cache (ModelSelector + Providers). */
   onDiscoveryUpdated?: (profileId: string, discovery: ProfileDiscovery) => void;
   /**
+   * Bumped whenever the server broadcasts `mcp_server_updated` over `/ws`
+   * (0.1 integration wiring) — Settings → Tools / Integrations listen to it
+   * to refresh MCP server state live without a manual reload.
+   */
+  mcpServersTick?: number;
+  /**
    * Open a project file reference in the right-panel Files tab (shell-owned).
    * Modules prefer this seam when present; the Vault Cluster Map falls back to
    * embedding the same `FilesTab` component in the Sub Actions column when

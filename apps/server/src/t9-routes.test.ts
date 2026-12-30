@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createRepositories, openDb } from "@noodlecup/db";
@@ -505,5 +505,105 @@ describe("Phase T9 server routes", () => {
     } finally {
       await new Promise<void>((r) => targetSrv.close(() => r()));
     }
+  });
+
+  it("mounts ops, webhook, and tool-profile routes with honest unconfigured/empty states (0.1 integration wiring)", async () => {
+    await withBackend(async ({ repos, dir, j }) => {
+      // --- Ops routes: unconfigured engines return 200 with honest ok:false ---
+      // (missing required `org` is a 400 client error — invalid input, by design)
+      const sentry = await j("GET", "/api/ops/observability/sentry?org=acme");
+      expect(sentry.status).toBe(200);
+      expect(sentry.json.ok).toBe(false);
+      expect(sentry.json.configured).toBe(false);
+      expect(sentry.json.issues).toEqual([]);
+
+      const deployStatus = await j("GET", "/api/ops/deploys/status?provider=vercel");
+      expect(deployStatus.status).toBe(200);
+      expect(deployStatus.json.provider).toBe("vercel");
+      expect(deployStatus.json.ok).toBe(false);
+
+      const invalidOps = await j("GET", "/api/ops/deploys/status?provider=nope");
+      expect(invalidOps.status).toBe(400);
+
+      // --- Tool profiles: live summaries over the real built-in definitions ---
+      const profiles = await j("GET", "/api/mcp/tool-profiles");
+      expect(profiles.status).toBe(200);
+      expect(profiles.json.profiles).toHaveLength(4);
+      const full = profiles.json.profiles.find((p: any) => p.id === "full");
+      const minimal = profiles.json.profiles.find((p: any) => p.id === "minimal");
+      expect(full.count).toBe(minimal.total);
+      expect(full.count).toBe(27 + 52 + 10); // 27 browser + 52 devtools + 10 orchestration
+      expect(full.reductionPct).toBe(0);
+      expect(minimal.count).toBe(16); // the minimal profile's 16 explicit read/check/subagent/memory tools
+      expect(full.estTokens).toBeGreaterThan(0);
+
+      // --- Webhooks: CRUD + secret handling + HMAC ingest + redacted audit ---
+      const emptyList = await j("GET", "/api/webhooks/sources");
+      expect(emptyList.status).toBe(200);
+      expect(emptyList.json.sources).toEqual([]);
+
+      const secret = "whsec-test-0123456789abcdef";
+      const created = await j("POST", "/api/webhooks/sources", {
+        name: "CI events",
+        provider: "generic",
+        secret,
+      });
+      expect(created.status).toBe(201);
+      expect(created.json.hasSecret).toBe(true);
+      expect(created.json.name).toBe("CI events");
+      expect(JSON.stringify(created.json)).not.toContain(secret);
+
+      // Atomic 0600 metadata store under <home>/webhooks/sources.json, secret-free.
+      const storeFile = join(dir, "webhooks", "sources.json");
+      expect(existsSync(storeFile)).toBe(true);
+      const storeMode = statSync(storeFile).mode & 0o777;
+      expect(storeMode).toBe(0o600);
+      const onDisk = readFileSync(storeFile, "utf8");
+      expect(onDisk).not.toContain(secret);
+      expect(onDisk).toContain("secretRef");
+
+      const patched = await j("PATCH", `/api/webhooks/sources/${created.json.id}`, { enabled: false });
+      expect(patched.status).toBe(200);
+      expect(patched.json.enabled).toBe(false);
+
+      // Disabled source refuses ingest honestly (409) without touching secrets.
+      const disabledIngest = await j("POST", `/api/webhooks/ingest/${created.json.id}`, "payload", {
+        "x-noodlecup-signature": "sha256=" + "0".repeat(64),
+      });
+      expect(disabledIngest.status).toBe(409);
+
+      await j("PATCH", `/api/webhooks/sources/${created.json.id}`, { enabled: true });
+
+      // Bad signature → 401 with a machine reason; never the secret or digest.
+      const badIngest = await j("POST", `/api/webhooks/ingest/${created.json.id}`, "payload", {
+        "x-noodlecup-signature": "sha256=" + "0".repeat(64),
+      });
+      expect(badIngest.status).toBe(401);
+      expect(badIngest.json.reason).toBe("signature_mismatch");
+      expect(badIngest.text).not.toContain(secret);
+
+      // Valid HMAC over the exact raw bytes → accepted + redacted audit event.
+      const rawBody = JSON.stringify({ action: "push" });
+      const sig = createHmac("sha256", secret).update(rawBody, "utf8").digest("hex");
+      const okIngest = await j("POST", `/api/webhooks/ingest/${created.json.id}`, rawBody, {
+        "content-type": "application/json",
+        "x-noodlecup-signature": `sha256=${sig}`,
+      });
+      expect(okIngest.status).toBe(200);
+      expect(okIngest.json.accepted).toBe(true);
+
+      const audits = repos.auditEvents.list({ action: "webhook.event", limit: 10 });
+      const audit = audits.find((a) => a.targetId === created.json.id);
+      expect(audit).toBeTruthy();
+      expect(audit!.outcome).toBe("ok");
+      expect(JSON.stringify(audit!.meta)).not.toContain(secret);
+      expect(JSON.stringify(audit!.meta)).not.toContain(rawBody);
+
+      // Delete removes the row and the secret ref.
+      const removed = await j("DELETE", `/api/webhooks/sources/${created.json.id}`);
+      expect(removed.status).toBe(200);
+      const afterDelete = await j("GET", "/api/webhooks/sources");
+      expect(afterDelete.json.sources).toHaveLength(0);
+    });
   });
 });

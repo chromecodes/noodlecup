@@ -92,6 +92,12 @@ export interface SettingsSectionContentProps {
   /** Server-synced Settings → Threads state. */
   threadSettings?: ThreadSettings;
   onUpdateThreadSettings?: (next: ThreadSettings) => void | Promise<unknown>;
+  /**
+   * Bumped whenever the server broadcasts `mcp_server_updated` (WS) so the
+   * Tools/Integrations sections refresh live without a manual reload
+   * (0.1 integration wiring).
+   */
+  refreshTick?: number;
 }
 
 /** Sections whose two-pane master-detail layout needs the full workspace width. */
@@ -157,9 +163,9 @@ function renderSettingsSection(props: SettingsSectionContentProps): ReactNode {
         />
       );
     case "integrations":
-      return <IntegrationsSection onNavigate={props.onNavigate} />;
+      return <IntegrationsSection onNavigate={props.onNavigate} {...(props.refreshTick !== undefined ? { refreshTick: props.refreshTick } : {})} />;
     case "tools":
-      return <ToolsSection />;
+      return <ToolsSection {...(props.refreshTick !== undefined ? { refreshTick: props.refreshTick } : {})} />;
     case "plugins":
       return <PluginsSection {...(props.insertComposerText ? { insertComposerText: props.insertComposerText } : {})} />;
     case "secrets":

@@ -1425,6 +1425,7 @@ export function App() {
     discoveries: ws.discoveries,
     discoverLoading: ws.discoverLoading,
     onDiscoveryUpdated: ws.setDiscovery,
+    mcpServersTick: ws.mcpServersTick,
   };
 
   const moduleBadges = Object.fromEntries(

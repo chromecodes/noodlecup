@@ -72,6 +72,7 @@ import { ProcessMonitor } from "./process-monitor.js";
 import { TerminalManager } from "./terminal-manager.js";
 import { runPerfSmoke, measureBundleSizes } from "./perf-smoke.js";
 import { HealthMonitorService } from "./health-monitor.js";
+import { OPS_MCP_TOOLS, type OpsMcpHandler } from "./ops-mcp-tools.js";
 
 export { parseCheckErrors, isAllowedHttpTarget, isAllowedHttpTargetWithOrigins, redactValues };
 
@@ -83,7 +84,16 @@ const SERVER_INFO = {
 const MAX_OUTPUT_CHARS = MAX_HTTP_OUTPUT_CHARS;
 const DEFAULT_CHECK_TIMEOUT_MS = 120_000;
 
-const DEVTOOLS_TOOL_DEFINITIONS = [
+/** The 5 ops tool names, derived from `OPS_MCP_TOOLS` (never hardcoded). */
+const OPS_TOOL_NAMES = OPS_MCP_TOOLS.map((t) => t.name);
+
+/**
+ * The 52 devtools tool definitions (47 core + 5 ops tools from
+ * `ops-mcp-tools.ts`, 0-1-integration-wiring-blueprint §2.A). Exported so the
+ * live `/api/mcp/tool-profiles` summary is computed from the real definitions
+ * (zero hardcoded counts).
+ */
+export const DEVTOOLS_TOOL_DEFINITIONS = [
   {
     name: "run_checks",
     description: "Run project build/typecheck/test/lint via spawn (no shell) and return summary counts + parsed file:line errors only.",
@@ -806,6 +816,9 @@ const DEVTOOLS_TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+
+  // --- Ops (observability & deploy) tools — schema-derived in ops-mcp-tools.ts ---
+  ...OPS_MCP_TOOLS,
 ] as const;
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -909,6 +922,12 @@ export interface DevtoolsMcpContext {
   healthMonitor?: HealthMonitorService;
   /** Optional per-project code symbol index service (code-symbol-index blueprint §6). */
   codeIndexService?: CodeIndexService;
+  /**
+   * Optional ops handler for the 5 observability/deploy MCP tools
+   * (observability-and-deploy-tools-blueprint §3.4). Absent → those tools
+   * fail with an honest wiring error (never fabricated results).
+   */
+  opsHandler?: OpsMcpHandler;
   /** Optional default project/thread/actor binding for context-aware tools. */
   projectId?: string;
   threadId?: string;
@@ -961,6 +980,14 @@ export class DevtoolsMcpHandler {
   }
 
   private async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    // Ops tools (observability/deploy) live behind the optional shared handler
+    // so HTTP routes and MCP dispatch can never drift apart.
+    if ((OPS_TOOL_NAMES as readonly string[]).includes(name)) {
+      if (!this.ctx.opsHandler) {
+        throw new Error(`ops tool "${name}" is not wired into this server context (no ops handler)`);
+      }
+      return this.ctx.opsHandler.call(name, args);
+    }
     switch (name) {
       case "run_checks": {
         const check = String(args.check ?? "");

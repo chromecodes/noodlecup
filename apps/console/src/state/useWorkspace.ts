@@ -67,6 +67,11 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
   const [threadContext, setThreadContext] = useState<ThreadContext | null>(null);
   /** Bumped whenever the WS broadcasts `git_diff_changed` (drives GitDiffTab refreshes). */
   const [gitDiffTick, setGitDiffTick] = useState(0);
+  /**
+   * Bumped whenever the WS broadcasts `mcp_server_updated` (drives live
+   * Settings → Tools / Integrations MCP refreshes; 0.1 integration wiring).
+   */
+  const [mcpServersTick, setMcpServersTick] = useState(0);
   const wsRef = useRef<WebSocket | null>(null);
   const lastSeqRef = useRef(0);
   const inflightDiscoverRef = useRef<Set<string>>(new Set());
@@ -264,6 +269,11 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
             const pid = typeof msg.projectId === "string" ? msg.projectId : null;
             if (pid !== null && activeProjectIdRef.current !== null && pid !== activeProjectIdRef.current) return;
             setGitDiffTick((t) => t + 1);
+            return;
+          }
+          if (msg.type === "mcp_server_updated") {
+            // MCP server create/patch/test/oauth refresh — sections re-fetch on the tick.
+            setMcpServersTick((t) => t + 1);
             return;
           }
           if (msg.type === "event" && msg.record) {
@@ -576,6 +586,7 @@ export function useWorkspace(options?: UseWorkspaceOptions) {
     threadContext,
     activeCapabilities,
     gitDiffTick,
+    mcpServersTick,
     refreshThreadContext,
     error,
     setError,

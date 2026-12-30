@@ -340,6 +340,63 @@ export interface HarnessBatchUpdateResult {
   results: HarnessUpdateResult[];
 }
 
+// ---- 0.1 integration wiring: tool profiles + event webhooks (server views) ----
+
+export type WebhookProviderView = "generic" | "github" | "sentry";
+
+/** Client-facing webhook source metadata — `secretRef` and values never leave the server. */
+export interface WebhookSourceView {
+  id: string;
+  name: string;
+  provider: WebhookProviderView;
+  enabled: boolean;
+  /** Event allowlist; empty array means "all events". */
+  eventAllowlist: string[];
+  /** Secret existence only — the secret value is never surfaced. */
+  hasSecret: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WebhookSourcesResponse {
+  sources: WebhookSourceView[];
+}
+
+export interface WebhookSourceCreateInput {
+  name: string;
+  provider: WebhookProviderView;
+  /** Write-only: stored in the SecretStore, never echoed back. */
+  secret: string;
+  enabled?: boolean;
+  eventAllowlist?: string[];
+}
+
+export interface WebhookSourcePatchInput {
+  name?: string;
+  provider?: WebhookProviderView;
+  /** Write-only rotation: stored in the SecretStore, never echoed back. */
+  secret?: string;
+  enabled?: boolean;
+  eventAllowlist?: string[] | null;
+}
+
+/** Live per-profile summary from `GET /api/mcp/tool-profiles` (server-computed). */
+export interface ToolProfileSummaryView {
+  id: string;
+  label: string;
+  description: string;
+  count: number;
+  total: number;
+  /** Honest approximate prompt tokens for the enabled tool schemas (`~` estimate). */
+  estTokens: number;
+  fullEstTokens: number;
+  reductionPct: number;
+}
+
+export interface ToolProfilesResponse {
+  profiles: ToolProfileSummaryView[];
+}
+
 // ---- Time & Date settings + calendar events (time-date-calendar blueprint §5) ----
 
 export interface TimeSettingsResponse {
@@ -649,6 +706,18 @@ export const api = {
     req<void>("DELETE", `/api/mcp/servers/${encodeURIComponent(id)}`),
   testMcpServer: (id: string) =>
     req<McpServerTestResult>("POST", `/api/mcp/servers/${encodeURIComponent(id)}/test`, {}),
+
+  // ---- 0.1 integration wiring: tool profiles + event webhooks ----
+  /** Live per-profile tool summaries computed server-side from the real built-in tool definitions. */
+  toolProfiles: () => req<ToolProfilesResponse>("GET", "/api/mcp/tool-profiles"),
+  /** HMAC webhook source metadata — secret values never leave the server (only `hasSecret`). */
+  listWebhookSources: () => req<WebhookSourcesResponse>("GET", "/api/webhooks/sources"),
+  createWebhookSource: (b: WebhookSourceCreateInput) =>
+    req<WebhookSourceView>("POST", "/api/webhooks/sources", b),
+  patchWebhookSource: (id: string, b: WebhookSourcePatchInput) =>
+    req<WebhookSourceView>("PATCH", `/api/webhooks/sources/${encodeURIComponent(id)}`, b),
+  deleteWebhookSource: (id: string) =>
+    req<{ ok: true; id: string }>("DELETE", `/api/webhooks/sources/${encodeURIComponent(id)}`),
 
   // ---- Phase T4–T7: MCP presets, host import, OAuth, expose /mcp ----
   /** Curated MCP templates (GET list → degrades to null when unsupported). */

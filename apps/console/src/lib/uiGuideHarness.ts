@@ -197,7 +197,7 @@ export const BUILTIN_TOOL_CATALOG: readonly BuiltinToolDoc[] = [
   { server: "orchestration", name: "lock_edit_temp", usage: "Propose an edit to a locked file via the 3-way handover engine.", exampleArgs: `{"projectId": "p1", "ticketId": "t1", "path": "a.ts", "content": "..."}` },
   { server: "orchestration", name: "lock_release", usage: "Release a lock by id or ticket.", exampleArgs: `{"id": "lock-1"}` },
 
-  // --- noodlecup-devtools (47 tools, verified in apps/server/src/runtime/devtools-mcp-server.ts) ---
+  // --- noodlecup-devtools (52 tools, verified in apps/server/src/runtime/devtools-mcp-server.ts) ---
   { server: "devtools", name: "run_checks", usage: "Run lint / typecheck / build / test checks for a project.", exampleArgs: `{"projectId": "p1", "check": "typecheck"}` },
   { server: "devtools", name: "logs_tail", usage: "Tail recent server/service logs.", exampleArgs: `{"lines": 200}` },
   { server: "devtools", name: "service_status", usage: "Report managed service instances and health.", exampleArgs: `{}` },
@@ -245,6 +245,11 @@ export const BUILTIN_TOOL_CATALOG: readonly BuiltinToolDoc[] = [
   { server: "devtools", name: "symbol_refs", usage: "Real callers/callees/renders/imports/extends references for one symbol (1–2 hop BFS with honest per-edge confidence).", exampleArgs: `{"symbol": "buildApp", "direction": "both", "depth": 1}` },
   { server: "devtools", name: "repo_map", usage: "Aider-style ranked repo map (files + top symbols by real in-degree) strictly within a token budget.", exampleArgs: `{"pathPrefix": "apps/server/src", "tokenBudget": 1200}` },
   { server: "devtools", name: "index_status", usage: "Honest freshness of the per-project code symbol index: backend, state, files indexed/stale, counts, languages, db bytes.", exampleArgs: `{}` },
+  { server: "devtools", name: "observability_sentry_issues", usage: "List recent Sentry issues via the real REST API using a SecretStore-resolved token (honest configured:false when unset).", exampleArgs: `{"org": "acme", "limit": 10}` },
+  { server: "devtools", name: "observability_otel_summary", usage: "Summarize OTLP/Jaeger/Tempo-style spans: count, errors, nearest-rank p50/p95 ms, slowest spans (nulls stay null).", exampleArgs: `{"spansJson": "[{\\"name\\": \\"handler\\", \\"durationMs\\": 12}]"}` },
+  { server: "devtools", name: "deploy_status", usage: "Normalized deployment status for vercel/cloudflare/fly/railway via official API or CLI fallback (honest configured flags).", exampleArgs: `{"provider": "vercel"}` },
+  { server: "devtools", name: "deploy_logs", usage: "Recent deploy logs for vercel/cloudflare/fly/railway via API or bounded CLI fallback; tokens never echoed.", exampleArgs: `{"provider": "fly", "app": "web"}` },
+  { server: "devtools", name: "deploy_smoke_browser", usage: "Real headless-browser deploy smoke: console errors, network errors, and vitals from the target URL (tab always closed).", exampleArgs: `{"url": "http://localhost:4317/api/health"}` },
 ];
 
 /** Filter the tool catalog by server (`null` = all) and a case-insensitive query. */

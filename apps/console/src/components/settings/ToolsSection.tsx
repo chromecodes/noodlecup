@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { McpServerRecordExtended } from "../../lib/connectionsTypes.js";
 import type { McpPresetRecord } from "../../lib/connectionsTypes.js";
 import type { McpServerTestResult, McpTransport } from "@noodlecup/domain";
@@ -21,8 +21,19 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "../../api.js";
+import type {
+  ToolProfileSummaryView,
+  WebhookSourceView,
+} from "../../api.js";
 import { cn } from "../../lib/cn.js";
+import { getDesktopBridge } from "../../lib/desktopBridge.js";
+import { isCapacitorNative, getNativeServerUrl } from "../../lib/mobileConnection.js";
 import { isToolAllowed, keyValueNames, parseKeyValueRows, toggleToolFilter } from "../../lib/mcpPresets.js";
+import {
+  readToolProfilePrefs,
+  writeToolProfilePrefs,
+  type ToolProfilePrefs,
+} from "../../lib/workspacePrefs.js";
 import { Alert } from "../ui/alert.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
@@ -38,6 +49,11 @@ import {
   toSelectItems,
 } from "../ui/select.js";
 import { McpExposeCard } from "./McpExposeCard.js";
+import { ToolProfilesAndWebhooksCard } from "./ToolProfilesAndWebhooksCard.js";
+import type {
+  CreateWebhookSourceInput,
+  ToolProfileOverridesView,
+} from "./ToolProfilesAndWebhooksCard.js";
 import { SettingsEmptyState, SettingsToolbar } from "./SettingsPrimitives.js";
 import { McpImportDialog } from "./McpImportDialog.js";
 import { McpPresetDialog } from "./McpPresetDialog.js";
@@ -70,7 +86,7 @@ function splitArgs(raw: string): string[] {
  * displayed), per-tool allow/deny filters, OAuth metadata, curated presets,
  * host-config import, and the opt-in exposed `/mcp` endpoint.
  */
-export function ToolsSection() {
+export function ToolsSection({ refreshTick }: { refreshTick?: number } = {}) {
   const [servers, setServers] = useState<McpServerRecordExtended[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +96,12 @@ export function ToolsSection() {
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [expandedSecrets, setExpandedSecrets] = useState<Record<string, boolean>>({});
   const [toolFilterBusyId, setToolFilterBusyId] = useState<string | null>(null);
+
+  // Tool profiles & webhooks card state (server-computed summaries + CRUD).
+  const [profileSummaries, setProfileSummaries] = useState<ToolProfileSummaryView[]>([]);
+  const [webhookSources, setWebhookSources] = useState<WebhookSourceView[]>([]);
+  const [profilePrefs, setProfilePrefs] = useState<ToolProfilePrefs>(() => readToolProfilePrefs());
+  const [ingestBaseUrl, setIngestBaseUrl] = useState("");
 
   // Add server form state
   const [adding, setAdding] = useState(false);
@@ -119,6 +141,129 @@ export function ToolsSection() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // Live refresh when the server broadcasts `mcp_server_updated` (WS tick).
+  // The ref skips the mount run — the initial load above already covers it.
+  const lastTickRef = useRef(refreshTick);
+  useEffect(() => {
+    if (refreshTick === undefined || refreshTick === lastTickRef.current) return;
+    lastTickRef.current = refreshTick;
+    void load();
+  }, [refreshTick, load]);
+
+  const loadToolProfiles = useCallback(async () => {
+    try {
+      const res = await api.toolProfiles();
+      setProfileSummaries(res.profiles);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  const loadWebhookSources = useCallback(async () => {
+    try {
+      const res = await api.listWebhookSources();
+      setWebhookSources(res.sources);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadToolProfiles();
+    void loadWebhookSources();
+  }, [loadToolProfiles, loadWebhookSources]);
+
+  // Copy-ready ingest base: the desktop shell knows the attached server URL;
+  // native clients use the stored pairing URL; web falls back to this origin.
+  useEffect(() => {
+    let cancelled = false;
+    const bridge = getDesktopBridge();
+    if (bridge) {
+      bridge.app
+        .info()
+        .then((info) => {
+          if (!cancelled) setIngestBaseUrl(info.serverUrl);
+        })
+        .catch(() => {
+          if (!cancelled) setIngestBaseUrl(window.location.origin);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    if (isCapacitorNative()) {
+      setIngestBaseUrl(getNativeServerUrl() ?? window.location.origin);
+    } else {
+      setIngestBaseUrl(window.location.origin);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleProfileChange = (profileId: string) => {
+    setProfilePrefs((prev) => {
+      const next = { ...prev, profileId };
+      writeToolProfilePrefs(next);
+      return next;
+    });
+  };
+
+  const handleOverridesChange = (next: ToolProfileOverridesView) => {
+    setProfilePrefs((prev) => {
+      const updated = { ...prev, include: next.include, exclude: next.exclude };
+      writeToolProfilePrefs(updated);
+      return updated;
+    });
+  };
+
+  const handleCreateSource = async (input: CreateWebhookSourceInput) => {
+    setError(null);
+    try {
+      await api.createWebhookSource({
+        name: input.name,
+        provider: input.provider,
+        secret: input.secret,
+        eventAllowlist: input.events,
+      });
+      await loadWebhookSources();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleUpdateSource = async (
+    id: string,
+    patch: Partial<Pick<WebhookSourceView, "name" | "provider" | "enabled">> & {
+      events?: string[];
+      rotateSecret?: string;
+    },
+  ) => {
+    setError(null);
+    try {
+      await api.patchWebhookSource(id, {
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.provider !== undefined ? { provider: patch.provider } : {}),
+        ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+        ...(patch.events !== undefined ? { eventAllowlist: patch.events } : {}),
+        ...(patch.rotateSecret !== undefined && patch.rotateSecret.length > 0 ? { secret: patch.rotateSecret } : {}),
+      });
+      await loadWebhookSources();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleDeleteSource = async (id: string) => {
+    setError(null);
+    try {
+      await api.deleteWebhookSource(id);
+      await loadWebhookSources();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const resetForm = () => {
     setName("");
@@ -779,6 +924,29 @@ export function ToolsSection() {
           })}
         </div>
       )}
+
+      {/* Tool context-budget profiles + event webhooks (0.1 integration wiring;
+          summaries come live from GET /api/mcp/tool-profiles, sources from
+          /api/webhooks/sources — zero mock data). */}
+      <ToolProfilesAndWebhooksCard
+        profiles={profileSummaries}
+        activeProfile={profilePrefs.profileId}
+        onProfileChange={handleProfileChange}
+        overrides={{ include: profilePrefs.include, exclude: profilePrefs.exclude }}
+        onOverridesChange={handleOverridesChange}
+        sources={webhookSources.map((s) => ({
+          id: s.id,
+          name: s.name,
+          provider: s.provider,
+          enabled: s.enabled,
+          events: s.eventAllowlist,
+          hasSecret: s.hasSecret,
+        }))}
+        ingestBaseUrl={ingestBaseUrl}
+        onCreateSource={handleCreateSource}
+        onUpdateSource={handleUpdateSource}
+        onDeleteSource={handleDeleteSource}
+      />
 
       {/* Expose /mcp card (blueprint §4.5: top or bottom of the section). */}
       <McpExposeCard />
