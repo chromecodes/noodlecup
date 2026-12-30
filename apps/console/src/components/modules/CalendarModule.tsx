@@ -19,11 +19,21 @@ import {
   detectTimeZone,
   todayDateKeyInZone,
 } from "../../lib/calendar.js";
+import {
+  DEFAULT_CALENDAR_QUOTA_FILTERS,
+  buildCalendarQuotaItems,
+  extractQuotaFilterOptions,
+  filterCalendarQuotaItems,
+  type CalendarQuotaFilters,
+  type CalendarQuotaFilterOptions,
+  type CalendarQuotaItem,
+} from "../../lib/calendarQuota.js";
 import { Button } from "../ui/button.js";
 import { CalendarNavSlot } from "./calendar/CalendarNav.js";
 import { CalendarMonthView } from "./calendar/CalendarMonthView.js";
 import { CalendarTimeGrid } from "./calendar/CalendarTimeGrid.js";
 import { CalendarAgendaView } from "./calendar/CalendarAgendaView.js";
+import { CalendarProviderLimitsStrip } from "./calendar/CalendarProviderLimitsStrip.js";
 import { CalendarEventDialog } from "./calendar/CalendarEventDialog.js";
 import type { ModuleContext } from "../../modules/types.js";
 
@@ -54,6 +64,17 @@ interface CalendarModuleState {
   setShowSchedules: (next: boolean) => void;
   projectFilter: string | null;
   setProjectFilter: (projectId: string | null) => void;
+  /** All live quota items parsed from `moduleCtx.profiles` (blueprint §4.1). */
+  quotaItems: CalendarQuotaItem[];
+  /** `quotaItems` after applying `quotaFilters` (empty when `showQuotas` is false). */
+  visibleQuotaItems: CalendarQuotaItem[];
+  /** Data-driven provider/account/window filter options from live data. */
+  quotaFilterOptions: CalendarQuotaFilterOptions;
+  quotaFilters: CalendarQuotaFilters;
+  setQuotaFilters: (
+    next: CalendarQuotaFilters | ((prev: CalendarQuotaFilters) => CalendarQuotaFilters),
+  ) => void;
+  resetQuotaFilters: () => void;
   dialog: CalendarDialogRequest | null;
   openCreate: (dateKey?: string, hhmm?: string) => void;
   openEdit: (event: CalendarEventRecord) => void;
@@ -112,6 +133,8 @@ export function CalendarModuleProvider({ children, ctx }: { children: ReactNode;
   const [showEvents, setShowEvents] = useState(true);
   const [showSchedules, setShowSchedules] = useState(true);
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
+  const [quotaFilters, setQuotaFilters] = useState<CalendarQuotaFilters>(DEFAULT_CALENDAR_QUOTA_FILTERS);
+  const [quotaNowMs, setQuotaNowMs] = useState(() => Date.now());
   const [dialog, setDialog] = useState<CalendarDialogRequest | null>(null);
   const anchorCorrected = useRef(false);
   const onErrorRef = useRef(ctx.onError);
@@ -167,6 +190,12 @@ export function CalendarModuleProvider({ children, ctx }: { children: ReactNode;
     return () => clearInterval(timer);
   }, [reload]);
 
+  // Shared 60s cadence keeps quota countdowns live without spam (blueprint §4.1).
+  useEffect(() => {
+    const timer = setInterval(() => setQuotaNowMs(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
   const items = useMemo(() => {
     const all = response?.items ?? [];
     return all.filter((item) => {
@@ -176,6 +205,21 @@ export function CalendarModuleProvider({ children, ctx }: { children: ReactNode;
       return true;
     });
   }, [response, showEvents, showSchedules, projectFilter]);
+
+  // Provider quota items react only to live profiles, timezone, and the shared now.
+  const quotaItems = useMemo(
+    () => buildCalendarQuotaItems(ctx.profiles, timezone, quotaNowMs),
+    [ctx.profiles, timezone, quotaNowMs],
+  );
+  const visibleQuotaItems = useMemo(
+    () => filterCalendarQuotaItems(quotaItems, quotaFilters),
+    [quotaItems, quotaFilters],
+  );
+  const quotaFilterOptions = useMemo(
+    () => extractQuotaFilterOptions(quotaItems, ctx.profiles),
+    [quotaItems, ctx.profiles],
+  );
+  const resetQuotaFilters = useCallback(() => setQuotaFilters(DEFAULT_CALENDAR_QUOTA_FILTERS), []);
 
   const openCreate = useCallback((dateKey?: string, hhmm?: string) => {
     setDialog({ mode: "create", ...(dateKey ? { dateKey } : {}), ...(hhmm ? { hhmm } : {}) });
@@ -225,6 +269,12 @@ export function CalendarModuleProvider({ children, ctx }: { children: ReactNode;
     setShowSchedules,
     projectFilter,
     setProjectFilter,
+    quotaItems,
+    visibleQuotaItems,
+    quotaFilterOptions,
+    quotaFilters,
+    setQuotaFilters,
+    resetQuotaFilters,
     dialog,
     openCreate,
     openEdit,
@@ -354,27 +404,47 @@ function periodLabelFor(view: CalendarViewMode, anchorKey: string): string {
 }
 
 function CalendarWorkspaceBody(): ReactNode {
-  const { view } = useCalendar();
+  const { view, quotaFilters } = useCalendar();
+  // Compact Weekly Provider Limits strip above the active view (blueprint §4.1).
+  const strip = quotaFilters.showQuotas ? <CalendarProviderLimitsStrip /> : null;
   if (view === "month") {
     return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-x-auto">
-        <div className="flex min-h-0 min-w-[560px] flex-1 flex-col md:min-w-0">
-          <CalendarMonthView />
+      <div className="flex min-h-0 flex-1 flex-col">
+        {strip}
+        <div className="flex min-h-0 flex-1 flex-col overflow-x-auto">
+          <div className="flex min-h-0 min-w-[560px] flex-1 flex-col md:min-w-0">
+            <CalendarMonthView />
+          </div>
         </div>
       </div>
     );
   }
   if (view === "week") {
     return (
-      <div className="flex min-h-0 flex-1 flex-col overflow-x-auto">
-        <div className="flex min-h-0 min-w-[640px] flex-1 flex-col md:min-w-0">
-          <CalendarTimeGrid mode="week" />
+      <div className="flex min-h-0 flex-1 flex-col">
+        {strip}
+        <div className="flex min-h-0 flex-1 flex-col overflow-x-auto">
+          <div className="flex min-h-0 min-w-[640px] flex-1 flex-col md:min-w-0">
+            <CalendarTimeGrid mode="week" />
+          </div>
         </div>
       </div>
     );
   }
-  if (view === "day") return <CalendarTimeGrid mode="day" />;
-  return <CalendarAgendaView />;
+  if (view === "day") {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {strip}
+        <CalendarTimeGrid mode="day" />
+      </div>
+    );
+  }
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {strip}
+      <CalendarAgendaView />
+    </div>
+  );
 }
 
 /** Single dialog host so every view can open the create/edit modal. */

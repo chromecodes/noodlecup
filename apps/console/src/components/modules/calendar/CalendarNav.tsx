@@ -9,6 +9,9 @@ import {
   upcomingItems,
   weekdayLabels,
 } from "../../../lib/calendar.js";
+import { hasActiveQuotaFilters } from "../../../lib/calendarQuota.js";
+import { readLimitsPrivacyPref } from "../../../lib/prefs.js";
+import { maskSensitiveText } from "../../../lib/quotaSummary.js";
 import { cn } from "../../../lib/cn.js";
 import { Button } from "../../ui/button.js";
 import { Badge } from "../../ui/badge.js";
@@ -40,6 +43,10 @@ export function CalendarNavSlot(): ReactNode {
     setShowSchedules,
     projectFilter,
     setProjectFilter,
+    quotaFilters,
+    setQuotaFilters,
+    resetQuotaFilters,
+    quotaFilterOptions,
     moduleCtx,
     openCreate,
     openEdit,
@@ -67,6 +74,31 @@ export function CalendarNavSlot(): ReactNode {
 
   const upcoming = useMemo(() => upcomingItems(items, nowMs, 5), [items, nowMs]);
   const projectOptions = moduleCtx.projects;
+  // Privacy-by-default masking, shared with Usage → Limits via the same pref.
+  const [hideSensitive] = useState(() => readLimitsPrivacyPref());
+
+  // Data-driven quota filter options (blueprint §4.3): accounts narrowed to
+  // the selected provider; non-weekly windows listed after the defaults.
+  const accountOptions = useMemo(
+    () =>
+      quotaFilterOptions.accounts.filter(
+        (a) => !quotaFilters.providerFilter || a.harnessId === quotaFilters.providerFilter,
+      ),
+    [quotaFilterOptions.accounts, quotaFilters.providerFilter],
+  );
+  const selectedAccount = quotaFilters.profileFilter
+    ? quotaFilterOptions.accounts.find((a) => a.value === quotaFilters.profileFilter)
+    : null;
+  const nonWeeklyWindows = useMemo(
+    () => quotaFilterOptions.windows.filter((w) => w.value !== "weekly"),
+    [quotaFilterOptions.windows],
+  );
+  const toneOptions: Array<{ value: "all" | "blue" | "yellow" | "red"; label: string }> = [
+    { value: "all", label: "All statuses" },
+    { value: "blue", label: "Healthy ≥40%" },
+    { value: "yellow", label: "Warning 10–40%" },
+    { value: "red", label: "Low ≤10%" },
+  ];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
@@ -159,6 +191,140 @@ export function CalendarNavSlot(): ReactNode {
           />
           Agent schedules
         </label>
+        <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[var(--muted-foreground)]">
+          <input
+            type="checkbox"
+            checked={quotaFilters.showQuotas}
+            onChange={(e) => setQuotaFilters((prev) => ({ ...prev, showQuotas: e.target.checked }))}
+            className="h-3.5 w-3.5 cursor-pointer accent-[var(--primary)]"
+          />
+          Provider limits
+        </label>
+        {quotaFilters.showQuotas ? (
+          <div className="mt-1 flex flex-col gap-1.5 rounded-[var(--radius)] border border-[var(--border-hairline)] bg-[var(--surface-recessed)]/40 p-2">
+            {/* Provider filter: live harnesses only, never a hardcoded list. */}
+            <Select
+              value={quotaFilters.providerFilter ?? "all"}
+              onValueChange={(value) => {
+                const nextProvider = value === "all" ? null : value;
+                setQuotaFilters((prev) => {
+                  const keepAccount =
+                    prev.profileFilter === null ||
+                    quotaFilterOptions.accounts.some(
+                      (a) => a.value === prev.profileFilter && (nextProvider === null || a.harnessId === nextProvider),
+                    );
+                  return {
+                    ...prev,
+                    providerFilter: nextProvider,
+                    ...(keepAccount ? {} : { profileFilter: null }),
+                  };
+                });
+              }}
+              items={toSelectItems([
+                { value: "all", label: "All providers" },
+                ...quotaFilterOptions.providers.map((p) => ({ value: p.value, label: p.label })),
+              ])}
+            >
+              <SelectTrigger aria-label="Provider filter" className="h-7 text-[11px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All providers</SelectItem>
+                {quotaFilterOptions.providers.map((p) => (
+                  <SelectItem key={p.value} value={p.value}>
+                    {p.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {/* Account filter: profiles matching the selected provider. */}
+            <Select
+              value={quotaFilters.profileFilter ?? "all"}
+              onValueChange={(value) =>
+                setQuotaFilters((prev) => ({ ...prev, profileFilter: value === "all" ? null : value }))
+              }
+              items={toSelectItems([
+                { value: "all", label: "All accounts" },
+                ...(selectedAccount && !accountOptions.some((a) => a.value === selectedAccount.value)
+                  ? [
+                      {
+                        value: selectedAccount.value,
+                        label: maskSensitiveText(selectedAccount.label, hideSensitive),
+                      },
+                    ]
+                  : []),
+                ...accountOptions.map((a) => ({ value: a.value, label: maskSensitiveText(a.label, hideSensitive) })),
+              ])}
+            >
+              <SelectTrigger aria-label="Account filter" className="h-7 text-[11px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All accounts</SelectItem>
+                {selectedAccount && !accountOptions.some((a) => a.value === selectedAccount.value) ? (
+                  <SelectItem key={selectedAccount.value} value={selectedAccount.value}>
+                    {maskSensitiveText(selectedAccount.label, hideSensitive)}
+                  </SelectItem>
+                ) : null}
+                {accountOptions.map((a) => (
+                  <SelectItem key={a.value} value={a.value}>
+                    {maskSensitiveText(a.label, hideSensitive)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {/* Window filter: weekly is the default focus; other live windows follow. */}
+            <Select
+              value={quotaFilters.windowFilter}
+              onValueChange={(value) => setQuotaFilters((prev) => ({ ...prev, windowFilter: value ?? prev.windowFilter }))}
+              items={toSelectItems([
+                { value: "weekly", label: "Weekly limits" },
+                { value: "all", label: "All windows" },
+                ...nonWeeklyWindows.map((w) => ({ value: w.value, label: w.label })),
+              ])}
+            >
+              <SelectTrigger aria-label="Quota window filter" className="h-7 text-[11px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="weekly">Weekly limits</SelectItem>
+                <SelectItem value="all">All windows</SelectItem>
+                {nonWeeklyWindows.map((w) => (
+                  <SelectItem key={w.value} value={w.value}>
+                    {w.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {/* Status filter: quotaRemainingTone tiers (≥40% / 10–40% / ≤10%). */}
+            <Select
+              value={quotaFilters.toneFilter}
+              onValueChange={(value) =>
+                setQuotaFilters((prev) => ({
+                  ...prev,
+                  toneFilter: value === "blue" || value === "yellow" || value === "red" ? value : "all",
+                }))
+              }
+              items={toSelectItems(toneOptions)}
+            >
+              <SelectTrigger aria-label="Quota status filter" className="h-7 text-[11px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {toneOptions.map((t) => (
+                  <SelectItem key={t.value} value={t.value}>
+                    {t.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {hasActiveQuotaFilters(quotaFilters) ? (
+              <Button variant="secondary" size="xs" className="w-full" onClick={resetQuotaFilters}>
+                Reset filters
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         <Select
           value={projectFilter ?? "all"}
           onValueChange={(value) => setProjectFilter(value === "all" ? null : value)}
