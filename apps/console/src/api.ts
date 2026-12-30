@@ -85,6 +85,10 @@ import type {
   LocalBenchmarkResponse,
   LocalBenchmarkSourceId,
   LocalBenchmarkSourceInfo,
+  ModelRatingRecord,
+  ModelRatingsResponse,
+  RatingTaskKind,
+  UpsertModelRatingInput,
   BrowserDriverSource,
   BrowserExtensionPairResult,
   BrowserExtensionStatus,
@@ -1143,6 +1147,22 @@ export const api = {
       "GET",
       refresh ? "/api/benchmarks/local/sources?refresh=1" : "/api/benchmarks/local/sources",
     ),
+
+  // ---- Thread task-completion ratings (docs/thread-rating-feedback-loop-blueprint.md §5) ----
+  threadRatings: (threadId: string) =>
+    req<{ ratings: ModelRatingRecord[] }>("GET", `/api/threads/${encodeURIComponent(threadId)}/ratings`),
+  upsertThreadRating: (threadId: string, body: UpsertModelRatingInput) =>
+    req<{ rating: ModelRatingRecord }>("PUT", `/api/threads/${encodeURIComponent(threadId)}/ratings`, body),
+  deleteThreadRating: (threadId: string, ratingId: string) =>
+    req<void>("DELETE", `/api/threads/${encodeURIComponent(threadId)}/ratings/${encodeURIComponent(ratingId)}`),
+  benchmarkRatings: (opts: { harness?: string; model?: string; taskKind?: RatingTaskKind } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.harness?.trim()) params.set("harness", opts.harness.trim());
+    if (opts.model?.trim()) params.set("model", opts.model.trim());
+    if (opts.taskKind) params.set("taskKind", opts.taskKind);
+    const qs = params.toString();
+    return req<ModelRatingsResponse>("GET", qs ? `/api/benchmarks/ratings?${qs}` : "/api/benchmarks/ratings");
+  },
 
   // ---- Developers D7: Background processes, tmux sessions & memory ----
   listProcesses: () => optionalReq<ProcessListResult>("GET", "/api/processes"),

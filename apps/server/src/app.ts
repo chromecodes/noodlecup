@@ -239,6 +239,7 @@ import { BenchmarkService } from "./runtime/benchmark-service.js";
 import { registerBenchmarkRoutes } from "./runtime/benchmark-routes.js";
 import { LocalBenchmarkService } from "./runtime/local-benchmark-service.js";
 import { registerLocalBenchmarkRoutes } from "./runtime/local-benchmark-routes.js";
+import { registerRatingRoutes } from "./runtime/rating-routes.js";
 import { formatAgentTimeContext, getEffectiveTimeSettings } from "./runtime/time-service.js";
 import { SshManager } from "./runtime/connections/ssh-manager.js";
 import {
@@ -4771,6 +4772,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   registerBenchmarkRoutes(app, benchmarkService);
   const localBenchmarkService = new LocalBenchmarkService();
   registerLocalBenchmarkRoutes(app, localBenchmarkService);
+  registerRatingRoutes(app, { repos });
   app.post("/api/projects/:id/git/stage", async (req, reply) => {
     const { id } = req.params as { id: string };
     const project = repos.projects.get(id);

@@ -735,3 +735,30 @@ export const notificationSettings = sqliteTable("notification_settings", {
   activeDeviceFirst: integer("active_device_first").notNull().default(0),
   updatedAt: integer("updated_at").notNull(),
 });
+
+// ---- Thread task-completion ratings (thread-rating-feedback-loop-blueprint §2, MIGRATION_019_SQL) ----
+
+export const modelRatings = sqliteTable(
+  "model_ratings",
+  {
+    id: text("id").primaryKey(),
+    threadId: text("thread_id")
+      .notNull()
+      .references(() => threads.id, { onDelete: "cascade" }),
+    /** `'thread'` for whole-thread ratings, or `String(turnSeq)` for a specific turn. */
+    turnKey: text("turn_key").notNull(),
+    turnSeq: integer("turn_seq"),
+    profileId: text("profile_id"),
+    harnessId: text("harness_id").notNull(),
+    model: text("model"),
+    taskKind: text("task_kind"),
+    rating: integer("rating").notNull(),
+    note: text("note"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("idx_model_ratings_thread_turn").on(t.threadId, t.turnKey),
+    index("idx_model_ratings_model").on(t.harnessId, t.model),
+  ],
+);

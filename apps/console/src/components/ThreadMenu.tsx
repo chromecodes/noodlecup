@@ -16,6 +16,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type {
+  ModelRatingRecord,
   PatchThreadInput,
   SnoozeRule,
   SnoozeThreadInput,
@@ -26,6 +27,7 @@ import { api } from "../api.js";
 import { cn } from "../lib/cn.js";
 import { formatCostUsd, formatTokens } from "../lib/format.js";
 import { isSettled as isThreadSettled, isUnread as isThreadUnread } from "../lib/sidebar.js";
+import { TaskRatingControl } from "./TaskRatingControl.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogDescription } from "./ui/dialog.js";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "./ui/menu.js";
@@ -62,9 +64,11 @@ export function ThreadMenu({
   onSettle?: (settled: boolean) => void;
 }) {
   const [stats, setStats] = useState<ThreadStats | null>(null);
+  const [threadRating, setThreadRating] = useState<ModelRatingRecord | null>(null);
+  const [ratingLoaded, setRatingLoaded] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
-  // Lazy stats fetch while the menu is open (never fabricates — nulls stay null).
+  // Lazy stats + rating fetch while the menu is open (never fabricates — nulls stay null).
   useEffect(() => {
     if (!open || stats) return;
     let cancelled = false;
@@ -74,6 +78,22 @@ export function ThreadMenu({
       .catch(() => { if (!cancelled) setStats(null); });
     return () => { cancelled = true; };
   }, [open, stats, thread.id]);
+
+  useEffect(() => {
+    if (!open || ratingLoaded) return;
+    let cancelled = false;
+    api
+      .threadRatings(thread.id)
+      .then((res) => {
+        if (cancelled) return;
+        setThreadRating(res.ratings.find((r) => r.turnKey === "thread") ?? null);
+        setRatingLoaded(true);
+      })
+      .catch(() => {
+        if (!cancelled) setRatingLoaded(true);
+      });
+    return () => { cancelled = true; };
+  }, [open, ratingLoaded, thread.id]);
 
   const isPinned = thread.pinnedAt != null;
   const isArchived = thread.archivedAt != null;
@@ -172,6 +192,17 @@ export function ThreadMenu({
             ))}
           </div>
         ) : null}
+
+        <div className="px-2.5 pb-2">
+          <TaskRatingControl
+            threadId={thread.id}
+            turnSeq={null}
+            initialRating={threadRating}
+            onChange={setThreadRating}
+            compact
+            className="w-full"
+          />
+        </div>
 
         {onExport ? (
           <>

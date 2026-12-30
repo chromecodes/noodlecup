@@ -43,6 +43,7 @@ import type {
   MeshMode,
   MeshNodeRecord,
   MeshSettingsRecord,
+  ModelRatingRecord,
   NormalizedEvent,
   NoteRecord,
   PatchApiCollectionInput,
@@ -65,6 +66,7 @@ import type {
   ProjectRecord,
   PutThreadMcpOverrideInput,
   QueuedMessageRecord,
+  RatingTaskKind,
   SavedPromptRecord,
   ScheduledTaskRecord,
   ScheduledTaskStatus,
@@ -107,6 +109,7 @@ import {
   defaultThreadSettings,
   defaultTimeSettings,
   normalizeUsagePayload,
+  ratingTurnKey,
   type CanonicalUsage,
   type CanonicalUsageField,
 } from "@noodlecup/domain";
@@ -4494,6 +4497,7 @@ export interface Repositories {
   pairingTokens: PairingTokensRepository;
   pushSubscriptions: PushSubscriptionsRepository;
   notificationSettings: NotificationSettingsRepository;
+  modelRatings: ModelRatingsRepository;
   /** Live SQLite handle for DB maintenance/admin endpoints (zero SQL in server). */
   db: SqliteDb;
   /** Resolved on-disk path for the handle (`null` for `:memory:`). */
@@ -4544,6 +4548,7 @@ export function createRepositories(db: SqliteDb): Repositories {
     pairingTokens: new PairingTokensRepository(db),
     pushSubscriptions: new PushSubscriptionsRepository(db),
     notificationSettings: new NotificationSettingsRepository(db),
+    modelRatings: new ModelRatingsRepository(db),
     db,
     dbPath: dbLocationPath(db),
   };
@@ -4730,6 +4735,116 @@ export class HealthMonitorsRepository {
 
   delete(id: string): boolean {
     const res = this.db.prepare(`DELETE FROM health_monitors WHERE id=?`).run(id);
+    return Number(res.changes) > 0;
+  }
+}
+
+// ---- Thread task-completion ratings (thread-rating-feedback-loop-blueprint §2) ----
+
+function toModelRating(r: any): ModelRatingRecord {
+  return {
+    id: String(r.id),
+    threadId: String(r.thread_id),
+    turnKey: String(r.turn_key),
+    turnSeq: r.turn_seq === null || r.turn_seq === undefined ? null : Number(r.turn_seq),
+    profileId: r.profile_id === null || r.profile_id === undefined ? null : String(r.profile_id),
+    harnessId: String(r.harness_id),
+    model: r.model === null || r.model === undefined ? null : String(r.model),
+    taskKind: r.task_kind === null || r.task_kind === undefined ? null : (String(r.task_kind) as RatingTaskKind),
+    rating: Number(r.rating),
+    note: r.note === null || r.note === undefined ? null : String(r.note),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+export class ModelRatingsRepository {
+  constructor(private db: SqliteDb) {}
+
+  upsert(input: {
+    threadId: string;
+    turnSeq?: number | null;
+    profileId?: string | null;
+    harnessId: string;
+    model?: string | null;
+    taskKind?: RatingTaskKind | null;
+    rating: number;
+    note?: string | null;
+  }): ModelRatingRecord {
+    const ts = now();
+    const turnSeq = input.turnSeq === undefined || input.turnSeq === null ? null : input.turnSeq;
+    const turnKey = ratingTurnKey(turnSeq);
+    const id = uid();
+    this.db
+      .prepare(
+        `INSERT INTO model_ratings
+          (id, thread_id, turn_key, turn_seq, profile_id, harness_id, model, task_kind, rating, note, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(thread_id, turn_key) DO UPDATE SET
+           profile_id = excluded.profile_id,
+           harness_id = excluded.harness_id,
+           model = excluded.model,
+           task_kind = excluded.task_kind,
+           rating = excluded.rating,
+           note = excluded.note,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        id,
+        input.threadId,
+        turnKey,
+        turnSeq,
+        input.profileId ?? null,
+        input.harnessId,
+        input.model ?? null,
+        input.taskKind ?? null,
+        input.rating,
+        input.note ?? null,
+        ts,
+        ts,
+      );
+    const row = this.db
+      .prepare(`SELECT * FROM model_ratings WHERE thread_id=? AND turn_key=?`)
+      .get(input.threadId, turnKey) as any;
+    return toModelRating(row);
+  }
+
+  get(id: string): ModelRatingRecord | null {
+    const row = this.db.prepare(`SELECT * FROM model_ratings WHERE id=?`).get(id) as any;
+    return row ? toModelRating(row) : null;
+  }
+
+  listByThread(threadId: string): ModelRatingRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM model_ratings WHERE thread_id=? ORDER BY COALESCE(turn_seq, -1) ASC, updated_at DESC`)
+      .all(threadId) as any[];
+    return rows.map(toModelRating);
+  }
+
+  listAll(filter: { harnessId?: string; model?: string; taskKind?: RatingTaskKind } = {}): ModelRatingRecord[] {
+    const clauses: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (filter.harnessId) {
+      clauses.push(`harness_id=?`);
+      params.push(filter.harnessId);
+    }
+    if (filter.model) {
+      clauses.push(`model=?`);
+      params.push(filter.model);
+    }
+    if (filter.taskKind) {
+      clauses.push(`task_kind=?`);
+      params.push(filter.taskKind);
+    }
+    const where = clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(`SELECT * FROM model_ratings${where} ORDER BY updated_at DESC, id ASC`)
+      .all(...params) as any[];
+    return rows.map(toModelRating);
+  }
+
+  delete(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM model_ratings WHERE id=?`).run(id);
     return Number(res.changes) > 0;
   }
 }

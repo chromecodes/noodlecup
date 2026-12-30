@@ -11,3 +11,4 @@ export * from "./project-graph.js";
 export * from "./code-index.js";
 export * from "./mcp-bridge-client.js";
 export * from "./mobile.js";
+export * from "./ratings.js";

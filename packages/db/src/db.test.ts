@@ -1420,3 +1420,101 @@ describe("MIGRATION_014_SQL: time settings & calendar events", () => {
     db2.close();
   });
 });
+
+describe("MIGRATION_019_SQL: model_ratings", () => {
+  it("supports idempotent migration, upsert/update/list/delete, CHECK constraint, and cascade delete", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-ratings-"));
+    const dbPath = join(dir, "app.db");
+    try {
+      const db1 = openDb(dbPath);
+      const repos1 = createRepositories(db1);
+      const p = repos1.projects.create({ name: "RateProj", rootPath: join(dir, "proj") });
+      const prof = repos1.profiles.create({
+        harnessId: "pi",
+        name: "pi-main",
+        authMethod: "oauth_cli",
+        defaultModel: "claude-sonnet-4-5",
+      });
+      const t = repos1.threads.create({
+        projectId: p.id,
+        profileId: prof.id,
+        model: "anthropic/claude-sonnet-4-5",
+        title: "Rated thread",
+      });
+
+      // Whole-thread rating insert + upsert update (same id preserved on conflict update).
+      const r1 = repos1.modelRatings.upsert({
+        threadId: t.id,
+        turnSeq: null,
+        profileId: prof.id,
+        harnessId: prof.harnessId,
+        model: t.model,
+        taskKind: "coding",
+        rating: 4,
+        note: "solid",
+      });
+      expect(r1.turnKey).toBe("thread");
+      expect(r1.rating).toBe(4);
+      const r1Updated = repos1.modelRatings.upsert({
+        threadId: t.id,
+        turnSeq: null,
+        profileId: prof.id,
+        harnessId: prof.harnessId,
+        model: t.model,
+        taskKind: "refactor",
+        rating: 5,
+        note: "great after retry",
+      });
+      expect(r1Updated.id).toBe(r1.id);
+      expect(r1Updated.rating).toBe(5);
+      expect(r1Updated.taskKind).toBe("refactor");
+      expect(r1Updated.note).toBe("great after retry");
+
+      // Turn-scoped rating lives alongside whole-thread rating.
+      const rTurn = repos1.modelRatings.upsert({
+        threadId: t.id,
+        turnSeq: 7,
+        profileId: prof.id,
+        harnessId: prof.harnessId,
+        model: t.model,
+        taskKind: "debugging",
+        rating: 3,
+      });
+      expect(rTurn.turnKey).toBe("7");
+      expect(rTurn.turnSeq).toBe(7);
+
+      expect(repos1.modelRatings.listByThread(t.id)).toHaveLength(2);
+      expect(repos1.modelRatings.listAll({ harnessId: "pi" })).toHaveLength(2);
+      expect(repos1.modelRatings.listAll({ taskKind: "debugging" }).map((r) => r.id)).toEqual([rTurn.id]);
+      expect(repos1.modelRatings.listAll({ harnessId: "opencode" })).toEqual([]);
+
+      // CHECK(rating >= 1 AND rating <= 5) enforced by SQLite.
+      expect(() =>
+        repos1.modelRatings.upsert({
+          threadId: t.id,
+          turnSeq: 9,
+          harnessId: "pi",
+          rating: 6,
+        }),
+      ).toThrow();
+
+      // Reopen confirms idempotency and persistence.
+      db1.close();
+      const db2 = openDb(dbPath);
+      const repos2 = createRepositories(db2);
+      expect(repos2.modelRatings.listByThread(t.id)).toHaveLength(2);
+
+      // Explicit delete works.
+      expect(repos2.modelRatings.delete(rTurn.id)).toBe(true);
+      expect(repos2.modelRatings.delete(rTurn.id)).toBe(false);
+      expect(repos2.modelRatings.listByThread(t.id)).toHaveLength(1);
+
+      // Thread removal cascades to remaining ratings.
+      expect(repos2.threads.delete(t.id)).toBe(true);
+      expect(repos2.modelRatings.listAll()).toEqual([]);
+      db2.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

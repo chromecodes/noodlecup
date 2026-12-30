@@ -46,6 +46,7 @@ export const DB_STATUS_TABLE_ALLOWLIST: readonly string[] = [
   "pairing_tokens",
   "push_subscriptions",
   "notification_settings",
+  "model_ratings",
 ];
 
 export interface DbStatus {

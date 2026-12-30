@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Star,
 } from "lucide-react";
 import {
   LOCAL_BENCHMARK_SOURCES,
@@ -17,6 +18,7 @@ import {
   type LocalBenchmarkModelSummary,
   type LocalBenchmarkResponse,
   type LocalBenchmarkSourceId,
+  type ModelRatingsResponse,
 } from "@noodlecup/domain";
 import { api } from "../../../api.js";
 import { cn } from "../../../lib/cn.js";
@@ -53,7 +55,8 @@ type ModelSortKey =
   | "outputTokens"
   | "reasoningTokens"
   | "cacheReadTokens"
-  | "costUsd";
+  | "costUsd"
+  | "userRating";
 
 const RANGE_OPTIONS: ReadonlyArray<{ value: RangeOption; label: string }> = [
   { value: "all", label: "All time" },
@@ -167,7 +170,11 @@ function cellToneClass(cell: LocalBenchmarkHourCell, metric: HeatmapMetric, maxV
   return "bg-[var(--primary)]/10 text-[var(--foreground)]";
 }
 
-function sortValue(row: LocalBenchmarkModelSummary, key: ModelSortKey): string | number | null {
+function sortValue(
+  row: LocalBenchmarkModelSummary,
+  key: ModelSortKey,
+  ratingsByNorm: Record<string, { avgRating: number; count: number }>,
+): string | number | null {
   switch (key) {
     case "source":
       return row.source;
@@ -201,6 +208,8 @@ function sortValue(row: LocalBenchmarkModelSummary, key: ModelSortKey): string |
       return row.cacheReadTokens;
     case "costUsd":
       return row.costUsd;
+    case "userRating":
+      return ratingsByNorm[row.normalizedModel]?.avgRating ?? null;
   }
 }
 
@@ -211,6 +220,7 @@ function sortValue(row: LocalBenchmarkModelSummary, key: ModelSortKey): string |
  */
 export function LocalBenchmarksTab() {
   const [data, setData] = useState<LocalBenchmarkResponse | null>(null);
+  const [ratings, setRatings] = useState<ModelRatingsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -237,15 +247,19 @@ export function LocalBenchmarksTab() {
       setError(null);
       try {
         const tzOffsetMin = -new Date().getTimezoneOffset();
-        const res = await api.localBenchmarks({
-          refresh,
-          tzOffsetMin,
-          source: sourceFilter,
-          sinceDays: range === "all" ? null : Number(range),
-          ...(modelQuery.trim() ? { model: modelQuery.trim() } : {}),
-        });
+        const [res, ratingsRes] = await Promise.all([
+          api.localBenchmarks({
+            refresh,
+            tzOffsetMin,
+            source: sourceFilter,
+            sinceDays: range === "all" ? null : Number(range),
+            ...(modelQuery.trim() ? { model: modelQuery.trim() } : {}),
+          }),
+          api.benchmarkRatings().catch(() => null),
+        ]);
         if (!mountedRef.current) return;
         setData(res);
+        setRatings(ratingsRes);
       } catch (e) {
         if (!mountedRef.current) return;
         setError(e instanceof Error ? e.message : String(e));
@@ -289,11 +303,13 @@ export function LocalBenchmarksTab() {
     return max;
   }, [data, heatmapMetric]);
 
+  const ratingsByNorm = ratings?.byNormalizedModel ?? {};
+
   const sortedModels = useMemo(() => {
     const list = [...(data?.models ?? [])];
     list.sort((a, b) => {
-      const av = sortValue(a, sortKey);
-      const bv = sortValue(b, sortKey);
+      const av = sortValue(a, sortKey, ratingsByNorm);
+      const bv = sortValue(b, sortKey, ratingsByNorm);
       if (av === null && bv === null) return 0;
       if (av === null) return 1;
       if (bv === null) return -1;
@@ -304,7 +320,7 @@ export function LocalBenchmarksTab() {
       return sortDir === "asc" ? cmp : -cmp;
     });
     return list;
-  }, [data?.models, sortKey, sortDir]);
+  }, [data?.models, sortKey, sortDir, ratingsByNorm]);
 
   const bestAdvice = useMemo(() => (data?.advice ?? []).filter((a) => a.kind === "best"), [data?.advice]);
   const congestedAdvice = useMemo(
@@ -331,9 +347,17 @@ export function LocalBenchmarksTab() {
             <Database className="h-3.5 w-3.5 text-[var(--muted-foreground)]" aria-hidden />
             <span>Local Data Sources (Read-Only)</span>
           </div>
-          <span className="text-[11px] text-[var(--subtle-foreground)]">
-            {data ? `${fmtNum(data.totalSamples)} samples · UTC${data.tzOffsetMin >= 0 ? "+" : ""}${Math.round(data.tzOffsetMin / 60)}` : "Scanning…"}
-          </span>
+          <div className="flex items-center gap-2">
+            {ratings && ratings.totalRatings > 0 ? (
+              <Badge variant="outline" className="gap-1">
+                <Star className="h-3 w-3 fill-[var(--warning)] text-[var(--warning)]" aria-hidden />
+                <span>Rated: {ratings.totalRatings}</span>
+              </Badge>
+            ) : null}
+            <span className="text-[11px] text-[var(--subtle-foreground)]">
+              {data ? `${fmtNum(data.totalSamples)} samples · UTC${data.tzOffsetMin >= 0 ? "+" : ""}${Math.round(data.tzOffsetMin / 60)}` : "Scanning…"}
+            </span>
+          </div>
         </div>
         <div className="flex flex-wrap gap-1.5">
           {(data?.sources ?? []).map((src) => {
@@ -635,10 +659,13 @@ export function LocalBenchmarksTab() {
                   <Th label="Reas." align="right" sortKey="reasoningTokens" active={sortKey} dir={sortDir} onSort={handleSort} />
                   <Th label="Cache R" align="right" sortKey="cacheReadTokens" active={sortKey} dir={sortDir} onSort={handleSort} />
                   <Th label="Cost" align="right" sortKey="costUsd" active={sortKey} dir={sortDir} onSort={handleSort} />
+                  <Th label="User Rating" align="right" sortKey="userRating" active={sortKey} dir={sortDir} onSort={handleSort} />
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-hairline)]">
-                {sortedModels.map((row) => (
+                {sortedModels.map((row) => {
+                  const userRating = ratingsByNorm[row.normalizedModel];
+                  return (
                   <tr
                     key={`${row.source}:${row.provider ?? ""}:${row.model}`}
                     className="transition hover:bg-[var(--state-hover)]"
@@ -663,8 +690,20 @@ export function LocalBenchmarksTab() {
                     <td className="px-2 py-1.5 text-right font-mono tabular-nums">{fmtCompact(row.reasoningTokens)}</td>
                     <td className="px-2 py-1.5 text-right font-mono tabular-nums">{fmtCompact(row.cacheReadTokens)}</td>
                     <td className="px-2 py-1.5 text-right font-mono tabular-nums">{fmtUsd(row.costUsd)}</td>
+                    <td className="whitespace-nowrap px-2 py-1.5 text-right font-mono tabular-nums">
+                      {userRating ? (
+                        <span className="inline-flex items-center justify-end gap-1 text-[var(--foreground)]">
+                          <span>{userRating.avgRating.toFixed(1)}</span>
+                          <Star className="h-3 w-3 fill-[var(--warning)] text-[var(--warning)]" aria-hidden />
+                          <span className="text-[var(--muted-foreground)]">({userRating.count})</span>
+                        </span>
+                      ) : (
+                        <span className="text-[var(--subtle-foreground)]">—</span>
+                      )}
+                    </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           )}
