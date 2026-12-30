@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { openDb, createRepositories, ensureThreadColumns, ensureMcpServerColumns, computeUsageWindow, MIGRATION_008_SQL } from "./index.js";
+import { buildBrainstormTemplate } from "@noodlecup/domain";
 
 /**
  * Legacy schema exactly as MIGRATION_001 first shipped: `threads.project_id`
@@ -1512,6 +1513,267 @@ describe("MIGRATION_019_SQL: model_ratings", () => {
       // Thread removal cascades to remaining ratings.
       expect(repos2.threads.delete(t.id)).toBe(true);
       expect(repos2.modelRatings.listAll()).toEqual([]);
+      db2.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("MIGRATION_020_SQL: brainstorm boards, decisions, tasks", () => {
+  it("supports idempotent reopen, board CRUD/version conflicts, filters, decisions/tasks, and cascade delete", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-brainstorm-db-"));
+    const dbPath = join(dir, "app.db");
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 5));
+    try {
+      const db1 = openDb(dbPath);
+      const repos1 = createRepositories(db1);
+      const p1 = repos1.projects.create({ name: "Brainstorm One", rootPath: join(dir, "p1") });
+      const p2 = repos1.projects.create({ name: "Brainstorm Two", rootPath: join(dir, "p2") });
+
+      const boardA = repos1.brainstorm.create({
+        title: "Auth flow",
+        projectId: p1.id,
+        threadId: "thread-1",
+        sceneJson: buildBrainstormTemplate("flowchart").sceneJson,
+      });
+      expect(boardA).toMatchObject({
+        projectId: p1.id,
+        threadId: "thread-1",
+        title: "Auth flow",
+        version: 1,
+      });
+      expect(JSON.parse(boardA.semanticJson).nodes).toHaveLength(4);
+      expect(JSON.parse(boardA.semanticJson).edges).toHaveLength(4);
+      expect(boardA.asciiCache).toContain("Start");
+
+      await pause();
+      const boardB = repos1.brainstorm.create({
+        title: "Payments",
+        projectId: p2.id,
+        threadId: null,
+        sceneJson: buildBrainstormTemplate("ui_shell").sceneJson,
+      });
+      await pause();
+      const boardC = repos1.brainstorm.create({
+        title: "Auth follow-up",
+        projectId: p1.id,
+        threadId: "thread-1",
+        sceneJson: buildBrainstormTemplate("blank").sceneJson,
+      });
+
+      // Latest board for a linked thread resolves deterministically.
+      expect(repos1.brainstorm.getLatestByThread("thread-1")?.id).toBe(boardC.id);
+      expect(repos1.brainstorm.getLatestByThread("no-such-thread")).toBeNull();
+
+      // Summary filters: projectId, threadId, case-insensitive title search.
+      const all = repos1.brainstorm.listSummaries();
+      expect(all).toHaveLength(3);
+      expect(
+        repos1.brainstorm
+          .listSummaries({ projectId: p1.id })
+          .map((b) => b.id)
+          .sort(),
+      ).toEqual([boardA.id, boardC.id].sort());
+      expect(
+        repos1.brainstorm
+          .listSummaries({ threadId: "thread-1" })
+          .map((b) => b.id)
+          .sort(),
+      ).toEqual([boardA.id, boardC.id].sort());
+      expect(
+        repos1.brainstorm
+          .listSummaries({ q: "auth" })
+          .map((b) => b.id)
+          .sort(),
+      ).toEqual([boardA.id, boardC.id].sort());
+      expect(repos1.brainstorm.listSummaries({ projectId: p2.id, q: "PAY" }).map((b) => b.id)).toEqual([
+        boardB.id,
+      ]);
+      const summaryA0 = repos1.brainstorm
+        .listSummaries({ threadId: "thread-1" })
+        .find((b) => b.id === boardA.id)!;
+      expect(summaryA0).toMatchObject({
+        nodeCount: 4,
+        edgeCount: 4,
+        decisionCount: 0,
+        taskCount: 0,
+        version: 1,
+      });
+
+      // Optimistic concurrency: wrong expectedVersion conflicts without mutating.
+      const conflict = repos1.brainstorm.update(boardA.id, {
+        title: "Renamed",
+        expectedVersion: 99,
+      });
+      expect(conflict.ok).toBe(false);
+      if (!conflict.ok && conflict.reason === "conflict") {
+        expect(conflict.currentVersion).toBe(1);
+        expect(conflict.board.title).toBe("Auth flow");
+      } else {
+        throw new Error("expected version conflict");
+      }
+      expect(repos1.brainstorm.update("missing", { title: "x" })).toEqual({
+        ok: false,
+        reason: "not_found",
+      });
+
+      // Matching version updates title + scene, auto-compiles semantic/ascii, bumps version.
+      const updated = repos1.brainstorm.update(boardA.id, {
+        title: "Auth flow v2",
+        sceneJson: buildBrainstormTemplate("sequence").sceneJson,
+        expectedVersion: 1,
+      });
+      expect(updated.ok).toBe(true);
+      if (!updated.ok) throw new Error("expected board update");
+      expect(updated.board.version).toBe(2);
+      expect(updated.board.title).toBe("Auth flow v2");
+      expect(JSON.parse(updated.board.semanticJson).nodes).toHaveLength(3);
+      expect(updated.board.asciiCache).toContain("Database");
+      const stale = repos1.brainstorm.update(boardA.id, {
+        title: "Clobber",
+        expectedVersion: 1,
+      });
+      expect(stale.ok).toBe(false);
+
+      // Decisions: defaults, update, list.
+      const d1 = repos1.brainstorm.createDecision(boardA.id, { title: "Use SQLite" });
+      expect(d1).toMatchObject({
+        boardId: boardA.id,
+        nodeId: null,
+        title: "Use SQLite",
+        status: "open",
+        rationale: "",
+      });
+      const d2 = repos1.brainstorm.createDecision(boardA.id, {
+        title: "Use Mermaid",
+        status: "accepted",
+        rationale: "portable",
+        nodeId: "fc-start",
+      });
+      expect(d2).toMatchObject({
+        title: "Use Mermaid",
+        status: "accepted",
+        rationale: "portable",
+        nodeId: "fc-start",
+      });
+      expect(repos1.brainstorm.listDecisions(boardA.id)).toHaveLength(2);
+      const d2u = repos1.brainstorm.updateDecision(d2.id, {
+        status: "rejected",
+        rationale: "changed mind",
+      });
+      expect(d2u).toMatchObject({
+        id: d2.id,
+        title: "Use Mermaid",
+        status: "rejected",
+        rationale: "changed mind",
+      });
+      expect(repos1.brainstorm.getDecision(d2.id)?.status).toBe("rejected");
+      expect(repos1.brainstorm.updateDecision("missing", { title: "x" })).toBeNull();
+
+      // Tasks: defaults, DAG deps, honest nullable metrics, calendar link.
+      const t1 = repos1.brainstorm.createTask(boardA.id, { title: "Build API" });
+      expect(t1).toMatchObject({
+        boardId: boardA.id,
+        title: "Build API",
+        description: "",
+        dependsOn: [],
+        taskKind: "general",
+        estTokensP50: null,
+        estTokensP90: null,
+        actualTokens: null,
+        calendarEventId: null,
+        status: "draft",
+      });
+      const t2 = repos1.brainstorm.createTask(boardA.id, {
+        title: "Wire UI",
+        description: "React panel",
+        dependsOn: [t1.id],
+        taskKind: "frontend",
+        estTokensP50: 1000,
+        estTokensP90: 2200,
+        actualTokens: 1100,
+        status: "scheduled",
+      });
+      expect(t2).toMatchObject({
+        description: "React panel",
+        dependsOn: [t1.id],
+        taskKind: "frontend",
+        estTokensP50: 1000,
+        estTokensP90: 2200,
+        actualTokens: 1100,
+        status: "scheduled",
+      });
+      expect(repos1.brainstorm.listTasks(boardA.id)).toHaveLength(2);
+
+      const event = repos1.calendarEvents.create({
+        actorId: "brainstorm",
+        projectId: p1.id,
+        threadId: "thread-1",
+        title: t1.title,
+        description: t1.description,
+        startAt: 1000,
+        endAt: 2000,
+        allDay: false,
+        timezone: "UTC",
+        colorToken: "primary",
+        reminderMinutes: null,
+      });
+      const t1u = repos1.brainstorm.updateTask(t1.id, {
+        calendarEventId: event.id,
+        status: "scheduled",
+        actualTokens: 420,
+      });
+      expect(t1u).toMatchObject({
+        id: t1.id,
+        calendarEventId: event.id,
+        status: "scheduled",
+        actualTokens: 420,
+      });
+      expect(repos1.brainstorm.updateTask("missing", { title: "x" })).toBeNull();
+
+      // Summary counts track decisions/tasks + latest version.
+      const summaryA1 = repos1.brainstorm
+        .listSummaries({ threadId: "thread-1" })
+        .find((b) => b.id === boardA.id)!;
+      expect(summaryA1).toMatchObject({
+        nodeCount: 3,
+        edgeCount: 4,
+        decisionCount: 2,
+        taskCount: 2,
+        version: 2,
+      });
+
+      // Deletes remove child rows individually.
+      expect(repos1.brainstorm.deleteDecision(d1.id)).toBe(true);
+      expect(repos1.brainstorm.deleteDecision(d1.id)).toBe(false);
+      expect(repos1.brainstorm.deleteTask(t2.id)).toBe(true);
+      expect(repos1.brainstorm.deleteTask(t2.id)).toBe(false);
+
+      // Reopen confirms migration idempotency and persistence.
+      db1.close();
+      const db2 = openDb(dbPath);
+      const repos2 = createRepositories(db2);
+      expect(repos2.brainstorm.get(boardA.id)).toMatchObject({
+        title: "Auth flow v2",
+        version: 2,
+      });
+      expect(repos2.brainstorm.listDecisions(boardA.id).map((d) => d.id)).toEqual([d2.id]);
+      expect(repos2.brainstorm.listTasks(boardA.id).map((t) => t.id)).toEqual([t1.id]);
+
+      // Board delete cascades to remaining decisions/tasks.
+      expect(repos2.brainstorm.delete(boardA.id)).toBe(true);
+      expect(repos2.brainstorm.delete(boardA.id)).toBe(false);
+      expect(repos2.brainstorm.getDecision(d2.id)).toBeNull();
+      expect(repos2.brainstorm.getTask(t1.id)).toBeNull();
+      expect(repos2.brainstorm.listDecisions(boardA.id)).toEqual([]);
+      expect(repos2.brainstorm.listTasks(boardA.id)).toEqual([]);
+      expect(
+        repos2.brainstorm
+          .listSummaries()
+          .map((b) => b.id)
+          .sort(),
+      ).toEqual([boardB.id, boardC.id].sort());
       db2.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -16,12 +16,27 @@ import {
   type TestRunCreateInput,
 } from "@noodlecup/db";
 import {
+  BRAINSTORM_COMPILE_FORMATS,
+  BRAINSTORM_DECISION_STATUSES,
+  BRAINSTORM_NODE_KINDS,
+  BrainstormCompileFormatSchema,
+  BrainstormDecisionInputSchema,
+  BrainstormGraphPatchSchema,
+  BrainstormSceneGraphSchema,
+  BrainstormTaskProposalSchema,
   CreateCalendarEventSchema,
   CreatePrWatchInputSchema,
   CreateSecretRequestSchema,
   PatchCalendarEventSchema,
+  applyAgentGraphPatch,
+  compileExcalidrawToGraph,
+  estimateTokens,
   hasInternalMcpBridgeEnv,
+  renderGraphAsAscii,
+  renderGraphAsMermaid,
   serveStdioViaBridge,
+  type BrainstormBoardRecord,
+  type BrainstormSceneGraph,
   type TestRunKind,
   type TestRunStatus,
 } from "@noodlecup/domain";
@@ -88,9 +103,10 @@ const DEFAULT_CHECK_TIMEOUT_MS = 120_000;
 const OPS_TOOL_NAMES = OPS_MCP_TOOLS.map((t) => t.name);
 
 /**
- * The 52 devtools tool definitions (47 core + 5 ops tools from
- * `ops-mcp-tools.ts`, 0-1-integration-wiring-blueprint §2.A). Exported so the
- * live `/api/mcp/tool-profiles` summary is computed from the real definitions
+ * The 56 devtools tool definitions (51 core + 5 ops tools from
+ * `ops-mcp-tools.ts`, 0-1-integration-wiring-blueprint §2.A; +4 brainstorm
+ * tools, brainstorm-dual-surface-blueprint §5). Exported so the live
+ * `/api/mcp/tool-profiles` summary is computed from the real definitions
  * (zero hardcoded counts).
  */
 export const DEVTOOLS_TOOL_DEFINITIONS = [
@@ -817,6 +833,108 @@ export const DEVTOOLS_TOOL_DEFINITIONS = [
     },
   },
 
+  // --- Brainstorm dual-surface tools (brainstorm-dual-surface-blueprint §5) ---
+  {
+    name: "brainstorm_read",
+    description: "Read a brainstorm board as a compact compiled view (ascii | mermaid | semantic) plus decisions, tasks, and honest approxTokens (estimated: true). Never returns raw Excalidraw scene JSON. Defaults to the caller thread's linked board.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        boardId: { type: "string", description: "Board ID (defaults to the caller thread's latest linked board)." },
+        format: { type: "string", enum: [...BRAINSTORM_COMPILE_FORMATS], description: "Compiled format (default ascii)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "brainstorm_upsert_nodes",
+    description: "Deterministically patch a brainstorm board with agent-created/updated nodes and edges. Preserves existing human node positions, places new nodes on a clean non-overlapping grid, increments board version, and broadcasts brainstorm_updated.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        boardId: { type: "string", description: "Board ID (defaults to the caller thread's latest linked board)." },
+        nodes: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              label: { type: "string" },
+              kind: { type: "string", enum: [...BRAINSTORM_NODE_KINDS] },
+              note: { type: ["string", "null"] },
+              parentId: { type: ["string", "null"] },
+              x: { type: "number" },
+              y: { type: "number" },
+              w: { type: "number", minimum: 0 },
+              h: { type: "number", minimum: 0 },
+            },
+            additionalProperties: false,
+          },
+        },
+        edges: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              from: { type: "string" },
+              to: { type: "string" },
+              label: { type: ["string", "null"] },
+            },
+            required: ["from", "to"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["nodes", "edges"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "brainstorm_log_decision",
+    description: "Log an open | accepted | rejected decision (with rationale and optional node id) on a brainstorm board; broadcasts brainstorm_updated.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        boardId: { type: "string", description: "Board ID (defaults to the caller thread's latest linked board)." },
+        title: { type: "string" },
+        status: { type: "string", enum: [...BRAINSTORM_DECISION_STATUSES] },
+        rationale: { type: "string" },
+        nodeId: { type: ["string", "null"] },
+      },
+      required: ["title"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "brainstorm_propose_tasks",
+    description: "Persist draft brainstorm task-DAG items with honest ~ P50–P90 token estimates from the caller (null when unknown — never fabricated); broadcasts brainstorm_updated.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        boardId: { type: "string", description: "Board ID (defaults to the caller thread's latest linked board)." },
+        tasks: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              description: { type: "string" },
+              dependsOn: { type: "array", items: { type: "string" } },
+              taskKind: { type: "string" },
+              estTokensP50: { type: ["integer", "null"], minimum: 0 },
+              estTokensP90: { type: ["integer", "null"], minimum: 0 },
+            },
+            required: ["title"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["tasks"],
+      additionalProperties: false,
+    },
+  },
+
   // --- Ops (observability & deploy) tools — schema-derived in ops-mcp-tools.ts ---
   ...OPS_MCP_TOOLS,
 ] as const;
@@ -928,6 +1046,8 @@ export interface DevtoolsMcpContext {
    * fail with an honest wiring error (never fabricated results).
    */
   opsHandler?: OpsMcpHandler;
+  /** Optional WS broadcast hook for brainstorm mutation tools. */
+  broadcast?: (payload: unknown) => void;
   /** Optional default project/thread/actor binding for context-aware tools. */
   projectId?: string;
   threadId?: string;
@@ -979,6 +1099,187 @@ export class DevtoolsMcpHandler {
     );
   }
 
+  private parseBrainstormGraph(
+    board: Pick<BrainstormBoardRecord, "sceneJson" | "semanticJson">,
+  ): BrainstormSceneGraph {
+    try {
+      const parsed = BrainstormSceneGraphSchema.safeParse(JSON.parse(board.semanticJson));
+      if (parsed.success) return parsed.data;
+    } catch {
+      /* fall back to compiling the scene */
+    }
+    return compileExcalidrawToGraph(board.sceneJson);
+  }
+
+  private resolveBrainstormBoard(args: Record<string, unknown>): BrainstormBoardRecord {
+    const explicitId = typeof args.boardId === "string" ? args.boardId.trim() : "";
+    if (explicitId) {
+      const board = this.ctx.repos.brainstorm.get(explicitId);
+      if (!board) throw new Error(`Brainstorm board not found: ${explicitId}`);
+      return board;
+    }
+    if (this.ctx.threadId) {
+      const linked = this.ctx.repos.brainstorm.getLatestByThread(this.ctx.threadId);
+      if (linked) return linked;
+      throw new Error(`No brainstorm board linked to thread: ${this.ctx.threadId}`);
+    }
+    throw new Error('brainstorm tool requires "boardId" (no linked thread board on this session)');
+  }
+
+  private broadcastBrainstorm(board: BrainstormBoardRecord): void {
+    this.ctx.broadcast?.({
+      type: "brainstorm_updated",
+      boardId: board.id,
+      threadId: board.threadId,
+      projectId: board.projectId,
+      version: board.version,
+      updatedAt: board.updatedAt,
+    });
+  }
+
+  private async callBrainstormTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    if (name === "brainstorm_read") {
+      const rawFormat = typeof args.format === "string" && args.format.trim() ? args.format.trim() : "ascii";
+      const parsedFormat = BrainstormCompileFormatSchema.safeParse(rawFormat);
+      if (!parsedFormat.success) {
+        throw new Error('format must be one of "ascii", "mermaid", "semantic"');
+      }
+      const board = this.resolveBrainstormBoard(args);
+      const graph = this.parseBrainstormGraph(board);
+      const format = parsedFormat.data;
+      const content =
+        format === "semantic"
+          ? JSON.stringify(graph)
+          : format === "mermaid"
+            ? renderGraphAsMermaid(graph)
+            : board.asciiCache || renderGraphAsAscii(graph);
+      return {
+        boardId: board.id,
+        title: board.title,
+        projectId: board.projectId,
+        threadId: board.threadId,
+        version: board.version,
+        updatedAt: board.updatedAt,
+        format,
+        content,
+        approxTokens: estimateTokens(content),
+        estimated: true,
+        decisions: this.ctx.repos.brainstorm.listDecisions(board.id),
+        tasks: this.ctx.repos.brainstorm.listTasks(board.id),
+      };
+    }
+    if (name === "brainstorm_upsert_nodes") {
+      const board = this.resolveBrainstormBoard(args);
+      const rawNodes = Array.isArray(args.nodes) ? args.nodes : [];
+      const rawEdges = Array.isArray(args.edges) ? args.edges : [];
+      if (rawNodes.length === 0 && rawEdges.length === 0) {
+        throw new Error('brainstorm_upsert_nodes requires non-empty "nodes" or "edges"');
+      }
+      const parsed = BrainstormGraphPatchSchema.safeParse({ nodes: rawNodes, edges: rawEdges });
+      if (!parsed.success) {
+        throw new Error(
+          parsed.error.issues
+            .map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
+            .join("; "),
+        );
+      }
+      const patched = applyAgentGraphPatch(board.sceneJson, parsed.data);
+      const result = this.ctx.repos.brainstorm.update(board.id, {
+        sceneJson: patched.sceneJson,
+        semanticJson: JSON.stringify(patched.graph),
+        asciiCache: renderGraphAsAscii(patched.graph),
+      });
+      if (!result.ok) {
+        throw new Error(
+          result.reason === "not_found"
+            ? `Brainstorm board not found: ${board.id}`
+            : "Brainstorm board update conflict",
+        );
+      }
+      const saved = result.board;
+      this.broadcastBrainstorm(saved);
+      return {
+        boardId: saved.id,
+        version: saved.version,
+        updatedAt: saved.updatedAt,
+        graph: patched.graph,
+        ascii: saved.asciiCache,
+        approxTokens: estimateTokens(saved.asciiCache),
+        estimated: true,
+      };
+    }
+    if (name === "brainstorm_log_decision") {
+      const board = this.resolveBrainstormBoard(args);
+      const parsed = BrainstormDecisionInputSchema.safeParse({
+        title: args.title,
+        ...(args.status !== undefined ? { status: args.status } : {}),
+        ...(args.rationale !== undefined ? { rationale: args.rationale } : {}),
+        ...(args.nodeId !== undefined ? { nodeId: args.nodeId } : {}),
+      });
+      if (!parsed.success) {
+        throw new Error(
+          parsed.error.issues
+            .map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
+            .join("; "),
+        );
+      }
+      const decision = this.ctx.repos.brainstorm.createDecision(board.id, {
+        title: parsed.data.title,
+        ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
+        ...(parsed.data.rationale !== undefined ? { rationale: parsed.data.rationale } : {}),
+        ...(parsed.data.nodeId !== undefined ? { nodeId: parsed.data.nodeId } : {}),
+      });
+      const fresh = this.ctx.repos.brainstorm.get(board.id) ?? board;
+      this.broadcastBrainstorm(fresh);
+      return {
+        boardId: fresh.id,
+        version: fresh.version,
+        updatedAt: fresh.updatedAt,
+        decision,
+      };
+    }
+    if (name === "brainstorm_propose_tasks") {
+      const board = this.resolveBrainstormBoard(args);
+      if (!Array.isArray(args.tasks) || args.tasks.length === 0) {
+        throw new Error('brainstorm_propose_tasks requires a non-empty "tasks" array');
+      }
+      if (args.tasks.length > 100) {
+        throw new Error("brainstorm_propose_tasks accepts at most 100 tasks");
+      }
+      const proposals = args.tasks.map((raw, index) => {
+        const parsed = BrainstormTaskProposalSchema.safeParse(raw);
+        if (!parsed.success) {
+          throw new Error(
+            `tasks[${index}]: ${parsed.error.issues
+              .map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
+              .join("; ")}`,
+          );
+        }
+        return parsed.data;
+      });
+      const tasks = proposals.map((proposal) =>
+        this.ctx.repos.brainstorm.createTask(board.id, {
+          title: proposal.title,
+          ...(proposal.description !== undefined ? { description: proposal.description } : {}),
+          ...(proposal.dependsOn !== undefined ? { dependsOn: proposal.dependsOn } : {}),
+          ...(proposal.taskKind !== undefined ? { taskKind: proposal.taskKind } : {}),
+          estTokensP50: proposal.estTokensP50 ?? null,
+          estTokensP90: proposal.estTokensP90 ?? null,
+          status: "draft",
+        }),
+      );
+      const fresh = this.ctx.repos.brainstorm.get(board.id) ?? board;
+      this.broadcastBrainstorm(fresh);
+      return {
+        boardId: fresh.id,
+        version: fresh.version,
+        updatedAt: fresh.updatedAt,
+        tasks,
+      };
+    }
+    throw new Error(`unknown tool: ${name}`);
+  }
+
   private async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
     // Ops tools (observability/deploy) live behind the optional shared handler
     // so HTTP routes and MCP dispatch can never drift apart.
@@ -989,6 +1290,11 @@ export class DevtoolsMcpHandler {
       return this.ctx.opsHandler.call(name, args);
     }
     switch (name) {
+      case "brainstorm_read":
+      case "brainstorm_upsert_nodes":
+      case "brainstorm_log_decision":
+      case "brainstorm_propose_tasks":
+        return this.callBrainstormTool(name, args);
       case "run_checks": {
         const check = String(args.check ?? "");
         if (!["build", "typecheck", "test", "lint"].includes(check)) {

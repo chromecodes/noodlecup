@@ -48,6 +48,8 @@ export interface InternalMcpBridgeDeps {
   codeIndexService?: CodeIndexService;
   /** Optional shared ops handler for the 5 observability/deploy devtools tools. */
   opsHandler?: OpsMcpHandler;
+  /** Optional WS broadcast hook forwarded to devtools MCP brainstorm tools. */
+  broadcast?: (payload: unknown) => void;
   terminals: TerminalManager;
   orchestrationConfig: OrchestrationConfig;
   switches: SwitchEngine;
@@ -171,6 +173,7 @@ export class InternalMcpBridge {
         ...(this.deps.healthMonitor ? { healthMonitor: this.deps.healthMonitor } : {}),
         ...(this.deps.codeIndexService ? { codeIndexService: this.deps.codeIndexService } : {}),
         ...(this.deps.opsHandler ? { opsHandler: this.deps.opsHandler } : {}),
+        ...(this.deps.broadcast ? { broadcast: this.deps.broadcast } : {}),
         terminals: this.deps.terminals,
         browserCheck: async (url) => {
           const check = await this.deps.browserService.checkPage(browserSession, url);

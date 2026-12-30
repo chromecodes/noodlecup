@@ -144,8 +144,8 @@ describe("BUILTIN_TOOL_CATALOG", () => {
   });
 
   it("covers the verified built-in server tool sets", () => {
-    expect(countToolsByServer(BUILTIN_TOOL_CATALOG)).toEqual({ browser: 27, devtools: 52, orchestration: 10 });
-    expect(BUILTIN_TOOL_CATALOG).toHaveLength(89);
+    expect(countToolsByServer(BUILTIN_TOOL_CATALOG)).toEqual({ browser: 27, devtools: 56, orchestration: 10 });
+    expect(BUILTIN_TOOL_CATALOG).toHaveLength(93);
   });
 });
 
