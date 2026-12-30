@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type WheelEvent as ReactWheelEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type WheelEvent as ReactWheelEvent } from "react";
 import { AlertTriangle, ArrowDown, ArrowLeftRight, Check, Code2, Info, Loader2, PencilLine, RotateCcw, ShieldAlert, X } from "lucide-react";
-import type { ThreadEventRecord } from "@noodlecup/domain";
+import type { ModelRatingRecord, ThreadEventRecord } from "@noodlecup/domain";
+import { ratingTurnKey } from "@noodlecup/domain";
+import { api } from "../api.js";
 import { groupTimelineForDisplay, type DisplayTimelineItem, type TimelineItem } from "../lib/timeline.js";
 import {
   coalescePiTranscript,
@@ -34,6 +36,7 @@ import { FileReferenceText, type OpenFileInPanelHandler, type OpenInAppHandler }
 import { ProcessLoopBlock } from "./ProcessLoopBlock.js";
 import { CopyButton } from "./CopyButton.js";
 import { MessageActionBar } from "./MessageActionBar.js";
+import { TaskRatingControl } from "./TaskRatingControl.js";
 import { TimelineSearchBar } from "./TimelineSearchBar.js";
 import { TtsPlayer } from "./TtsPlayer.js";
 import { LoopAnalysisDialog } from "./LoopAnalysisDialog.js";
@@ -87,6 +90,7 @@ function AssistantMessage({
   onOpenFileReference,
   onOpenThread,
   onOpenUrl,
+  ratingSlot,
 }: {
   item: Extract<TimelineItem, { kind: "assistant" }>;
   onAdvance: () => void;
@@ -104,6 +108,8 @@ function AssistantMessage({
   onOpenThread?: (threadId: string) => void;
   /** Opens `http(s)` / `//` links inside the right-panel in-app Browser tab. */
   onOpenUrl?: (url: string) => void;
+  /** Optional calm rating control mounted on the latest completed assistant turn. */
+  ratingSlot?: ReactNode;
 }) {
   const { displayed, animating } = useSmoothStream(item.text, item.streaming);
   const renderedText =
@@ -136,16 +142,19 @@ function AssistantMessage({
       {item.streaming || animating ? (
         <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-[var(--primary)] align-middle" />
       ) : item.text ? (
-        <MessageActionBar
-          text={item.text}
-          messageKey={item.key}
-          upToSeq={item.upToSeq ?? item.seq}
-          speechSupported={speechSupported}
-          isSpeaking={speakingKey === item.key}
-          onSpeakToggle={onSpeakToggle}
-          {...(onForkThread ? { onFork: onForkThread } : {})}
-          {...(onAnalyzeLoop ? { onAnalyze: onAnalyzeLoop } : {})}
-        />
+        <>
+          <MessageActionBar
+            text={item.text}
+            messageKey={item.key}
+            upToSeq={item.upToSeq ?? item.seq}
+            speechSupported={speechSupported}
+            isSpeaking={speakingKey === item.key}
+            onSpeakToggle={onSpeakToggle}
+            {...(onForkThread ? { onFork: onForkThread } : {})}
+            {...(onAnalyzeLoop ? { onAnalyze: onAnalyzeLoop } : {})}
+          />
+          {ratingSlot ? <div className="mt-1.5">{ratingSlot}</div> : null}
+        </>
       ) : null}
     </div>
   );
@@ -348,6 +357,36 @@ export function Timeline({
   );
   const visibleItems = windowed.visible;
   const lastItem = displayItems[displayItems.length - 1];
+  const latestCompletedAssistantKey = useMemo(() => {
+    if (isRunning) return null;
+    for (let i = visibleItems.length - 1; i >= 0; i--) {
+      const it = visibleItems[i];
+      if (it?.kind === "assistant" && !it.streaming && it.text.trim().length > 0) {
+        return it.key;
+      }
+    }
+    return null;
+  }, [isRunning, visibleItems]);
+  const [threadRatings, setThreadRatings] = useState<ModelRatingRecord[]>([]);
+  useEffect(() => {
+    if (!threadId) {
+      setThreadRatings([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .threadRatings(threadId)
+      .then((res) => { if (!cancelled) setThreadRatings(res.ratings); })
+      .catch(() => { if (!cancelled) setThreadRatings([]); });
+    return () => { cancelled = true; };
+  }, [threadId]);
+  const upsertLocalRating = useCallback((turnSeq: number | null, next: ModelRatingRecord | null) => {
+    const key = ratingTurnKey(turnSeq);
+    setThreadRatings((prev) => {
+      const filtered = prev.filter((r) => r.turnKey !== key);
+      return next ? [...filtered, next] : filtered;
+    });
+  }, []);
   const showWaitingLoader =
     isRunning &&
     !(lastItem?.kind === "process_loop" && lastItem.streaming) &&
@@ -937,6 +976,9 @@ export function Timeline({
                       case "assistant": {
                         const prev = visibleItems[idx - 1];
                         const prevLoop = prev?.kind === "process_loop" ? prev : undefined;
+                        const turnSeq = item.upToSeq ?? item.seq ?? null;
+                        const existingTurnRating = threadRatings.find((r) => r.turnKey === ratingTurnKey(turnSeq)) ?? null;
+                        const showRating = Boolean(threadId) && !isRunning && item.key === latestCompletedAssistantKey;
                         return (
                           <AssistantMessage
                             item={item}
@@ -952,6 +994,18 @@ export function Timeline({
                             {...(onOpenFileReference ? { onOpenFileReference } : {})}
                             {...(onOpenThread ? { onOpenThread } : {})}
                             {...(onOpenUrl ? { onOpenUrl } : {})}
+                            {...(showRating && threadId
+                              ? {
+                                  ratingSlot: (
+                                    <TaskRatingControl
+                                      threadId={threadId}
+                                      turnSeq={turnSeq}
+                                      initialRating={existingTurnRating}
+                                      onChange={(next) => upsertLocalRating(turnSeq, next)}
+                                    />
+                                  ),
+                                }
+                              : {})}
                           />
                         );
                       }

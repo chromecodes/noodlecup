@@ -21,6 +21,7 @@ import {
   MIGRATION_016_SQL,
   MIGRATION_017_SQL,
   MIGRATION_018_SQL,
+  MIGRATION_019_SQL,
 } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
@@ -45,6 +46,7 @@ export const MIGRATION_VERSIONS = [
   "016",
   "017",
   "018",
+  "019",
 ] as const;
 
 /**
@@ -252,6 +254,8 @@ export function migrate(db: SqliteDb): void {
   db.exec(MIGRATION_017_SQL);
   // Mobile Connect v2 tables and indexes (mobile-connect-blueprint §3).
   db.exec(MIGRATION_018_SQL);
+  // Thread task-completion ratings (thread-rating-feedback-loop-blueprint §2).
+  db.exec(MIGRATION_019_SQL);
   // Diagnostics + upgrade tracking (idempotent across reopens).
   recordMigrationVersions(db);
 }

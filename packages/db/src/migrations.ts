@@ -747,3 +747,29 @@ CREATE INDEX IF NOT EXISTS idx_pairing_tokens_expires ON pairing_tokens(expires_
 CREATE INDEX IF NOT EXISTS idx_push_subscriptions_device ON push_subscriptions(device_id);
 CREATE INDEX IF NOT EXISTS idx_pairing_tokens_pin_hash ON pairing_tokens(pin_hash);
 `;
+
+/**
+ * Thread task-completion ratings (thread-rating-feedback-loop-blueprint §2).
+ * Human 1–5 ratings linked to threads (cascade delete on thread removal) with
+ * server-derived harness/model attribution. Append-only: MIGRATION_001_SQL..018_SQL
+ * are never rewritten.
+ */
+export const MIGRATION_019_SQL = `
+CREATE TABLE IF NOT EXISTS model_ratings (
+  id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+  turn_key TEXT NOT NULL,
+  turn_seq INTEGER,
+  profile_id TEXT,
+  harness_id TEXT NOT NULL,
+  model TEXT,
+  task_kind TEXT,
+  rating INTEGER NOT NULL CHECK(rating >= 1 AND rating <= 5),
+  note TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_model_ratings_thread_turn ON model_ratings(thread_id, turn_key);
+CREATE INDEX IF NOT EXISTS idx_model_ratings_model ON model_ratings(harness_id, model);
+`;
