@@ -6,6 +6,7 @@ export * from "./usage-window.js";
 export * from "./readonly.js";
 export * from "./external-readonly.js";
 export * from "./external-session-reader.js";
+export * from "./local-benchmark-reader.js";
 export * from "./connection-probe.js";
 export * from "./maintenance.js";
 export * from "./mobile-repositories.js";
