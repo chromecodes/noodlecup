@@ -1,6 +1,6 @@
 # Noodlecup — Agent Instructions (`AGENTS.md`)
 
-Multi-harness agentic orchestration console (9-workspace pnpm monorepo). Read this first; load other docs **only when needed** using the routing table below.
+Multi-harness agentic orchestration console (12-workspace pnpm monorepo). Read this first; load other docs **only when needed** using the routing table below.
 
 ## Mandatory Rules
 
@@ -27,14 +27,14 @@ Priority order when sources disagree: **1. Live code/tests > 2. Active `docs/*.m
 | Checking original M0–M4 / org vision ("why") | `notes/concepts/decision-brief.md` (and specific files as needed) |
 | Checking how a shipped feature was originally scoped | Specific file in `docs/archive/` |
 
-## Workspaces (9) & Commands
+## Workspaces (12) & Commands
 
-- `packages/`: `domain`, `db`, `bridges`, `browser`
-- `apps/`: `server` (Fastify + `ws`, `:4317`), `console` (React + Vite, `:5173`), `desktop` (Electron + `WebContentsView`), `extension` (optional MV3 bridge), `web` (static landing page)
+- `packages/`: `domain`, `db`, `bridges`, `browser`, `plugin-sdk`
+- `apps/`: `server` (Fastify + `ws`, `:4317`), `console` (React + Vite, `:5173`), `desktop` (Electron + `WebContentsView`), `extension` (optional MV3 bridge), `web` (static landing page), `cli` (loopback CLI), `mobile` (Capacitor Android shell)
 
 ```sh
 pnpm -r build          # required in fresh worktrees before vitest
-pnpm -r typecheck      # strict TS check across all 9 workspaces
+pnpm -r typecheck      # strict TS check across all 12 workspaces
 pnpm test              # full Vitest suite
 pnpm --filter @noodlecup/desktop run pack   # rebuild Linux unpacked desktop app
 ```
