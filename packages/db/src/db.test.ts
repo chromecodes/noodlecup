@@ -242,6 +242,67 @@ describe("db repositories", () => {
     db.close();
   });
 
+  it("aggregateUsage sums all six canonical fields, keeps unreported null, and skips malformed JSON", () => {
+    const db = openDb(dbPath); const repos = createRepositories(db);
+    const proj = repos.projects.create({ name: "AggUsage", rootPath: join(dir, "agg-usage") });
+    const prof = repos.profiles.create({ harnessId: "pi", name: "pi-agg", authMethod: "api_key", credentialDir: dir });
+    const t = repos.threads.create({ projectId: proj.id, profileId: prof.id, title: "Agg" });
+
+    repos.threadEvents.append(t.id, "user", {
+      type: "usage",
+      inputTokens: 100,
+      outputTokens: 50,
+      reasoningTokens: 20,
+      cacheReadTokens: 30,
+      cacheWriteTokens: 10,
+      costUsd: 0.01,
+    });
+    repos.threadEvents.append(t.id, "user", {
+      type: "usage",
+      inputTokens: 20,
+      outputTokens: 5,
+      reasoningTokens: 3,
+      cacheReadTokens: 5,
+      cacheWriteTokens: 1,
+      costUsd: 0.002,
+    });
+    repos.threadEvents.append(t.id, "user", { type: "usage", inputTokens: 7 });
+    repos.threadEvents.append(t.id, "user", { type: "usage", inputTokens: -1, outputTokens: "abc" } as any);
+    const malformed = repos.threadEvents.append(t.id, "user", { type: "usage", inputTokens: 999 } as any);
+    db.prepare(`UPDATE thread_events SET payload_json=? WHERE id=?`).run("{not json", malformed.id);
+    repos.threadEvents.append(t.id, "user", { type: "user_message", text: "not usage" });
+
+    const totals = repos.threadEvents.aggregateUsage(t.id);
+    expect(totals).toMatchObject({
+      inputTokens: 127,
+      outputTokens: 55,
+      reasoningTokens: 23,
+      cacheReadTokens: 35,
+      cacheWriteTokens: 11,
+    });
+    expect(totals.costUsd).toBeCloseTo(0.012, 10);
+
+    const partialThread = repos.threads.create({ projectId: proj.id, profileId: prof.id, title: "Partial" });
+    repos.threadEvents.append(partialThread.id, "user", { type: "usage", inputTokens: 5 });
+    expect(repos.threadEvents.aggregateUsage(partialThread.id)).toEqual({
+      inputTokens: 5,
+      outputTokens: null,
+      reasoningTokens: null,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      costUsd: null,
+    });
+    expect(repos.threadEvents.aggregateUsage("missing-thread")).toEqual({
+      inputTokens: null,
+      outputTokens: null,
+      reasoningTokens: null,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      costUsd: null,
+    });
+    db.close();
+  });
+
   it("WAL mode enabled", () => {
     const db = openDb(dbPath);
     const row = db.prepare("PRAGMA journal_mode").get() as any;

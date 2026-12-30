@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginFlowHandle, NormalizedEvent, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
+import { CANONICAL_USAGE_FIELDS, normalizeUsagePayload, type CanonicalUsage, type CanonicalUsageField } from "@noodlecup/domain";
 import { childEnv, createLineEmitter, ensureDir, runCommand, spawnLogin } from "../util.js";
 
 export function piDirs(profile: ProfileRecord) {
@@ -251,41 +252,52 @@ class PiSession implements HarnessSession {
     if (state && typeof state.sessionId === "string") this.setSessionId(state.sessionId);
   }
 
-  /** Last cumulative real usage totals reported by get_session_stats. */
-  private lastUsageTotals: { inputTokens: number | null; outputTokens: number | null; costUsd: number | null } | null = null;
+  /** Last cumulative real usage totals reported by get_session_stats (all 6 fields). */
+  private lastUsageTotals: Record<CanonicalUsageField, number | null> | null = null;
 
   /**
    * Emits a `usage` event only when pi's get_session_stats actually reports
    * finite token/cost totals. Stats are cumulative per session, so we emit the
-   * positive delta since the previous report; missing fields stay absent
-   * (never fabricated).
+   * positive delta since the previous report for all six canonical fields;
+   * absent/unchanged fields stay omitted (never fabricated as 0), and a refresh
+   * with only zero deltas is suppressed once a prior baseline exists.
    */
   private emitUsageDelta(stats: any): void {
-    const rawInput = num(stats?.tokens?.input);
-    const rawOutput = num(stats?.tokens?.output);
-    const costRaw = typeof stats?.cost === "number" ? stats.cost : stats?.cost?.total;
-    const rawCost = num(costRaw);
-    if (rawInput === null && rawOutput === null && rawCost === null) return;
+    const normalized = normalizeUsagePayload(stats);
+    if (!normalized) return;
     const prev = this.lastUsageTotals;
-    const delta = (raw: number | null, prior: number | null | undefined): number | null => {
-      if (raw === null) return null;
-      if (prior === null || prior === undefined) return raw;
-      return Math.max(0, raw - prior);
+    const next: Record<CanonicalUsageField, number | null> = {
+      inputTokens: prev?.inputTokens ?? null,
+      outputTokens: prev?.outputTokens ?? null,
+      reasoningTokens: prev?.reasoningTokens ?? null,
+      cacheReadTokens: prev?.cacheReadTokens ?? null,
+      cacheWriteTokens: prev?.cacheWriteTokens ?? null,
+      costUsd: prev?.costUsd ?? null,
     };
-    const inputTokens = delta(rawInput, prev?.inputTokens);
-    const outputTokens = delta(rawOutput, prev?.outputTokens);
-    const costUsd = delta(rawCost, prev?.costUsd);
-    this.lastUsageTotals = {
-      inputTokens: rawInput !== null ? rawInput : prev?.inputTokens ?? null,
-      outputTokens: rawOutput !== null ? rawOutput : prev?.outputTokens ?? null,
-      costUsd: rawCost !== null ? rawCost : prev?.costUsd ?? null,
-    };
-    const event: { type: "usage"; inputTokens?: number; outputTokens?: number; costUsd?: number } = { type: "usage" };
-    if (inputTokens !== null) event.inputTokens = inputTokens;
-    if (outputTokens !== null) event.outputTokens = outputTokens;
-    if (costUsd !== null) event.costUsd = costUsd;
-    if (prev && inputTokens === 0 && outputTokens === 0 && costUsd === 0) return;
-    this.emit(event);
+    const deltas: CanonicalUsage = {};
+    let hasPositiveDelta = false;
+    for (const field of CANONICAL_USAGE_FIELDS) {
+      const raw = normalized[field];
+      if (typeof raw !== "number") continue;
+      const prior = prev?.[field] ?? null;
+      const delta = prior === null ? raw : Math.max(0, raw - prior);
+      next[field] = raw;
+      if (delta > 0) {
+        deltas[field] = delta;
+        hasPositiveDelta = true;
+      }
+    }
+    this.lastUsageTotals = next;
+    if (!hasPositiveDelta) {
+      // First report with only reported zero values: record them honestly.
+      // Any later all-zero refresh is a no-op.
+      if (prev) return;
+      for (const field of CANONICAL_USAGE_FIELDS) {
+        const raw = normalized[field];
+        if (typeof raw === "number") deltas[field] = raw;
+      }
+    }
+    this.emit({ type: "usage", ...deltas });
   }
 
   /** Maps pi's get_session_stats contextUsage ({tokens, contextWindow, percent}) to a context_usage event. */

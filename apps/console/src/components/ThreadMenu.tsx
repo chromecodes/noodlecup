@@ -89,6 +89,23 @@ export function ThreadMenu({
       ? "— (not reported)"
       : `${formatCostUsd(costUsd)} · ${formatTokens(totalTokens)} tok`;
 
+  // Honest breakdown rows: rendered only when the harness actually reported a
+  // non-null value (0 stays visible when it was truly reported).
+  const reasoningTokens = stats?.reasoningTokens ?? null;
+  const cacheReadTokens = stats?.cacheReadTokens ?? null;
+  const cacheWriteTokens = stats?.cacheWriteTokens ?? null;
+  const usageBreakdownRows = [
+    ...(reasoningTokens === null
+      ? []
+      : [{ key: "reasoning", label: "Reasoning", note: "(subset of output)", value: reasoningTokens }]),
+    ...(cacheReadTokens === null
+      ? []
+      : [{ key: "cacheRead", label: "Cache read", note: "", value: cacheReadTokens }]),
+    ...(cacheWriteTokens === null
+      ? []
+      : [{ key: "cacheWrite", label: "Cache write", note: "", value: cacheWriteTokens }]),
+  ];
+
   const handleDelete = () => {
     setConfirmDeleteOpen(true);
   };
@@ -141,6 +158,20 @@ export function ThreadMenu({
             Cost: {costLine}
           </span>
         </div>
+
+        {usageBreakdownRows.length > 0 ? (
+          <div className="flex flex-col gap-1 px-2.5 pb-2 text-xs text-[var(--muted-foreground)]">
+            {usageBreakdownRows.map((row) => (
+              <div key={row.key} className="flex items-center justify-between gap-2.5">
+                <span className="min-w-0 truncate" title={row.note ? `${row.label} ${row.note}` : row.label}>
+                  {row.label}
+                  {row.note ? <span className="ml-1 text-[10px] opacity-70">{row.note}</span> : null}
+                </span>
+                <span className="shrink-0 tabular-nums">{formatTokens(row.value)}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
 
         {onExport ? (
           <>

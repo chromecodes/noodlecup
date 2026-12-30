@@ -9,7 +9,7 @@ import { createBridge, MockBridge, PiBridge, AntigravityBridge, OpencodeBridge, 
 import { opencodeEnv, opencodeDbPath, seedOpencodeWebSearchIfUnset } from "./opencode/index.js";
 import { agyEnv, agySlotHome, antigravityDirs } from "./antigravity/index.js";
 import { augmentPath, childEnv } from "./util.js";
-import { AcpClient, openAcpSession } from "./acp/client.js";
+import { AcpClient, mapContextUsage, mapUsage, openAcpSession } from "./acp/client.js";
 
 function profile(dir: string, harnessId: ProfileRecord["harnessId"] = "mock"): ProfileRecord {
   return {
@@ -204,6 +204,116 @@ describe("ACP client (fake ACP server)", () => {
     await session.sendMessage("second");
     expect(events.filter((e) => e.type === "usage")).toHaveLength(1);
     await session.close();
+  });
+
+  it("mapUsage delegates Anthropic/OpenAI/Pi shapes to the shared normalizer", () => {
+    expect(mapUsage({
+      input_tokens: 120,
+      cache_creation_input_tokens: 30,
+      cache_read_input_tokens: 400,
+      output_tokens: 75,
+      output_tokens_details: { thinking_tokens: 20 },
+      cost_usd: 0.012,
+    })).toEqual({
+      inputTokens: 120,
+      cacheReadTokens: 400,
+      cacheWriteTokens: 30,
+      outputTokens: 75,
+      reasoningTokens: 20,
+      costUsd: 0.012,
+    });
+    expect(mapUsage({
+      input_tokens: 1000,
+      cached_input_tokens: 300,
+      output_tokens: 200,
+      reasoning_output_tokens: 75,
+    })).toEqual({
+      inputTokens: 700,
+      outputTokens: 200,
+      reasoningTokens: 75,
+      cacheReadTokens: 300,
+    });
+    expect(mapUsage({
+      tokens: { input: 100, output: 25, cacheRead: 40, cacheWrite: 5 },
+      cost: { total: 0.02 },
+    })).toEqual({
+      inputTokens: 100,
+      outputTokens: 25,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 5,
+      costUsd: 0.02,
+    });
+    expect(mapUsage({})).toBeNull();
+    expect(mapUsage(null)).toBeNull();
+  });
+
+  it("mapContextUsage falls back to input + cache buckets when explicit used tokens are absent", () => {
+    expect(mapContextUsage({
+      inputTokens: 100,
+      cacheReadTokens: 30,
+      cacheWriteTokens: 10,
+      outputTokens: 500,
+      limitTokens: 1000,
+    })).toEqual({ usedTokens: 140, limitTokens: 1000, usedPct: 14 });
+    expect(mapContextUsage({
+      input_tokens: 100,
+      cache_read_input_tokens: 300,
+      output_tokens: 500,
+      contextWindow: 2000,
+    })).toEqual({ usedTokens: 400, limitTokens: 2000, usedPct: 20 });
+    expect(mapContextUsage({
+      tokens: { input: 100, output: 500, cacheRead: 30, cacheWrite: 10 },
+      contextWindow: 1000,
+    })).toEqual({ usedTokens: 140, limitTokens: 1000, usedPct: 14 });
+    expect(mapContextUsage({ usedTokens: 42, limitTokens: 100 })).toEqual({
+      usedTokens: 42,
+      limitTokens: 100,
+      usedPct: 42,
+    });
+  });
+
+  it("emits a new ACP usage event when cache or reasoning changes with identical base tokens", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-usage-dedupe-"));
+    const script = join(dir, "fake-acp-usage-dedupe.mjs");
+    writeFileSync(script, `
+      import { createInterface } from "node:readline";
+      const rl = createInterface({ input: process.stdin });
+      const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+      let promptCount = 0;
+      const emitUsage = (usage) => send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "usage-dedupe", update: {
+        sessionUpdate: "agent_message_chunk", content: { type: "text", text: "." }, usage,
+      } } });
+      rl.on("line", (line) => {
+        let m; try { m = JSON.parse(line); } catch { return; }
+        if (m.method === "initialize") send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: 1 } });
+        else if (m.method === "session/new") send({ jsonrpc: "2.0", id: m.id, result: { sessionId: "usage-dedupe" } });
+        else if (m.method === "session/prompt") {
+          promptCount++;
+          if (promptCount === 1) {
+            emitUsage({ inputTokens: 120, outputTokens: 30, cacheReadTokens: 10 });
+            emitUsage({ inputTokens: 120, outputTokens: 30, cacheReadTokens: 10 });
+            emitUsage({ inputTokens: 120, outputTokens: 30, cacheReadTokens: 50 });
+          } else {
+            emitUsage({ inputTokens: 120, outputTokens: 30, cacheReadTokens: 50, reasoningTokens: 15 });
+          }
+          send({ jsonrpc: "2.0", id: m.id, result: { stopReason: "end_turn" } });
+        }
+      });
+    `);
+    const client = AcpClient.spawn(process.execPath, [script], {});
+    const session = await openAcpSession(client, { profile: profile(dir), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+    try {
+      const events = collect(session);
+      await session.sendMessage("first");
+      await session.sendMessage("second");
+      expect(events.filter((e) => e.type === "usage")).toEqual([
+        { type: "usage", inputTokens: 120, outputTokens: 30, cacheReadTokens: 10 },
+        { type: "usage", inputTokens: 120, outputTokens: 30, cacheReadTokens: 50 },
+        { type: "usage", inputTokens: 120, outputTokens: 30, cacheReadTokens: 50, reasoningTokens: 15 },
+      ]);
+    } finally {
+      await session.close();
+    }
   });
 });
 
@@ -801,6 +911,70 @@ rl.on("close", () => process.exit(0));
       await session.sendMessage("two");
       await waitFor(() => events.filter((e) => e.type === "usage").length >= 2);
       expect(events.filter((e) => e.type === "usage")[1]).toEqual({ type: "usage", inputTokens: 100, outputTokens: 25, costUsd: 0.01 });
+      await session.close();
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+  });
+
+  it("emits cumulative deltas for all six fields, suppresses all-zero refreshes, and handles cache-only changes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-pi-usage6-"));
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir);
+    const script = join(binDir, "pi");
+    writeFileSync(script, `#!${process.execPath}
+const readline = require("node:readline");
+const rl = readline.createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+let input = 0, output = 0, reasoning = 0, cacheRead = 0, cacheWrite = 0, cost = 0, turn = 0;
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "get_state") send({ id: m.id, type: "response", command: "get_state", success: true, data: { sessionId: "pi-usage6", model: { id: "m", contextWindow: 1000 } } });
+  else if (m.type === "get_session_stats") send({ id: m.id, type: "response", command: "get_session_stats", success: true, data: {
+    sessionId: "pi-usage6",
+    tokens: { input, output, reasoning, cacheRead, cacheWrite, total: input + output + cacheRead + cacheWrite },
+    cost,
+    contextUsage: { tokens: input + cacheRead + cacheWrite, contextWindow: 1000, percent: Math.min(100, (input + cacheRead + cacheWrite) / 10) },
+  } });
+  else if (m.type === "prompt") {
+    turn++;
+    if (turn === 1) {
+      input = 100; output = 25; reasoning = 10; cacheRead = 40; cacheWrite = 5; cost = 0.02;
+    } else if (turn === 3) {
+      cacheRead += 30;
+    }
+    send({ type: "agent_start" });
+    send({ type: "agent_end", messages: [] });
+    send({ id: m.id, type: "response", command: "prompt", success: true, data: {} });
+  }
+});
+rl.on("close", () => process.exit(0));
+`);
+    chmodSync(script, 0o755);
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const session = await new PiBridge().openSession({ profile: profile(join(dir, "p"), "pi"), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+      const events = collect(session);
+      await session.sendMessage("one");
+      await waitFor(() => events.some((e) => e.type === "usage"));
+      expect(events.filter((e) => e.type === "usage")).toEqual([{
+        type: "usage",
+        inputTokens: 100,
+        outputTokens: 25,
+        reasoningTokens: 10,
+        cacheReadTokens: 40,
+        cacheWriteTokens: 5,
+        costUsd: 0.02,
+      }]);
+
+      await session.sendMessage("two");
+      await waitFor(() => events.filter((e) => e.type === "context_usage").length >= 2);
+      expect(events.filter((e) => e.type === "usage")).toHaveLength(1);
+
+      await session.sendMessage("three");
+      await waitFor(() => events.filter((e) => e.type === "usage").length >= 2);
+      expect(events.filter((e) => e.type === "usage")[1]).toEqual({ type: "usage", cacheReadTokens: 30 });
       await session.close();
     } finally {
       if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;

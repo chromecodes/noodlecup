@@ -101,10 +101,14 @@ import type {
   WorkspaceMode,
 } from "@noodlecup/domain";
 import {
+  CANONICAL_USAGE_FIELDS,
   ThreadSettingsSchema,
   TimeSettingsSchema,
   defaultThreadSettings,
   defaultTimeSettings,
+  normalizeUsagePayload,
+  type CanonicalUsage,
+  type CanonicalUsageField,
 } from "@noodlecup/domain";
 import type { SqliteDb } from "./client.js";
 import { dbLocationPath } from "./maintenance.js";
@@ -119,6 +123,35 @@ import { DAY_MS, buildBucketTemplates, localDateKey, localDayLabel, localDayStar
 const now = () => Date.now();
 const uid = () => randomUUID();
 const DEFAULT_ACTOR = "local-user";
+
+/** Parses one persisted `usage` event payload through the shared normalizer. */
+function parseStoredUsage(payloadJson: unknown): CanonicalUsage | null {
+  if (typeof payloadJson !== "string") return null;
+  try {
+    return normalizeUsagePayload(JSON.parse(payloadJson));
+  } catch {
+    return null;
+  }
+}
+
+function emptyUsageAggregate(): Record<CanonicalUsageField, number | null> {
+  return {
+    inputTokens: null,
+    outputTokens: null,
+    reasoningTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
+    costUsd: null,
+  };
+}
+
+function addUsageToAggregate(target: Record<CanonicalUsageField, number | null>, usage: CanonicalUsage | null): void {
+  if (!usage) return;
+  for (const field of CANONICAL_USAGE_FIELDS) {
+    const value = usage[field];
+    if (typeof value === "number") target[field] = (target[field] ?? 0) + value;
+  }
+}
 
 // Row mappers: snake_case columns -> camelCase domain records.
 function toProject(r: any): ProjectRecord {
@@ -1120,28 +1153,17 @@ export class ThreadEventsRepository {
   }
   /**
    * Honest usage aggregation over real persisted `usage` events for a thread.
-   * Each field is null when no event carried a finite non-negative number for
-   * it — never estimated or fabricated.
+   * All six canonical fields are summed through the shared normalizer; each
+   * field is null when no event carried a finite non-negative number for it —
+   * never estimated or fabricated.
    */
-  aggregateUsage(threadId: string): { inputTokens: number | null; outputTokens: number | null; costUsd: number | null } {
+  aggregateUsage(threadId: string): Record<CanonicalUsageField, number | null> {
     const rows = this.db.prepare(`SELECT payload_json FROM thread_events WHERE thread_id=? AND type='usage'`).all(threadId) as any[];
-    let inputTokens: number | null = null;
-    let outputTokens: number | null = null;
-    let costUsd: number | null = null;
+    const totals = emptyUsageAggregate();
     for (const row of rows) {
-      let parsed: any;
-      try { parsed = JSON.parse(row.payload_json); } catch { continue; }
-      const add = (key: "inputTokens" | "outputTokens" | "costUsd", value: unknown) => {
-        if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return;
-        if (key === "inputTokens") inputTokens = (inputTokens ?? 0) + value;
-        else if (key === "outputTokens") outputTokens = (outputTokens ?? 0) + value;
-        else costUsd = (costUsd ?? 0) + value;
-      };
-      add("inputTokens", parsed?.inputTokens);
-      add("outputTokens", parsed?.outputTokens);
-      add("costUsd", parsed?.costUsd);
+      addUsageToAggregate(totals, parseStoredUsage(row.payload_json));
     }
-    return { inputTokens, outputTokens, costUsd };
+    return totals;
   }
 
   /**
@@ -1191,19 +1213,16 @@ export class ThreadEventsRepository {
     }
     const events: ParsedEvent[] = [];
     for (const row of rows) {
-      let parsed: any;
-      try { parsed = JSON.parse(row.payload_json); } catch { continue; }
-      const num = (value: unknown): number | null =>
-        typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+      const usage = parseStoredUsage(row.payload_json);
       events.push({
         threadId: row.thread_id,
         createdAt: Number(row.created_at),
-        inputTokens: num(parsed?.inputTokens),
-        outputTokens: num(parsed?.outputTokens),
-        reasoningTokens: num(parsed?.reasoningTokens),
-        cacheReadTokens: num(parsed?.cacheReadTokens),
-        cacheWriteTokens: num(parsed?.cacheWriteTokens),
-        costUsd: num(parsed?.costUsd),
+        inputTokens: usage?.inputTokens ?? null,
+        outputTokens: usage?.outputTokens ?? null,
+        reasoningTokens: usage?.reasoningTokens ?? null,
+        cacheReadTokens: usage?.cacheReadTokens ?? null,
+        cacheWriteTokens: usage?.cacheWriteTokens ?? null,
+        costUsd: usage?.costUsd ?? null,
         title: row.title,
         projectId: row.project_id ?? null,
         profileId: row.profile_id,

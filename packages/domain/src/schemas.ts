@@ -359,6 +359,10 @@ export type GitCreateBranchInput = z.infer<typeof GitCreateBranchInputSchema>;
 export const ThreadStatsSchema = z.object({
   inputTokens: z.number().nullable(),
   outputTokens: z.number().nullable(),
+  /** Reasoning/thinking subset of output tokens; omitted/null when unreported. */
+  reasoningTokens: z.number().nonnegative().nullable().optional(),
+  cacheReadTokens: z.number().nonnegative().nullable().optional(),
+  cacheWriteTokens: z.number().nonnegative().nullable().optional(),
   costUsd: z.number().nullable(),
   contextUsedPct: z.number().nullable(),
   contextUsedTokens: z.number().nullable(),

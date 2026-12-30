@@ -96,6 +96,9 @@ describe("Track A integration routes", () => {
       expect(empty.json()).toEqual({
         inputTokens: null,
         outputTokens: null,
+        reasoningTokens: null,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
         costUsd: null,
         contextUsedPct: null,
         contextUsedTokens: null,
@@ -125,6 +128,9 @@ describe("Track A integration routes", () => {
       const body = real.json();
       expect(body.inputTokens).toBe(200);
       expect(body.outputTokens).toBe(60);
+      expect(body.reasoningTokens).toBeNull();
+      expect(body.cacheReadTokens).toBeNull();
+      expect(body.cacheWriteTokens).toBeNull();
       expect(body.costUsd).toBeCloseTo(0.0025, 6);
       expect(body.contextUsedTokens).toBe(260);
       expect(body.contextLimitTokens).toBe(1000);

@@ -2347,6 +2347,9 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const stats: ThreadStats = {
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
+      reasoningTokens: usage.reasoningTokens,
+      cacheReadTokens: usage.cacheReadTokens,
+      cacheWriteTokens: usage.cacheWriteTokens,
       costUsd: usage.costUsd,
       contextUsedPct: sessionRow?.contextUsedPct ?? null,
       contextUsedTokens: sessionRow?.contextUsedTokens ?? null,

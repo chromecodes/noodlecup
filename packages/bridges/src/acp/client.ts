@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { HarnessSession, NormalizedEvent, SessionLaunchOptions } from "@noodlecup/domain";
+import type { CanonicalUsage, HarnessSession, NormalizedEvent, SessionLaunchOptions } from "@noodlecup/domain";
+import { computeContextUsedFromTurn, dedupeUsageKey, normalizeUsagePayload } from "@noodlecup/domain";
 import { createLineEmitter } from "../util.js";
 
 type JsonRpcId = number;
@@ -143,30 +144,26 @@ function num(v: any): number | null {
 /** Maps usage-shaped metadata ({usedTokens,limitTokens} / {tokens,contextWindow} / percentages) when present. */
 export function mapContextUsage(meta: any): { usedTokens: number; limitTokens: number; usedPct: number } | null {
   if (!meta || typeof meta !== "object") return null;
-  const used = num(meta.usedTokens ?? meta.used_tokens ?? meta.tokens ?? meta.inputTokens);
+  const explicitUsed = num(meta.usedTokens ?? meta.used_tokens ?? meta.tokens);
   const limit = num(meta.limitTokens ?? meta.limit_tokens ?? meta.contextWindow ?? meta.context_window ?? meta.totalTokens ?? meta.maxTokens);
-  if (used === null || limit === null || limit <= 0) return null;
+  if (limit === null || limit <= 0) return null;
+  const normalized = normalizeUsagePayload(meta);
+  // When explicit usedTokens/tokens is absent, derive fill from the input-side
+  // buckets only (input + cache read + cache write); output never enters fill.
+  const used = explicitUsed ?? (normalized ? computeContextUsedFromTurn(normalized) : null);
+  if (used === null) return null;
   const pctRaw = num(meta.usedPct ?? meta.used_pct ?? meta.percent ?? meta.percentage);
   const usedPct = pctRaw !== null ? Math.min(100, Math.max(0, pctRaw <= 1 ? pctRaw * 100 : pctRaw)) : Math.min(100, Math.max(0, (used / limit) * 100));
   return { usedTokens: used, limitTokens: limit, usedPct: Math.round(usedPct * 10) / 10 };
 }
 
 /**
- * Extracts real token/cost usage from an ACP `usage` payload. Only fields the
- * agent actually reported as finite non-negative numbers are returned; if
- * none are present returns null so the server never fabricates usage.
+ * Extracts real token/cost usage from an ACP `usage` payload. Delegates all
+ * parsing (Anthropic/OpenAI/Pi shapes, cache/reasoning, subset normalization)
+ * to the shared domain normalizer so every bridge uses one source of truth.
  */
-export function mapUsage(meta: any): { inputTokens?: number; outputTokens?: number; costUsd?: number } | null {
-  if (!meta || typeof meta !== "object") return null;
-  const input = num(meta.inputTokens ?? meta.input_tokens ?? meta.input ?? meta.tokens?.input ?? meta.tokens?.input_tokens ?? meta.promptTokens);
-  const output = num(meta.outputTokens ?? meta.output_tokens ?? meta.output ?? meta.tokens?.output ?? meta.tokens?.output_tokens ?? meta.completionTokens);
-  let costRaw = meta.costUsd ?? meta.cost_usd ?? meta.cost?.total ?? meta.cost?.usd ?? meta.cost;
-  const cost = num(costRaw);
-  const out: { inputTokens?: number; outputTokens?: number; costUsd?: number } = {};
-  if (input !== null) out.inputTokens = input;
-  if (output !== null) out.outputTokens = output;
-  if (cost !== null) out.costUsd = cost;
-  return Object.keys(out).length > 0 ? out : null;
+export function mapUsage(meta: any): CanonicalUsage | null {
+  return normalizeUsagePayload(meta);
 }
 
 function normalizeElicitationMethod(method: string): "elicitation" | "ask" | null {
@@ -562,8 +559,9 @@ export class AcpSession implements HarnessSession {
     const usage = usageCandidates.map(mapUsage).find((x) => x !== null) ?? null;
     if (usage) {
       // Deduplicate identical repeated usage blocks (agents may echo the same
-      // cumulative usage on several session/update notifications).
-      const key = `${usage.inputTokens ?? ""}:${usage.outputTokens ?? ""}:${usage.costUsd ?? ""}`;
+      // cumulative usage on several session/update notifications). The key
+      // covers all six canonical fields so cache/reasoning updates still emit.
+      const key = dedupeUsageKey(usage);
       if (key !== this.lastUsageKey) {
         this.lastUsageKey = key;
         this.emit({ type: "usage", ...usage });

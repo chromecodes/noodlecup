@@ -224,18 +224,58 @@ describe("server API + WS (mock bridge)", () => {
     expect((await j("POST", `/api/threads/missing-id/fork`, { upToSeq: 1 })).status).toBe(404);
   });
 
-  it("GET /api/threads/:id/stats returns honest nulls (never fabricated)", async () => {
+  it("GET /api/threads/:id/stats returns all six usage fields + context snapshot honestly", async () => {
     const t = (await j("POST", "/api/threads", { projectId, profileId })).json;
     const stats = await j("GET", `/api/threads/${t.id}/stats`);
     expect(stats.status).toBe(200);
     expect(stats.json).toEqual({
       inputTokens: null,
       outputTokens: null,
+      reasoningTokens: null,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
       costUsd: null,
       contextUsedPct: null,
       contextUsedTokens: null,
       contextLimitTokens: null,
     });
+
+    // Real persisted usage rows + a persisted context snapshot (second handle
+    // writes to the same WAL DB) must flow through honestly.
+    const db2 = openDb(join(dir, "app.db"));
+    try {
+      const repos2 = createRepositories(db2);
+      // Backdate to 2020 so this thread's rows never leak into other tests'
+      // recent-window /api/usage/summary assertions (stats aggregate all rows).
+      const oldTs = Date.UTC(2020, 0, 1);
+      repos2.threadEvents.appendImported(t.id, "user", {
+        type: "usage",
+        inputTokens: 120,
+        outputTokens: 50,
+        reasoningTokens: 20,
+        cacheReadTokens: 5,
+        cacheWriteTokens: 2,
+        costUsd: 0.01,
+      }, oldTs);
+      repos2.threadEvents.appendImported(t.id, "user", { type: "usage", inputTokens: 30, outputTokens: 10, costUsd: 0.02 }, oldTs);
+      repos2.threadSessions.upsert({ threadId: t.id, profileId, harnessSessionId: "stats-sess-1" });
+      repos2.threadSessions.updateUsage(t.id, profileId, { usedTokens: 140, limitTokens: 200000, usedPct: 0.07 });
+    } finally {
+      db2.close();
+    }
+    const full = await j("GET", `/api/threads/${t.id}/stats`);
+    expect(full.status).toBe(200);
+    expect(full.json).toMatchObject({
+      inputTokens: 150,
+      outputTokens: 60,
+      reasoningTokens: 20,
+      cacheReadTokens: 5,
+      cacheWriteTokens: 2,
+      contextUsedPct: 0.07,
+      contextUsedTokens: 140,
+      contextLimitTokens: 200000,
+    });
+    expect(full.json.costUsd).toBeCloseTo(0.03, 10);
     expect((await j("GET", "/api/threads/missing-id/stats")).status).toBe(404);
   });
 
