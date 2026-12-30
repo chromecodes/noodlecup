@@ -33,6 +33,13 @@ import {
   readCachedGraph,
   storeGraph,
 } from "./project-graph.js";
+import { CodeIndexService } from "./code-index/service.js";
+import {
+  RepoMapInputSchema,
+  SymbolReadInputSchema,
+  SymbolRefsInputSchema,
+  SymbolSearchInputSchema,
+} from "@noodlecup/domain";
 import type { JsonRpcResponse } from "./orchestration/mcp-server.js";
 import { createSecretStore } from "../secrets/store.js";
 import type { SecretStore } from "../secrets/store.js";
@@ -723,6 +730,82 @@ const DEVTOOLS_TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "symbol_search",
+    description: "Token-budgeted code symbol search over the per-project index (exact + FTS5 BM25 + trigram fallback): name | kind | file:lines | source | signature | doc, with honest provenance (ts-ast vs regex-heuristic).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        kind: { type: "string", enum: ["function", "component", "hook", "class", "method", "interface", "type", "enum", "const", "route"] },
+        language: { type: "string" },
+        pathPrefix: { type: "string" },
+        exportedOnly: { type: "boolean" },
+        maxResults: { type: "integer", minimum: 1, maximum: 50 },
+        tokenBudget: { type: "integer", minimum: 50, maximum: 4000 },
+        projectId: { type: "string", description: "Project ID (defaults to the active project)." },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "symbol_read",
+    description: "O(1) byte-sliced read of one indexed symbol from the real file (verifies hash/staleness; refreshes that single file with an honest notice when it changed since indexing).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Symbol id from symbol_search." },
+        file: { type: "string", description: "Project-relative file (with name, alternative to id)." },
+        name: { type: "string", description: "Symbol name (with file)." },
+        maxLines: { type: "integer", minimum: 1, maximum: 500 },
+        projectId: { type: "string", description: "Project ID (defaults to the active project)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "symbol_refs",
+    description: "Real callers/callees/renders/imports/extends references for one symbol (1–2 hop BFS over the code_edges graph, honest per-edge confidence: ast vs heuristic).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        symbol: { type: "string", description: "Symbol name or id." },
+        file: { type: "string", description: "Optional project-relative file to disambiguate the name." },
+        direction: { type: "string", enum: ["callers", "callees", "both"] },
+        depth: { type: "integer", minimum: 1, maximum: 2 },
+        tokenBudget: { type: "integer", minimum: 50, maximum: 4000 },
+        projectId: { type: "string", description: "Project ID (defaults to the active project)." },
+      },
+      required: ["symbol"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "repo_map",
+    description: "Aider-style ranked repo map (files + top symbols by real in-degree) strictly within a token budget — check what exists before writing new code.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        pathPrefix: { type: "string" },
+        maxSymbolsPerFile: { type: "integer", minimum: 1, maximum: 20 },
+        tokenBudget: { type: "integer", minimum: 100, maximum: 6000 },
+        projectId: { type: "string", description: "Project ID (defaults to the active project)." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "index_status",
+    description: "Honest freshness of the per-project code symbol index: backend, state, files indexed/stale, symbol/edge counts, languages, db bytes, last error.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Project ID (defaults to the active project)." },
+      },
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -824,6 +907,8 @@ export interface DevtoolsMcpContext {
   terminals?: TerminalManager;
   /** Optional health monitor service for `health_check_now` (uptime blueprint D3). */
   healthMonitor?: HealthMonitorService;
+  /** Optional per-project code symbol index service (code-symbol-index blueprint §6). */
+  codeIndexService?: CodeIndexService;
   /** Optional default project/thread/actor binding for context-aware tools. */
   projectId?: string;
   threadId?: string;
@@ -2020,6 +2105,50 @@ export class DevtoolsMcpHandler {
         if (!context) throw new Error(`File not found in project graph: ${targetPath}`);
         return { ok: true, projectId: project.id, ...context };
       }
+      case "symbol_search":
+      case "symbol_read":
+      case "symbol_refs":
+      case "repo_map":
+      case "index_status": {
+        // Code Symbol Index tools (code-symbol-index blueprint §6) — same
+        // project resolution pattern as graph_overview / graph_context.
+        if (!this.ctx.codeIndexService) {
+          throw new Error("Code index service is not available");
+        }
+        const requestedProjectId =
+          typeof args.projectId === "string" && args.projectId.trim()
+            ? args.projectId.trim()
+            : (this.ctx.projectId ?? null);
+        if (!requestedProjectId) {
+          throw new Error(`${name} requires "projectId" (no active project on this session)`);
+        }
+        const project = this.ctx.repos.projects.get(requestedProjectId);
+        if (!project) throw new Error(`Project not found: ${requestedProjectId}`);
+        const codeIndex = this.ctx.codeIndexService;
+        const zodError = (error: { issues: Array<{ path: PropertyKey[]; message: string }> }): Error =>
+          new Error(error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`).join("; "));
+        if (name === "symbol_search") {
+          const parsed = SymbolSearchInputSchema.safeParse(args);
+          if (!parsed.success) throw zodError(parsed.error);
+          return codeIndex.symbol_search(project.id, project.rootPath, parsed.data);
+        }
+        if (name === "symbol_read") {
+          const parsed = SymbolReadInputSchema.safeParse(args);
+          if (!parsed.success) throw zodError(parsed.error);
+          return codeIndex.symbol_read(project.id, project.rootPath, parsed.data);
+        }
+        if (name === "symbol_refs") {
+          const parsed = SymbolRefsInputSchema.safeParse(args);
+          if (!parsed.success) throw zodError(parsed.error);
+          return codeIndex.symbol_refs(project.id, project.rootPath, parsed.data);
+        }
+        if (name === "repo_map") {
+          const parsed = RepoMapInputSchema.safeParse(args);
+          if (!parsed.success) throw zodError(parsed.error);
+          return codeIndex.repo_map(project.id, project.rootPath, parsed.data);
+        }
+        return codeIndex.index_status(project.id, project.rootPath);
+      }
       default:
         throw new Error(`unknown tool: ${name}`);
     }
@@ -2155,6 +2284,7 @@ async function main(): Promise<void> {
   const scheduler = new Scheduler({ repos });
   // Check-only service instance (scheduler never started in stdio mode).
   const healthMonitor = new HealthMonitorService({ repos });
+  const codeIndexService = new CodeIndexService({ noodlecupHome: home });
   try {
     await serveDevtoolsMcpStdio({
       repos,
@@ -2166,11 +2296,13 @@ async function main(): Promise<void> {
         serviceManager,
         scheduler,
         healthMonitor,
+        codeIndexService,
         ...(threadId ? { threadId } : {}),
       },
     });
   } finally {
     scheduler.close();
+    try { await codeIndexService.closeAll(); } catch { /* noop */ }
     try { await serviceManager.closeAll(); } catch { /* noop */ }
     try { db.close(); } catch { /* noop */ }
   }

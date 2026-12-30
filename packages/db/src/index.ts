@@ -9,3 +9,4 @@ export * from "./external-session-reader.js";
 export * from "./connection-probe.js";
 export * from "./maintenance.js";
 export * from "./mobile-repositories.js";
+export * from "./code-index.js";

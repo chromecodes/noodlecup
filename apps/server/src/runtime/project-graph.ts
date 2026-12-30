@@ -83,7 +83,7 @@ export const PROJECT_GRAPH_SKIP_BASENAMES = new Set([
   ".dockerignore",
 ]);
 
-function isSkippedDirName(name: string): boolean {
+export function isSkippedDirName(name: string): boolean {
   if (PROJECT_GRAPH_SKIP_DIRS.has(name)) return true;
   if (name.endsWith(".egg-info") || name.endsWith(".dist-info")) return true;
   return false;
@@ -109,7 +109,7 @@ export function isIgnoredGraphPath(relPath: string): boolean {
  * shell interpolation). Returns `null` when not a git repo or git fails so
  * the caller falls back to the directory walker.
  */
-function listGitRespectingFiles(rootPath: string): string[] | null {
+export function listGitRespectingFiles(rootPath: string): string[] | null {
   try {
     const res = spawnSync(
       "git",
@@ -188,7 +188,7 @@ function folderOf(path: string): string {
   return idx > 0 ? path.slice(0, idx) : "";
 }
 
-function looksBinary(buf: Buffer): boolean {
+export function looksBinary(buf: Buffer): boolean {
   const probe = buf.subarray(0, 8192);
   return probe.includes(0);
 }

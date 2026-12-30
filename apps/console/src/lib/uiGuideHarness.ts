@@ -197,7 +197,7 @@ export const BUILTIN_TOOL_CATALOG: readonly BuiltinToolDoc[] = [
   { server: "orchestration", name: "lock_edit_temp", usage: "Propose an edit to a locked file via the 3-way handover engine.", exampleArgs: `{"projectId": "p1", "ticketId": "t1", "path": "a.ts", "content": "..."}` },
   { server: "orchestration", name: "lock_release", usage: "Release a lock by id or ticket.", exampleArgs: `{"id": "lock-1"}` },
 
-  // --- noodlecup-devtools (42 tools, verified in apps/server/src/runtime/devtools-mcp-server.ts) ---
+  // --- noodlecup-devtools (47 tools, verified in apps/server/src/runtime/devtools-mcp-server.ts) ---
   { server: "devtools", name: "run_checks", usage: "Run lint / typecheck / build / test checks for a project.", exampleArgs: `{"projectId": "p1", "check": "typecheck"}` },
   { server: "devtools", name: "logs_tail", usage: "Tail recent server/service logs.", exampleArgs: `{"lines": 200}` },
   { server: "devtools", name: "service_status", usage: "Report managed service instances and health.", exampleArgs: `{}` },
@@ -240,6 +240,11 @@ export const BUILTIN_TOOL_CATALOG: readonly BuiltinToolDoc[] = [
   { server: "devtools", name: "bundle_size_check", usage: "Measure raw and gzip(level 6) bytes of a built dist/ directory with optional baseline deltas.", exampleArgs: `{"dir": "apps/console/dist"}` },
   { server: "devtools", name: "health_monitors_list", usage: "List configured endpoint health monitors with honest last status, latency, and error.", exampleArgs: `{}` },
   { server: "devtools", name: "health_check_now", usage: "Run one immediate health check for a configured monitor (SSRF/allowlist policy applies).", exampleArgs: `{"id": "hm-1"}` },
+  { server: "devtools", name: "symbol_search", usage: "Token-budgeted code symbol search over the per-project index (exact + FTS5 BM25 + trigram fallback) with honest provenance.", exampleArgs: `{"query": "buildApp", "tokenBudget": 600}` },
+  { server: "devtools", name: "symbol_read", usage: "O(1) byte-sliced read of one indexed symbol from the real file (refreshes stale files with an honest notice).", exampleArgs: `{"file": "apps/server/src/app.ts", "name": "buildApp"}` },
+  { server: "devtools", name: "symbol_refs", usage: "Real callers/callees/renders/imports/extends references for one symbol (1–2 hop BFS with honest per-edge confidence).", exampleArgs: `{"symbol": "buildApp", "direction": "both", "depth": 1}` },
+  { server: "devtools", name: "repo_map", usage: "Aider-style ranked repo map (files + top symbols by real in-degree) strictly within a token budget.", exampleArgs: `{"pathPrefix": "apps/server/src", "tokenBudget": 1200}` },
+  { server: "devtools", name: "index_status", usage: "Honest freshness of the per-project code symbol index: backend, state, files indexed/stale, counts, languages, db bytes.", exampleArgs: `{}` },
 ];
 
 /** Filter the tool catalog by server (`null` = all) and a case-insensitive query. */

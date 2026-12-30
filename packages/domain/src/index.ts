@@ -7,5 +7,6 @@ export * from "./usage.js";
 export * from "./bridge.js";
 export * from "./urls.js";
 export * from "./project-graph.js";
+export * from "./code-index.js";
 export * from "./mcp-bridge-client.js";
 export * from "./mobile.js";
