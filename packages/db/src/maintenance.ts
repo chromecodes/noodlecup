@@ -47,6 +47,9 @@ export const DB_STATUS_TABLE_ALLOWLIST: readonly string[] = [
   "push_subscriptions",
   "notification_settings",
   "model_ratings",
+  "brainstorm_boards",
+  "brainstorm_decisions",
+  "brainstorm_tasks",
 ];
 
 export interface DbStatus {

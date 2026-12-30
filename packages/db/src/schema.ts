@@ -762,3 +762,64 @@ export const modelRatings = sqliteTable(
     index("idx_model_ratings_model").on(t.harnessId, t.model),
   ],
 );
+
+// ---- Brainstorm dual-surface boards (brainstorm-dual-surface-blueprint §4, MIGRATION_020_SQL) ----
+
+export const brainstormBoards = sqliteTable(
+  "brainstorm_boards",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id"),
+    threadId: text("thread_id"),
+    title: text("title").notNull(),
+    sceneJson: text("scene_json").notNull(),
+    semanticJson: text("semantic_json").notNull(),
+    asciiCache: text("ascii_cache").notNull(),
+    version: integer("version").notNull().default(1),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    index("idx_brainstorm_boards_thread").on(t.threadId),
+    index("idx_brainstorm_boards_project").on(t.projectId, t.updatedAt),
+  ],
+);
+
+export const brainstormDecisions = sqliteTable(
+  "brainstorm_decisions",
+  {
+    id: text("id").primaryKey(),
+    boardId: text("board_id")
+      .notNull()
+      .references(() => brainstormBoards.id, { onDelete: "cascade" }),
+    nodeId: text("node_id"),
+    title: text("title").notNull(),
+    status: text("status").notNull(),
+    rationale: text("rationale").notNull().default(""),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [index("idx_brainstorm_decisions_board").on(t.boardId)],
+);
+
+export const brainstormTasks = sqliteTable(
+  "brainstorm_tasks",
+  {
+    id: text("id").primaryKey(),
+    boardId: text("board_id")
+      .notNull()
+      .references(() => brainstormBoards.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    dependsOnJson: text("depends_on_json").notNull().default("[]"),
+    taskKind: text("task_kind").notNull().default("general"),
+    estTokensP50: integer("est_tokens_p50"),
+    estTokensP90: integer("est_tokens_p90"),
+    actualTokens: integer("actual_tokens"),
+    calendarEventId: text("calendar_event_id"),
+    status: text("status").notNull().default("draft"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [index("idx_brainstorm_tasks_board").on(t.boardId)],
+);

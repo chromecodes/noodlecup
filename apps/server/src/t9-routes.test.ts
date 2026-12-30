@@ -532,7 +532,7 @@ describe("Phase T9 server routes", () => {
       const full = profiles.json.profiles.find((p: any) => p.id === "full");
       const minimal = profiles.json.profiles.find((p: any) => p.id === "minimal");
       expect(full.count).toBe(minimal.total);
-      expect(full.count).toBe(27 + 52 + 10); // 27 browser + 52 devtools + 10 orchestration
+      expect(full.count).toBe(27 + 56 + 10); // 27 browser + 56 devtools + 10 orchestration
       expect(full.reductionPct).toBe(0);
       expect(minimal.count).toBe(16); // the minimal profile's 16 explicit read/check/subagent/memory tools
       expect(full.estTokens).toBeGreaterThan(0);

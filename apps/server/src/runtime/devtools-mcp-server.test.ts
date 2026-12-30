@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createRepositories, openDb } from "@noodlecup/db";
-import { defaultTimeSettings, serveStdioViaBridge } from "@noodlecup/domain";
+import { buildBrainstormTemplate, defaultTimeSettings, serveStdioViaBridge } from "@noodlecup/domain";
 import { PassThrough } from "node:stream";
 import {
   checkEnvKeys,
@@ -1023,7 +1023,7 @@ describe("devtools-mcp priority dev tools", () => {
 });
 
 describe("devtools-mcp Code Symbol Index tools", () => {
-  it("lists 52 tools and runs symbol_search, symbol_read, symbol_refs, repo_map, and index_status end-to-end", async () => {
+  it("lists 56 tools and runs symbol_search, symbol_read, symbol_refs, repo_map, and index_status end-to-end", async () => {
     const d = tempDir("nc-symidx-mcp-");
     const home = tempDir("nc-symidx-home-");
     mkdirSync(join(d, "src"), { recursive: true });
@@ -1055,7 +1055,7 @@ describe("devtools-mcp Code Symbol Index tools", () => {
         method: "tools/list",
       })) as any;
       const names = listRes.result.tools.map((t: any) => t.name);
-      expect(names).toHaveLength(52);
+      expect(names).toHaveLength(56);
       for (const expected of ["symbol_search", "symbol_read", "symbol_refs", "repo_map", "index_status"]) {
         expect(names).toContain(expected);
       }
@@ -1129,8 +1129,8 @@ describe("devtools-mcp Code Symbol Index tools", () => {
 describe("devtools-mcp ops tools (observability & deploy wiring)", () => {
   const OPS_NAMES = OPS_MCP_TOOLS.map((t) => t.name);
 
-  it("exposes 52 definitions including all 5 ops tools (in sync with OPS_MCP_TOOLS)", () => {
-    expect(DEVTOOLS_TOOL_DEFINITIONS).toHaveLength(52);
+  it("exposes 56 definitions including all 5 ops tools (in sync with OPS_MCP_TOOLS)", () => {
+    expect(DEVTOOLS_TOOL_DEFINITIONS).toHaveLength(56);
     expect(OPS_MCP_TOOLS).toHaveLength(5);
     for (const ops of OPS_MCP_TOOLS) {
       const def = DEVTOOLS_TOOL_DEFINITIONS.find((t) => t.name === ops.name);
@@ -1192,6 +1192,243 @@ describe("devtools-mcp ops tools (observability & deploy wiring)", () => {
         expect(res.result.isError).toBe(true);
         expect(JSON.parse(res.result.content[0].text).error).toMatch(/not wired/i);
       }
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("devtools-mcp brainstorm tools", () => {
+  const BRAINSTORM_TOOL_NAMES = [
+    "brainstorm_read",
+    "brainstorm_upsert_nodes",
+    "brainstorm_log_decision",
+    "brainstorm_propose_tasks",
+  ];
+
+  it("reads the thread-linked board, patches nodes, logs decisions, proposes honest task estimates, and broadcasts", async () => {
+    const d = tempDir("nc-brainstorm-mcp-");
+    const dbPath = join(d, "app.db");
+    const db = openDb(dbPath);
+    try {
+      const repos = createRepositories(db);
+      const board = repos.brainstorm.create({
+        title: "Thread board",
+        threadId: "thread-mcp",
+        projectId: "proj-mcp",
+        sceneJson: buildBrainstormTemplate("flowchart").sceneJson,
+      });
+      const broadcasts: Array<Record<string, unknown>> = [];
+      const handler = new DevtoolsMcpHandler({
+        repos,
+        defaultDbPath: dbPath,
+        threadId: "thread-mcp",
+        broadcast: (payload) => broadcasts.push(payload as Record<string, unknown>),
+      });
+      const call = async (name: string, args: Record<string, unknown> = {}) => {
+        const res = (await handler.handleMessage({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name, arguments: args },
+        })) as any;
+        return {
+          isError: Boolean(res.result?.isError),
+          data: JSON.parse(res.result.content[0].text),
+        };
+      };
+
+      const listRes = (await handler.handleMessage({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/list",
+      })) as any;
+      const names = listRes.result.tools.map((t: any) => t.name);
+      expect(names).toHaveLength(56);
+      for (const expected of BRAINSTORM_TOOL_NAMES) {
+        expect(names).toContain(expected);
+      }
+
+      // Read via context thread default board, never leaking raw scene JSON.
+      const readAscii = await call("brainstorm_read");
+      expect(readAscii.isError).toBe(false);
+      expect(readAscii.data).toMatchObject({
+        boardId: board.id,
+        title: "Thread board",
+        threadId: "thread-mcp",
+        projectId: "proj-mcp",
+        version: 1,
+        format: "ascii",
+        estimated: true,
+        decisions: [],
+        tasks: [],
+      });
+      expect(readAscii.data.content).toContain("Start");
+      expect(readAscii.data.approxTokens).toBeGreaterThan(0);
+      expect(readAscii.data).not.toHaveProperty("sceneJson");
+      expect(JSON.stringify(readAscii.data)).not.toContain("elements");
+
+      const readMermaid = await call("brainstorm_read", { format: "mermaid" });
+      expect(readMermaid.isError).toBe(false);
+      expect(readMermaid.data.content.startsWith("flowchart TD")).toBe(true);
+      const readSemantic = await call("brainstorm_read", { format: "semantic" });
+      expect(readSemantic.isError).toBe(false);
+      expect(JSON.parse(readSemantic.data.content).nodes).toHaveLength(4);
+      const badFormat = await call("brainstorm_read", { format: "xml" });
+      expect(badFormat.isError).toBe(true);
+      expect(badFormat.data.error).toMatch(/format must be/);
+
+      // Upsert preserves existing human position, adds grid node + edge, bumps version.
+      const beforeStart = JSON.parse(board.semanticJson).nodes.find(
+        (node: any) => node.id === "fc-start",
+      );
+      const upsert = await call("brainstorm_upsert_nodes", {
+        boardId: board.id,
+        nodes: [
+          { id: "fc-start", label: "Begin" },
+          { id: "agent-step", label: "Agent Step", kind: "process" },
+        ],
+        edges: [{ from: "fc-done", to: "agent-step", label: "handoff" }],
+      });
+      expect(upsert.isError).toBe(false);
+      expect(upsert.data.version).toBe(2);
+      expect(upsert.data.graph.nodes.find((node: any) => node.id === "fc-start")).toMatchObject({
+        label: "Begin",
+        x: beforeStart.x,
+        y: beforeStart.y,
+      });
+      expect(upsert.data.graph.edges).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ from: "fc-done", to: "agent-step", label: "handoff" }),
+        ]),
+      );
+      expect(upsert.data.ascii).toContain("Agent Step");
+      expect(upsert.data.estimated).toBe(true);
+      expect(broadcasts).toHaveLength(1);
+      expect(broadcasts[0]).toMatchObject({
+        type: "brainstorm_updated",
+        boardId: board.id,
+        threadId: "thread-mcp",
+        projectId: "proj-mcp",
+        version: 2,
+        updatedAt: repos.brainstorm.get(board.id)!.updatedAt,
+      });
+      expect(repos.brainstorm.get(board.id)?.version).toBe(2);
+      expect((await call("brainstorm_upsert_nodes", { nodes: [], edges: [] })).isError).toBe(true);
+
+      // Log decision + broadcast.
+      const decision = await call("brainstorm_log_decision", {
+        title: "Approve flow",
+        status: "accepted",
+        rationale: "clear path",
+        nodeId: "fc-check",
+      });
+      expect(decision.isError).toBe(false);
+      expect(decision.data.decision).toMatchObject({
+        boardId: board.id,
+        title: "Approve flow",
+        status: "accepted",
+        rationale: "clear path",
+        nodeId: "fc-check",
+      });
+      expect(broadcasts).toHaveLength(2);
+      expect(broadcasts[1]).toMatchObject({
+        type: "brainstorm_updated",
+        boardId: board.id,
+        version: 2,
+      });
+      expect(
+        (await call("brainstorm_log_decision", { title: "Nope", status: "maybe" })).isError,
+      ).toBe(true);
+
+      // Propose tasks: honest estimates; unknown stays null; defaults to draft.
+      const proposed = await call("brainstorm_propose_tasks", {
+        tasks: [
+          {
+            title: "Task A",
+            description: "do A",
+            dependsOn: [],
+            taskKind: "coding",
+            estTokensP50: 1000,
+            estTokensP90: 2200,
+          },
+          { title: "Task B", dependsOn: ["task-a"] },
+        ],
+      });
+      expect(proposed.isError).toBe(false);
+      expect(proposed.data.tasks).toHaveLength(2);
+      expect(proposed.data.tasks[0]).toMatchObject({
+        title: "Task A",
+        description: "do A",
+        taskKind: "coding",
+        status: "draft",
+        estTokensP50: 1000,
+        estTokensP90: 2200,
+      });
+      expect(proposed.data.tasks[1]).toMatchObject({
+        title: "Task B",
+        dependsOn: ["task-a"],
+        status: "draft",
+        estTokensP50: null,
+        estTokensP90: null,
+      });
+      expect(broadcasts).toHaveLength(3);
+      expect(broadcasts[2]).toMatchObject({
+        type: "brainstorm_updated",
+        boardId: board.id,
+        version: 2,
+      });
+
+      const readAfter = await call("brainstorm_read");
+      expect(readAfter.data.decisions).toHaveLength(1);
+      expect(readAfter.data.tasks).toHaveLength(2);
+
+      expect((await call("brainstorm_propose_tasks", { tasks: [] })).isError).toBe(true);
+      expect(
+        (await call("brainstorm_propose_tasks", { tasks: [{ title: "Bad", estTokensP50: -5 }] }))
+          .isError,
+      ).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("reports honest errors when boardId or a linked thread board is missing", async () => {
+    const d = tempDir("nc-brainstorm-mcp-missing-");
+    const dbPath = join(d, "app.db");
+    const db = openDb(dbPath);
+    try {
+      const repos = createRepositories(db);
+      const callRaw = async (handler: DevtoolsMcpHandler, args: Record<string, unknown> = {}) => {
+        const res = (await handler.handleMessage({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "brainstorm_read", arguments: args },
+        })) as any;
+        return {
+          isError: Boolean(res.result?.isError),
+          error: String(JSON.parse(res.result.content[0].text).error ?? ""),
+        };
+      };
+
+      const noContext = new DevtoolsMcpHandler({ repos, defaultDbPath: dbPath });
+      const missingContext = await callRaw(noContext);
+      expect(missingContext.isError).toBe(true);
+      expect(missingContext.error).toMatch(/requires "boardId"/i);
+
+      const unknownBoard = await callRaw(noContext, { boardId: "nope" });
+      expect(unknownBoard.isError).toBe(true);
+      expect(unknownBoard.error).toMatch(/not found/i);
+
+      const noLinkedBoard = new DevtoolsMcpHandler({
+        repos,
+        defaultDbPath: dbPath,
+        threadId: "thread-without-board",
+      });
+      const linkedMissing = await callRaw(noLinkedBoard);
+      expect(linkedMissing.isError).toBe(true);
+      expect(linkedMissing.error).toMatch(/No brainstorm board linked/i);
     } finally {
       db.close();
     }

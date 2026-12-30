@@ -240,6 +240,7 @@ import { registerBenchmarkRoutes } from "./runtime/benchmark-routes.js";
 import { LocalBenchmarkService } from "./runtime/local-benchmark-service.js";
 import { registerLocalBenchmarkRoutes } from "./runtime/local-benchmark-routes.js";
 import { registerRatingRoutes } from "./runtime/rating-routes.js";
+import { registerBrainstormRoutes } from "./runtime/brainstorm-routes.js";
 import { formatAgentTimeContext, getEffectiveTimeSettings } from "./runtime/time-service.js";
 import { SshManager } from "./runtime/connections/ssh-manager.js";
 import {
@@ -1216,6 +1217,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     healthMonitor,
     codeIndexService,
     opsHandler: opsMcpHandler,
+    broadcast: (payload) => broadcastAll(payload),
     terminals,
     orchestrationConfig,
     switches,
@@ -4880,6 +4882,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   const localBenchmarkService = new LocalBenchmarkService();
   registerLocalBenchmarkRoutes(app, localBenchmarkService);
   registerRatingRoutes(app, { repos });
+  registerBrainstormRoutes(app, { repos, broadcast: (payload) => broadcastAll(payload) });
   app.post("/api/projects/:id/git/stage", async (req, reply) => {
     const { id } = req.params as { id: string };
     const project = repos.projects.get(id);

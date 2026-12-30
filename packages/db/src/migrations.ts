@@ -773,3 +773,55 @@ CREATE TABLE IF NOT EXISTS model_ratings (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_model_ratings_thread_turn ON model_ratings(thread_id, turn_key);
 CREATE INDEX IF NOT EXISTS idx_model_ratings_model ON model_ratings(harness_id, model);
 `;
+
+/**
+ * Brainstorm dual-surface boards, decisions, and task DAG
+ * (brainstorm-dual-surface-blueprint §4). Append-only: MIGRATION_001_SQL..019_SQL
+ * are never rewritten.
+ */
+export const MIGRATION_020_SQL = `
+CREATE TABLE IF NOT EXISTS brainstorm_boards (
+  id TEXT PRIMARY KEY,
+  project_id TEXT,
+  thread_id TEXT,
+  title TEXT NOT NULL,
+  scene_json TEXT NOT NULL,
+  semantic_json TEXT NOT NULL,
+  ascii_cache TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS brainstorm_decisions (
+  id TEXT PRIMARY KEY,
+  board_id TEXT NOT NULL REFERENCES brainstorm_boards(id) ON DELETE CASCADE,
+  node_id TEXT,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('open','accepted','rejected')),
+  rationale TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS brainstorm_tasks (
+  id TEXT PRIMARY KEY,
+  board_id TEXT NOT NULL REFERENCES brainstorm_boards(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  depends_on_json TEXT NOT NULL DEFAULT '[]',
+  task_kind TEXT NOT NULL DEFAULT 'general',
+  est_tokens_p50 INTEGER,
+  est_tokens_p90 INTEGER,
+  actual_tokens INTEGER,
+  calendar_event_id TEXT,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','scheduled','done')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_brainstorm_boards_thread ON brainstorm_boards(thread_id);
+CREATE INDEX IF NOT EXISTS idx_brainstorm_boards_project ON brainstorm_boards(project_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_brainstorm_decisions_board ON brainstorm_decisions(board_id);
+CREATE INDEX IF NOT EXISTS idx_brainstorm_tasks_board ON brainstorm_tasks(board_id);
+`;

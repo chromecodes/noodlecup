@@ -22,6 +22,7 @@ import {
   MIGRATION_017_SQL,
   MIGRATION_018_SQL,
   MIGRATION_019_SQL,
+  MIGRATION_020_SQL,
 } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
@@ -47,6 +48,7 @@ export const MIGRATION_VERSIONS = [
   "017",
   "018",
   "019",
+  "020",
 ] as const;
 
 /**
@@ -256,6 +258,8 @@ export function migrate(db: SqliteDb): void {
   db.exec(MIGRATION_018_SQL);
   // Thread task-completion ratings (thread-rating-feedback-loop-blueprint §2).
   db.exec(MIGRATION_019_SQL);
+  // Brainstorm dual-surface boards, decisions, and task DAG.
+  db.exec(MIGRATION_020_SQL);
   // Diagnostics + upgrade tracking (idempotent across reopens).
   recordMigrationVersions(db);
 }

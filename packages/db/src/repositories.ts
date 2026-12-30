@@ -10,6 +10,12 @@ import type {
   CalendarEventStatus,
   AuditEventRecord,
   AuditOutcome,
+  BrainstormBoardRecord,
+  BrainstormBoardSummary,
+  BrainstormDecisionRecord,
+  BrainstormDecisionStatus,
+  BrainstormTaskRecord,
+  BrainstormTaskStatus,
   BrowserRecipe,
   ChecklistItem,
   CreateApiCollectionInput,
@@ -106,10 +112,12 @@ import {
   CANONICAL_USAGE_FIELDS,
   ThreadSettingsSchema,
   TimeSettingsSchema,
+  compileExcalidrawToGraph,
   defaultThreadSettings,
   defaultTimeSettings,
   normalizeUsagePayload,
   ratingTurnKey,
+  renderGraphAsAscii,
   type CanonicalUsage,
   type CanonicalUsageField,
 } from "@noodlecup/domain";
@@ -4498,6 +4506,7 @@ export interface Repositories {
   pushSubscriptions: PushSubscriptionsRepository;
   notificationSettings: NotificationSettingsRepository;
   modelRatings: ModelRatingsRepository;
+  brainstorm: BrainstormRepository;
   /** Live SQLite handle for DB maintenance/admin endpoints (zero SQL in server). */
   db: SqliteDb;
   /** Resolved on-disk path for the handle (`null` for `:memory:`). */
@@ -4549,6 +4558,7 @@ export function createRepositories(db: SqliteDb): Repositories {
     pushSubscriptions: new PushSubscriptionsRepository(db),
     notificationSettings: new NotificationSettingsRepository(db),
     modelRatings: new ModelRatingsRepository(db),
+    brainstorm: new BrainstormRepository(db),
     db,
     dbPath: dbLocationPath(db),
   };
@@ -4845,6 +4855,475 @@ export class ModelRatingsRepository {
 
   delete(id: string): boolean {
     const res = this.db.prepare(`DELETE FROM model_ratings WHERE id=?`).run(id);
+    return Number(res.changes) > 0;
+  }
+}
+
+// ---- Brainstorm dual-surface boards (brainstorm-dual-surface-blueprint §4) ----
+
+function toBrainstormBoard(r: any): BrainstormBoardRecord {
+  return {
+    id: String(r.id),
+    projectId: r.project_id === null || r.project_id === undefined ? null : String(r.project_id),
+    threadId: r.thread_id === null || r.thread_id === undefined ? null : String(r.thread_id),
+    title: String(r.title),
+    sceneJson: String(r.scene_json),
+    semanticJson: String(r.semantic_json),
+    asciiCache: String(r.ascii_cache),
+    version: Number(r.version),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+function toBrainstormDecision(r: any): BrainstormDecisionRecord {
+  return {
+    id: String(r.id),
+    boardId: String(r.board_id),
+    nodeId: r.node_id === null || r.node_id === undefined ? null : String(r.node_id),
+    title: String(r.title),
+    status: String(r.status) as BrainstormDecisionStatus,
+    rationale: String(r.rationale ?? ""),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+function toBrainstormTask(r: any): BrainstormTaskRecord {
+  return {
+    id: String(r.id),
+    boardId: String(r.board_id),
+    title: String(r.title),
+    description: String(r.description ?? ""),
+    dependsOn: parseJsonArray<string>(r.depends_on_json),
+    taskKind: String(r.task_kind ?? "general"),
+    estTokensP50:
+      r.est_tokens_p50 === null || r.est_tokens_p50 === undefined
+        ? null
+        : Number(r.est_tokens_p50),
+    estTokensP90:
+      r.est_tokens_p90 === null || r.est_tokens_p90 === undefined
+        ? null
+        : Number(r.est_tokens_p90),
+    actualTokens:
+      r.actual_tokens === null || r.actual_tokens === undefined
+        ? null
+        : Number(r.actual_tokens),
+    calendarEventId:
+      r.calendar_event_id === null || r.calendar_event_id === undefined
+        ? null
+        : String(r.calendar_event_id),
+    status: String(r.status ?? "draft") as BrainstormTaskStatus,
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  };
+}
+
+function countGraphElements(semanticJson: string): { nodeCount: number; edgeCount: number } {
+  try {
+    const parsed = JSON.parse(semanticJson) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const obj = parsed as Record<string, unknown>;
+      return {
+        nodeCount: Array.isArray(obj.nodes) ? obj.nodes.length : 0,
+        edgeCount: Array.isArray(obj.edges) ? obj.edges.length : 0,
+      };
+    }
+  } catch {
+    /* fall through to zero counts */
+  }
+  return { nodeCount: 0, edgeCount: 0 };
+}
+
+export interface BrainstormBoardCreateInput {
+  title: string;
+  projectId?: string | null;
+  threadId?: string | null;
+  sceneJson: string;
+  semanticJson?: string;
+  asciiCache?: string;
+}
+
+export interface BrainstormBoardUpdateInput {
+  title?: string;
+  projectId?: string | null;
+  threadId?: string | null;
+  sceneJson?: string;
+  semanticJson?: string;
+  asciiCache?: string;
+  expectedVersion?: number;
+}
+
+export type BrainstormBoardUpdateResult =
+  | { ok: true; board: BrainstormBoardRecord }
+  | { ok: false; reason: "not_found" }
+  | { ok: false; reason: "conflict"; currentVersion: number; board: BrainstormBoardRecord };
+
+export interface BrainstormBoardListFilter {
+  projectId?: string;
+  threadId?: string;
+  q?: string;
+}
+
+export interface BrainstormDecisionInput {
+  title: string;
+  status?: BrainstormDecisionStatus;
+  rationale?: string;
+  nodeId?: string | null;
+}
+
+export interface BrainstormDecisionPatch {
+  title?: string;
+  status?: BrainstormDecisionStatus;
+  rationale?: string;
+  nodeId?: string | null;
+}
+
+export interface BrainstormTaskInput {
+  title: string;
+  description?: string;
+  dependsOn?: string[];
+  taskKind?: string;
+  estTokensP50?: number | null;
+  estTokensP90?: number | null;
+  actualTokens?: number | null;
+  status?: BrainstormTaskStatus;
+}
+
+export interface BrainstormTaskPatch {
+  title?: string;
+  description?: string;
+  dependsOn?: string[];
+  taskKind?: string;
+  estTokensP50?: number | null;
+  estTokensP90?: number | null;
+  actualTokens?: number | null;
+  calendarEventId?: string | null;
+  status?: BrainstormTaskStatus;
+}
+
+export class BrainstormRepository {
+  constructor(private db: SqliteDb) {}
+
+  listSummaries(filter: BrainstormBoardListFilter = {}): BrainstormBoardSummary[] {
+    const where: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (filter.projectId !== undefined) {
+      where.push("b.project_id = ?");
+      params.push(filter.projectId);
+    }
+    if (filter.threadId !== undefined) {
+      where.push("b.thread_id = ?");
+      params.push(filter.threadId);
+    }
+    if (filter.q !== undefined && filter.q.trim() !== "") {
+      where.push("instr(lower(b.title), lower(?)) > 0");
+      params.push(filter.q.trim());
+    }
+    const sql = `SELECT b.*,
+      (SELECT COUNT(*) FROM brainstorm_decisions d WHERE d.board_id = b.id) AS decision_count,
+      (SELECT COUNT(*) FROM brainstorm_tasks t WHERE t.board_id = b.id) AS task_count
+      FROM brainstorm_boards b
+      ${where.length > 0 ? `WHERE ${where.join(" AND ")}` : ""}
+      ORDER BY b.updated_at DESC, b.id ASC`;
+    const rows = this.db.prepare(sql).all(...params) as any[];
+    return rows.map((r) => {
+      const counts = countGraphElements(String(r.semantic_json ?? ""));
+      return {
+        id: String(r.id),
+        projectId: r.project_id === null || r.project_id === undefined ? null : String(r.project_id),
+        threadId: r.thread_id === null || r.thread_id === undefined ? null : String(r.thread_id),
+        title: String(r.title),
+        nodeCount: counts.nodeCount,
+        edgeCount: counts.edgeCount,
+        decisionCount: Number(r.decision_count ?? 0),
+        taskCount: Number(r.task_count ?? 0),
+        version: Number(r.version),
+        createdAt: Number(r.created_at),
+        updatedAt: Number(r.updated_at),
+      };
+    });
+  }
+
+  get(id: string): BrainstormBoardRecord | null {
+    const row = this.db.prepare(`SELECT * FROM brainstorm_boards WHERE id=?`).get(id) as any;
+    return row ? toBrainstormBoard(row) : null;
+  }
+
+  getLatestByThread(threadId: string): BrainstormBoardRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM brainstorm_boards WHERE thread_id=? ORDER BY updated_at DESC, id ASC LIMIT 1`,
+      )
+      .get(threadId) as any;
+    return row ? toBrainstormBoard(row) : null;
+  }
+
+  create(input: BrainstormBoardCreateInput): BrainstormBoardRecord {
+    const ts = now();
+    const id = uid();
+    let semanticJson = input.semanticJson;
+    let asciiCache = input.asciiCache;
+    if (semanticJson === undefined || asciiCache === undefined) {
+      const graph = compileExcalidrawToGraph(input.sceneJson);
+      if (semanticJson === undefined) semanticJson = JSON.stringify(graph);
+      if (asciiCache === undefined) asciiCache = renderGraphAsAscii(graph);
+    }
+    this.db
+      .prepare(
+        `INSERT INTO brainstorm_boards
+          (id, project_id, thread_id, title, scene_json, semantic_json, ascii_cache, version, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        id,
+        input.projectId ?? null,
+        input.threadId ?? null,
+        input.title,
+        input.sceneJson,
+        semanticJson,
+        asciiCache,
+        1,
+        ts,
+        ts,
+      );
+    return this.get(id)!;
+  }
+
+  update(id: string, input: BrainstormBoardUpdateInput): BrainstormBoardUpdateResult {
+    const current = this.get(id);
+    if (!current) return { ok: false, reason: "not_found" };
+    if (input.expectedVersion !== undefined && input.expectedVersion !== current.version) {
+      return {
+        ok: false,
+        reason: "conflict",
+        currentVersion: current.version,
+        board: current,
+      };
+    }
+    const ts = now();
+    const sceneJson = input.sceneJson !== undefined ? input.sceneJson : current.sceneJson;
+    let semanticJson = input.semanticJson;
+    let asciiCache = input.asciiCache;
+    if (input.sceneJson !== undefined && (semanticJson === undefined || asciiCache === undefined)) {
+      const graph = compileExcalidrawToGraph(sceneJson);
+      if (semanticJson === undefined) semanticJson = JSON.stringify(graph);
+      if (asciiCache === undefined) asciiCache = renderGraphAsAscii(graph);
+    }
+    const next = {
+      title: input.title !== undefined ? input.title : current.title,
+      projectId: input.projectId !== undefined ? input.projectId : current.projectId,
+      threadId: input.threadId !== undefined ? input.threadId : current.threadId,
+      sceneJson,
+      semanticJson: semanticJson !== undefined ? semanticJson : current.semanticJson,
+      asciiCache: asciiCache !== undefined ? asciiCache : current.asciiCache,
+      version: current.version + 1,
+      updatedAt: ts,
+    };
+    const res = this.db
+      .prepare(
+        `UPDATE brainstorm_boards
+         SET project_id=?, thread_id=?, title=?, scene_json=?, semantic_json=?, ascii_cache=?, version=?, updated_at=?
+         WHERE id=? AND version=?`,
+      )
+      .run(
+        next.projectId,
+        next.threadId,
+        next.title,
+        next.sceneJson,
+        next.semanticJson,
+        next.asciiCache,
+        next.version,
+        next.updatedAt,
+        id,
+        current.version,
+      );
+    if (Number(res.changes) === 0) {
+      const latest = this.get(id);
+      if (!latest) return { ok: false, reason: "not_found" };
+      return {
+        ok: false,
+        reason: "conflict",
+        currentVersion: latest.version,
+        board: latest,
+      };
+    }
+    return { ok: true, board: this.get(id)! };
+  }
+
+  delete(id: string): boolean {
+    const res = this.db.prepare(`DELETE FROM brainstorm_boards WHERE id=?`).run(id);
+    return Number(res.changes) > 0;
+  }
+
+  touchBoard(boardId: string): void {
+    this.db.prepare(`UPDATE brainstorm_boards SET updated_at=? WHERE id=?`).run(now(), boardId);
+  }
+
+  listDecisions(boardId: string): BrainstormDecisionRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM brainstorm_decisions WHERE board_id=? ORDER BY created_at ASC, id ASC`,
+      )
+      .all(boardId) as any[];
+    return rows.map(toBrainstormDecision);
+  }
+
+  getDecision(id: string): BrainstormDecisionRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM brainstorm_decisions WHERE id=?`)
+      .get(id) as any;
+    return row ? toBrainstormDecision(row) : null;
+  }
+
+  createDecision(boardId: string, input: BrainstormDecisionInput): BrainstormDecisionRecord {
+    const ts = now();
+    const id = uid();
+    this.db
+      .prepare(
+        `INSERT INTO brainstorm_decisions
+          (id, board_id, node_id, title, status, rationale, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        id,
+        boardId,
+        input.nodeId ?? null,
+        input.title,
+        input.status ?? "open",
+        input.rationale ?? "",
+        ts,
+        ts,
+      );
+    this.touchBoard(boardId);
+    return this.getDecision(id)!;
+  }
+
+  updateDecision(id: string, input: BrainstormDecisionPatch): BrainstormDecisionRecord | null {
+    const current = this.getDecision(id);
+    if (!current) return null;
+    const ts = now();
+    const next: BrainstormDecisionRecord = {
+      ...current,
+      title: input.title !== undefined ? input.title : current.title,
+      status: input.status !== undefined ? input.status : current.status,
+      rationale: input.rationale !== undefined ? input.rationale : current.rationale,
+      nodeId: input.nodeId !== undefined ? input.nodeId : current.nodeId,
+      updatedAt: ts,
+    };
+    this.db
+      .prepare(
+        `UPDATE brainstorm_decisions
+         SET node_id=?, title=?, status=?, rationale=?, updated_at=?
+         WHERE id=?`,
+      )
+      .run(next.nodeId, next.title, next.status, next.rationale, next.updatedAt, id);
+    this.touchBoard(current.boardId);
+    return this.getDecision(id);
+  }
+
+  deleteDecision(id: string): boolean {
+    const current = this.getDecision(id);
+    if (!current) return false;
+    const res = this.db.prepare(`DELETE FROM brainstorm_decisions WHERE id=?`).run(id);
+    if (Number(res.changes) > 0) this.touchBoard(current.boardId);
+    return Number(res.changes) > 0;
+  }
+
+  listTasks(boardId: string): BrainstormTaskRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM brainstorm_tasks WHERE board_id=? ORDER BY created_at ASC, id ASC`)
+      .all(boardId) as any[];
+    return rows.map(toBrainstormTask);
+  }
+
+  getTask(id: string): BrainstormTaskRecord | null {
+    const row = this.db.prepare(`SELECT * FROM brainstorm_tasks WHERE id=?`).get(id) as any;
+    return row ? toBrainstormTask(row) : null;
+  }
+
+  createTask(boardId: string, input: BrainstormTaskInput): BrainstormTaskRecord {
+    const ts = now();
+    const id = uid();
+    this.db
+      .prepare(
+        `INSERT INTO brainstorm_tasks
+          (id, board_id, title, description, depends_on_json, task_kind,
+           est_tokens_p50, est_tokens_p90, actual_tokens, calendar_event_id, status, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        id,
+        boardId,
+        input.title,
+        input.description ?? "",
+        JSON.stringify(input.dependsOn ?? []),
+        input.taskKind ?? "general",
+        input.estTokensP50 ?? null,
+        input.estTokensP90 ?? null,
+        input.actualTokens ?? null,
+        null,
+        input.status ?? "draft",
+        ts,
+        ts,
+      );
+    this.touchBoard(boardId);
+    return this.getTask(id)!;
+  }
+
+  updateTask(id: string, input: BrainstormTaskPatch): BrainstormTaskRecord | null {
+    const current = this.getTask(id);
+    if (!current) return null;
+    const ts = now();
+    const next: BrainstormTaskRecord = {
+      ...current,
+      title: input.title !== undefined ? input.title : current.title,
+      description: input.description !== undefined ? input.description : current.description,
+      dependsOn: input.dependsOn !== undefined ? input.dependsOn : current.dependsOn,
+      taskKind: input.taskKind !== undefined ? input.taskKind : current.taskKind,
+      estTokensP50:
+        input.estTokensP50 !== undefined ? input.estTokensP50 : current.estTokensP50,
+      estTokensP90:
+        input.estTokensP90 !== undefined ? input.estTokensP90 : current.estTokensP90,
+      actualTokens:
+        input.actualTokens !== undefined ? input.actualTokens : current.actualTokens,
+      calendarEventId:
+        input.calendarEventId !== undefined
+          ? input.calendarEventId
+          : current.calendarEventId,
+      status: input.status !== undefined ? input.status : current.status,
+      updatedAt: ts,
+    };
+    this.db
+      .prepare(
+        `UPDATE brainstorm_tasks
+         SET title=?, description=?, depends_on_json=?, task_kind=?,
+             est_tokens_p50=?, est_tokens_p90=?, actual_tokens=?, calendar_event_id=?,
+             status=?, updated_at=?
+         WHERE id=?`,
+      )
+      .run(
+        next.title,
+        next.description,
+        JSON.stringify(next.dependsOn),
+        next.taskKind,
+        next.estTokensP50,
+        next.estTokensP90,
+        next.actualTokens,
+        next.calendarEventId,
+        next.status,
+        next.updatedAt,
+        id,
+      );
+    this.touchBoard(current.boardId);
+    return this.getTask(id);
+  }
+
+  deleteTask(id: string): boolean {
+    const current = this.getTask(id);
+    if (!current) return false;
+    const res = this.db.prepare(`DELETE FROM brainstorm_tasks WHERE id=?`).run(id);
+    if (Number(res.changes) > 0) this.touchBoard(current.boardId);
     return Number(res.changes) > 0;
   }
 }

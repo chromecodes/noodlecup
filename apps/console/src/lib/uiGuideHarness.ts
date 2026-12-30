@@ -197,7 +197,7 @@ export const BUILTIN_TOOL_CATALOG: readonly BuiltinToolDoc[] = [
   { server: "orchestration", name: "lock_edit_temp", usage: "Propose an edit to a locked file via the 3-way handover engine.", exampleArgs: `{"projectId": "p1", "ticketId": "t1", "path": "a.ts", "content": "..."}` },
   { server: "orchestration", name: "lock_release", usage: "Release a lock by id or ticket.", exampleArgs: `{"id": "lock-1"}` },
 
-  // --- noodlecup-devtools (52 tools, verified in apps/server/src/runtime/devtools-mcp-server.ts) ---
+  // --- noodlecup-devtools (56 tools, verified in apps/server/src/runtime/devtools-mcp-server.ts) ---
   { server: "devtools", name: "run_checks", usage: "Run lint / typecheck / build / test checks for a project.", exampleArgs: `{"projectId": "p1", "check": "typecheck"}` },
   { server: "devtools", name: "logs_tail", usage: "Tail recent server/service logs.", exampleArgs: `{"lines": 200}` },
   { server: "devtools", name: "service_status", usage: "Report managed service instances and health.", exampleArgs: `{}` },
@@ -250,6 +250,10 @@ export const BUILTIN_TOOL_CATALOG: readonly BuiltinToolDoc[] = [
   { server: "devtools", name: "deploy_status", usage: "Normalized deployment status for vercel/cloudflare/fly/railway via official API or CLI fallback (honest configured flags).", exampleArgs: `{"provider": "vercel"}` },
   { server: "devtools", name: "deploy_logs", usage: "Recent deploy logs for vercel/cloudflare/fly/railway via API or bounded CLI fallback; tokens never echoed.", exampleArgs: `{"provider": "fly", "app": "web"}` },
   { server: "devtools", name: "deploy_smoke_browser", usage: "Real headless-browser deploy smoke: console errors, network errors, and vitals from the target URL (tab always closed).", exampleArgs: `{"url": "http://localhost:4317/api/health"}` },
+  { server: "devtools", name: "brainstorm_read", usage: "Read a brainstorm board as a compiled ascii/mermaid/semantic view plus decisions, tasks, and honest approxTokens (estimated: true) — never raw scene JSON. Defaults to the caller thread's linked board.", exampleArgs: `{"boardId": "b-1", "format": "ascii"}` },
+  { server: "devtools", name: "brainstorm_upsert_nodes", usage: "Deterministically patch a brainstorm board with nodes/edges (existing human positions preserved, new nodes on a clean grid); increments version and broadcasts brainstorm_updated.", exampleArgs: `{"boardId": "b-1", "nodes": [{"id": "n-1", "label": "API", "kind": "process"}], "edges": []}` },
+  { server: "devtools", name: "brainstorm_log_decision", usage: "Log an open/accepted/rejected decision with rationale (and optional nodeId) on a brainstorm board.", exampleArgs: `{"boardId": "b-1", "title": "Use SQLite", "status": "accepted", "rationale": "Local-first storage"}` },
+  { server: "devtools", name: "brainstorm_propose_tasks", usage: "Persist draft brainstorm task-DAG items with honest ~ P50–P90 token estimates from the caller (null when unknown).", exampleArgs: `{"boardId": "b-1", "tasks": [{"title": "Build route", "estTokensP50": 1200, "estTokensP90": 2400}]}` },
 ];
 
 /** Filter the tool catalog by server (`null` = all) and a case-insensitive query. */
