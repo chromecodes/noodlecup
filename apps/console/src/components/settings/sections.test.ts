@@ -8,9 +8,14 @@ import {
 } from "./sections.js";
 
 describe("settings section registry", () => {
-  it("covers exactly the 17 documented sections", () => {
-    expect(SETTINGS_SECTIONS.map((s) => s.id)).toHaveLength(17);
-    expect(new Set(SETTINGS_SECTIONS.map((s) => s.id)).size).toBe(17);
+  it("covers exactly the 18 documented sections", () => {
+    expect(SETTINGS_SECTIONS.map((s) => s.id)).toHaveLength(18);
+    expect(new Set(SETTINGS_SECTIONS.map((s) => s.id)).size).toBe(18);
+  });
+
+  it("registers the Mobile Connect section under system", () => {
+    const mobile = SETTINGS_SECTIONS.find((s) => s.id === "mobile");
+    expect(mobile).toMatchObject({ group: "system" });
   });
 
   it("registers the Integrations section under agents", () => {

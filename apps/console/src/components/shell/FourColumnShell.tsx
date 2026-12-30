@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
+import { X } from "lucide-react";
 import {
   MODULE_COLUMN_WIDTH,
   NAV_MAX_WIDTH,
@@ -59,6 +60,8 @@ export interface FourColumnShellProps {
   onToggleNavLock?: () => void;
   /** Toggle the Sub Actions width lock (renders the Lock/Unlock icon on the border). */
   onToggleSubActionsLock?: () => void;
+  /** Render as a mobile single-pane shell with bottom dock and slide-over drawers (default false). */
+  mobile?: boolean;
 }
 
 /**
@@ -74,6 +77,10 @@ export interface FourColumnShellProps {
  * column reflows the workspace, which automatically resyncs the native
  * `WebContentsView` bounds inside Chat's Sub Actions via the existing
  * `ResizeObserver` in `BrowserTab`.
+ *
+ * When `mobile` is `true`, renders the same four slots as a full-screen
+ * workspace above a bottom navigation dock (`moduleColumn`), with `nav` and
+ * `subActions` presented as accessible slide-over drawers.
  */
 export function FourColumnShell({
   moduleColumn,
@@ -95,11 +102,115 @@ export function FourColumnShell({
   subActionsLocked,
   onToggleNavLock,
   onToggleSubActionsLock,
+  mobile = false,
 }: FourColumnShellProps) {
   const showNav = layout.navOpen && nav !== null && nav !== undefined;
   const showSubActions = layout.subActionsOpen && subActions !== null && subActions !== undefined;
   const isNavLocked = navLocked ?? layout.navLocked;
   const isSubActionsLocked = subActionsLocked ?? layout.subActionsLocked;
+
+  useEffect(() => {
+    if (!mobile || (!showNav && !showSubActions)) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (showSubActions) {
+        onLayoutChange({ subActionsOpen: false });
+      } else if (showNav) {
+        onLayoutChange({ navOpen: false });
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobile, showNav, showSubActions, onLayoutChange]);
+
+  if (mobile) {
+    const closeDrawers = () => {
+      const patch: Partial<ModuleShellLayout> = {};
+      if (showNav) patch.navOpen = false;
+      if (showSubActions) patch.subActionsOpen = false;
+      onLayoutChange(patch);
+    };
+
+    return (
+      <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col bg-[var(--background)] pt-[env(safe-area-inset-top)] text-[var(--foreground)]">
+        {/* Workspace — full-screen primary pane without desktop min-width clipping */}
+        <section
+          data-slot={SHELL_SLOTS.moduleWorkspace}
+          data-column={SHELL_COLUMN_NAMES.moduleWorkspace}
+          aria-label={SHELL_COLUMN_NAMES.moduleWorkspace}
+          className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--background)]"
+        >
+          <ColumnHeader label="Module Workspace Column top bar" className="px-0 py-0">
+            {workspaceHeader}
+          </ColumnHeader>
+          <div className="flex min-h-0 flex-1 flex-col">{workspace}</div>
+          <ColumnFooter label="Module Workspace Column footer bar">{workspaceFooter}</ColumnFooter>
+        </section>
+
+        {/* Bottom Navigation Bar — hosts the horizontal ActivityRail */}
+        <section
+          data-slot={SHELL_SLOTS.moduleColumn}
+          data-column={SHELL_COLUMN_NAMES.moduleColumn}
+          aria-label={SHELL_COLUMN_NAMES.moduleColumn}
+          className="shrink-0 border-t border-[var(--sidebar-border)] bg-[var(--sidebar)] pb-[env(safe-area-inset-bottom)]"
+        >
+          {moduleColumn}
+        </section>
+
+        {/* Single backdrop behind any active mobile drawer/sheet */}
+        {showNav || showSubActions ? (
+          <button
+            type="button"
+            aria-label={showSubActions ? "Close sub actions" : "Close navigation"}
+            onClick={closeDrawers}
+            className="fixed inset-0 z-40 bg-black/50"
+          />
+        ) : null}
+
+        {/* Left slide-over navigation drawer */}
+        {showNav ? (
+          <section
+            data-slot={SHELL_SLOTS.moduleNav}
+            data-column={SHELL_COLUMN_NAMES.moduleNav}
+            role="dialog"
+            aria-modal="true"
+            aria-label={SHELL_COLUMN_NAMES.moduleNav}
+            className="fixed inset-y-0 left-0 z-50 flex w-[min(88vw,320px)] flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-2xl"
+          >
+            <div className="flex min-h-11 shrink-0 items-center gap-2 border-b border-[var(--border-hairline)] px-3">
+              <div className="flex min-w-0 flex-1 items-center gap-2">{navHeader}</div>
+              <button
+                type="button"
+                onClick={() => onLayoutChange({ navOpen: false })}
+                aria-label="Close navigation"
+                className="-mr-1.5 inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--muted-foreground)] transition outline-none hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              >
+                <X className="h-4 w-4" aria-hidden />
+              </button>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col">{nav}</div>
+            <ColumnFooter label="Module Nav Column footer bar">{navFooter}</ColumnFooter>
+          </section>
+        ) : null}
+
+        {/* Right slide-over sub-actions sheet */}
+        {showSubActions ? (
+          <section
+            data-slot={SHELL_SLOTS.moduleSubActions}
+            data-column={SHELL_COLUMN_NAMES.moduleSubActions}
+            role="dialog"
+            aria-modal="true"
+            aria-label={SHELL_COLUMN_NAMES.moduleSubActions}
+            className="fixed inset-y-0 right-0 z-50 flex w-[min(94vw,420px)] flex-col border-l border-[var(--border-hairline)] bg-[var(--background)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-2xl"
+          >
+            <ColumnHeader label="Module Sub Actions Column top bar">{subActionsHeader}</ColumnHeader>
+            <div className="flex min-h-0 flex-1 flex-col">{subActions}</div>
+            <ColumnFooter label="Module Sub Actions Column footer bar">{subActionsFooter}</ColumnFooter>
+          </section>
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full min-w-0 flex-1 text-[var(--foreground)]">

@@ -414,7 +414,7 @@ export function GitWorkspaceHeaderSlot() {
   const status = selectedProjectId !== null ? (statuses[selectedProjectId] ?? null) : null;
 
   return (
-    <div className="flex w-full min-w-0 items-center gap-2 px-3 py-1">
+    <div className="flex w-full min-w-0 flex-wrap items-center gap-2 px-3 py-1 md:flex-nowrap">
       <span className="shrink-0 text-[13px] font-semibold text-[var(--foreground)]">
         Git{project ? ` · ${project.name}` : ""}
       </span>
@@ -431,7 +431,7 @@ export function GitWorkspaceHeaderSlot() {
           />
         </div>
       ) : null}
-      <div className="ml-auto flex shrink-0 items-center gap-1" role="tablist" aria-label="Git workspace views">
+      <div className="ml-auto flex max-w-full shrink-0 items-center gap-1 overflow-x-auto" role="tablist" aria-label="Git workspace views">
         {GIT_PANELS.map((panel) => (
           <button
             key={panel.id}
@@ -469,7 +469,7 @@ export function GitWorkspaceSlot() {
 
   if (!project) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center md:px-6">
         <GitBranch className="h-6 w-6 text-[var(--subtle-foreground)]" aria-hidden />
         <p className="text-sm text-[var(--muted-foreground)]">Select a git repository in the Module Nav Column.</p>
         <p className="max-w-sm text-xs text-[var(--subtle-foreground)]">
@@ -481,7 +481,7 @@ export function GitWorkspaceSlot() {
 
   if (status && !status.isGitRepo) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center md:px-6">
         <GitBranch className="h-6 w-6 text-[var(--subtle-foreground)]" aria-hidden />
         <p className="text-sm text-[var(--muted-foreground)]">{project.name} is not a git repository.</p>
         <p className="max-w-sm text-xs text-[var(--subtle-foreground)]" title={project.rootPath}>

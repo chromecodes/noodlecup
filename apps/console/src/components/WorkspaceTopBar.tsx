@@ -12,6 +12,7 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from "./ui/menu.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 import { ThreadMenu } from "./ThreadMenu.js";
 import { ThreadMcpOverridesPanel } from "./panel/ThreadMcpOverridesPopover.js";
+import { ThreadNotificationSelect } from "./mobile/ThreadNotificationSelect.js";
 
 const OPEN_IN_APPS: Array<{ app: OpenInAppInput["app"]; label: string; icon: typeof Code }> = [
   { app: "vscode", label: "VS Code", icon: Code },
@@ -119,7 +120,7 @@ export function WorkspaceTopBar({
   };
 
   return (
-    <div className="flex h-10 min-w-0 flex-1 shrink-0 items-center gap-2 bg-[var(--background)] pl-3 pr-2">
+    <div className="flex h-10 min-w-0 flex-1 items-center gap-1.5 bg-[var(--background)] pl-2 pr-1.5 md:gap-2 md:pl-3 md:pr-2">
       {/* Left: thread title + the existing ThreadMenu */}
       <div className="flex min-w-0 flex-1 items-center gap-1">
         {renaming ? (
@@ -145,7 +146,7 @@ export function WorkspaceTopBar({
           </h1>
         )}
         {formatForkSourceLabel(thread.forkSourceJson) ? (
-          <Badge variant="outline" className="shrink-0 text-[10px]">
+          <Badge variant="outline" className="hidden shrink-0 text-[10px] sm:inline-flex">
             {formatForkSourceLabel(thread.forkSourceJson)}
           </Badge>
         ) : null}
@@ -167,7 +168,9 @@ export function WorkspaceTopBar({
       {/* Right: Agent monitor · MCP overrides · Conflict Radar · IDE split-button */}
       <div className="flex shrink-0 items-center gap-1">
         {threads.length > 0 ? (
-          <AgentMonitorStrip threads={threads} {...(onOpenThread ? { onOpenThread } : {})} />
+          <div className="hidden md:flex">
+            <AgentMonitorStrip threads={threads} {...(onOpenThread ? { onOpenThread } : {})} />
+          </div>
         ) : null}
         {mcpOverrideCount > 0 ? (
           <Popover>
@@ -219,10 +222,16 @@ export function WorkspaceTopBar({
             </PopoverContent>
           </Popover>
         ) : null}
+        <ThreadNotificationSelect
+          thread={thread}
+          persist={false}
+          compact
+          onChanged={(notificationLevel) => onPatch({ notificationLevel })}
+        />
         {/* Phase T9 D1: IDE split-button — quick-open (VS Code) + app picker */}
         <div
           className={cn(
-            "flex shrink-0 items-center overflow-hidden rounded-md border border-[var(--border-hairline)]",
+            "hidden shrink-0 items-center overflow-hidden rounded-md border border-[var(--border-hairline)] sm:flex",
             !project && "pointer-events-none opacity-40",
           )}
         >

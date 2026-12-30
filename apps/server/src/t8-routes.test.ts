@@ -138,15 +138,15 @@ describe("Phase T8 waitlist routes", () => {
       ).toBe(400);
       expect((await j("GET", "/api/waitlist/count")).json).toEqual({ count: 1 });
 
-      // Non-loopback viewers cannot read the count.
+      // Non-loopback unauthenticated viewers are rejected by the global mobile auth guard (401).
       const denied = await built.app.inject({
         method: "GET",
         url: "/api/waitlist/count",
         remoteAddress: "10.20.30.40",
         headers: { host: "127.0.0.1:4317" },
       });
-      expect(denied.statusCode).toBe(403);
-      expect(denied.json()).toEqual({ statusCode: 403, error: "waitlist count is loopback-only" });
+      expect(denied.statusCode).toBe(401);
+      expect(denied.json()).toEqual({ statusCode: 401, error: "unauthorized" });
     });
   });
 
@@ -198,6 +198,7 @@ describe("Phase T8 admin DB routes", () => {
         "015",
         "016",
         "017",
+        "018",
       ]);
       expect(status.json.tableCounts).toMatchObject({ audit_events: 0, waitlist_signups: 0 });
 
@@ -205,14 +206,14 @@ describe("Phase T8 admin DB routes", () => {
       expect(integrity.status).toBe(200);
       expect(integrity.json).toEqual({ ok: true, messages: ["ok"] });
 
-      // Non-loopback callers are rejected.
+      // Non-loopback unauthenticated callers are rejected by the global mobile auth guard (401).
       const remoteDenied = await built.app.inject({
         method: "GET",
         url: "/api/admin/db/status",
         remoteAddress: "192.168.50.9",
         headers: { host: "127.0.0.1:4317" },
       });
-      expect(remoteDenied.statusCode).toBe(403);
+      expect(remoteDenied.statusCode).toBe(401);
 
       // Explicit filename backup: 0600 file inside 0700 backups dir.
       const backup1 = await j("POST", "/api/admin/db/backup", { filename: "snap-1.db" });

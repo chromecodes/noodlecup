@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, PanelLeft, PanelRight, SlidersHorizontal, X } from "lucide-react";
 import type { GitStatus, OpenInAppInput, PatchThreadInput, ThreadRecord, ThreadStatus } from "@noodlecup/domain";
-import { api, ApiError, isMissingEndpoint } from "./api.js";
+import { api, ApiError, isMissingEndpoint, setUnauthorizedHandler } from "./api.js";
 import { ActivityRail, ModuleColumnLogoButton } from "./components/ActivityRail.js";
 import { BrandMark } from "./components/BrandMark.js";
 import { CommandPalette, type CommandPaletteAction } from "./components/CommandPalette.js";
@@ -36,6 +36,12 @@ import { clearDraft, loadDraft, saveDraft } from "./lib/draftStore.js";
 import { triggerDownload } from "./lib/exportData.js";
 import { deriveThreadTitle } from "./lib/format.js";
 import { dequeue, editQueueItem, enqueue, reorderQueueItem, shiftNext, type QueuedItem } from "./lib/messageQueue.js";
+import {
+  extractThreadIdFromPath,
+  normalizePairPath,
+  sanitizeInternalNavUrl,
+  shouldUseMobileShell,
+} from "./lib/mobile.js";
 import {
   requestNotificationPermission,
   showAgentNotification,
@@ -107,7 +113,93 @@ const initialDraft = (): NewThreadDraft => ({
 });
 
 export function App() {
-  const ws = useWorkspace();
+  const redirectToPair = useCallback(() => {
+    if (typeof window === "undefined") return;
+    if (!normalizePairPath(window.location.pathname)) {
+      window.location.assign("/pair");
+    }
+  }, []);
+  const ws = useWorkspace({ onUnauthorized: redirectToPair });
+
+  // Unified responsive mode (`< 768px` or `?view=mobile`; `?view=desktop` forces desktop).
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window === "undefined" ? 1280 : window.innerWidth,
+  );
+  const [locationSearch, setLocationSearch] = useState(() =>
+    typeof window === "undefined" ? "" : window.location.search,
+  );
+  const isMobile = shouldUseMobileShell(viewportWidth, locationSearch);
+  const [mobileNavOpen, setMobileNavOpen] = useState(() =>
+    typeof window !== "undefined" && !extractThreadIdFromPath(window.location.pathname),
+  );
+  const [mobileSubOpen, setMobileSubOpen] = useState(false);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => redirectToPair());
+    return () => setUnauthorizedHandler(null);
+  }, [redirectToPair]);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    const onPopState = () => {
+      setLocationSearch(window.location.search);
+      const deepThreadId = extractThreadIdFromPath(window.location.pathname);
+      if (deepThreadId) {
+        ws.setActiveThreadId(deepThreadId);
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("popstate", onPopState);
+    };
+  }, [ws.setActiveThreadId]);
+
+  // Apply initial `/threads/:id` deep-link once threads load (e.g. push notification click).
+  const appliedInitialPathRef = useRef(false);
+  useEffect(() => {
+    if (appliedInitialPathRef.current || typeof window === "undefined") return;
+    const deepThreadId = extractThreadIdFromPath(window.location.pathname);
+    if (!deepThreadId) {
+      appliedInitialPathRef.current = true;
+      return;
+    }
+    if (ws.threads.some((t) => t.id === deepThreadId)) {
+      appliedInitialPathRef.current = true;
+      ws.setActiveThreadId(deepThreadId);
+      setMobileNavOpen(false);
+    }
+  }, [ws.threads, ws.setActiveThreadId]);
+
+  // Service worker `nc_navigate` handler (tapping a Web Push notification opens that thread in the real App).
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+    const onSwMessage = (ev: MessageEvent) => {
+      const data = ev.data as { type?: unknown; url?: unknown } | null;
+      if (!data || data.type !== "nc_navigate" || typeof data.url !== "string") return;
+      const safe = sanitizeInternalNavUrl(data.url);
+      if (!safe) return;
+      const parsed = new URL(safe, window.location.origin);
+      const threadId = extractThreadIdFromPath(parsed.pathname);
+      if (threadId) {
+        const currentView = new URLSearchParams(window.location.search).get("view");
+        if (currentView && !parsed.searchParams.has("view")) parsed.searchParams.set("view", currentView);
+        window.history.pushState(null, "", `${parsed.pathname}${parsed.search}`);
+        setLocationSearch(parsed.search);
+        ws.setActiveThreadId(threadId);
+        setSelectedModuleId("chat");
+        setComposingNew(false);
+        setMobileNavOpen(false);
+      } else {
+        window.history.pushState(null, "", safe);
+        setLocationSearch(parsed.search);
+      }
+    };
+    navigator.serviceWorker.addEventListener("message", onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onSwMessage);
+  }, [ws.setActiveThreadId]);
   // Latest workspace values for stable file-link callbacks (no stale closure
   // when a link is clicked after threads/projects refresh or the thread changes).
   const fileLinkWorkspaceRef = useRef({
@@ -348,6 +440,10 @@ export function App() {
 
   const selectModule = (id: string) => {
     setSelectedModuleId(id);
+    if (isMobile) {
+      setMobileSubOpen(false);
+      setMobileNavOpen(id === "settings");
+    }
     setRailPrefs((cur) => {
       const next = recordActiveModule(cur, id, builtinModules);
       writeRailPrefs(next);
@@ -360,10 +456,13 @@ export function App() {
   // Chat's Sub Actions open state stays synced with the right-panel state so
   // per-thread tab memory (`rightPanelPrefs`) keeps working untouched, while
   // width (shared or individually locked for Chat) comes from `shellPrefs`.
-  const activeLayout: ModuleShellLayout =
+  const desktopLayout: ModuleShellLayout =
     activeModuleId === "chat"
       ? { ...storedLayout, subActionsOpen: rightPanel.open }
       : storedLayout;
+  const activeLayout: ModuleShellLayout = isMobile
+    ? { ...desktopLayout, navOpen: mobileNavOpen, subActionsOpen: mobileSubOpen }
+    : desktopLayout;
 
   const updateShellLayout = useCallback((moduleId: string, patch: Partial<ModuleShellLayout>) => {
     setShellPrefs((cur) => {
@@ -395,6 +494,11 @@ export function App() {
 
   const handleShellLayoutChange = useCallback(
     (patch: Partial<ModuleShellLayout>) => {
+      if (isMobile) {
+        if (patch.navOpen !== undefined) setMobileNavOpen(patch.navOpen);
+        if (patch.subActionsOpen !== undefined) setMobileSubOpen(patch.subActionsOpen);
+        return;
+      }
       updateShellLayout(activeModuleId, patch);
       if (
         activeModuleId === "chat" &&
@@ -412,7 +516,7 @@ export function App() {
         });
       }
     },
-    [activeLayout.subActionsLocked, activeModuleId, applyRightPanel, updateShellLayout],
+    [activeLayout.subActionsLocked, activeModuleId, applyRightPanel, isMobile, updateShellLayout],
   );
 
   // Sync Chat shell open state into prefs whenever the right panel changes
@@ -434,6 +538,15 @@ export function App() {
 
   /** Ctrl/Cmd+B: toggle the Module Nav Column for the active module. */
   const handleToggleSidebar = () => {
+    if (isMobile) {
+      if (!hasModuleNav) {
+        selectModule("chat");
+        setMobileNavOpen(true);
+        return;
+      }
+      setMobileNavOpen((open) => !open);
+      return;
+    }
     if (!hasModuleNav) {
       // No Module Nav Column on this module: jump to Chat and open it there.
       selectModule("chat");
@@ -445,13 +558,17 @@ export function App() {
 
   /** Ctrl/Cmd+J: toggle the Module Sub Actions Column (Chat keeps right-panel state). */
   const toggleSubActionsColumn = useCallback(() => {
+    if (isMobile) {
+      setMobileSubOpen((open) => !open);
+      return;
+    }
     if (activeModuleId === "chat") {
       toggleRightPanel();
       return;
     }
     updateShellLayout(activeModuleId, { subActionsOpen: !activeLayout.subActionsOpen });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeModuleId, activeLayout.subActionsOpen, toggleRightPanel, updateShellLayout]);
+  }, [activeModuleId, activeLayout.subActionsOpen, isMobile, toggleRightPanel, updateShellLayout]);
 
   /** Settings is a shell module, never a separate page. */
   const openSettings = () => selectModule("settings");
@@ -725,6 +842,7 @@ export function App() {
     setComposingNew(true);
     // The start page lives on Home (falling back to Chat when Home is hidden).
     selectModule(visibleModules.some((m) => m.id === "home") ? "home" : "chat");
+    if (isMobile) setMobileNavOpen(false);
   };
 
   const handleDraftChange = (patch: Partial<NewThreadDraft>) => {
@@ -788,6 +906,16 @@ export function App() {
     setUiChips([]);
     // Clicking a thread from any module lands in Chat.
     selectModule("chat");
+    if (isMobile) setMobileNavOpen(false);
+    if (typeof window !== "undefined" && (isMobile || extractThreadIdFromPath(window.location.pathname))) {
+      const targetUrl = new URL(`/threads/${encodeURIComponent(id)}`, window.location.origin);
+      const currentView = new URLSearchParams(window.location.search).get("view");
+      if (currentView) targetUrl.searchParams.set("view", currentView);
+      const nextHref = `${targetUrl.pathname}${targetUrl.search}`;
+      if (`${window.location.pathname}${window.location.search}` !== nextHref) {
+        window.history.pushState(null, "", nextHref);
+      }
+    }
   };
 
   /** Resolve which thread/project a clicked link belongs to (context wins). */
@@ -1390,7 +1518,7 @@ export function App() {
     </div>
   ) : null;
 
-  const navNode = activeModule?.hasThreadSidebar ? (
+  const rawNavNode = activeModule?.hasThreadSidebar ? (
     <Sidebar
       collapsed={false}
       onToggleCollapse={handleToggleSidebar}
@@ -1420,6 +1548,21 @@ export function App() {
   ) : (
     activeModule?.renderNav?.(moduleContext) ?? null
   );
+
+  const navNode =
+    isMobile && activeModuleId === "settings" && rawNavNode ? (
+      <div
+        className="flex min-h-0 flex-1 flex-col"
+        onClick={(e) => {
+          const btn = (e.target as HTMLElement | null)?.closest("button");
+          if (btn) setMobileNavOpen(false);
+        }}
+      >
+        {rawNavNode}
+      </div>
+    ) : (
+      rawNavNode
+    );
 
   const chatTopBar =
     activeModuleId === "chat" && ws.activeThread && !composingNew ? (
@@ -1478,7 +1621,10 @@ export function App() {
   );
 
   const workspaceHeaderNode = (
-    <div className="flex w-full min-w-0 items-center gap-2">
+    <div className="flex w-full min-w-0 items-center gap-1 md:gap-2">
+      {isMobile && hasModuleNav ? (
+        <span className="flex shrink-0 items-center pl-1.5">{navToggleButton}</span>
+      ) : null}
       {chatTopBar ??
         activeModule?.workspaceHeader?.(moduleContext) ?? (
           <span className="min-w-0 flex-1 truncate pl-3 text-[13px] font-semibold tracking-tight text-[var(--foreground)]">
@@ -1524,6 +1670,7 @@ export function App() {
 
   const shell = (
     <FourColumnShell
+      mobile={isMobile}
       layout={effectiveFocusLayout(activeLayout, focusMode)}
       onLayoutChange={handleShellLayoutChange}
       hideModuleColumn={focusMode.enabled && focusMode.hideRail}
@@ -1534,6 +1681,7 @@ export function App() {
       moduleColumnHeader={navToggleButton}
       moduleColumn={
         <ActivityRail
+          orientation={isMobile ? "horizontal" : "vertical"}
           modules={visibleModules}
           hiddenModules={hiddenModules}
           activeModuleId={activeModuleId}

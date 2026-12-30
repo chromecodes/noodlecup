@@ -16,6 +16,7 @@
     "@noodlecup/domain": "workspace:*",
     "@noodlecup/plugin-sdk": "workspace:*",
     "fastify": "^5.12.10",
+    "web-push": "^4.0.0",
     "ws": "^8.23.4",
     "zod": "^4.6.7"
   },
@@ -26,6 +27,7 @@
     "dev": "tsc -p tsconfig.json && node dist/main.js"
   },
   "devDependencies": {
+    "@types/web-push": "^3.6.4",
     "@types/ws": "^8.18.2"
   }
 }

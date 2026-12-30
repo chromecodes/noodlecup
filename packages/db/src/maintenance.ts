@@ -42,6 +42,10 @@ export const DB_STATUS_TABLE_ALLOWLIST: readonly string[] = [
   "api_collections",
   "api_requests",
   "test_runs",
+  "paired_devices",
+  "pairing_tokens",
+  "push_subscriptions",
+  "notification_settings",
 ];
 
 export interface DbStatus {

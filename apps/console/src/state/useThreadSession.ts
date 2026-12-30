@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PatchThreadInput, ThreadEventRecord, ThreadRecord } from "@noodlecup/domain";
-import { api, wsUrl } from "../api.js";
+import { api, ApiError, resolveAuthenticatedWsUrl, wsUrl } from "../api.js";
+import { isCapacitorNative } from "../lib/mobileConnection.js";
 import { foldTimeline, type TimelineItem } from "../lib/timeline.js";
 import {
   DEFAULT_LAZY_RESPONSES,
@@ -136,8 +137,9 @@ export function useThreadSession(threadId: string | null, onError?: (message: st
     if (!threadId) return;
     let closed = false;
     let retry: ReturnType<typeof setTimeout> | null = null;
-    const connect = () => {
-      const ws = new WebSocket(wsUrl());
+    const attach = (url: string) => {
+      if (closed) return;
+      const ws = new WebSocket(url);
       wsRef.current = ws;
       setWsState("connecting");
       ws.onopen = () => {
@@ -158,13 +160,35 @@ export function useThreadSession(threadId: string | null, onError?: (message: st
           }
         } catch { /* ignore malformed frame */ }
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         setWsState("closed");
+        if (ev.code === 4001) {
+          closed = true;
+          return;
+        }
         if (!closed) retry = setTimeout(connect, 1000);
       };
       ws.onerror = () => {
         try { ws.close(); } catch { /* noop */ }
       };
+    };
+    const connect = () => {
+      if (closed) return;
+      if (!isCapacitorNative()) {
+        attach(wsUrl());
+        return;
+      }
+      setWsState("connecting");
+      void resolveAuthenticatedWsUrl()
+        .then((url) => attach(url))
+        .catch((err: unknown) => {
+          setWsState("closed");
+          if (err instanceof ApiError && err.status === 401) {
+            closed = true;
+            return;
+          }
+          if (!closed) retry = setTimeout(connect, 1000);
+        });
     };
     connect();
     return () => {

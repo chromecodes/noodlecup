@@ -4,7 +4,6 @@ import type { ProfileDiscovery, ProfileRecord, ThreadSettings } from "@noodlecup
 import { ArrowLeft, Search } from "lucide-react";
 import type { HarnessInfo } from "../../api.js";
 import { cn } from "../../lib/cn.js";
-import { SIDEBAR_WIDTH_CLASS } from "../../lib/layout.js";
 import { useHarnessUpdates } from "../../state/useHarnessUpdates.js";
 import type { ThemeMode } from "../../lib/prefs.js";
 import type { FocusModePrefs } from "../../lib/focusMode.js";
@@ -21,6 +20,7 @@ import { IntegrationsSection } from "./IntegrationsSection.js";
 import { KeyboardSection } from "./KeyboardSection.js";
 import { ProfileSection } from "./ProfileSection.js";
 import { MemorySection } from "./MemorySection.js";
+import { MobileConnectSection } from "./MobileConnectSection.js";
 import { PluginsSection } from "./PluginsSection.js";
 import { ProvidersSection } from "./ProvidersSection.js";
 import { SecretsSection } from "./SecretsSection.js";
@@ -104,6 +104,7 @@ const WIDE_SECTIONS: readonly SettingsSectionId[] = [
   "plugins",
   "secrets",
   "connections",
+  "mobile",
   "services",
   "automations",
   "memory",
@@ -111,9 +112,9 @@ const WIDE_SECTIONS: readonly SettingsSectionId[] = [
 
 /** Shared content-width rule for the Settings workspace (legacy page + shell module). */
 export function settingsContentWidthClass(id: SettingsSectionId): string {
-  if (FULL_WIDTH_SECTIONS.includes(id)) return "w-full px-6 py-5";
-  if (WIDE_SECTIONS.includes(id)) return "mx-auto w-full max-w-4xl p-6";
-  return "mx-auto w-full max-w-3xl p-6";
+  if (FULL_WIDTH_SECTIONS.includes(id)) return "w-full px-4 py-4 md:px-6 md:py-5";
+  if (WIDE_SECTIONS.includes(id)) return "mx-auto w-full max-w-4xl p-4 md:p-6";
+  return "mx-auto w-full max-w-3xl p-4 md:p-6";
 }
 
 /** Renders exactly one settings section inside an error boundary (never blanks the whole app). */
@@ -165,6 +166,8 @@ function renderSettingsSection(props: SettingsSectionContentProps): ReactNode {
       return <SecretsSection />;
     case "connections":
       return <ConnectionsSection />;
+    case "mobile":
+      return <MobileConnectSection />;
     case "services":
       return <ServicesSection {...(props.activeProjectId !== undefined ? { projectId: props.activeProjectId } : {})} />;
     case "automations":
@@ -294,21 +297,16 @@ export function SettingsView(props: SettingsViewProps) {
   const activeMeta = SETTINGS_SECTIONS.find((s) => s.id === active) ?? SETTINGS_SECTIONS[0];
 
   return (
-    <div className="flex h-full bg-[var(--canvas)] text-[var(--foreground)]">
-      {/* Left navigation pane — same width & chrome tone as the thread sidebar. */}
-      <aside
-        className={cn(
-          SIDEBAR_WIDTH_CLASS,
-          "flex shrink-0 flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar)]",
-        )}
-      >
+    <div className="flex h-full flex-col bg-[var(--canvas)] text-[var(--foreground)] md:flex-row">
+      {/* Left navigation pane — stacked on narrow viewports, 260px sidebar on md+. */}
+      <aside className="flex max-h-[40vh] w-full shrink-0 flex-col border-b border-[var(--sidebar-border)] bg-[var(--sidebar)] md:max-h-none md:w-[260px] md:border-r md:border-b-0">
         <div className="px-3 pt-3">
           <Button variant="ghost" size="sm" onClick={onBack} className="w-full justify-start">
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Back to workspace</span>
           </Button>
         </div>
-        <div className="px-5 pt-5 pb-2 text-[11px] font-semibold tracking-wider text-[var(--subtle-foreground)] uppercase">
+        <div className="px-4 pt-3 pb-2 text-[11px] font-semibold tracking-wider text-[var(--subtle-foreground)] uppercase md:px-5 md:pt-5">
           Settings
         </div>
         <SettingsNavList active={active} onSelect={setActive} />

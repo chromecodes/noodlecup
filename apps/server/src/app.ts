@@ -121,7 +121,24 @@ import {
   type Repositories,
 } from "@noodlecup/db";
 import { createSecretStore, type SecretStore } from "./secrets/store.js";
-import { installHttpGuards, SlidingWindowRateLimiter } from "./security/http-guards.js";
+import {
+  installHttpGuards,
+  isOriginAllowed,
+  parseOriginList,
+  SlidingWindowRateLimiter,
+} from "./security/http-guards.js";
+import {
+  MobileAuthService,
+  type MobileAuthServiceOptions,
+} from "./runtime/mobile-auth.js";
+import {
+  NotificationRouter,
+  type PushSender,
+} from "./runtime/notification-router.js";
+import {
+  createMobileAuthHook,
+  registerMobileRoutes,
+} from "./runtime/mobile-routes.js";
 import { safeErrorResponse } from "./security/redact.js";
 import { auditLog, resolveAuditActor } from "./security/audit.js";
 import { importSessions, previewLocalSession, scanLocalSessionsAsync } from "./runtime/session-import/importer.js";
@@ -351,11 +368,19 @@ export interface BuildAppOptions {
   skillHome?: string;
   /** Optional override git clone runner (for deterministic unit tests). */
   gitCloneRunner?: Parameters<typeof cloneRepository>[0]["runGit"];
+  /** Optional Mobile Connect v2 auth overrides (tests). */
+  mobileAuth?: Pick<MobileAuthServiceOptions, "mobileAuthEnabled" | "requireAuthLocal" | "trustProxy">;
+  /** Optional Web Push sender override (tests). */
+  sendPush?: PushSender;
+  /** Optional VAPID subject override (`mailto:` or `https://`). */
+  vapidSubject?: string;
 }
 
 export interface BuiltApp {
   app: FastifyInstance;
   rateLimiter: SlidingWindowRateLimiter;
+  mobileAuth: MobileAuthService;
+  notificationRouter: NotificationRouter;
   sessionManager: SessionManager;
   loginRunner: LoginRunner;
   secretStore: SecretStore;
@@ -403,6 +428,7 @@ const STATIC_MIME_TYPES: Readonly<Record<string, string>> = {
   ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -508,6 +534,19 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     getAllowedHosts: meshAllowedHosts,
     getAllowedOrigins: meshAllowedOrigins,
   });
+  const allowedOriginsEnv = parseOriginList(process.env.NOODLECUP_ALLOWED_ORIGINS);
+  const mobileAuth = new MobileAuthService({
+    repos,
+    rateLimiter,
+    ...(opts.mobileAuth?.mobileAuthEnabled !== undefined
+      ? { mobileAuthEnabled: opts.mobileAuth.mobileAuthEnabled }
+      : {}),
+    ...(opts.mobileAuth?.requireAuthLocal !== undefined
+      ? { requireAuthLocal: opts.mobileAuth.requireAuthLocal }
+      : {}),
+    ...(opts.mobileAuth?.trustProxy !== undefined ? { trustProxy: opts.mobileAuth.trustProxy } : {}),
+  });
+  app.addHook("onRequest", createMobileAuthHook(mobileAuth));
   app.setErrorHandler((err, _req, reply) => {
     const payload = safeErrorResponse(err);
     return reply.code(payload.statusCode).send(payload);
@@ -545,6 +584,12 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
           const info = await stat(candidate);
           if (info.isFile()) {
             const data = await readFile(candidate);
+            const normalizedPath = `/${relative.replace(/\\/g, "/")}`;
+            if (normalizedPath === "/sw.js" || normalizedPath === "/index.html") {
+              reply.header("Cache-Control", "no-cache");
+            } else if (normalizedPath.startsWith("/assets/")) {
+              reply.header("Cache-Control", "public, max-age=31536000, immutable");
+            }
             return reply.type(staticMimeType(candidate)).send(data);
           }
         } catch {
@@ -553,6 +598,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       }
       try {
         const html = await readFile(indexFile);
+        reply.header("Cache-Control", "no-cache");
         return reply.type("text/html; charset=utf-8").send(html);
       } catch {
         return reply.code(404).send({ statusCode: 404, error: "not found" });
@@ -609,11 +655,50 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
 
   // WS subscribers per thread.
   const threadSubs = new Map<string, Set<WebSocket>>();
+  const errorNotifiedThreads = new Set<string>();
+  let notificationRouterRef: NotificationRouter | null = null;
   const broadcastThread = (record: ThreadEventRecord) => {
     const subs = threadSubs.get(record.threadId);
-    if (!subs) return;
-    const payload = JSON.stringify({ type: "event", record });
-    for (const ws of subs) { try { if (ws.readyState === ws.OPEN) ws.send(payload); } catch { /* dropped */ } }
+    if (subs) {
+      const payload = JSON.stringify({ type: "event", record });
+      for (const ws of subs) { try { if (ws.readyState === ws.OPEN) ws.send(payload); } catch { /* dropped */ } }
+    }
+    if (notificationRouterRef && (record.type === "permission_request" || record.type === "error")) {
+      const thread = repos.threads.get(record.threadId);
+      const title = thread?.title ?? "Noodlecup";
+      let ev: { title?: string; description?: string; message?: string; requestId?: string } | undefined;
+      try {
+        const parsed = JSON.parse(record.payloadJson) as unknown;
+        if (parsed && typeof parsed === "object") {
+          ev = parsed as { title?: string; description?: string; message?: string; requestId?: string };
+        }
+      } catch {
+        ev = undefined;
+      }
+      if (record.type === "permission_request") {
+        void notificationRouterRef
+          .notifyEvent({
+            threadId: record.threadId,
+            kind: "permission_request",
+            title,
+            body: ev?.title || ev?.description || "Approval required to continue.",
+            eventAt: record.createdAt,
+            ...(typeof ev?.requestId === "string" && ev.requestId ? { requestId: ev.requestId } : {}),
+          })
+          .catch(() => {});
+      } else {
+        errorNotifiedThreads.add(record.threadId);
+        void notificationRouterRef
+          .notifyEvent({
+            threadId: record.threadId,
+            kind: "error",
+            title,
+            body: ev?.message || "Agent stopped on an error.",
+            eventAt: record.createdAt,
+          })
+          .catch(() => {});
+      }
+    }
   };
 
   const resolveSecrets = (profile: ProfileRecord | string): Record<string, string> => {
@@ -644,6 +729,27 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   const runtimeDbPath = repos.dbPath ?? opts.dbPath ?? process.env.NOODLECUP_DB ?? null;
   const orchestrationConfig = resolveOrchestrationConfig(opts.orchestrationConfig ?? {});
   let broadcastAll: (payload: unknown) => void = () => {};
+  const notificationRouter = new NotificationRouter({
+    repos,
+    secretStore,
+    broadcast: (payload) => broadcastAll(payload),
+    ...(opts.sendPush ? { sendPush: opts.sendPush } : {}),
+    ...(opts.vapidSubject ?? process.env.NOODLECUP_VAPID_SUBJECT
+      ? { vapidSubject: opts.vapidSubject ?? process.env.NOODLECUP_VAPID_SUBJECT }
+      : {}),
+  });
+  notificationRouterRef = notificationRouter;
+  registerMobileRoutes(app, {
+    repos,
+    mobileAuth,
+    notificationRouter,
+    getPort: () => {
+      const addr = app.server.address();
+      return typeof addr === "object" && addr
+        ? addr.port
+        : Number(process.env.PORT ?? process.env.NOODLECUP_PORT ?? "4317");
+    },
+  });
   const gitDiffTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const oauthStateStore = new McpOauthStateStore();
 
@@ -699,7 +805,32 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     mcpGateway,
     onWorkspaceChanged: (threadId) => onWorkspaceChangedHandler(threadId),
     resolveThreadCwd: (thread) => subagentService?.resolveThreadCwd(thread) ?? null,
-    onTurnSettled: (thread, outcome) => subagentService?.handleTurnSettled(thread, outcome),
+    onTurnSettled: (thread, outcome) => {
+      const alreadyNotifiedError = errorNotifiedThreads.delete(thread.id);
+      subagentService?.handleTurnSettled(thread, outcome);
+      if (outcome.cancelled) return;
+      if (outcome.status === "idle") {
+        void notificationRouter
+          .notifyEvent({
+            threadId: thread.id,
+            kind: "turn_complete",
+            title: thread.title,
+            body: outcome.lastAssistantText?.slice(0, 180) || "Turn complete.",
+            eventAt: Date.now(),
+          })
+          .catch(() => {});
+      } else if (outcome.status === "error" && !alreadyNotifiedError) {
+        void notificationRouter
+          .notifyEvent({
+            threadId: thread.id,
+            kind: "error",
+            title: thread.title,
+            body: outcome.error || "Agent stopped on an error.",
+            eventAt: Date.now(),
+          })
+          .catch(() => {});
+      }
+    },
     beforeTurn: (threadId, cwd) => beforeTurnHandler(threadId, cwd),
     afterTurn: (threadId, cwd) => afterTurnHandler(threadId, cwd),
     onThreadUpdated: (thread) => broadcastAll({ type: "thread_updated", thread }),
@@ -1091,23 +1222,32 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     });
     return { ok: true as const, duplicate: added.duplicate };
   });
+  const isDesktopLoopback = (req: {
+    headers: Record<string, string | string[] | undefined>;
+    socket?: { remoteAddress?: string | null };
+    raw?: { socket?: { remoteAddress?: string | null } };
+  }): boolean =>
+    mobileAuth.isDesktopAllowed({
+      headers: req.headers,
+      socketRemoteAddress: req.raw?.socket?.remoteAddress ?? req.socket?.remoteAddress ?? undefined,
+    });
   app.get("/api/waitlist/count", async (req, reply) => {
-    if (!isLoopbackRequest(req)) return reply.code(403).send(bad(403, "waitlist count is loopback-only"));
+    if (!isDesktopLoopback(req)) return reply.code(403).send(bad(403, "waitlist count is loopback-only"));
     return { count: repos.waitlist.count() };
   });
 
   // ---- Admin DB maintenance + audit trail (loopback-only) ----
   const backupsDir = resolve(home, "backups");
   app.get("/api/admin/db/status", async (req, reply) => {
-    if (!isLoopbackRequest(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
+    if (!isDesktopLoopback(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
     return getDbStatus(repos.db, runtimeDbPath);
   });
   app.post("/api/admin/db/integrity-check", async (req, reply) => {
-    if (!isLoopbackRequest(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
+    if (!isDesktopLoopback(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
     return runDbIntegrityCheck(repos.db);
   });
   app.post("/api/admin/db/backup", async (req, reply) => {
-    if (!isLoopbackRequest(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
+    if (!isDesktopLoopback(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
     const p = parse(AdminDbBackupInputSchema, req.body ?? {});
     if (!p.success) {
       auditLog(repos, req, "db.backup", { type: "database", id: "sqlite" }, "error", {
@@ -1155,7 +1295,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     }
   });
   app.post("/api/admin/db/prune", async (req, reply) => {
-    if (!isLoopbackRequest(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
+    if (!isDesktopLoopback(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
     const p = parse(AdminDbPruneInputSchema, req.body ?? {});
     if (!p.success) return reply.code(400).send(bad(400, "invalid database prune payload"));
     const data = p.data!;
@@ -1174,7 +1314,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     return result;
   });
   app.get("/api/admin/audit", async (req, reply) => {
-    if (!isLoopbackRequest(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
+    if (!isDesktopLoopback(req)) return reply.code(403).send(bad(403, "admin endpoints are loopback-only"));
     const q = req.query as { action?: string; outcome?: string; limit?: string; beforeCreatedAt?: string };
     const filter: { action?: string; outcome?: "ok" | "denied" | "error"; limit?: number; beforeCreatedAt?: number } = {};
     if (typeof q.action === "string" && q.action.trim().length > 0) filter.action = q.action.trim();
@@ -1702,7 +1842,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
 
   // One-time pairing token for the optional MV3 extension (loopback-only).
   app.post("/api/browser/extension/pair", async (req, reply) => {
-    if (!isLoopbackRequest(req)) {
+    if (!isDesktopLoopback(req)) {
       return reply.code(403).send(bad(403, "extension pairing is loopback-only"));
     }
     const token = extensionBridgeHub.createPairingToken();
@@ -3681,7 +3821,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       return reply.code(404).send(bad(404, "MCP HTTP endpoint is disabled"));
     }
     const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
-    const isLoopback = isLoopbackRemoteAddress(req.raw.socket.remoteAddress);
+    const isLoopback = isLoopbackRemoteAddress(req.raw.socket.remoteAddress) && !mobileAuth.isRemote({ headers: req.headers, socketRemoteAddress: req.raw.socket.remoteAddress });
 
     let authorized = false;
     if (meshMcpEnabled && authHeader?.startsWith("Bearer ")) {
@@ -4433,7 +4573,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   const layoutState = { module: "chat", nav: "open", sub: "open" };
   app.get("/api/layout", async () => layoutState);
   app.post("/api/layout", async (req, reply) => {
-    if (!isLoopbackRemoteAddress(req.raw.socket.remoteAddress)) {
+    if (!isDesktopLoopback(req)) {
       return reply.code(403).send(bad(403, "loopback only"));
     }
     const body = (req.body ?? {}) as { module?: unknown; nav?: unknown; sub?: unknown };
@@ -4697,12 +4837,42 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     }
   };
   const bridgeWss = new WebSocketServer({ noServer: true });
+  const wsDeviceIds = new WeakMap<WebSocket, string>();
   app.server.on("upgrade", (req, socket, head) => {
     const rawUrl = req.url ?? "/";
     const qIndex = rawUrl.indexOf("?");
     const pathname = qIndex >= 0 ? rawUrl.slice(0, qIndex) : rawUrl;
     if (pathname === "/ws") {
-      wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+      const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+      const hostHeader = typeof req.headers.host === "string" ? req.headers.host : undefined;
+      if (
+        origin?.trim().toLowerCase() === "null" ||
+        !isOriginAllowed(origin, {
+          ...(hostHeader !== undefined ? { hostHeader } : {}),
+          allowedOrigins: [...allowedOriginsEnv, ...meshAllowedOrigins()],
+        })
+      ) {
+        socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      const auth = mobileAuth.authenticateWs({
+        headers: req.headers,
+        socketRemoteAddress: req.socket?.remoteAddress,
+        url: rawUrl,
+      });
+      if (!auth.ok) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        if (auth.deviceId) {
+          wsDeviceIds.set(ws, auth.deviceId);
+          mobileAuth.registerDeviceSocket(auth.deviceId, ws);
+        }
+        wss.emit("connection", ws, req);
+      });
     } else if (pathname === BRIDGE_WS_PATH) {
       bridgeWss.handleUpgrade(req, socket, head, (ws) => bridgeWss.emit("connection", ws, req));
     } else {
@@ -4789,6 +4959,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         }
       } else if (msg.type === "login_input" && typeof msg.loginId === "string") {
         loginRunner.writeInput(msg.loginId, String(msg.text ?? ""));
+      } else if (msg.type === "activity" && (msg.channel === "desktop" || msg.channel === "mobile")) {
+        notificationRouter.recordActivity(msg.channel, wsDeviceIds.get(ws));
+      } else if (msg.type === "notif_ack" && typeof msg.tag === "string" && msg.tag.length > 0) {
+        notificationRouter.ackNotification(msg.tag);
       } else if (msg.type === "terminal_open" && validTermId(msg.termId)) {
         const termId: string = msg.termId;
         const cols = clampTermDimension(msg.cols, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS, 80);
@@ -4898,10 +5072,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       // Browser watchers detach with the socket (polling stops at zero watchers).
       for (const unsub of socketBrowserUnsubs) { try { unsub(); } catch { /* noop */ } }
       socketBrowserUnsubs.length = 0;
+      const devId = wsDeviceIds.get(ws);
+      if (devId) mobileAuth.unregisterDeviceSocket(devId, ws);
     });
   });
 
   const stopOrchestration = () => {
+    notificationRouter.stop();
     leaseWatchdog.stop();
     prWatcher.stop();
     threadLifecycle.stop();
@@ -4956,6 +5133,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   return {
     app,
     rateLimiter,
+    mobileAuth,
+    notificationRouter,
     sessionManager,
     loginRunner,
     secretStore,

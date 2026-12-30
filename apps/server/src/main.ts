@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { augmentPath } from "@noodlecup/bridges";
 import { checkpointSqliteWal, openDb, createRepositories, type SqliteDb } from "@noodlecup/db";
 import { buildApp, type BuildAppOptions } from "./app.js";
+import { assertBindAllowed, mobileAuthEnabledDefault } from "./runtime/mobile-auth.js";
 
 export interface StartServerOptions {
   port?: number;
@@ -56,6 +57,7 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Runnin
   const portEnv = process.env.PORT ?? process.env.NOODLECUP_PORT ?? "4317";
   const port = opts.port ?? Number(portEnv);
   const host = opts.host ?? process.env.HOST ?? "127.0.0.1";
+  assertBindAllowed(host, mobileAuthEnabledDefault());
   const staticDir = opts.staticDir ?? process.env.NOODLECUP_STATIC_DIR;
 
   const db = openDb(dbPath);

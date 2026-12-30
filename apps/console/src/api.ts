@@ -1,3 +1,10 @@
+import {
+  buildWsUrlForBase,
+  getNativeAuthHeaders,
+  getNativeServerUrl,
+  isCapacitorNative,
+  resolveApiUrl,
+} from "./lib/mobileConnection.js";
 import type {
   McpServerRecordExtended,
   McpServerCreateInput,
@@ -201,13 +208,37 @@ async function optionalReq<T>(method: string, path: string, body?: unknown): Pro
   return optional(req<T>(method, path, body));
 }
 
+const UNAUTHORIZED_EXEMPT_PATHS = new Set(["/api/mobile/pair", "/api/mobile/unpair"]);
+let unauthorizedHandler: ((path: string) => void) | null = null;
+
+/**
+ * Register (or clear) the global HTTP 401 handler used to return revoked or
+ * unauthenticated remote clients to pairing. Pairing/unpairing endpoints are
+ * exempt so their errors remain inline.
+ */
+export function setUnauthorizedHandler(handler: ((path: string) => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
+function maybeNotifyUnauthorized(status: number, path: string): void {
+  if (status !== 401 || !unauthorizedHandler) return;
+  const pathname = path.split("?")[0] ?? path;
+  if (UNAUTHORIZED_EXEMPT_PATHS.has(pathname)) return;
+  unauthorizedHandler(path);
+}
+
 /** Raw-text GET (never JSON-parses the body); same missing-endpoint degradation as `optional`. */
 async function reqTextRaw(path: string): Promise<string> {
-  const res = await fetch(path);
+  const authHeaders = getNativeAuthHeaders();
+  const res = await fetch(resolveApiUrl(path), {
+    credentials: "same-origin",
+    ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}),
+  });
   if (!res.ok) {
     const text = await res.text();
     let json: Record<string, unknown> | null = null;
     try { json = JSON.parse(text) as Record<string, unknown>; } catch { /* not json */ }
+    maybeNotifyUnauthorized(res.status, path);
     throw new ApiError(res.status, `GET ${path}`, text, json);
   }
   return res.text();
@@ -223,15 +254,21 @@ async function optionalText(path: string): Promise<Optional<string>> {
 }
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
+  const headers: Record<string, string> = {
+    ...getNativeAuthHeaders(),
+    ...(body !== undefined ? { "content-type": "application/json" } : {}),
+  };
+  const res = await fetch(resolveApiUrl(path), {
     method,
-    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    credentials: "same-origin",
+    headers: Object.keys(headers).length > 0 ? headers : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
     const text = await res.text();
     let json: Record<string, unknown> | null = null;
     try { json = JSON.parse(text) as Record<string, unknown>; } catch { /* not json */ }
+    maybeNotifyUnauthorized(res.status, path);
     throw new ApiError(res.status, `${method} ${path}`, text, json);
   }
   if (res.status === 204) return undefined as T;
@@ -1199,6 +1236,43 @@ export function parseQuota(p: ProfileRecord): ParsedQuota | null {
 }
 
 export function wsUrl(): string {
-  const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${location.host}/ws`;
+  return buildWsUrlForBase(null);
+}
+
+/**
+ * Resolve the WebSocket URL for connecting to `/ws`.
+ * On web / PWA / Electron this returns the same-origin `wsUrl()` with zero
+ * extra network requests. On Capacitor native it exchanges the Bearer token
+ * for a single-use 30s ticket via `POST /api/mobile/ws-ticket`.
+ */
+export async function resolveAuthenticatedWsUrl(): Promise<string> {
+  if (!isCapacitorNative()) {
+    return wsUrl();
+  }
+  const serverUrl = getNativeServerUrl();
+  if (!serverUrl) {
+    throw new Error("No host server URL configured.");
+  }
+  const path = "/api/mobile/ws-ticket";
+  const res = await fetch(resolveApiUrl(path), {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      ...getNativeAuthHeaders(),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let json: Record<string, unknown> | null = null;
+    try { json = JSON.parse(text) as Record<string, unknown>; } catch { /* not json */ }
+    maybeNotifyUnauthorized(res.status, path);
+    throw new ApiError(res.status, `POST ${path}`, text, json);
+  }
+  const data = (await res.json()) as { ticket?: string };
+  if (!data?.ticket) {
+    throw new Error("Server did not return a WebSocket ticket.");
+  }
+  return buildWsUrlForBase(serverUrl, data.ticket);
 }

@@ -693,3 +693,57 @@ CREATE TABLE IF NOT EXISTS health_monitors (
 );
 CREATE INDEX IF NOT EXISTS idx_health_monitors_due ON health_monitors(enabled, last_checked_at);
 `;
+
+/**
+ * Mobile Connect v2: revocable paired devices, single-use hashed pairing
+ * tokens, Web Push subscriptions, and singleton notification settings.
+ * Append-only: MIGRATION_001_SQL..017_SQL are never rewritten.
+ */
+export const MIGRATION_018_SQL = `
+CREATE TABLE IF NOT EXISTS paired_devices (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  scopes_json TEXT NOT NULL,
+  last_seen_at INTEGER,
+  revoked_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pairing_tokens (
+  id TEXT PRIMARY KEY,
+  actor_id TEXT NOT NULL,
+  code_hash TEXT NOT NULL UNIQUE,
+  pin_hash TEXT,
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id TEXT PRIMARY KEY,
+  device_id TEXT NOT NULL REFERENCES paired_devices(id),
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  platform TEXT,
+  last_seen_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notification_settings (
+  id TEXT PRIMARY KEY,
+  default_level TEXT NOT NULL DEFAULT 'all',
+  child_level TEXT NOT NULL DEFAULT 'input-only',
+  web_enabled INTEGER NOT NULL DEFAULT 1,
+  mobile_enabled INTEGER NOT NULL DEFAULT 1,
+  active_device_first INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_paired_devices_actor ON paired_devices(actor_id);
+CREATE INDEX IF NOT EXISTS idx_pairing_tokens_expires ON pairing_tokens(expires_at);
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_device ON push_subscriptions(device_id);
+CREATE INDEX IF NOT EXISTS idx_pairing_tokens_pin_hash ON pairing_tokens(pin_hash);
+`;
