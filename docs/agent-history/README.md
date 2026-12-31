@@ -14,7 +14,7 @@ All data below was collected directly from `bb thread list`
 fabricated; where a fact could not be verified it is marked as such.
 
 - **Repo:** https://github.com/chromecodes/noodlecup.git (`origin`)
-- **Snapshot date:** 2026-12-30 (295 commits on `main`; `origin/main` === `main` === `820ddd0`, pushed and in sync — post Mobile Connect v2 merge). Previous snapshots: 2026-12-30 @ `ce17dae` (290 commits), 2026-12-29 @ `2bd8622` (archive commit `549b8dc`), 2026-12-24 @ `b8e3395`.
+- **Snapshot date:** 2026-12-31 (323 commits on `main`; `origin/main` === `main` === `7f1c4b5`, pushed and in sync — post 0.1 integration wiring + Brainstorm dual-surface). Previous snapshots: 2026-12-30 @ `820ddd0` (295 commits), 2026-12-30 @ `ce17dae` (290 commits), 2026-12-29 @ `2bd8622` (archive commit `549b8dc`), 2026-12-24 @ `b8e3395`.
 - **Thread statuses** in the BB-era milestones below are BB-reported (`idle` / `error` / `active`) at the 2026-12-24 snapshot time.
 - **2026-12-24 → 12-29 milestone (bottom of this file):** worker agent work moved from BB threads to **T3 Code** threads. T3 thread UUIDs are not recorded in git history or blueprint headers for merged/pruned worktrees, so those rows carry `—` (not recorded in git) plus the surviving worktree branch name where one exists. Sources: `git log`, `git show`, `git branch -vv`, `git worktree list`, and blueprint headers on `HEAD`.
 
@@ -352,28 +352,61 @@ Also on `main` in this window (no dedicated blueprint): `5e46efd` (the previous 
 
 Backup branch `backup/mobile-connect-v2-pre-merge` (`0d65baf`) preserves the pre-merge WIP snapshot. Blueprint: `docs/mobile-connect-blueprint.md` (Shipped).
 
+## Milestone: T3 Code era — token accounting, benchmarks, code index, ratings, 0.1 wiring & Brainstorm (2026-12-30 → 12-31, `820ddd0..7f1c4b5`)
+
+28 commits in range: 8 merges + 20 non-merge (9 feat, 1 fix, 1 refactor, 9 docs). All feature work landed via T3 Code worktree branches merged with the `merge: <feature> (<branch>)` convention. Thread UUIDs are not recorded in git (honest gap, as before); worktree branches from `git worktree list` — all 11 T3 worktree tips verified ancestors of `main`.
+
+| Workstream | Branch / Commits | Thread | Summary / Outcome |
+|---|---|---|---|
+| Docs compiled through `820ddd0` | `3ffae5d` (on `main`) | `—` | Previous `docs/agent-history/` refresh (Mobile Connect v2, 12 workspaces, `MIGRATION_018_SQL`, roadmap sync). |
+| Unified Token & Context Accounting | `3ccc0a1` (blueprint), `6a4e624` (impl), `d39a206` (code-index reuses `estimateTokens`) | `—` (worktree lineage via `t3/wire-0-1-integration-pass-*` bases) | `packages/domain/src/usage.ts` single source of truth: disjoint Anthropic/Pi vs OpenAI/Codex `cached_input_tokens` subsets, `reasoningTokens` ⊆ `outputTokens` never added to totals, unreported fields stay `null`. Zero migrations. |
+| Calendar weekly provider quota limits | `6d259b0` (blueprint), `ba57251` (impl); merged `049778f` | `—` (worktree `t3/add-weekly-provider-quota-limits-filters`) | `lib/calendarQuota.ts` + limits strip + reset markers + fully data-driven filters; derived 7d ranges labeled honestly; zero server/DB changes. |
+| Benchmarks module (public APIs) | `0ed5523` (blueprint), `5b71a7a` (impl); merged `66ce05f` | `—` (worktree `t3/build-benchmarks-module-public-apis`) | Standalone **Benchmarks** module: OpenRouter (zero key) + Artificial Analysis v2 (optional SecretStore key), honest Suggestions vs configured profiles, dual-mode Live tab (SAMEORIGIN handled honestly). |
+| Desktop ESM `typescript` fix | `3cda95f` (on `main`) | `—` | `typescript` (CJS, `__filename` at load) external + unpacked for ESM main/devtools bundles — same root cause/fix shape as `playwright-core` (gotchas §12/§37). |
+| Local Session Benchmarks & 24h heatmap | `f8f7ca2` (blueprint), `2b71697` (impl); merged `b240fc4` | `—` (worktree `t3/build-local-session-benchmarks-24h`) | 9 strictly `{ readOnly: true }` sources (bb_agent_metrics/bb/t3/opencode/pi/noodlecup/codex/claude/antigravity), zero prose retained, OpenCode `session_v2`/`session_message` `firstToken` TTFT, T3 `orchestration_v2_projection_provider_turns`, 24h local-tz heatmap (empty cells `—`); orchestrator-verified 25,140 live samples on this machine. |
+| Code Symbol Index & Repo-Map MCP Phase 1 | `cf5f043` (blueprint), `29f01f3` (impl); merged `db94fec` | `—` (worktrees `t3/implement-code-symbol-index-mcp-phase-1` / `-1-1`) | 5 devtools tools (`symbol_search`/`symbol_read`/`symbol_refs`/`repo_map`/`index_status`; 42→47), `typescript` AST parsing, disposable per-project `<NOODLECUP_HOME>/indexes/<safeProjectId>.db` (WAL + FTS5/trigram). |
+| Thread task-completion ratings | `ccfa44f` (blueprint), `60b7b38` (impl); merged `aac8c1b` | `—` (worktree `t3/add-thread-task-completion-rating`) | `MIGRATION_019_SQL` `model_ratings`; `TaskRatingControl` in Timeline + ThreadMenu; server-derived `harnessId`/`model` (anti-spoofing); feeds Benchmarks Local Runs `User Rating`. |
+| `0.1` integration wiring | `846b4ab` (blueprint), `2f3c75f` (impl); merged `888d7e5` | `—` (worktrees `t3/wire-0-1-integration-pass-plan-a-plan-b` / `-pi782` / `-opencode-glm`) | Plan A (ops routes + 5 `OPS_MCP_TOOLS` → devtools 52) + Plan B (webhooks, `GET /api/mcp/tool-profiles`, `ToolProfilesAndWebhooksCard` in Settings → Tools, opt-in annotations + `reactSourceGrab` in BrowserTab) + console `mcp_server_updated` listeners — **§29 pending-wiring inventory RESOLVED**. Gate: build/typecheck ✓, `pnpm test` 2,232/2,232 (blueprint-recorded). |
+| Brainstorm Wave 1 (backend/compiler) | `f621756` (blueprint), `0cd0d89` (impl); merged `971e18d` | `—` (worktree `t3/brainstorm-wave-1-backend-db-compiler-4`) | `MIGRATION_020_SQL` (`brainstorm_boards`/`brainstorm_decisions`/`brainstorm_tasks`), deterministic compiler (raw canvas JSON never sent to LLMs), routes + WS `brainstorm_updated`, 4 MCP tools (devtools 52→56, total 89→**93**). |
+| Brainstorm Wave 2 (dual-surface frontend) | `7d39aeb` (impl); merged `7f1c4b5` | `—` (worktree `t3/brainstorm-wave-2-dual-surface-frontend`) | Lazy-loaded MIT `@excalidraw/excalidraw@0.18.1` (dynamic `serializeAsJSON`, zero main-chunk refs), shared `<BrainstormSurface />`, standalone module + Right Panel `brainstorm` tab (13th kind), optimistic `version` → 409 Reload. |
+
+**MCP tool counts at `7f1c4b5` (verified from source):** built-in wired **93** = browser **27** + devtools **56** (`DEVTOOLS_TOOL_DEFINITIONS` test-enforced; incl. 5 Code Symbol Index, 5 wired `OPS_MCP_TOOLS`, 4 Brainstorm) + orchestration **10**; opt-in HTTP `/mcp` **4**. UI Guide catalog synced (56/93).
+
+**Test gate at `7f1c4b5` (orchestrator-verified):** `pnpm -r build` ✓, `pnpm -r typecheck` ✓ (12 workspaces), `pnpm test` — **213 test files / 2,282 tests passed, zero flakes** (213-file count re-verified via `git ls-tree -r main` in this docs pass).
+
+**Desktop pack:** repacked 2026-12-31 03:54:14 +0400 (235,674,952 bytes; stat-verified) — **FRESH**.
+
 ---
 
-## Unmerged branches at snapshot time (`git branch --no-merged main`, re-verified 2026-12-30 @ `820ddd0`)
+## Unmerged branches at snapshot time (`git branch --no-merged main`, re-verified 2026-12-31 @ `7f1c4b5`)
 
 | Branch | Tip | State |
 |---|---|---|
-| `mobile` | `c2cf985` | **HELD, UNMERGED** — v3 blueprints/roadmap docs + onboarding sync; still unmerged at the `820ddd0` snapshot; **superseded in full by Mobile Connect v2** (merged `fc026a8`), zero missing features. |
+| `mobile` | `c2cf985` | **HELD, UNMERGED** — v3 blueprints/roadmap docs + onboarding sync; still unmerged at the `7f1c4b5` snapshot; **superseded in full by Mobile Connect v2** (merged `fc026a8`), zero missing features. |
 | `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` | `e4d1c47` | **HELD, UNMERGED** — v3 Mobile Connect phases 0–4 on top of `mobile` (BB worktree `thr_gtm3474ty8-1`); still unmerged; superseded in full by `fc026a8`. |
 
-Both HELD branches branch from `23ff01c` (merge-base with `main`, re-verified at `820ddd0`) and remain the **only** unmerged refs (`git branch --no-merged main`). Everything else in `ce17dae..820ddd0` is merged, and `origin/main` === `main` === `820ddd0` (pushed and in sync).
+Both HELD branches branch from `23ff01c` (merge-base with `main`, re-verified at `7f1c4b5`) and remain the **only** unmerged refs (`git branch --no-merged main`). Everything else in `820ddd0..7f1c4b5` is merged, and `origin/main` === `main` === `7f1c4b5` (pushed and in sync).
 
-### Worktree inventory at the 2026-12-30 snapshot (`git worktree list` @ `820ddd0`)
+### Worktree inventory at the 2026-12-31 snapshot (`git worktree list` @ `7f1c4b5`)
 
-5 worktrees on disk (pre-cleanup inventory):
+13 worktrees on disk (verified live; every T3 tip re-verified an ancestor of `main` via `git merge-base --is-ancestor`):
 
-- Main checkout: `main` @ `820ddd0`.
-- `noodlecup-mobile-v2` — branch `mobile-connect-v2` @ `d288499`, **merged into `main` at `fc026a8`**, clean; backup branch `backup/mobile-connect-v2-pre-merge` (`0d65baf`) holds the pre-merge snapshot. **Safe to prune/remove once user confirms.**
-- `t3-491aa1c9-27a238d343c9b933` — branch `t3/implement-loopback-mcp-bridge-fork-safe` @ `7242510`, already merged into `main`; only dirty file is the untracked older draft `docs/mcp-bridge-and-thread-subagents-blueprint.md` (superseded by `main`'s newer copy). **Safe to remove once user confirms.**
-- `thr_wrfcvbbw7g-1` — branch `bb/output-specific-confirmation-string-thr_wrfcvbbw7g` @ `23ff01c`, merged; old base ancestor already in `main`; clean.
+- Main checkout: `main` @ `7f1c4b5`.
 - `thr_gtm3474ty8-1` — branch `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` @ `e4d1c47`, **HELD, UNMERGED** (superseded in full by `fc026a8`); keep untouched.
-- Earlier T3-era worktrees (`t3/update-ui-guide-module-with-harness`, `t3/build-priority-dev-tools-pg-mysql2`, `t3/extend-console-themes-vs-code-cursor`, `t3/plan-a-observability-deploy-connectors`, `t3/plan-b-hmac-webhooks-tool-budget`, `t3/update-agent-history-archive-with`, this archive's `t3/update-agent-history-archive-through`) were pruned 2026-12-29/30 (**orchestrator-reported**); all their commits survive in `main`.
-- **Desktop pack is FRESH:** `apps/desktop/release/linux-unpacked/@noodlecupdesktop` mtime 2026-12-30 04:20:53 +0400 (235,674,952 bytes; `release/` gitignored) — repacked post-`fc026a8` (commit 04:20:34; `820ddd0` is `AGENTS.md`-only). No repack required.
+- **11 finished T3 worktrees — all merged, ready to prune once the user confirms:**
+  - `t3-10085806-da592c5073c08db4` — `t3/wire-0-1-integration-pass-plan-a-plan-b` @ `846b4ab` (merged `888d7e5`)
+  - `t3-225e8bc3-9235d48694033396` — `t3/wire-0-1-integration-pass-pi782` @ `846b4ab` (merged `888d7e5`)
+  - `t3-53f92e8f-3d8e4e84ff24ff65` — `t3/build-local-session-benchmarks-24h` @ `2b71697` (merged `b240fc4`)
+  - `t3-7c00095d-7fede00d0f52e884` — `t3/implement-code-symbol-index-mcp-phase-1` @ `3ccc0a1` (merged `db94fec`)
+  - `t3-86ec7244-51795f58c8aacc95` — `t3/add-thread-task-completion-rating` @ `60b7b38` (merged `aac8c1b`)
+  - `t3-8f6d0d4a-ec5b847caa33987b` — `t3/brainstorm-wave-1-backend-db-compiler-4` @ `0cd0d89` (merged `971e18d`)
+  - `t3-9df74721-8e8814c99eef3572` — `t3/brainstorm-wave-2-dual-surface-frontend` @ `7d39aeb` (merged `7f1c4b5`)
+  - `t3-ad4347cf-2d54a176246132cc` — `t3/wire-0-1-integration-pass-opencode-glm` @ `2f3c75f` (merged `888d7e5`)
+  - `t3-d44b6221-66ee18b8f954068f` — `t3/build-benchmarks-module-public-apis` @ `5b71a7a` (merged `66ce05f`)
+  - `t3-ee2c9618-2e0de3df9bd359f1` — `t3/implement-code-symbol-index-mcp-phase-1-1` @ `29f01f3` (merged `db94fec`)
+  - `t3-fd685491-2bdfa91e369a46d5` — `t3/add-weekly-provider-quota-limits-filters` @ `ba57251` (merged `049778f`)
+- The earlier `noodlecup-mobile-v2`, `t3-491aa1c9-27a238d343c9b933`, and `thr_wrfcvbbw7g-1` worktrees no longer exist on disk (pruned between snapshots); their commits survive in `main`. Backup branch `backup/mobile-connect-v2-pre-merge` (`0d65baf`) still holds the pre-merge WIP snapshot.
+- **Desktop pack is FRESH:** `apps/desktop/release/linux-unpacked/@noodlecupdesktop` mtime 2026-12-31 03:54:14 +0400 (235,674,952 bytes; `release/` gitignored; stat-verified) — repacked post-`7f1c4b5`. No repack required.
 
 ### Other local refs & worktrees at the 2026-12-29 snapshot (`git branch -vv` / `git worktree list`)
 
@@ -382,7 +415,7 @@ Both HELD branches branch from `23ff01c` (merge-base with `main`, re-verified at
 - BB worktrees still on disk: `thr_gtm3474ty8-1` (`e4d1c47`, HELD) and `thr_wrfcvbbw7g-1` (`23ff01c`, merged).
 - **Orchestrator-reported (not verifiable from git):** 38 merged T3 worktrees were pruned on 2026-12-29, which is why most T3-era worktree branches from that day no longer exist locally; their commits all survive in `main`.
 
-(Superseded by the 2026-12-30 worktree listing above; kept for history.)
+(Superseded by the 2026-12-31 worktree listing above; kept for history.)
 
 Note: the `bb/build-enhanced-response-rendering-tts-fork-loop-thr_2kuyqj687g` branch listed in the 2026-12-22 snapshot has since been deleted; its code remains in `main` (`36aadb3`). Every worker branch in `dba539a..b8e3395` is merged (4-column shell `9024426`, Dispatch A `32c168b`, Dispatch B `df64b82`, Track A `01ea8a6`, Track B `dc239a8`).
 

@@ -820,6 +820,9 @@ wiring** — none of it is registered on `main` yet (see §29 inventory).
 
 ## 29. Pending integration wiring inventory (NOT wired on `820ddd0` — re-verified 2026-12-30 — honest!)
 
+> **RESOLVED (`2f3c75f`, merged `888d7e5`, 2026-12-31):** every row below is
+> now wired on `main` — see §39. Kept for history.
+
 Modules merged with full test coverage but **zero live wiring**; wire these
 in a dedicated pass (then repack the desktop app):
 
@@ -953,4 +956,196 @@ All facts below verified from `git log` / live files at `main` ===
 - **Desktop pack FRESH:** `@noodlecupdesktop` mtime 2026-12-30 04:20:53
   +0400, 235,674,952 bytes — repacked post-`fc026a8` (commit 04:20:34;
   `820ddd0` is `AGENTS.md`-only, 1 file). The stale-pack note from Part III
-  no longer applies.
+  no longer applies. (Superseded by the 2026-12-31 repack — see §42.)
+
+---
+
+# Part V — Window `820ddd0..7f1c4b5` (2026-12-30 → 12-31)
+
+All facts below verified from `git log`/`git show` and the live files on
+`HEAD` (`main` === `origin/main` === `7f1c4b5`, **323 commits**, 28 commits in
+window: 8 merges + 20 non-merge). Gate numbers marked
+**orchestrator-reported** come from the orchestrator's verification run at
+`7f1c4b5`; this docs pass re-verified file counts, SHAs, tool counts, table
+ counts, mtimes, and worktree state directly from disk/git.
+
+## 34. Unified Token & Context Accounting (`6a4e624`, refactor `d39a206`)
+
+Blueprint: `docs/token-and-context-accounting-blueprint.md`. Single source of
+truth is **`packages/domain/src/usage.ts`** (pure, React-free — not a server
+runtime file): `CANONICAL_USAGE_FIELDS`, `normalizeUsagePayload`,
+`dedupeUsageKey`, `computeUsageTotals`, `computeContextUsedFromTurn`,
+`estimateTokens`.
+
+- **Disjoint cache subsets are the core rule:** Anthropic/Pi shapes report
+  `cacheReadTokens`/`cacheWriteTokens` disjoint from input; OpenAI/Codex
+  shapes report **`cached_input_tokens` as a subset of total input** — the
+  normalizer subtracts it so `inputTokens` is **always disjoint from cache**
+  in every shape. Never double-count cached tokens.
+- **`reasoningTokens` is a subset of `outputTokens`** (where the provider
+  defines it so) — rendered separately, **never added to totals**.
+- **Zero fabrication invariant:** every unreported field stays absent/`null`
+  — never defaulted to 0.
+- `d39a206`: `code-index` reuses `estimateTokens` from `usage.ts` instead of
+  its own chars/4 heuristic (no duplication).
+- Zero DB migrations, zero API-shape breaks — `/api/threads/:id/stats` and
+  ThreadMenu consume the same canonical fields.
+
+## 35. Calendar Weekly Provider Quota Limits (`ba57251`, merged `049778f`)
+
+Blueprint: `docs/calendar-provider-quota-limits-blueprint.md`. Pure console
+change (`lib/calendarQuota.ts` + colocated tests, `CalendarProviderLimitsStrip.tsx`,
+reset markers on month/agenda views, data-driven filters) — **zero DB
+migrations, zero server changes**.
+
+- **Data-driven, zero hardcoded providers:** the strip renders whatever the
+  live provider/profile quota rows report (`window`/`name`/`group` per Rule 8).
+- **Honest derived ranges:** the 7-day weekly range is *derived* from quota
+  snapshot timestamps and labeled as such — never presented as a
+  provider-reported reset time.
+
+## 36. Benchmarks v1 (`5b71a7a`, merged `66ce05f`) + Local Session Benchmarks (`2b71697`, merged `b240fc4`)
+
+Blueprints: `docs/benchmark-module-blueprint.md`,
+`docs/local-session-benchmark-blueprint.md`.
+
+- **Benchmarks module** (`apps/console/src/components/modules/benchmarks/`):
+  OpenRouter public API (zero key) + Artificial Analysis API v2 (optional
+  `SecretStore` key via `ArtificialAnalysisKeyDialog`), honest data-driven
+  **Suggestions** matched against configured profiles, dual-mode **Live:
+  Artificial Analysis** tab (iframe `X-Frame-Options: SAMEORIGIN` handled
+  honestly — verified live 2026-12-30), **Local Runs** 24h heatmap +
+  **User Rating** column fed by §38 ratings.
+- **Local Session Benchmarks — 9 sources** (`LOCAL_BENCHMARK_SOURCES` in
+  `packages/domain/src/local-benchmarks.ts`): `bb_agent_metrics`, `bb`, `t3`,
+  `opencode`, `pi`, `noodlecup`, `codex`, `claude`, `antigravity`. Every
+  SQLite connection opens strictly `{ readOnly: true }`
+  (`packages/db/src/local-benchmark-reader.ts`, `external-session-reader.ts`);
+  JSONL collectors parse timestamps/usage only. **Zero prose, prompts,
+  thinking text, tool outputs, titles, or secrets retained** — numeric &
+  categorical samples only; 5-minute in-memory TTL cache.
+- **Schema realities (verified in readers):** OpenCode v2 has **no `session`
+  table** — timing/usage come from `session_v2` + `session_message` (+
+  `session_part`), with real TTFT `firstToken - created`; T3 telemetry lives
+  in `orchestration_v2_projection_runs` /
+  `orchestration_v2_projection_provider_turns` (`~/.t3/userdata/statev2.sqlite`).
+- Heatmap: 24 columns in user local timezone, empty cells strictly `—`;
+  Best/Congested Hours cards require **≥ 3 samples per hour** (honest notice
+  otherwise). **Orchestrator-reported:** the local scan verified **25,140
+  live samples** across the 9 stores on this machine at implementation time.
+
+## 37. Code Symbol Index MCP Phase 1 (`29f01f3`, merged `db94fec`) + the Desktop ESM `typescript` fix (`3cda95f`)
+
+Blueprint: `docs/code-symbol-index-mcp-blueprint.md`.
+
+- **5 new devtools tools** (42 → 47 at the time): `symbol_search`,
+  `symbol_read`, `symbol_refs`, `repo_map`, `index_status`. TS/JS/TSX/JSX
+  parsed with the **`typescript` AST API** (`^5.8.0`, already in root
+  `package.json` — zero new dependencies, zero native addon risk on Node 26):
+  `code-index/{parsers,scanner,service}.ts`.
+- **Disposable per-project index DB:** `<NOODLECUP_HOME>/indexes/<safeProjectId>.db`
+  (WAL + FTS5/trigram), rebuilt from source on demand; project id sanitized
+  against traversal (`sanitizeProjectIndexKey`). Fully separate from
+  `noodlecup.db` — main-DB migration discipline untouched.
+- **Gotcha — Desktop ESM `typescript` externalization (`3cda95f`):**
+  `typescript` is **CommonJS** and references `__filename` at module load;
+  esbuild-bundling it into the ESM `main.mjs` / devtools bundle threw
+  `ReferenceError: __filename is not defined`. **Same root cause and same
+  fix shape as `playwright-core` (§12):** keep `typescript` in esbuild
+  `external`, declare it in `apps/desktop/package.json` `dependencies`, and
+  add it to `electron-builder.json` `asarUnpack`. **Rule: any CJS package
+  touching `__dirname`/`__filename` at load time must stay external +
+  unpacked in the desktop bundles.**
+
+## 38. Thread Task-Completion Ratings (`60b7b38`, merged `aac8c1b`)
+
+Blueprint: `docs/thread-rating-feedback-loop-blueprint.md`. **`MIGRATION_019_SQL`**
+adds `model_ratings`; calm monochrome **1–5 rating UI** (`TaskRatingControl`)
+with optional `taskKind` + short `note`, mounted in `Timeline.tsx` and
+`ThreadMenu.tsx`.
+
+- **Anti-spoofing invariant:** `harnessId` and `model` are derived
+  **server-side strictly from the real `threads` + `profiles` rows**
+  (`rating-routes.ts`) — client payloads can never claim a different harness
+  or model.
+- Ratings feed straight back into the Benchmarks module (Local Runs
+  leaderboard `User Rating` + ratings summary API) — real user signal, never
+  fabricated.
+
+## 39. `0.1` Integration Wiring (`2f3c75f`, merged `888d7e5`) — §29 RESOLVED
+
+Blueprint: `docs/0-1-integration-wiring-blueprint.md` (base `d39a206`).
+Completes the core `0.1` integration gap with **zero DB migrations, zero new
+dependencies**:
+
+- **Plan A wired:** `registerOpsRoutes` mounted in `app.ts` (`/api/ops/*`);
+  the 5 `OPS_MCP_TOOLS` wired into `devtools-mcp-server.ts` /
+  `internal-mcp-bridge.ts` (devtools 47 → **52**); UI Guide catalog synced
+  47 → 52 / 84 → 89 total in the same pass.
+- **Plan B wired:** `registerWebhookRoutes` mounted (`/api/webhooks/*`);
+  new read-only **`GET /api/mcp/tool-profiles`** returning live
+  `summarizeToolProfiles` over the real built-in definitions (zero hardcoded
+  counts); `ToolProfilesAndWebhooksCard` registered inside `ToolsSection`
+  (Settings → Tools — 18 sections unchanged);
+  `PreviewAnnotationsOverlay` + `extractReactSourceFromElement` wired into
+  `panel/BrowserTab.tsx` as an **opt-in** layer (default off — existing
+  preview interaction unchanged).
+- **Console WS gap closed:** `mcp_server_updated` listeners in the settings
+  Tools/Integrations sections + module types (live refresh on server
+  broadcast).
+- Gate recorded in the blueprint header: `pnpm -r build` ✓,
+  `pnpm -r typecheck` ✓, `pnpm test` **2,232/2,232** (worktree pass at base
+  `d39a206`; pre-Brainstorm count).
+
+## 40. Dual-Surface Brainstorm — Wave 1 backend (`0cd0d89`, merged `971e18d`) + Wave 2 frontend (`7d39aeb`, merged `7f1c4b5`)
+
+Blueprint: `docs/brainstorm-dual-surface-blueprint.md` (supersedes the canvas
+scope of draft `docs/brainstorm-quota-benchmark-blueprint.md`; weekly
+quota bin-packing & 24h passive micro-probes stay in `0.2.5` follow-ups).
+
+- **`MIGRATION_020_SQL`:** `brainstorm_boards`, `brainstorm_decisions`,
+  `brainstorm_tasks` (+ `BrainstormRepository` in `packages/db`).
+- **License & bundle discipline:** MIT `@excalidraw/excalidraw@0.18.1`
+  (verified react `^17||^18||^19` support vs console `react@^19.3.1`; zero
+  AGPL). The canvas is **lazy-loaded**, and `serializeAsJSON` is reached via
+  **dynamic import only** (`BrainstormCanvasAdapter.tsx`) so **zero
+  Excalidraw references land in the main chunk**.
+- **One shared surface:** `<BrainstormSurface />` renders both the standalone
+  **Brainstorm module** and the Right Panel **`brainstorm` tab** (the 13th
+  tab kind); both pulse only on their own board via WS `brainstorm_updated`.
+- **Compiler invariant:** raw Excalidraw stroke/coordinate JSON **never
+  leaves the domain module to an LLM** (`packages/domain/src/brainstorm.ts`);
+  agent patches preserve human node positions, place new nodes on a clean
+  non-overlapping grid, and log decisions/tasks with honest `~` P50–P90 token
+  estimates (`null` when unknown — never fabricated).
+- **Optimistic concurrency:** every mutation increments board `version`;
+  a stale write returns **409 "board version conflict"** → UI offers Reload
+  (no silent overwrite).
+- **4 new MCP tools** → devtools 52 → **56**, total wired 89 → **93**.
+
+## 41. Operational lesson — GLM 5.3 Flash congestion windows (**orchestrator-reported**, 2026-12-30)
+
+Live telemetry observed by the orchestrator on `nvidia/z-ai/glm-5.3-flash`
+(not recorded in git; treat as orchestrator-reported): **congested hours
+09:00–14:00 UTC+4 (~30.79% errors)** vs **golden window 00:00–03:00 UTC+4
+(~1.78% errors)**. Schedule heavy multi-phase builds inside the golden
+window; mid-day is retry/fallback-provider territory (fallback chain per §6).
+
+## 42. Migration, gate & pack state at `7f1c4b5`
+
+- **`main` ends at `MIGRATION_020_SQL` (20 total, append-only); next unused
+  number is `MIGRATION_021_SQL`** — applies to the deferred
+  `docs/multi-node-fleet-blueprint.md` (`0.2`) and any future migration.
+- **Gate at `7f1c4b5` (orchestrator-verified):** `pnpm -r build` ✓,
+  `pnpm -r typecheck` ✓ across all **12 workspaces**, `pnpm test` —
+  **213 test files / 2,282 tests passed, zero flakes** (the 213-file count
+  independently re-verified via `git ls-tree -r main`; the
+  `subagent-service.test.ts` flake did not reproduce).
+- **Desktop pack FRESH:** `@noodlecupdesktop` mtime 2026-12-31 03:54:14
+  +0400, 235,674,952 bytes (stat-verified) — repacked post-`7f1c4b5`.
+- **Held branches untouched:** `mobile` (`c2cf985`) &
+  `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8` (`e4d1c47`)
+  remain the only unmerged refs (`git branch --no-merged main` at `7f1c4b5`).
+- **11 finished T3 worktrees** on disk, all merged (tips verified ancestors
+  of `main`) — ready to prune on user confirmation; `thr_gtm3474ty8-1`
+  (HELD) stays.
