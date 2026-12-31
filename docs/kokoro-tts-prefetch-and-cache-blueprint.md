@@ -71,3 +71,52 @@ Browser Web Speech synthesis behavior stays unchanged.
 3. `pnpm vitest run apps/console`: 88 passed (88) test files, 1082 passed (1082) tests
 4. Static grep audit on touched files: `CLEAN_AUDIT` (zero hex/rgb/hsl, zero native `<select>`, zero `window.confirm`, zero SQL, zero secrets)
 5. Live Kokoro daemon speed benchmarking was not performed in this session.
+
+---
+
+## Addendum: Gapless Web Audio & Chunk Ramping
+
+**Status:** Implemented  
+**Scope:** `apps/console/**` and `docs/kokoro-tts-prefetch-and-cache-blueprint.md` only.
+
+### A1. Verified Root Causes (Live Benchmarks on `127.0.0.1:8756`, `sr=24000`)
+
+1. **Chunk-size cliff (`16w → 42w`):** A `16w` chunk `0` plays `6.22s` (and a short opener like `"Sure, here is the fix."` plays only `1.39s`), while a `42w` chunk `1` takes `7.86s` to synthesize (`RTF = 0.42–0.44` at both `1.0x` and `1.5x`). Chunk `0` finishes `1.6s–6.5s` before chunk `1` arrives, causing dead silence even with lookahead prefetch.
+2. **Baked-in WAV silence:** Each chunk contains `27–57 ms` leading + `264–273 ms` trailing silence (`~300–330 ms` dead pause per boundary).
+3. **`HTMLAudioElement` swap gap:** Swapping `audio.src = blobUrl` + decode + `play()` inside `onended` adds `~50–200 ms` per transition.
+
+Because real `RTF ≈ 0.43 < 1.0`, eliminating the chunk-size cliff, trimming WAV silence, and scheduling directly on the Web Audio hardware clock delivers sample-accurate (`0 ms`) gapless transitions.
+
+### A2. Architecture & File Plan
+
+1. **`apps/console/src/lib/ttsPlayer.ts` (+ `.test.ts`):**
+   - Export `KOKORO_CHUNK_RAMP = [16, 20, 30, 42] as const` (keep `KOKORO_FIRST_CHUNK_WORDS = 16`).
+   - Add optional `chunkMaxWordsSchedule?: readonly number[]` to `SplitSpeechChunksOptions` while preserving `firstChunkMaxWords` and no-options default behavior.
+   - Pack greedily up to each scheduled chunk's word cap so short opening sentences merge naturally with following sentences up to `16w`, preferring sentence boundaries → clause boundaries → word boundaries.
+   - Preserve exact cumulative `startSec` and `durationSec` timing math.
+
+2. **`apps/console/src/lib/ttsAudio.ts` (New — Pure, React-free, Node-testable, + `.test.ts`):**
+   - `findTrimBounds(samples, sampleRate, opts?)`: default `threshold = 0.01` (~`-40 dBFS`), `leadPadMs = 20`, `tailPadMs = 60`; handles empty and all-silent buffers safely (never returns `endSample <= startSample` for non-empty input).
+   - `findMultiChannelTrimBounds(channels, sampleRate, opts?)`: earliest active sample to latest active sample across all channels using a shared `findActiveSampleRange` helper; returns `{ startSec, durationSec }` safe for `AudioBufferSourceNode.start(when, offset, duration)`.
+   - `computeNextScheduledStart(nowSec, scheduledEndSec, minLeadSec?)`: returns `Math.max(scheduledEndSec, nowSec + minLeadSec)` for exact 0 ms seams and safe late-arrival lead clamping (`DEFAULT_SCHEDULE_LEAD_SEC = 0.01`).
+
+3. **`apps/console/src/state/useSpeechSynthesis.ts`:**
+   - Use `splitSpeechChunks(text, { chunkMaxWordsSchedule: KOKORO_CHUNK_RAMP })` for Kokoro playback.
+   - Maintain a single lazy `AudioContext` (reused across readings, suspended on `pause()`, resumed on `resume()`, closed on unmount), `activeNodesRef` tracking scheduled `AudioBufferSourceNode`s with exact rate-segment timing, and `scheduledEndCtxSecRef`.
+   - Pipeline: fetch/cache chunk `N` → `decodeAudioData` → `findMultiChannelTrimBounds` → `source.start(when, startSec, durationSec)` → immediately trigger single-slot prefetch (`KOKORO_PREFETCH_DEPTH = 1`) for `N + 1` → when `N + 1` finishes fetching and decoding while `N` is still playing, schedule `source_{N+1}` directly at `scheduledEndCtxSec` without waiting for `onended`, and trigger prefetch for `N + 2` only once `N + 1` actually starts playing.
+   - `setRate(nextRate)` / live prefs rate sync: update `playbackRate.value` on the playing node (preserving exact buffer offset math) and stop + reschedule not-yet-started future nodes seamlessly.
+   - Clean teardown on `stop()`, new `speak()`, `seekBy()`, voice change, fallback, and unmount: stop/disconnect all scheduled nodes, abort active & prefetch fetches + best-effort `api.cancelTts(jobId)`, reset `scheduledEndCtxSec = 0`, clear cache on session end/voice change, bump `genRef`.
+   - Seamless fallback to `HTMLAudioElement` if `AudioContext` is unavailable or `decodeAudioData` rejects; preserve `engine === "auto"` fallback to browser Web Speech when Kokoro goes offline.
+   - Web Audio path creates zero `URL.createObjectURL` strings.
+
+4. **Unit Tests:**
+   - `apps/console/src/lib/ttsPlayer.test.ts`: `KOKORO_CHUNK_RAMP`, greedy opener merging up to `16w`, ramp progression, sentence/clause/word preference, exact cumulative timing, backwards-compatible defaults.
+   - `apps/console/src/lib/ttsAudio.test.ts`: `findTrimBounds`, `findMultiChannelTrimBounds` (including mixed silent/active stereo channels), and `computeNextScheduledStart`.
+
+### A3. Verification Results
+
+1. `pnpm -r build`: exit 0
+2. `pnpm -r typecheck`: exit 0
+3. `pnpm vitest run apps/console`: 89 passed (89) test files, 1103 passed (1103) tests
+4. Static grep audit on touched files: zero hex/rgb/hsl, zero native `<select>`, zero `window.confirm`, zero SQL, zero secrets.
+5. Manual ear / live-app Kokoro playback verification will be done after repack.

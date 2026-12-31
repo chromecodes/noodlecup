@@ -39,10 +39,22 @@ export const BASE_WPM = 150;
 export const MAX_CHUNK_WORDS = 42;
 /** Smaller opening chunk target for Kokoro so time-to-first-audio drops while chunk 1 prefetches. */
 export const KOKORO_FIRST_CHUNK_WORDS = 16;
+/**
+ * Progressive Kokoro chunk word-cap schedule (chunk 0 <= 16w, chunk 1 <= 20w,
+ * chunk 2 <= 30w, chunk 3+ <= 42w). Eliminates the 16w -> 42w synthesis cliff
+ * while keeping time-to-first-audio fast.
+ */
+export const KOKORO_CHUNK_RAMP = [16, 20, 30, 42] as const;
 
 export interface SplitSpeechChunksOptions {
   /** Optional smaller word budget applied only to chunk 0 (prefers sentence, then clause, then word boundary). */
   firstChunkMaxWords?: number;
+  /**
+   * Optional progressive per-chunk word-cap schedule (last value repeats for
+   * all later chunks). Packs greedily across short sentences up to each cap so
+   * tiny openers merge naturally instead of starving chunk 1.
+   */
+  chunkMaxWordsSchedule?: readonly number[];
 }
 
 const SECONDS_PER_WORD = 60 / BASE_WPM;
@@ -195,60 +207,188 @@ function appendWithinBudget(pieces: string[], text: string, maxWords: number): v
   }
 }
 
+interface ScheduledClauseUnit {
+  text: string;
+  sepBefore: string;
+  words: number;
+}
+
+/** Split a sentence into clauses while retaining the separator preceding each clause. */
+function splitClausesWithSep(sentence: string): ScheduledClauseUnit[] {
+  const parts = sentence.split(/([,;:]\s+|\s+[—–]\s+)/);
+  const units: ScheduledClauseUnit[] = [];
+  let pendingSep = "";
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (i % 2 === 1) {
+      pendingSep = part;
+      continue;
+    }
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    units.push({
+      text: trimmed,
+      sepBefore: units.length === 0 ? "" : pendingSep,
+      words: countWords(trimmed),
+    });
+    pendingSep = "";
+  }
+  return units;
+}
+
+function normalizeWordCapSchedule(raw: readonly number[] | undefined): number[] | null {
+  if (!raw || raw.length === 0) return null;
+  const normalized: number[] = [];
+  for (const cap of raw) {
+    if (typeof cap === "number" && Number.isFinite(cap) && cap > 0) {
+      normalized.push(Math.max(1, Math.floor(cap)));
+    }
+  }
+  return normalized.length > 0 ? normalized : null;
+}
+
+/**
+ * Greedily pack sentences (falling back to clauses, then hard word splits)
+ * up to each chunk's scheduled word cap.
+ */
+function packSentencesWithSchedule(sentences: string[], schedule: readonly number[]): string[] {
+  const pieces: string[] = [];
+  let current = "";
+  let currentWords = 0;
+
+  const budgetAt = (index: number) => schedule[Math.min(index, schedule.length - 1)]!;
+  const flush = () => {
+    if (current.length > 0) {
+      pieces.push(current);
+      current = "";
+      currentWords = 0;
+    }
+  };
+  const appendUnit = (unitText: string, sep: string, words: number) => {
+    if (current.length === 0) {
+      current = unitText;
+      currentWords = words;
+    } else {
+      current = `${current}${sep}${unitText}`;
+      currentWords += words;
+    }
+  };
+
+  for (const sentence of sentences) {
+    const sentenceWords = countWords(sentence);
+    const budget = budgetAt(pieces.length);
+
+    if (currentWords + sentenceWords <= budget) {
+      appendUnit(sentence, " ", sentenceWords);
+      continue;
+    }
+
+    if (currentWords > 0 && sentenceWords <= budgetAt(pieces.length + 1)) {
+      flush();
+      appendUnit(sentence, " ", sentenceWords);
+      continue;
+    }
+
+    const clauses = splitClausesWithSep(sentence);
+    for (let c = 0; c < clauses.length; c += 1) {
+      const clause = clauses[c]!;
+      const clauseBudget = budgetAt(pieces.length);
+      const sep = c === 0 ? " " : clause.sepBefore;
+
+      if (currentWords + clause.words <= clauseBudget) {
+        appendUnit(clause.text, sep, clause.words);
+        continue;
+      }
+
+      if (currentWords > 0) flush();
+
+      const freshBudget = budgetAt(pieces.length);
+      if (clause.words <= freshBudget) {
+        appendUnit(clause.text, "", clause.words);
+        continue;
+      }
+
+      const words = clause.text.split(" ").filter((w) => w.length > 0);
+      let cursor = 0;
+      while (cursor < words.length) {
+        const sliceBudget = budgetAt(pieces.length);
+        const remaining = words.length - cursor;
+        if (remaining <= sliceBudget) {
+          appendUnit(words.slice(cursor).join(" "), "", remaining);
+          cursor = words.length;
+        } else {
+          pieces.push(words.slice(cursor, cursor + sliceBudget).join(" "));
+          cursor += sliceBudget;
+        }
+      }
+    }
+  }
+
+  flush();
+  return pieces;
+}
+
 /**
  * Chunk cleaned speech text into natural sentence/clause pieces with
  * base-rate (1x) timing, ready for chunk-by-chunk playback and real seeking.
  * Every chunk stays within {@link MAX_CHUNK_WORDS} words (hard word-split as
- * a last resort for delimiter-free run-ons). When `options.firstChunkMaxWords`
- * is provided, chunk 0 uses that smaller budget while subsequent chunks keep
- * {@link MAX_CHUNK_WORDS} so playback starts quickly without over-fragmenting.
+ * a last resort for delimiter-free run-ons). When `options.chunkMaxWordsSchedule`
+ * is provided, sentences pack greedily up to each chunk's cap (last value
+ * repeats). When only `options.firstChunkMaxWords` is provided, chunk 0 uses
+ * that smaller budget while subsequent chunks keep {@link MAX_CHUNK_WORDS}.
  */
 export function splitSpeechChunks(text: string, options?: SplitSpeechChunksOptions): SpeechChunk[] {
   const cleaned = (text ?? "").replace(/\s+/g, " ").trim();
   if (!cleaned) return [];
-  const rawFirstMax = options?.firstChunkMaxWords;
-  const firstMaxWords =
-    typeof rawFirstMax === "number" && Number.isFinite(rawFirstMax) && rawFirstMax > 0
-      ? Math.max(1, Math.floor(rawFirstMax))
-      : MAX_CHUNK_WORDS;
-
   const sentences = splitSentences(cleaned);
-  const pieces: string[] = [];
+  const schedule = normalizeWordCapSchedule(options?.chunkMaxWordsSchedule);
 
-  for (let s = 0; s < sentences.length; s += 1) {
-    const sentence = sentences[s]!;
-    if (pieces.length === 0 && firstMaxWords < MAX_CHUNK_WORDS) {
-      if (countWords(sentence) <= firstMaxWords) {
-        pieces.push(sentence);
+  let pieces: string[];
+  if (schedule) {
+    pieces = packSentencesWithSchedule(sentences, schedule);
+  } else {
+    const rawFirstMax = options?.firstChunkMaxWords;
+    const firstMaxWords =
+      typeof rawFirstMax === "number" && Number.isFinite(rawFirstMax) && rawFirstMax > 0
+        ? Math.max(1, Math.floor(rawFirstMax))
+        : MAX_CHUNK_WORDS;
+
+    pieces = [];
+    for (let s = 0; s < sentences.length; s += 1) {
+      const sentence = sentences[s]!;
+      if (pieces.length === 0 && firstMaxWords < MAX_CHUNK_WORDS) {
+        if (countWords(sentence) <= firstMaxWords) {
+          pieces.push(sentence);
+          continue;
+        }
+        const clauses = splitClauses(sentence, firstMaxWords);
+        const firstClause = clauses[0]!;
+        const firstClauseWords = firstClause.split(" ");
+        if (firstClauseWords.length <= firstMaxWords) {
+          pieces.push(firstClause);
+          const remainder = clauses.slice(1).join(", ");
+          if (remainder) {
+            for (const clause of splitClauses(remainder, MAX_CHUNK_WORDS)) {
+              appendWithinBudget(pieces, clause, MAX_CHUNK_WORDS);
+            }
+          }
+        } else {
+          pieces.push(firstClauseWords.slice(0, firstMaxWords).join(" "));
+          const restOfFirst = firstClauseWords.slice(firstMaxWords).join(" ");
+          const tailClauses = clauses.slice(1);
+          const combinedRemainder = [restOfFirst, ...tailClauses].filter((p) => p.length > 0).join(", ");
+          if (combinedRemainder) {
+            for (const clause of splitClauses(combinedRemainder, MAX_CHUNK_WORDS)) {
+              appendWithinBudget(pieces, clause, MAX_CHUNK_WORDS);
+            }
+          }
+        }
         continue;
       }
-      const clauses = splitClauses(sentence, firstMaxWords);
-      const firstClause = clauses[0]!;
-      const firstClauseWords = firstClause.split(" ");
-      if (firstClauseWords.length <= firstMaxWords) {
-        pieces.push(firstClause);
-        const remainder = clauses.slice(1).join(", ");
-        if (remainder) {
-          for (const clause of splitClauses(remainder, MAX_CHUNK_WORDS)) {
-            appendWithinBudget(pieces, clause, MAX_CHUNK_WORDS);
-          }
-        }
-      } else {
-        pieces.push(firstClauseWords.slice(0, firstMaxWords).join(" "));
-        const restOfFirst = firstClauseWords.slice(firstMaxWords).join(" ");
-        const tailClauses = clauses.slice(1);
-        const combinedRemainder = [restOfFirst, ...tailClauses].filter((p) => p.length > 0).join(", ");
-        if (combinedRemainder) {
-          for (const clause of splitClauses(combinedRemainder, MAX_CHUNK_WORDS)) {
-            appendWithinBudget(pieces, clause, MAX_CHUNK_WORDS);
-          }
-        }
-      }
-      continue;
-    }
 
-    for (const clause of splitClauses(sentence, MAX_CHUNK_WORDS)) {
-      appendWithinBudget(pieces, clause, MAX_CHUNK_WORDS);
+      for (const clause of splitClauses(sentence, MAX_CHUNK_WORDS)) {
+        appendWithinBudget(pieces, clause, MAX_CHUNK_WORDS);
+      }
     }
   }
 

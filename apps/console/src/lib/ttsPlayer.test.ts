@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BASE_WPM,
+  KOKORO_CHUNK_RAMP,
   KOKORO_FIRST_CHUNK_WORDS,
   MAX_CHUNK_WORDS,
   TTS_ENGINES,
@@ -258,6 +259,81 @@ describe("splitSpeechChunks", () => {
     const chunks = splitSpeechChunks(`${words}.`);
     expect(chunks).toHaveLength(1);
     expect(chunks[0]?.text).toBe(`${words}.`);
+  });
+
+  it("exports KOKORO_CHUNK_RAMP as [16, 20, 30, 42]", () => {
+    expect([...KOKORO_CHUNK_RAMP]).toEqual([16, 20, 30, 42]);
+  });
+
+  it("greedily merges tiny opening sentences up to 16w under chunkMaxWordsSchedule", () => {
+    const chunks = splitSpeechChunks(
+      "Sure! Here is the fix. It trims dead WAV silence and schedules chunks directly.",
+      { chunkMaxWordsSchedule: KOKORO_CHUNK_RAMP },
+    );
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]?.text).toBe(
+      "Sure! Here is the fix. It trims dead WAV silence and schedules chunks directly.",
+    );
+    expect(chunks[0]!.text.split(" ").length).toBeLessThanOrEqual(16);
+  });
+
+  it("ramps chunk budgets progressively across short sentences (16 -> 20 -> 30 -> 42)", () => {
+    // 30 sentences of 5 words each = 150 words total.
+    const sentences = Array.from({ length: 30 }, (_, s) =>
+      Array.from({ length: 5 }, (_, w) => `s${s}w${w}`).join(" ") + ".",
+    ).join(" ");
+    const chunks = splitSpeechChunks(sentences, {
+      chunkMaxWordsSchedule: KOKORO_CHUNK_RAMP,
+    });
+    // Expected greedy packing: 15 (3x5 <= 16), 20 (4x5 <= 20), 30 (6x5 <= 30), 40 (8x5 <= 42), 40 (8x5 <= 42), 5 (1x5 <= 42)
+    expect(chunks.map((c) => c.text.split(" ").length)).toEqual([15, 20, 30, 40, 40, 5]);
+  });
+
+  it("prefers sentence boundaries over splitting a sentence that fits the next budget", () => {
+    const s0 = Array.from({ length: 12 }, (_, i) => `a${i}`).join(" ") + ".";
+    const s1 = Array.from({ length: 13 }, (_, i) => `b${i}`).join(" ") + ".";
+    const chunks = splitSpeechChunks(`${s0} ${s1}`, {
+      chunkMaxWordsSchedule: KOKORO_CHUNK_RAMP,
+    });
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]?.text).toBe(s0);
+    expect(chunks[1]?.text).toBe(s1);
+  });
+
+  it("falls back to clause boundaries and merges first clause onto a tiny opener", () => {
+    const clauseA = Array.from({ length: 10 }, (_, i) => `a${i}`).join(" ");
+    const clauseB = Array.from({ length: 14 }, (_, i) => `b${i}`).join(" ");
+    const chunks = splitSpeechChunks(`Sure! ${clauseA}, ${clauseB}.`, {
+      chunkMaxWordsSchedule: KOKORO_CHUNK_RAMP,
+    });
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]?.text).toBe(`Sure! ${clauseA}`);
+    expect(chunks[1]?.text).toBe(`${clauseB}.`);
+  });
+
+  it("hard word-splits delimiter-free run-ons along the progressive schedule", () => {
+    const words = Array.from({ length: 100 }, (_, i) => `r${i}`);
+    const chunks = splitSpeechChunks(`${words.join(" ")}.`, {
+      chunkMaxWordsSchedule: KOKORO_CHUNK_RAMP,
+    });
+    expect(chunks.map((c) => c.text.split(" ").length)).toEqual([16, 20, 30, 34]);
+  });
+
+  it("preserves exact cumulative startSec and durationSec under chunkMaxWordsSchedule", () => {
+    const text = Array.from({ length: 24 }, (_, s) =>
+      Array.from({ length: 6 }, (_, w) => `m${s}_${w}`).join(" ") + ".",
+    ).join(" ");
+    const chunks = splitSpeechChunks(text, {
+      chunkMaxWordsSchedule: KOKORO_CHUNK_RAMP,
+    });
+    let expectedStart = 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i]!;
+      expect(chunk.index).toBe(i);
+      expect(chunk.startSec).toBeCloseTo(expectedStart);
+      expectedStart += chunk.durationSec;
+    }
+    expect(expectedStart).toBeCloseTo((24 * 6 * 60) / BASE_WPM);
   });
 });
 
