@@ -39,4 +39,10 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- In-app pairing QR scanner (getUserMedia). Capacitor's BridgeWebChromeClient
+         forwards the Android runtime CAMERA request for VIDEO_CAPTURE resources. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Camera is optional: the app stays installable and pairable via paste/PIN
+         or the photo fallback on camera-less devices. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 </manifest>
