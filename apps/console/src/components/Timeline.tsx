@@ -1128,7 +1128,7 @@ export function Timeline({
           </button>
         ) : null}
       </div>
-      {speech.activeKey !== null ? <TtsPlayer speech={speech} /> : null}
+      {speech.activeKey !== null || speech.error !== null ? <TtsPlayer speech={speech} /> : null}
     </>
   );
 }

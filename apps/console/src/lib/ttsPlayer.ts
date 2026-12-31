@@ -8,6 +8,8 @@
 
 export type TtsUiMode = "classic" | "compact";
 export type TtsPosition = "bottom-center" | "bottom-right" | "bottom-left" | "top-right";
+export type TtsEngine = "auto" | "kokoro" | "browser";
+export type EffectiveTtsEngine = "kokoro" | "browser" | "none";
 
 /** Playback speeds offered by the player's speed control. */
 export const TTS_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const;
@@ -15,6 +17,7 @@ export type TtsSpeed = (typeof TTS_SPEEDS)[number];
 
 export const TTS_POSITIONS: readonly TtsPosition[] = ["bottom-center", "bottom-right", "bottom-left", "top-right"];
 export const TTS_UI_MODES: readonly TtsUiMode[] = ["classic", "compact"];
+export const TTS_ENGINES: readonly TtsEngine[] = ["auto", "kokoro", "browser"];
 
 export interface TtsPrefs {
   version: 1;
@@ -23,6 +26,8 @@ export interface TtsPrefs {
   defaultRate: number;
   position: TtsPosition;
   uiMode: TtsUiMode;
+  engine: TtsEngine;
+  kokoroVoice: string | null;
 }
 
 export const TTS_PREFS_KEY = "noodlecup:tts-prefs";
@@ -36,7 +41,31 @@ export const MAX_CHUNK_WORDS = 42;
 const SECONDS_PER_WORD = 60 / BASE_WPM;
 
 export function defaultTtsPrefs(): TtsPrefs {
-  return { version: 1, autoStart: false, voiceUri: null, defaultRate: 1, position: "bottom-center", uiMode: "classic" };
+  return {
+    version: 1,
+    autoStart: false,
+    voiceUri: null,
+    defaultRate: 1,
+    position: "bottom-center",
+    uiMode: "classic",
+    engine: "auto",
+    kokoroVoice: null,
+  };
+}
+
+function isEngine(value: unknown): value is TtsEngine {
+  return typeof value === "string" && (TTS_ENGINES as readonly string[]).includes(value);
+}
+
+/** Resolve which TTS engine should handle playback given prefs and live availability. */
+export function resolveEffectiveTtsEngine(
+  prefs: Pick<TtsPrefs, "engine">,
+  kokoroReady: boolean,
+  browserSupported: boolean,
+): EffectiveTtsEngine {
+  if (prefs.engine === "kokoro") return kokoroReady ? "kokoro" : "none";
+  if (prefs.engine === "browser") return browserSupported ? "browser" : "none";
+  return kokoroReady ? "kokoro" : browserSupported ? "browser" : "none";
 }
 
 function isPosition(value: unknown): value is TtsPosition {
@@ -74,6 +103,10 @@ export function parseTtsPrefs(raw: string): TtsPrefs {
     defaultRate: isRate(record.defaultRate) ? record.defaultRate : fallback.defaultRate,
     position: isPosition(record.position) ? record.position : fallback.position,
     uiMode: isUiMode(record.uiMode) ? record.uiMode : fallback.uiMode,
+    engine: isEngine(record.engine) ? record.engine : fallback.engine,
+    kokoroVoice: typeof record.kokoroVoice === "string" && record.kokoroVoice.trim().length > 0
+      ? record.kokoroVoice.trim()
+      : null,
   };
 }
 

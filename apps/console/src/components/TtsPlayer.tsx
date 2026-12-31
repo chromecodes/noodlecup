@@ -1,4 +1,4 @@
-import { Pause, Play, RotateCcw, RotateCw, Settings2, X } from "lucide-react";
+import { Loader2, Pause, Play, RotateCcw, RotateCw, Settings2, X } from "lucide-react";
 import { cn } from "../lib/cn.js";
 import { TTS_SPEEDS, formatPlayerTime, type TtsPosition } from "../lib/ttsPlayer.js";
 import type { SpeechSynthesisState } from "../state/useSpeechSynthesis.js";
@@ -25,12 +25,32 @@ const divider = "h-4 w-px shrink-0 bg-[var(--border-hairline)]";
  * close — positioned per `prefs.position`.
  */
 export function TtsPlayer({ speech }: { speech: SpeechSynthesisState }) {
-  if (speech.activeKey === null) return null;
+  if (speech.activeKey === null && !speech.error) return null;
   const { prefs } = speech;
   const compact = prefs.uiMode === "compact";
   const paused = speech.paused;
   const nextSpeed = TTS_SPEEDS.find((s) => s > speech.rate) ?? TTS_SPEEDS[0];
   const title = speech.title ?? "Current thread";
+
+  if (speech.activeKey === null && speech.error) {
+    return (
+      <div
+        role="alert"
+        aria-label="Text-to-speech error"
+        className={cn(
+          "fixed z-40 flex items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--popover)] px-3 py-1.5 text-xs text-[var(--destructive-text)] shadow-xl",
+          POSITION_CLASSES[prefs.position] ?? POSITION_CLASSES["bottom-center"],
+        )}
+      >
+        <span className="max-w-[280px] truncate" title={speech.error}>
+          {speech.error}
+        </span>
+        <button type="button" className={iconBtn} aria-label="Dismiss error" title="Dismiss error" onClick={speech.stop}>
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div
@@ -44,11 +64,17 @@ export function TtsPlayer({ speech }: { speech: SpeechSynthesisState }) {
       <Button
         variant="default"
         size="icon-sm"
-        aria-label={paused ? "Play" : "Pause"}
-        title={paused ? "Play" : "Pause"}
+        aria-label={speech.synthesizing ? "Synthesizing audio" : paused ? "Play" : "Pause"}
+        title={speech.synthesizing ? "Synthesizing audio" : paused ? "Play" : "Pause"}
         onClick={speech.togglePause}
       >
-        {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+        {speech.synthesizing ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : paused ? (
+          <Play className="h-3.5 w-3.5" />
+        ) : (
+          <Pause className="h-3.5 w-3.5" />
+        )}
       </Button>
 
       {!compact ? (
@@ -116,8 +142,17 @@ export function TtsPlayer({ speech }: { speech: SpeechSynthesisState }) {
             >
               <Settings2 className="h-3.5 w-3.5" />
             </PopoverTrigger>
-            <PopoverContent side="top" align="end" sideOffset={10} className="w-[290px]">
-              <TtsSettingsSection prefs={speech.prefs} voices={speech.voices} onChange={speech.updatePrefs} />
+            <PopoverContent side="top" align="end" sideOffset={10} className="w-[310px]">
+              <TtsSettingsSection
+                prefs={speech.prefs}
+                voices={speech.voices}
+                kokoroStatus={speech.kokoroStatus}
+                kokoroBusy={speech.kokoroBusy}
+                onRefreshKokoro={() => void speech.refreshKokoro()}
+                onStartKokoro={() => void speech.startKokoro()}
+                onStopKokoro={() => void speech.stopKokoro()}
+                onChange={speech.updatePrefs}
+              />
             </PopoverContent>
           </Popover>
           <span className={divider} />

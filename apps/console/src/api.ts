@@ -425,7 +425,60 @@ export interface CalendarEventsResponse {
   window: { fromMs: number | null; toMs: number | null };
 }
 
+export interface TtsEngineStatus {
+  engine: "kokoro";
+  available: boolean;
+  ready: boolean;
+  installed: boolean;
+  starting: boolean;
+  managed: boolean;
+  url: string;
+  voices: string[];
+  defaultVoice: string | null;
+  error: string | null;
+}
+
+export interface TtsSynthesizeRequest {
+  text: string;
+  voice?: string;
+  speed?: number;
+  jobId?: string;
+  signal?: AbortSignal;
+}
+
 export const api = {
+  // ---- Local Kokoro TTS daemon proxy (docs/local-kokoro-tts-blueprint.md) ----
+  ttsStatus: () => req<TtsEngineStatus>("GET", "/api/tts/status"),
+  synthesizeTts: async (input: TtsSynthesizeRequest): Promise<Blob> => {
+    const headers: Record<string, string> = {
+      ...getNativeAuthHeaders(),
+      "content-type": "application/json",
+    };
+    const body: Record<string, unknown> = { text: input.text };
+    if (input.voice) body.voice = input.voice;
+    if (typeof input.speed === "number") body.speed = input.speed;
+    if (input.jobId) body.jobId = input.jobId;
+    const res = await fetch(resolveApiUrl("/api/tts/synthesize"), {
+      method: "POST",
+      credentials: "same-origin",
+      headers,
+      body: JSON.stringify(body),
+      signal: input.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      let json: Record<string, unknown> | null = null;
+      try { json = JSON.parse(text) as Record<string, unknown>; } catch { /* not json */ }
+      maybeNotifyUnauthorized(res.status, "/api/tts/synthesize");
+      throw new ApiError(res.status, "POST /api/tts/synthesize", text, json);
+    }
+    return res.blob();
+  },
+  cancelTts: (jobId: string) =>
+    req<{ cancelled: boolean }>("DELETE", `/api/tts/synthesize?job_id=${encodeURIComponent(jobId)}`),
+  startTtsDaemon: () => req<TtsEngineStatus>("POST", "/api/tts/start", {}),
+  stopTtsDaemon: () => req<{ stopped: boolean; status: TtsEngineStatus }>("POST", "/api/tts/stop", {}),
+
   harnesses: () => req<HarnessInfo[]>("GET", "/api/harnesses"),
   harnessVersions: () => optionalReq<HarnessVersionInfo[]>("GET", "/api/harnesses/versions"),
   updateHarness: (harnessId: string) =>
