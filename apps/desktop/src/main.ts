@@ -29,6 +29,11 @@ app.commandLine.appendSwitch("remote-debugging-port", "0");
 // Playwright/connectOverCDP websocket clients are rejected by Chromium unless
 // their origin is allowed; the listener itself is loopback-only.
 app.commandLine.appendSwitch("remote-allow-origins", "*");
+// On Linux Electron, Chromium disables the speech-dispatcher bridge unless
+// explicitly enabled before app.whenReady().
+if (process.platform === "linux") {
+  app.commandLine.appendSwitch("enable-speech-dispatcher");
+}
 
 let mainWindow: BrowserWindow | null = null;
 let browserHost: BrowserHost | null = null;

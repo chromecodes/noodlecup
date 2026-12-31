@@ -1,22 +1,44 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, api, type TtsEngineStatus } from "../api.js";
 import { speechText } from "../lib/speechText.js";
 import {
   chunkIndexForTime,
   estimateDurationSec,
   readTtsPrefs,
+  resolveEffectiveTtsEngine,
   splitSpeechChunks,
   writeTtsPrefs,
   TTS_PREFS_CHANGED_EVENT,
+  type EffectiveTtsEngine,
   type SpeechChunk,
   type TtsPrefs,
 } from "../lib/ttsPlayer.js";
+
+export interface KokoroTtsStatusState {
+  status: TtsEngineStatus | null;
+  loading: boolean;
+  busy: boolean;
+  refresh: () => Promise<TtsEngineStatus | null>;
+  start: () => Promise<TtsEngineStatus | null>;
+  stop: () => Promise<TtsEngineStatus | null>;
+}
 
 export interface SpeechSynthesisState {
   supported: boolean;
   activeKey: string | null;
   speaking: boolean;
+  /** True while Kokoro is synthesizing the current audio chunk. */
+  synthesizing: boolean;
   /** True while the current reading is paused mid-playback. */
   paused: boolean;
+  /** Honest inline error message from the active TTS engine, if any. */
+  error: string | null;
+  /** Engine currently active (or selected fallback) for playback. */
+  activeEngine: EffectiveTtsEngine;
+  /** Live Kokoro daemon status from `/api/tts/status`. */
+  kokoroStatus: TtsEngineStatus | null;
+  /** True while a Kokoro start/stop action is in flight. */
+  kokoroBusy: boolean;
   /** Live playback rate (mirrors `prefs.defaultRate`). */
   rate: number;
   /** Real seconds elapsed so far at the current rate. */
@@ -39,11 +61,154 @@ export interface SpeechSynthesisState {
   seekBy: (deltaSec: number) => void;
   setRate: (nextRate: number) => void;
   updatePrefs: (patch: Partial<TtsPrefs>) => void;
+  refreshKokoro: () => Promise<TtsEngineStatus | null>;
+  startKokoro: () => Promise<TtsEngineStatus | null>;
+  stopKokoro: () => Promise<TtsEngineStatus | null>;
 }
 
 function synth(): SpeechSynthesis | null {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
   return window.speechSynthesis;
+}
+
+function makeJobId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `tts-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isOfflineKokoroError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return err.status === 503 || err.status === 404 || err.json?.code === "kokoro_offline";
+  }
+  return err instanceof TypeError;
+}
+
+function formatTtsError(err: unknown): string {
+  if (err instanceof ApiError) {
+    const serverMsg = typeof err.json?.error === "string" ? err.json.error.trim() : "";
+    if (serverMsg) return serverMsg;
+    return `TTS request failed (HTTP ${err.status})`;
+  }
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  return "TTS playback failed";
+}
+
+const TTS_STATUS_CHANGED_EVENT = "noodlecup:tts-status-changed";
+
+function emitKokoroStatusChanged(next: TtsEngineStatus): void {
+  if (typeof window === "undefined" || typeof window.dispatchEvent !== "function") return;
+  try {
+    window.dispatchEvent(new CustomEvent<TtsEngineStatus>(TTS_STATUS_CHANGED_EVENT, { detail: next }));
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Shared hook to probe and optionally start/stop the local Kokoro TTS daemon.
+ * Performs one initial fetch and only polls briefly while `starting === true`.
+ */
+export function useKokoroTtsStatus(): KokoroTtsStatusState {
+  const [status, setStatus] = useState<TtsEngineStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onExternal = (e: Event) => {
+      const detail = (e as CustomEvent<TtsEngineStatus | undefined>).detail;
+      if (detail && typeof detail === "object" && mountedRef.current) {
+        setStatus(detail);
+        setLoading(false);
+      }
+    };
+    window.addEventListener(TTS_STATUS_CHANGED_EVENT, onExternal);
+    return () => window.removeEventListener(TTS_STATUS_CHANGED_EVENT, onExternal);
+  }, []);
+
+  const refresh = useCallback(async (): Promise<TtsEngineStatus | null> => {
+    try {
+      const next = await api.ttsStatus();
+      if (mountedRef.current) setStatus(next);
+      emitKokoroStatusChanged(next);
+      return next;
+    } catch {
+      if (mountedRef.current) {
+        setStatus((prev) =>
+          prev
+            ? { ...prev, available: false, ready: false, starting: false }
+            : null,
+        );
+      }
+      return null;
+    } finally {
+      if (mountedRef.current) setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!status?.starting || typeof window === "undefined") return;
+    const id = window.setInterval(() => {
+      void refresh();
+    }, 1500);
+    return () => window.clearInterval(id);
+  }, [status?.starting, refresh]);
+
+  const start = useCallback(async (): Promise<TtsEngineStatus | null> => {
+    setBusy(true);
+    try {
+      const next = await api.startTtsDaemon();
+      if (mountedRef.current) setStatus(next);
+      emitKokoroStatusChanged(next);
+      return next;
+    } catch (err) {
+      if (err instanceof ApiError && err.json?.status && typeof err.json.status === "object") {
+        const fallbackStatus = err.json.status as TtsEngineStatus;
+        if (mountedRef.current) setStatus(fallbackStatus);
+        emitKokoroStatusChanged(fallbackStatus);
+        return fallbackStatus;
+      }
+      if (mountedRef.current) {
+        setStatus((prev) => (prev ? { ...prev, error: formatTtsError(err) } : null));
+      }
+      return null;
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  }, []);
+
+  const stop = useCallback(async (): Promise<TtsEngineStatus | null> => {
+    setBusy(true);
+    try {
+      const res = await api.stopTtsDaemon();
+      if (mountedRef.current) setStatus(res.status);
+      emitKokoroStatusChanged(res.status);
+      return res.status;
+    } catch (err) {
+      if (mountedRef.current) {
+        setStatus((prev) => (prev ? { ...prev, error: formatTtsError(err) } : null));
+      }
+      return null;
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  }, []);
+
+  return { status, loading, busy, refresh, start, stop };
 }
 
 /** Load browser voices, keeping the list fresh via the `voiceschanged` event. */
@@ -85,22 +250,30 @@ export function useTtsPrefs(): [TtsPrefs, (patch: Partial<TtsPrefs>) => void] {
 }
 
 /**
- * Web Speech Synthesis hook: one message at a time, played chunk-by-chunk
- * (sentence/clause sized) so the floating player can offer real ±15s
- * seeking, pause/resume, a live timer and playback speed — backward
- * compatible with the original play/stop toggle API.
+ * Dual-engine TTS playback hook supporting local Kokoro-82M daemon audio
+ * (via `/api/tts/synthesize` + `HTMLAudioElement`) and browser Web Speech
+ * Synthesis, chunk-by-chunk for real ±15s seeking, pause/resume, live timer,
+ * and playback speed control.
  */
 export function useSpeechSynthesis(): SpeechSynthesisState {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
+  const [synthesizing, setSynthesizing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
+  const [activeEngineState, setActiveEngineState] = useState<EffectiveTtsEngine>("none");
+
   const [prefs, updatePrefs] = useTtsPrefs();
   const voices = useSpeechVoices();
+  const kokoro = useKokoroTtsStatus();
   const [rate, setRateState] = useState(prefs.defaultRate);
 
-  const supported = typeof window !== "undefined" && "speechSynthesis" in window;
+  const browserSupported = typeof window !== "undefined" && "speechSynthesis" in window;
+  const kokoroReady = kokoro.status?.ready === true;
+  const supported = kokoroReady || browserSupported;
+  const resolvedEngine = resolveEffectiveTtsEngine(prefs, kokoroReady, browserSupported);
 
   const keyRef = useRef<string | null>(null);
   keyRef.current = activeKey;
@@ -109,52 +282,122 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
   const rateRef = useRef(rate);
   rateRef.current = rate;
   const voiceUriRef = useRef<string | null>(prefs.voiceUri);
+  const kokoroVoiceRef = useRef<string | null>(prefs.kokoroVoice);
+  const kokoroReadyRef = useRef(kokoroReady);
+  kokoroReadyRef.current = kokoroReady;
+  const activeEngineRef = useRef<EffectiveTtsEngine>("none");
   const pausedRef = useRef(false);
   const elapsedRef = useRef(0);
-  /** Real seconds accumulated before the current chunk started. */
   const offsetRef = useRef(0);
-  /** performance.now() timestamp of the current chunk's start. */
   const chunkStartRef = useRef(0);
   const chunkIndexRef = useRef(-1);
   const chunksRef = useRef<SpeechChunk[]>([]);
-  /** Playback generation: stale utterance callbacks from cancelled sessions are ignored. */
   const genRef = useRef(0);
   const voicesRef = useRef(voices);
   voicesRef.current = voices;
 
-  const finishSession = useCallback(() => {
-    keyRef.current = null;
-    setActiveKey(null);
-    setPaused(false);
-    pausedRef.current = false;
-    setTitle(null);
-    setElapsedSec(0);
-    elapsedRef.current = 0;
-    setDurationSec(0);
-    chunksRef.current = [];
-    chunkIndexRef.current = -1;
+  // Kokoro HTMLAudioElement & cancellation refs
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const blobUrlRef = useRef<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const jobIdRef = useRef<string | null>(null);
+  const chunkSynthRateRef = useRef(1);
+
+  const revokeBlobUrl = useCallback(() => {
+    if (blobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(blobUrlRef.current);
+      } catch {
+        /* noop */
+      }
+      blobUrlRef.current = null;
+    }
   }, []);
+
+  const cancelKokoroInFlight = useCallback(
+    (sendRemoteCancel: boolean) => {
+      const controller = abortRef.current;
+      abortRef.current = null;
+      if (controller) {
+        try {
+          controller.abort();
+        } catch {
+          /* noop */
+        }
+      }
+      const jobId = jobIdRef.current;
+      jobIdRef.current = null;
+      if (sendRemoteCancel && jobId) {
+        void api.cancelTts(jobId).catch(() => {});
+      }
+      const audio = audioRef.current;
+      if (audio) {
+        try {
+          audio.onended = null;
+          audio.onerror = null;
+          audio.onloadedmetadata = null;
+          audio.pause();
+          audio.removeAttribute("src");
+          audio.load();
+        } catch {
+          /* noop */
+        }
+      }
+      revokeBlobUrl();
+      setSynthesizing(false);
+    },
+    [revokeBlobUrl],
+  );
+
+  const cancelAllEngines = useCallback(
+    (sendRemoteCancel: boolean) => {
+      cancelKokoroInFlight(sendRemoteCancel);
+      try {
+        synth()?.cancel();
+      } catch {
+        /* noop */
+      }
+    },
+    [cancelKokoroInFlight],
+  );
+
+  const finishSession = useCallback(
+    (preserveError = false) => {
+      keyRef.current = null;
+      activeEngineRef.current = "none";
+      setActiveEngineState("none");
+      setActiveKey(null);
+      setPaused(false);
+      pausedRef.current = false;
+      setSynthesizing(false);
+      setTitle(null);
+      setElapsedSec(0);
+      elapsedRef.current = 0;
+      setDurationSec(0);
+      chunksRef.current = [];
+      chunkIndexRef.current = -1;
+      if (!preserveError) setError(null);
+    },
+    [],
+  );
 
   const stop = useCallback(() => {
     genRef.current += 1;
-    try {
-      synth()?.cancel();
-    } catch {
-      /* noop */
-    }
-    finishSession();
-  }, [finishSession]);
+    cancelAllEngines(true);
+    finishSession(false);
+  }, [cancelAllEngines, finishSession]);
 
-  // Indirection lets the chunk-advance callback call playChunk without a
-  // self-referencing useCallback (playChunk only touches refs + finishSession,
-  // so the latest instance is always safe to invoke).
-  const playChunkRef = useRef<(index: number, gen: number) => void>(() => {});
+  const playBrowserChunkRef = useRef<(index: number, gen: number) => void>(() => {});
+  const playKokoroChunkRef = useRef<(index: number, gen: number) => void>(() => {});
 
-  const playChunk = useCallback(
+  const playBrowserChunk = useCallback(
     (index: number, gen: number) => {
       const s = synth();
       const chunk = chunksRef.current[index];
       if (!s || !chunk) return;
+      activeEngineRef.current = "browser";
+      setActiveEngineState("browser");
+      setSynthesizing(false);
       chunkIndexRef.current = index;
       chunkStartRef.current = performance.now();
       const utter = new SpeechSynthesisUtterance(chunk.text);
@@ -167,71 +410,196 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
         const next = chunkIndexRef.current + 1;
         if (next < chunksRef.current.length) {
           offsetRef.current = elapsedRef.current;
-          playChunkRef.current(next, gen);
+          playBrowserChunkRef.current(next, gen);
         } else {
-          finishSession();
+          finishSession(false);
         }
       };
       utter.onerror = (e: SpeechSynthesisErrorEvent) => {
         if (genRef.current !== gen) return;
-        // Expected noise from cancel()/seek(): not a real failure.
         if (e.error === "canceled" || e.error === "interrupted") return;
-        finishSession();
+        setError(`Browser speech error: ${e.error}`);
+        finishSession(true);
       };
       try {
         s.speak(utter);
-      } catch {
-        finishSession();
+      } catch (err) {
+        setError(formatTtsError(err));
+        finishSession(true);
       }
     },
     [finishSession],
   );
-  playChunkRef.current = playChunk;
+  playBrowserChunkRef.current = playBrowserChunk;
 
-  /** Cancel the engine and restart the current chunk (rate/voice change), keeping elapsed time. */
+  const ensureAudio = useCallback((): HTMLAudioElement => {
+    if (!audioRef.current) {
+      audioRef.current = new Audio();
+    }
+    return audioRef.current;
+  }, []);
+
+  const playKokoroChunk = useCallback(
+    (index: number, gen: number) => {
+      const chunk = chunksRef.current[index];
+      if (!chunk) return;
+      cancelKokoroInFlight(true);
+      activeEngineRef.current = "kokoro";
+      setActiveEngineState("kokoro");
+      chunkIndexRef.current = index;
+      chunkStartRef.current = performance.now();
+      setSynthesizing(true);
+      setError(null);
+
+      const controller = new AbortController();
+      const jobId = makeJobId();
+      const synthSpeed = rateRef.current;
+      abortRef.current = controller;
+      jobIdRef.current = jobId;
+
+      void api
+        .synthesizeTts({
+          text: chunk.text,
+          ...(kokoroVoiceRef.current ? { voice: kokoroVoiceRef.current } : {}),
+          speed: synthSpeed,
+          jobId,
+          signal: controller.signal,
+        })
+        .then((blob) => {
+          if (genRef.current !== gen || controller.signal.aborted) return;
+          const blobUrl = URL.createObjectURL(blob);
+          revokeBlobUrl();
+          blobUrlRef.current = blobUrl;
+          chunkSynthRateRef.current = synthSpeed;
+
+          const audio = ensureAudio();
+          audio.src = blobUrl;
+          audio.playbackRate = Math.min(2, Math.max(0.5, rateRef.current / synthSpeed));
+          setSynthesizing(false);
+
+          audio.onended = () => {
+            if (genRef.current !== gen) return;
+            revokeBlobUrl();
+            const next = chunkIndexRef.current + 1;
+            if (next < chunksRef.current.length) {
+              offsetRef.current = elapsedRef.current;
+              playKokoroChunkRef.current(next, gen);
+            } else {
+              finishSession(false);
+            }
+          };
+
+          audio.onerror = () => {
+            if (genRef.current !== gen) return;
+            revokeBlobUrl();
+            setError("Audio playback failed");
+            finishSession(true);
+          };
+
+          if (pausedRef.current) return;
+
+          chunkStartRef.current = performance.now();
+          void audio.play().catch((playErr: unknown) => {
+            if (genRef.current !== gen) return;
+            revokeBlobUrl();
+            if (
+              prefsRef.current.engine === "auto" &&
+              synth() !== null &&
+              voicesRef.current.length > 0
+            ) {
+              playBrowserChunkRef.current(index, gen);
+              return;
+            }
+            setError(formatTtsError(playErr));
+            finishSession(true);
+          });
+        })
+        .catch((err: unknown) => {
+          if (genRef.current !== gen || controller.signal.aborted) return;
+          setSynthesizing(false);
+          if (
+            prefsRef.current.engine === "auto" &&
+            isOfflineKokoroError(err) &&
+            synth() !== null &&
+            voicesRef.current.length > 0
+          ) {
+            playBrowserChunkRef.current(index, gen);
+            return;
+          }
+          setError(formatTtsError(err));
+          finishSession(true);
+        })
+        .finally(() => {
+          if (abortRef.current === controller) abortRef.current = null;
+          if (jobIdRef.current === jobId) jobIdRef.current = null;
+        });
+    },
+    [cancelKokoroInFlight, ensureAudio, finishSession, revokeBlobUrl],
+  );
+  playKokoroChunkRef.current = playKokoroChunk;
+
+  const playChunk = useCallback(
+    (index: number, gen: number, engine: EffectiveTtsEngine) => {
+      if (engine === "kokoro") {
+        playKokoroChunkRef.current(index, gen);
+      } else if (engine === "browser") {
+        playBrowserChunkRef.current(index, gen);
+      }
+    },
+    [],
+  );
+
   const restartCurrentChunk = useCallback(() => {
-    const s = synth();
-    if (!s || keyRef.current === null) return;
+    if (keyRef.current === null) return;
     const index = chunkIndexRef.current;
     if (index < 0 || index >= chunksRef.current.length) return;
+    const engine = activeEngineRef.current;
+    if (engine === "none") return;
     const gen = ++genRef.current;
-    try {
-      s.cancel();
-    } catch {
-      /* noop */
-    }
+    cancelAllEngines(true);
     chunkStartRef.current = performance.now();
-    // Stay paused: resume() re-speaks the current chunk from this position.
     if (pausedRef.current) return;
-    playChunkRef.current(index, gen);
-  }, []);
+    playChunk(index, gen, engine);
+  }, [cancelAllEngines, playChunk]);
 
-  const speak = useCallback((key: string, rawMarkdown: string, nextTitle?: string) => {
-    const s = synth();
-    if (!s) return;
-    const text = speechText(rawMarkdown);
-    if (!text) return;
-    const chunks = splitSpeechChunks(text);
-    if (chunks.length === 0) return;
-    const gen = ++genRef.current;
-    try {
-      s.cancel();
-    } catch {
-      /* noop */
-    }
-    chunksRef.current = chunks;
-    chunkIndexRef.current = -1;
-    offsetRef.current = 0;
-    elapsedRef.current = 0;
-    setElapsedSec(0);
-    setDurationSec(estimateDurationSec(chunks, rateRef.current));
-    setTitle(nextTitle ?? null);
-    pausedRef.current = false;
-    setPaused(false);
-    keyRef.current = key;
-    setActiveKey(key);
-    playChunkRef.current(0, gen);
-  }, []);
+  const speak = useCallback(
+    (key: string, rawMarkdown: string, nextTitle?: string) => {
+      const targetEngine = resolveEffectiveTtsEngine(
+        prefsRef.current,
+        kokoroReadyRef.current,
+        browserSupported,
+      );
+      if (targetEngine === "none") {
+        setError(
+          prefsRef.current.engine === "kokoro"
+            ? "Kokoro TTS daemon is not running"
+            : "No TTS engine is available",
+        );
+        return;
+      }
+      const text = speechText(rawMarkdown);
+      if (!text) return;
+      const chunks = splitSpeechChunks(text);
+      if (chunks.length === 0) return;
+
+      const gen = ++genRef.current;
+      cancelAllEngines(true);
+      chunksRef.current = chunks;
+      chunkIndexRef.current = -1;
+      offsetRef.current = 0;
+      elapsedRef.current = 0;
+      setElapsedSec(0);
+      setDurationSec(estimateDurationSec(chunks, rateRef.current));
+      setTitle(nextTitle ?? null);
+      setError(null);
+      pausedRef.current = false;
+      setPaused(false);
+      keyRef.current = key;
+      setActiveKey(key);
+      playChunk(0, gen, targetEngine);
+    },
+    [browserSupported, cancelAllEngines, playChunk],
+  );
 
   const toggle = useCallback(
     (key: string, rawMarkdown: string, nextTitle?: string) => {
@@ -242,71 +610,100 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
   );
 
   const pause = useCallback(() => {
-    const s = synth();
-    if (!s || keyRef.current === null || pausedRef.current) return;
+    if (keyRef.current === null || pausedRef.current) return;
     const duration = estimateDurationSec(chunksRef.current, rateRef.current);
-    elapsedRef.current = Math.min(
-      offsetRef.current + (performance.now() - chunkStartRef.current) / 1000,
-      duration,
-    );
-    setElapsedSec(elapsedRef.current);
-    try {
-      s.pause();
-    } catch {
-      /* noop */
+    if (activeEngineRef.current === "kokoro") {
+      const audio = audioRef.current;
+      if (audio) {
+        elapsedRef.current = Math.min(offsetRef.current + audio.currentTime, duration);
+        setElapsedSec(elapsedRef.current);
+        try {
+          audio.pause();
+        } catch {
+          /* noop */
+        }
+      }
+    } else {
+      const s = synth();
+      elapsedRef.current = Math.min(
+        offsetRef.current + (performance.now() - chunkStartRef.current) / 1000,
+        duration,
+      );
+      setElapsedSec(elapsedRef.current);
+      try {
+        s?.pause();
+      } catch {
+        /* noop */
+      }
     }
     pausedRef.current = true;
     setPaused(true);
   }, []);
 
   const resume = useCallback(() => {
-    const s = synth();
-    if (!s || keyRef.current === null || !pausedRef.current) return;
-    offsetRef.current = elapsedRef.current;
+    if (keyRef.current === null || !pausedRef.current) return;
     chunkStartRef.current = performance.now();
     pausedRef.current = false;
     setPaused(false);
-    if (!s.speaking) {
-      // The engine dropped the utterance while paused (or we cancelled it on a
-      // rate/voice change): re-speak the current chunk from this position.
-      playChunkRef.current(chunkIndexRef.current, genRef.current);
+
+    if (activeEngineRef.current === "kokoro") {
+      const audio = audioRef.current;
+      if (audio && blobUrlRef.current) {
+        // Do NOT overwrite offsetRef here: audio.currentTime already retains
+        // the elapsed offset inside the paused chunk.
+        void audio.play().catch((err: unknown) => {
+          setError(formatTtsError(err));
+          finishSession(true);
+        });
+      } else {
+        offsetRef.current = elapsedRef.current;
+        playKokoroChunkRef.current(chunkIndexRef.current, genRef.current);
+      }
     } else {
-      try {
-        s.resume();
-      } catch {
-        /* noop */
+      offsetRef.current = elapsedRef.current;
+      const s = synth();
+      if (!s) return;
+      if (!s.speaking) {
+        playBrowserChunkRef.current(chunkIndexRef.current, genRef.current);
+      } else {
+        try {
+          s.resume();
+        } catch {
+          /* noop */
+        }
       }
     }
-  }, []);
+  }, [finishSession]);
 
   const togglePause = useCallback(() => {
     if (pausedRef.current) resume();
     else pause();
   }, [pause, resume]);
 
-  const seekBy = useCallback((deltaSec: number) => {
-    const s = synth();
-    if (!s || keyRef.current === null) return;
-    const chunks = chunksRef.current;
-    if (chunks.length === 0) return;
-    const duration = estimateDurationSec(chunks, rateRef.current);
-    const target = Math.min(Math.max(0, elapsedRef.current + deltaSec), duration);
-    const index = chunkIndexForTime(chunks, target * rateRef.current);
-    if (index < 0) return;
-    const gen = ++genRef.current;
-    try {
-      s.cancel();
-    } catch {
-      /* noop */
-    }
-    elapsedRef.current = target;
-    setElapsedSec(target);
-    chunkIndexRef.current = index;
-    offsetRef.current = target;
-    chunkStartRef.current = performance.now();
-    // While paused, stay paused at the new position; resume() re-speaks it.
-    if (!pausedRef.current) playChunkRef.current(index, gen);
-  }, []);
+  const seekBy = useCallback(
+    (deltaSec: number) => {
+      if (keyRef.current === null) return;
+      const chunks = chunksRef.current;
+      if (chunks.length === 0) return;
+      const engine = activeEngineRef.current;
+      if (engine === "none") return;
+
+      const duration = estimateDurationSec(chunks, rateRef.current);
+      const target = Math.min(Math.max(0, elapsedRef.current + deltaSec), duration);
+      const index = chunkIndexForTime(chunks, target * rateRef.current);
+      if (index < 0) return;
+
+      const gen = ++genRef.current;
+      cancelAllEngines(true);
+      elapsedRef.current = target;
+      setElapsedSec(target);
+      chunkIndexRef.current = index;
+      offsetRef.current = target;
+      chunkStartRef.current = performance.now();
+      if (!pausedRef.current) playChunk(index, gen, engine);
+    },
+    [cancelAllEngines, playChunk],
+  );
 
   const setRate = useCallback(
     (nextRate: number) => {
@@ -315,68 +712,92 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
       setRateState(safeRate);
       setDurationSec(estimateDurationSec(chunksRef.current, safeRate));
       writeTtsPrefs({ ...prefsRef.current, defaultRate: safeRate });
+
+      if (keyRef.current !== null && activeEngineRef.current === "kokoro") {
+        const audio = audioRef.current;
+        if (audio && blobUrlRef.current) {
+          audio.playbackRate = Math.min(2, Math.max(0.5, safeRate / chunkSynthRateRef.current));
+          return;
+        }
+      }
       restartCurrentChunk();
     },
     [restartCurrentChunk],
   );
 
-  // Live-sync rate & voice preference changes made anywhere (player popover,
-  // providers settings page) into an in-flight reading.
+  // Live-sync rate & voice preference changes made anywhere into an in-flight reading.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onPrefsChanged = (e: Event) => {
       const detail = (e as CustomEvent<TtsPrefs | undefined>).detail;
       const next = detail && typeof detail === "object" ? detail : readTtsPrefs();
-      let apply = false;
+      let restart = false;
+
       if (next.defaultRate !== rateRef.current) {
         rateRef.current = next.defaultRate;
         setRateState(next.defaultRate);
         setDurationSec(estimateDurationSec(chunksRef.current, next.defaultRate));
-        apply = true;
+        if (keyRef.current !== null && activeEngineRef.current === "kokoro" && audioRef.current && blobUrlRef.current) {
+          audioRef.current.playbackRate = Math.min(2, Math.max(0.5, next.defaultRate / chunkSynthRateRef.current));
+        } else {
+          restart = true;
+        }
       }
       if ((next.voiceUri ?? null) !== voiceUriRef.current) {
         voiceUriRef.current = next.voiceUri ?? null;
-        apply = true;
+        if (activeEngineRef.current === "browser") restart = true;
       }
-      if (apply) restartCurrentChunk();
+      if ((next.kokoroVoice ?? null) !== kokoroVoiceRef.current) {
+        kokoroVoiceRef.current = next.kokoroVoice ?? null;
+        if (activeEngineRef.current === "kokoro") restart = true;
+      }
+      if (restart) restartCurrentChunk();
     };
     window.addEventListener(TTS_PREFS_CHANGED_EVENT, onPrefsChanged);
     return () => window.removeEventListener(TTS_PREFS_CHANGED_EVENT, onPrefsChanged);
   }, [restartCurrentChunk]);
 
-  // Live timer: advances elapsedSec every 250ms while playing (frozen while
-  // paused; also frozen if the engine itself reports a paused state).
+  // Live timer: advances elapsedSec every 250ms while playing.
   useEffect(() => {
     if (activeKey === null || paused || typeof window === "undefined") return;
     const id = window.setInterval(() => {
+      const duration = estimateDurationSec(chunksRef.current, rateRef.current);
+      if (activeEngineRef.current === "kokoro") {
+        const audio = audioRef.current;
+        if (!audio || audio.paused || synthesizing) return;
+        const elapsed = Math.min(offsetRef.current + audio.currentTime, duration);
+        elapsedRef.current = elapsed;
+        setElapsedSec(elapsed);
+        return;
+      }
       const s = synth();
       if (!s || s.paused) return;
-      const duration = estimateDurationSec(chunksRef.current, rateRef.current);
       const elapsed = Math.min(offsetRef.current + (performance.now() - chunkStartRef.current) / 1000, duration);
       elapsedRef.current = elapsed;
       setElapsedSec(elapsed);
     }, 250);
     return () => window.clearInterval(id);
-  }, [activeKey, paused]);
+  }, [activeKey, paused, synthesizing]);
 
-  // Cancel speech cleanly on unmount.
+  // Cancel speech & revoke audio resources cleanly on unmount.
   useEffect(
     () => () => {
       genRef.current += 1;
-      try {
-        synth()?.cancel();
-      } catch {
-        /* noop */
-      }
+      cancelAllEngines(true);
     },
-    [],
+    [cancelAllEngines],
   );
 
   return {
     supported,
     activeKey,
     speaking: activeKey !== null,
+    synthesizing,
     paused,
+    error,
+    activeEngine: activeKey !== null ? activeEngineState : resolvedEngine,
+    kokoroStatus: kokoro.status,
+    kokoroBusy: kokoro.busy,
     rate,
     elapsedSec,
     durationSec,
@@ -392,5 +813,8 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
     seekBy,
     setRate,
     updatePrefs,
+    refreshKokoro: kokoro.refresh,
+    startKokoro: kokoro.start,
+    stopKokoro: kokoro.stop,
   };
 }

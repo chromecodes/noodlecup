@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   BASE_WPM,
   MAX_CHUNK_WORDS,
+  TTS_ENGINES,
   TTS_PREFS_CHANGED_EVENT,
   TTS_PREFS_KEY,
   TTS_SPEEDS,
@@ -11,6 +12,7 @@ import {
   formatPlayerTime,
   parseTtsPrefs,
   readTtsPrefs,
+  resolveEffectiveTtsEngine,
   splitSpeechChunks,
   writeTtsPrefs,
   type TtsPrefs,
@@ -25,6 +27,8 @@ describe("TtsPrefs defaults, validation & persistence", () => {
       defaultRate: 1,
       position: "bottom-center",
       uiMode: "classic",
+      engine: "auto",
+      kokoroVoice: null,
     });
   });
 
@@ -36,8 +40,26 @@ describe("TtsPrefs defaults, validation & persistence", () => {
       defaultRate: 1.5,
       position: "top-right",
       uiMode: "compact",
+      engine: "kokoro",
+      kokoroVoice: "sample_voice_a",
     };
     expect(parseTtsPrefs(JSON.stringify(prefs))).toEqual(prefs);
+  });
+
+  it("preserves backward compatibility with legacy version 1 prefs lacking engine/kokoroVoice", () => {
+    const legacy = {
+      version: 1,
+      autoStart: true,
+      voiceUri: "legacy-voice",
+      defaultRate: 1.25,
+      position: "bottom-right",
+      uiMode: "compact",
+    };
+    expect(parseTtsPrefs(JSON.stringify(legacy))).toEqual({
+      ...legacy,
+      engine: "auto",
+      kokoroVoice: null,
+    });
   });
 
   it("falls back to defaults on malformed JSON or a wrong schema version", () => {
@@ -48,7 +70,16 @@ describe("TtsPrefs defaults, validation & persistence", () => {
 
   it("falls back per-field when every field is invalid", () => {
     const parsed = parseTtsPrefs(
-      JSON.stringify({ version: 1, autoStart: "yes", voiceUri: "", defaultRate: 0, position: "middle", uiMode: "fancy" }),
+      JSON.stringify({
+        version: 1,
+        autoStart: "yes",
+        voiceUri: "",
+        defaultRate: 0,
+        position: "middle",
+        uiMode: "fancy",
+        engine: "cloud",
+        kokoroVoice: "   ",
+      }),
     );
     expect(parsed).toEqual({
       version: 1,
@@ -57,6 +88,8 @@ describe("TtsPrefs defaults, validation & persistence", () => {
       defaultRate: 1,
       position: "bottom-center",
       uiMode: "classic",
+      engine: "auto",
+      kokoroVoice: null,
     });
   });
 
@@ -86,10 +119,32 @@ describe("TtsPrefs defaults, validation & persistence", () => {
     expect(written.uiMode).toBe("classic");
   });
 
-  it("exposes the documented storage key, event name and speed ladder", () => {
+  it("exposes the documented storage key, event name, engine list and speed ladder", () => {
     expect(TTS_PREFS_KEY).toBe("noodlecup:tts-prefs");
     expect(TTS_PREFS_CHANGED_EVENT).toBe("noodlecup:tts-prefs-changed");
     expect([...TTS_SPEEDS]).toEqual([0.75, 1, 1.25, 1.5, 1.75, 2]);
+    expect([...TTS_ENGINES]).toEqual(["auto", "kokoro", "browser"]);
+  });
+});
+
+describe("resolveEffectiveTtsEngine", () => {
+  it("handles auto mode with fallback priority", () => {
+    expect(resolveEffectiveTtsEngine({ engine: "auto" }, true, true)).toBe("kokoro");
+    expect(resolveEffectiveTtsEngine({ engine: "auto" }, true, false)).toBe("kokoro");
+    expect(resolveEffectiveTtsEngine({ engine: "auto" }, false, true)).toBe("browser");
+    expect(resolveEffectiveTtsEngine({ engine: "auto" }, false, false)).toBe("none");
+  });
+
+  it("handles explicit kokoro mode", () => {
+    expect(resolveEffectiveTtsEngine({ engine: "kokoro" }, true, true)).toBe("kokoro");
+    expect(resolveEffectiveTtsEngine({ engine: "kokoro" }, false, true)).toBe("none");
+    expect(resolveEffectiveTtsEngine({ engine: "kokoro" }, false, false)).toBe("none");
+  });
+
+  it("handles explicit browser mode", () => {
+    expect(resolveEffectiveTtsEngine({ engine: "browser" }, true, true)).toBe("browser");
+    expect(resolveEffectiveTtsEngine({ engine: "browser" }, true, false)).toBe("none");
+    expect(resolveEffectiveTtsEngine({ engine: "browser" }, false, false)).toBe("none");
   });
 });
 

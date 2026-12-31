@@ -241,6 +241,8 @@ import { LocalBenchmarkService } from "./runtime/local-benchmark-service.js";
 import { registerLocalBenchmarkRoutes } from "./runtime/local-benchmark-routes.js";
 import { registerRatingRoutes } from "./runtime/rating-routes.js";
 import { registerBrainstormRoutes } from "./runtime/brainstorm-routes.js";
+import { KokoroTtsService } from "./runtime/tts-service.js";
+import { registerTtsRoutes } from "./runtime/tts-routes.js";
 import { formatAgentTimeContext, getEffectiveTimeSettings } from "./runtime/time-service.js";
 import { SshManager } from "./runtime/connections/ssh-manager.js";
 import {
@@ -4883,6 +4885,8 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   registerLocalBenchmarkRoutes(app, localBenchmarkService);
   registerRatingRoutes(app, { repos });
   registerBrainstormRoutes(app, { repos, broadcast: (payload) => broadcastAll(payload) });
+  const ttsService = new KokoroTtsService();
+  registerTtsRoutes(app, ttsService);
   app.post("/api/projects/:id/git/stage", async (req, reply) => {
     const { id } = req.params as { id: string };
     const project = repos.projects.get(id);
@@ -5225,6 +5229,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     await headscaleService.stopManaged().catch(() => {});
     await serviceManager.closeAll().catch(() => {});
     await codeIndexService.closeAll().catch(() => {});
+    await ttsService.shutdown().catch(() => {});
     await loginRunner.cancelAll().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
     await extensionBridgeHub.close().catch(() => {});
@@ -5245,6 +5250,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     await headscaleService.stopManaged().catch(() => {});
     await serviceManager.closeAll().catch(() => {});
     await codeIndexService.closeAll().catch(() => {});
+    await ttsService.shutdown().catch(() => {});
     await sessionManager.closeAll().catch(() => {});
     await extensionBridgeHub.close().catch(() => {});
     await browserService.closeAll().catch(() => {});

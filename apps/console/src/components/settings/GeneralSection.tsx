@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Lock } from "lucide-react";
 import { readRailPrefs, setStartupModule, writeRailPrefs } from "../../lib/railPrefs.js";
-import { useSpeechVoices, useTtsPrefs } from "../../state/useSpeechSynthesis.js";
+import { useKokoroTtsStatus, useSpeechVoices, useTtsPrefs } from "../../state/useSpeechSynthesis.js";
 import { TtsSettingsSection } from "../TtsSettingsSection.js";
 import { SettingsField, SettingsGroup, SettingsRow } from "./SettingsPrimitives.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "../ui/select.js";
@@ -26,6 +26,7 @@ export function GeneralSection({ secretBackend }: { secretBackend: string }) {
   const [railPrefs, setRailPrefsState] = useState(() => readRailPrefs());
   const [ttsPrefs, updateTtsPrefs] = useTtsPrefs();
   const voices = useSpeechVoices();
+  const kokoro = useKokoroTtsStatus();
 
   const changeStartupModule = (value: string) => {
     const next = setStartupModule(railPrefs, value);
@@ -65,6 +66,11 @@ export function GeneralSection({ secretBackend }: { secretBackend: string }) {
         title="Text-to-Speech"
         prefs={ttsPrefs}
         voices={voices}
+        kokoroStatus={kokoro.status}
+        kokoroBusy={kokoro.busy}
+        onRefreshKokoro={() => void kokoro.refresh()}
+        onStartKokoro={() => void kokoro.start()}
+        onStopKokoro={() => void kokoro.stop()}
         onChange={updateTtsPrefs}
       />
 
