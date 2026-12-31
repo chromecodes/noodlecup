@@ -2,8 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PatchThreadInput, ProfileRecord, ProjectRecord, SnoozeRule, SnoozeThreadInput, ThreadRecord } from "@noodlecup/domain";
 import { Popover } from "@base-ui/react/popover";
 import {
-  Archive,
-  ArchiveRestore,
   Check,
   ChevronDown,
   ChevronRight,
@@ -96,7 +94,6 @@ function ThreadRow({
     setRenaming(false);
   };
 
-  const isArchived = thread.archivedAt != null;
   const unread = isUnread(thread);
   const running = isRunning(thread);
 
@@ -168,19 +165,6 @@ function ThreadRow({
           <Loader2 className="h-3 w-3 animate-spin text-[var(--muted-foreground)]" aria-hidden="true" />
         </span>
       ) : null}
-      <button
-        type="button"
-        data-thread-quick-action
-        onClick={(e) => {
-          e.stopPropagation();
-          onPatchThread(thread.id, { archivedAt: isArchived ? null : Date.now() });
-        }}
-        className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:opacity-100 group-hover/thread:opacity-100"
-        title={isArchived ? "Unarchive" : "Archive"}
-        aria-label={isArchived ? `Unarchive ${thread.title}` : `Archive ${thread.title}`}
-      >
-        {isArchived ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
-      </button>
       <ThreadMenu
         thread={thread}
         open={menuOpen}

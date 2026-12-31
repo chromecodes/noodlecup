@@ -25,6 +25,23 @@ export const BRAINSTORM_COMPILE_FORMATS: ReadonlyArray<{ id: BrainstormCompileFo
   { id: "semantic", label: "Semantic IR" },
 ];
 
+/**
+ * Default board title for a quick sketch opened from a thread. Inherits the
+ * thread's title when non-empty (trimmed, capped gently for toolbar hygiene),
+ * otherwise falls back to `<templateLabel> Sketch`.
+ */
+export function defaultBrainstormBoardTitle(
+  threadTitle: string | null | undefined,
+  templateLabel: string,
+): string {
+  const cleanThread = (threadTitle ?? "").trim();
+  const cleanTemplate = templateLabel.trim() || "Quick";
+  if (cleanThread.length > 0) {
+    return `${cleanThread} — ${cleanTemplate}`;
+  }
+  return `${cleanTemplate} Sketch`;
+}
+
 /** Case-insensitive substring filter over board titles (`""` keeps everything). */
 export function filterBoards<T extends { title: string }>(boards: readonly T[], q: string): T[] {
   const needle = q.trim().toLowerCase();

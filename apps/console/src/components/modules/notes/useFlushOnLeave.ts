@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, type FocusEvent } from "react";
 
 /**
  * Shared autosave leave-event hook for Notes editors (`QuickCaptureComposer`,
- * `NoteEditorDialog`). Immediately flushes pending debounced edits when:
+ * `InlineNoteEditor`). Immediately flushes pending debounced edits when:
  * - focus leaves the editor container (`onBlur` with `relatedTarget` outside),
  * - the window loses focus (`blur`),
  * - the document becomes hidden (`visibilitychange`), or

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { CanonicalUsage, HarnessSession, NormalizedEvent, SessionLaunchOptions } from "@noodlecup/domain";
 import { computeContextUsedFromTurn, dedupeUsageKey, normalizeUsagePayload } from "@noodlecup/domain";
-import { createLineEmitter } from "../util.js";
+import { createLineEmitter, expandEnvPlaceholders } from "../util.js";
 
 type JsonRpcId = number;
 
@@ -709,26 +709,137 @@ export class AcpSession implements HarnessSession {
   }
 }
 
+const INTERNAL_BRIDGE_ENV_KEYS = ["NOODLECUP_SERVER_URL", "NOODLECUP_INTERNAL_MCP_TOKEN"] as const;
+const BUILTIN_MCP_PREFIX = "noodlecup-";
+
+/**
+ * Convert an arbitrary env/header record or ACP `{ name, value }[]` array into
+ * ACP-spec `{ name: string; value: string }[]`, expanding `${VAR}` placeholders
+ * strictly in memory from `resolvedSecrets` (never written to disk or logged).
+ */
+function toAcpNameValueArray(
+  raw: unknown,
+  resolvedSecrets: Record<string, string>,
+  opts: { allowAmbientFallback?: boolean; missing?: string[] } = {},
+): Array<{ name: string; value: string }> {
+  const entries: Array<[string, string]> = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (item && typeof item === "object" && typeof (item as any).name === "string") {
+        entries.push([(item as any).name, String((item as any).value ?? "")]);
+      }
+    }
+  } else if (raw && typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof v === "string") entries.push([k, v]);
+    }
+  }
+  const out: Array<{ name: string; value: string }> = [];
+  for (const [name, rawVal] of entries) {
+    if (!name.trim()) continue;
+    const expanded = expandEnvPlaceholders(
+      rawVal,
+      resolvedSecrets,
+      opts.allowAmbientFallback ? process.env : undefined,
+    );
+    if (expanded.missing.length > 0 && opts.missing) {
+      for (const m of expanded.missing) {
+        if (!opts.missing.includes(m)) opts.missing.push(m);
+      }
+    }
+    // Omit empty header/env values produced purely by an unresolved placeholder
+    // so servers don't send malformed empty `Authorization: ` headers.
+    if (expanded.missing.length > 0 && expanded.value.trim().length === 0) continue;
+    out.push({ name, value: expanded.value });
+  }
+  return out;
+}
+
 /**
  * Resolve an MCP server list from a config file path (browser-agent blueprint
- * §4 auto-attach). Accepts `{ mcpServers: { name: cfg } }` maps or arrays of
- * `{ name, ... }`; a missing/malformed file attaches nothing — sessions never
- * fail over MCP configuration.
+ * §4 auto-attach) into **strict ACP-spec** entries:
+ * - Stdio (`McpServerStdio`): `{ name, command, args: string[], env: { name, value }[] }`
+ * - HTTP  (`McpServerHttp`):  `{ type: "http", name, url, headers: { name, value }[] }`
+ *
+ * Accepts `{ mcpServers: { name: cfg } }` maps or arrays of `{ name, ... }`.
+ * Expands `${VAR}` placeholders strictly in memory from `resolvedSecrets` and
+ * forwards internal loopback bridge credentials to built-in `noodlecup-*`
+ * stdio servers when present in memory. Missing/malformed files attach
+ * nothing — sessions never fail over MCP configuration.
  */
-export function loadMcpServers(mcpConfigPath?: string): any[] {
+export function loadMcpServers(
+  mcpConfigPath?: string,
+  resolvedSecrets: Record<string, string> = {},
+  onWarning?: (message: string) => void,
+): any[] {
   if (!mcpConfigPath) return [];
+  const warn = (msg: string) => {
+    if (onWarning) onWarning(msg);
+    else console.warn(`[noodlecup:mcp] ${msg}`);
+  };
   try {
     const parsed = JSON.parse(readFileSync(mcpConfigPath, "utf8"));
     const servers = parsed?.mcpServers ?? parsed?.servers;
-    if (Array.isArray(servers)) return servers.filter((s: any) => s && typeof s === "object");
-    if (servers && typeof servers === "object") {
-      return Object.entries(servers as Record<string, any>).map(([name, cfg]) => ({
-        name,
-        ...(cfg && typeof cfg === "object" ? cfg : {}),
-      }));
+    const rawEntries: Array<[string, Record<string, any>]> = [];
+    if (Array.isArray(servers)) {
+      for (const s of servers) {
+        if (s && typeof s === "object" && typeof s.name === "string" && s.name.trim()) {
+          rawEntries.push([s.name, s]);
+        }
+      }
+    } else if (servers && typeof servers === "object") {
+      for (const [name, cfg] of Object.entries(servers as Record<string, any>)) {
+        if (name.trim() && cfg && typeof cfg === "object") {
+          rawEntries.push([name, cfg]);
+        }
+      }
     }
-  } catch {
-    /* missing or malformed config: attach nothing */
+
+    const out: any[] = [];
+    for (const [name, cfg] of rawEntries) {
+      if (typeof cfg.command === "string" && cfg.command.trim().length > 0) {
+        const missing: string[] = [];
+        const args = Array.isArray(cfg.args)
+          ? cfg.args.map((a: unknown) => {
+              const expanded = expandEnvPlaceholders(String(a), resolvedSecrets, process.env);
+              for (const m of expanded.missing) if (!missing.includes(m)) missing.push(m);
+              return expanded.value;
+            })
+          : [];
+        const env = toAcpNameValueArray(cfg.env, resolvedSecrets, {
+          allowAmbientFallback: true,
+          missing,
+        });
+        if (name.startsWith(BUILTIN_MCP_PREFIX)) {
+          const present = new Set(env.map((e) => e.name));
+          for (const key of INTERNAL_BRIDGE_ENV_KEYS) {
+            const val = resolvedSecrets[key];
+            if (!present.has(key) && typeof val === "string" && val.length > 0) {
+              env.push({ name: key, value: val });
+            }
+          }
+        }
+        if (missing.length > 0) {
+          warn(`MCP server "${name}" has unresolved env placeholders: ${missing.join(", ")}`);
+        }
+        out.push({ name, command: cfg.command, args, env });
+      } else if (typeof cfg.url === "string" && cfg.url.trim().length > 0) {
+        const missing: string[] = [];
+        const headers = toAcpNameValueArray(cfg.headers, resolvedSecrets, {
+          allowAmbientFallback: false,
+          missing,
+        });
+        if (missing.length > 0) {
+          warn(`MCP server "${name}" has unresolved header placeholders (missing auth/secret): ${missing.join(", ")}`);
+        }
+        out.push({ type: "http", name, url: cfg.url, headers });
+      } else {
+        warn(`Skipping MCP server "${name}": missing valid "command" or "url"`);
+      }
+    }
+    return out;
+  } catch (err) {
+    warn(`Failed to read MCP config "${mcpConfigPath}": ${err instanceof Error ? err.message : String(err)}`);
   }
   return [];
 }
@@ -747,12 +858,13 @@ export async function openAcpSession(client: AcpClient, opts: SessionLaunchOptio
   const supportsCompaction = init?.clientCapabilities?.session?.compaction !== undefined && init?.clientCapabilities?.session?.compaction !== null;
   let sessionId: string | null = null;
   let loadFailed = false;
+  const mcpServers = loadMcpServers(opts.mcpConfigPath, opts.resolvedSecrets);
   if (opts.resumeSessionId) {
     try {
       const res = await client.request("session/load", {
         sessionId: opts.resumeSessionId,
         cwd: opts.cwd,
-        mcpServers: loadMcpServers(opts.mcpConfigPath),
+        mcpServers,
       });
       sessionId = res?.sessionId ?? opts.resumeSessionId;
     } catch {
@@ -768,7 +880,7 @@ export async function openAcpSession(client: AcpClient, opts: SessionLaunchOptio
     session.pendingNotice = { type: "compaction", status: "cancelled", error: "Previous session could not be restored; context started fresh." };
   }
   if (!sessionId) {
-    const res = await client.request("session/new", { cwd: opts.cwd, mcpServers: loadMcpServers(opts.mcpConfigPath) });
+    const res = await client.request("session/new", { cwd: opts.cwd, mcpServers });
     sessionId = res?.sessionId ?? null;
     if (sessionId) session.setSessionId(sessionId);
   }

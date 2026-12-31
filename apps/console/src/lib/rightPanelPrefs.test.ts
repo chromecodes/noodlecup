@@ -6,6 +6,7 @@ import {
   defaultRightPanelState,
   defaultThreadPanelTabs,
   deletePerThreadRightPanelState,
+  filterRightPanelTabOptions,
   newTabId,
   parsePerThreadRightPanelStates,
   parseRightPanelState,
@@ -17,6 +18,7 @@ import {
   RIGHT_PANEL_MAX_WIDTH,
   RIGHT_PANEL_MIN_WIDTH,
   RIGHT_PANEL_STORAGE_KEY,
+  RIGHT_PANEL_TAB_GROUPS,
   RIGHT_PANEL_THREADS_STORAGE_KEY,
   updatePanelTab,
   writePerThreadRightPanelState,
@@ -350,5 +352,39 @@ describe("per-thread right-panel layouts", () => {
     const perThread = { thr_x: { tabs: [tab("x1")], activeTabId: "x1" } };
     expect(resolveThreadPanelState("thr_x", wide, perThread).width).toBe(700);
     expect(resolveThreadPanelState("thr_y", wide, perThread).width).toBe(700);
+  });
+});
+
+describe("Right panel tab picker grouping & filtering", () => {
+  it("groups all built-in tab kinds under Workspace, Dev & Preview, and Tools & Knowledge", () => {
+    expect(RIGHT_PANEL_TAB_GROUPS.map((g) => g.label)).toEqual([
+      "Workspace",
+      "Dev & Preview",
+      "Tools & Knowledge",
+    ]);
+    const allKinds = RIGHT_PANEL_TAB_GROUPS.flatMap((g) => g.options.map((o) => o.kind));
+    expect(new Set(allKinds)).toEqual(
+      new Set(["info", "chat", "subagents", "brainstorm", "browser", "diff", "terminal", "files", "logs", "tests", "api", "db"]),
+    );
+  });
+
+  it("merges dynamic module options into Tools & Knowledge and filters case-insensitively", () => {
+    const modules = [{ moduleId: "notes", label: "Notes", description: "Quick keep-style notes" }];
+    const all = filterRightPanelTabOptions("", modules);
+    expect(all.find((g) => g.id === "tools_knowledge")?.options.some((o) => o.moduleId === "notes")).toBe(true);
+
+    const byLabel = filterRightPanelTabOptions("notes", modules);
+    expect(byLabel).toHaveLength(1);
+    expect(byLabel[0]?.options.map((o) => o.label)).toEqual(["Notes"]);
+
+    const byDesc = filterRightPanelTabOptions("cdp", modules);
+    expect(byDesc.flatMap((g) => g.options.map((o) => o.kind))).toEqual(["browser"]);
+
+    const byGroup = filterRightPanelTabOptions("workspace", modules);
+    expect(byGroup).toHaveLength(1);
+    expect(byGroup[0]?.id).toBe("workspace");
+    expect(byGroup[0]?.options.length).toBeGreaterThanOrEqual(4);
+
+    expect(filterRightPanelTabOptions("nonexistent-xyz", modules)).toEqual([]);
   });
 });

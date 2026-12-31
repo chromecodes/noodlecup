@@ -6,6 +6,7 @@ import { cn } from "../lib/cn.js";
 import { formatForkSourceLabel } from "../lib/sessionImport.js";
 import { countActiveOverrides } from "../lib/threadMcpPolicy.js";
 import { AgentMonitorStrip } from "./AgentMonitorStrip.js";
+import { CopyButton } from "./CopyButton.js";
 import { Badge } from "./ui/badge.js";
 import { Input } from "./ui/input.js";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "./ui/menu.js";
@@ -150,6 +151,18 @@ export function WorkspaceTopBar({
             {formatForkSourceLabel(thread.forkSourceJson)}
           </Badge>
         ) : null}
+        {/* Unobtrusive threadId chip with one-click copy for testing/debugging. */}
+        <span
+          className="hidden max-w-[140px] shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-raised)] pl-1.5 pr-0.5 py-0.5 font-mono text-[10px] text-[var(--subtle-foreground)] lg:inline-flex"
+          title={`Thread ID: ${thread.id}`}
+        >
+          <span className="truncate select-all">{thread.id}</span>
+          <CopyButton
+            text={thread.id}
+            label="Copy thread ID"
+            className="h-4 w-4 justify-center border-0 p-0 hover:bg-[var(--state-hover)]"
+          />
+        </span>
         {/* `group/thread` lets the shared ThreadMenu trigger reveal on hover. */}
         <span className="group/thread flex shrink-0 items-center">
           <ThreadMenu

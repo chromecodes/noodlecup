@@ -16,6 +16,7 @@ import {
   filterNotes,
   isDraftEmpty,
   isNoteColor,
+  isNoteEmpty,
   moveChecklistItem,
   newChecklistItemId,
   noteColorOf,
@@ -382,5 +383,25 @@ describe("view mode persistence", () => {
     expect(parseViewMode("list")).toBe("list");
     expect(serializeViewMode("list")).toBe("list");
     expect(parseViewMode(serializeViewMode("grid"))).toBe("grid");
+  });
+});
+
+describe("isNoteEmpty", () => {
+  it("treats blank text notes and color-frontmatter-only notes as empty", () => {
+    expect(isNoteEmpty({ title: "", body: "", kind: "text" })).toBe(true);
+    expect(isNoteEmpty({ title: "   ", body: "\n\t  ", kind: "text" })).toBe(true);
+    expect(isNoteEmpty({ title: null, body: serializeNoteMeta({ color: "mint" }, "   "), kind: "text" })).toBe(true);
+  });
+
+  it("treats notes with a title or body text as non-empty", () => {
+    expect(isNoteEmpty({ title: "Title only", body: "", kind: "text" })).toBe(false);
+    expect(isNoteEmpty({ title: "", body: "hello", kind: "text" })).toBe(false);
+    expect(isNoteEmpty({ title: "", body: serializeNoteMeta({ color: "coral" }, "body"), kind: "text" })).toBe(false);
+  });
+
+  it("checks checklist item text for checklist notes", () => {
+    expect(isNoteEmpty({ title: "", body: "", items: [{ text: "   " }], kind: "checklist" })).toBe(true);
+    expect(isNoteEmpty({ title: "", body: "", items: [{ text: "buy milk" }], kind: "checklist" })).toBe(false);
+    expect(isNoteEmpty({ title: "Groceries", body: "", items: [], kind: "checklist" })).toBe(false);
   });
 });

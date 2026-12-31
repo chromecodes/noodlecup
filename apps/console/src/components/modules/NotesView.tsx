@@ -35,7 +35,7 @@ import { Dialog, DialogContent } from "../ui/dialog.js";
 import { NotesToolbar } from "./notes/NotesToolbar.js";
 import { QuickCaptureComposer, type ComposerMode } from "./notes/QuickCaptureComposer.js";
 import { NoteCard } from "./notes/NoteCard.js";
-import { NoteEditorDialog } from "./notes/NoteEditorDialog.js";
+import { InlineNoteEditor } from "./notes/InlineNoteEditor.js";
 
 interface NotesModuleState {
   notes: NoteRecord[];
@@ -383,8 +383,6 @@ export function NotesWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
   const { pinned, others } = useMemo(() => splitPinnedOthers(visible), [visible]);
   const showPinnedSection = filter !== "archived" && pinned.length > 0;
 
-  const selectedNote = composing ? null : (notes.find((n) => n.id === selectedId) ?? null);
-
   const confirmDelete = async () => {
     if (!pendingDelete) return;
     setDeleting(true);
@@ -409,17 +407,28 @@ export function NotesWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
     }
   };
 
-  const renderCard = (note: NoteRecord) => (
-    <NoteCard
-      key={note.id}
-      note={note}
-      onOpen={() => setSelectedId(note.id)}
-      onPatch={(patch: PatchNoteInput) => void patchNote(note.id, patch)}
-      onDuplicate={() => void duplicateNote(note)}
-      onDeleteRequest={() => setPendingDelete(note)}
-      labelSuggestions={labelChips}
-    />
-  );
+  const renderCard = (note: NoteRecord) =>
+    !composing && selectedId === note.id ? (
+      <InlineNoteEditor
+        key={note.id}
+        note={note}
+        ctx={ctx}
+        onClose={() => setSelectedId(null)}
+        onUpdated={applyNoteUpdate}
+        onDeleteRequest={() => setPendingDelete(note)}
+        labelSuggestions={labelChips}
+      />
+    ) : (
+      <NoteCard
+        key={note.id}
+        note={note}
+        onOpen={() => setSelectedId(note.id)}
+        onPatch={(patch: PatchNoteInput) => void patchNote(note.id, patch)}
+        onDuplicate={() => void duplicateNote(note)}
+        onDeleteRequest={() => setPendingDelete(note)}
+        labelSuggestions={labelChips}
+      />
+    );
 
   const renderSection = (list: NoteRecord[]) =>
     viewMode === "grid" ? (
@@ -494,17 +503,6 @@ export function NotesWorkspaceSlot({ ctx }: { ctx: ModuleContext }) {
           )}
         </div>
       </div>
-      {selectedNote ? (
-        <NoteEditorDialog
-          key={selectedNote.id}
-          note={selectedNote}
-          ctx={ctx}
-          onClose={() => setSelectedId(null)}
-          onUpdated={applyNoteUpdate}
-          onDeleteRequest={() => setPendingDelete(selectedNote)}
-          labelSuggestions={labelChips}
-        />
-      ) : null}
       <Dialog open={pendingDelete !== null} onOpenChange={(open) => { if (!open) setPendingDelete(null); }}>
         <DialogContent title="Delete note?" onClose={() => setPendingDelete(null)} className="max-w-sm">
           <p className="text-sm text-[var(--muted-foreground)]">

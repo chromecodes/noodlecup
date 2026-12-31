@@ -8,8 +8,8 @@ import type { NormalizedEvent, ProfileRecord } from "@noodlecup/domain";
 import { createBridge, MockBridge, PiBridge, AntigravityBridge, OpencodeBridge, binaryExists, runCommand, seedPiCatalogIfEmpty, syncPiMcpConfig, probeProviderModelsEndpoint } from "./index.js";
 import { opencodeEnv, opencodeDbPath, seedOpencodeWebSearchIfUnset } from "./opencode/index.js";
 import { agyEnv, agySlotHome, antigravityDirs } from "./antigravity/index.js";
-import { augmentPath, childEnv } from "./util.js";
-import { AcpClient, mapContextUsage, mapUsage, openAcpSession } from "./acp/client.js";
+import { augmentPath, childEnv, expandEnvPlaceholders } from "./util.js";
+import { AcpClient, loadMcpServers, mapContextUsage, mapUsage, openAcpSession } from "./acp/client.js";
 
 function profile(dir: string, harnessId: ProfileRecord["harnessId"] = "mock"): ProfileRecord {
   return {
@@ -1852,5 +1852,69 @@ describe("ACP model selection & error surfacing (Items 2, 5, 8)", () => {
     expect(events.some((e) => e.type === "error" && e.message.includes("404"))).toBe(true);
     expect(events[events.length - 1]).toEqual({ type: "status", status: "error" });
     await session.close();
+  });
+});
+
+describe("ACP MCP schema compliance & placeholder expansion", () => {
+  it("expandEnvPlaceholders expands in memory and reports missing keys without secret values", () => {
+    const res = expandEnvPlaceholders("Bearer ${TOKEN} ${MISSING}", { TOKEN: "secret-123" });
+    expect(res.value).toBe("Bearer secret-123 ");
+    expect(res.missing).toEqual(["MISSING"]);
+  });
+
+  it("loadMcpServers emits spec-compliant EnvVariable[] and HttpHeader[] with type: http", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-mcp-"));
+    const file = join(dir, "mcp.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        mcpServers: {
+          "noodlecup-browser": {
+            command: process.execPath,
+            args: ["/tmp/browser.js"],
+            env: { CUSTOM: "${CUSTOM_VAL}" },
+          },
+          notion: {
+            url: "https://mcp.notion.com/mcp",
+            headers: {
+              Authorization: "${NOODLECUP_MCP_HDR_NOTION_AUTHORIZATION}",
+              "X-Unresolved": "${MISSING_HDR}",
+            },
+          },
+        },
+      }),
+    );
+    const warnings: string[] = [];
+    const servers = loadMcpServers(
+      file,
+      {
+        CUSTOM_VAL: "ok",
+        NOODLECUP_MCP_HDR_NOTION_AUTHORIZATION: "Bearer ntn-secret",
+        NOODLECUP_SERVER_URL: "http://127.0.0.1:4317",
+        NOODLECUP_INTERNAL_MCP_TOKEN: "tok-internal",
+      },
+      (w) => warnings.push(w),
+    );
+    expect(servers).toEqual([
+      {
+        name: "noodlecup-browser",
+        command: process.execPath,
+        args: ["/tmp/browser.js"],
+        env: [
+          { name: "CUSTOM", value: "ok" },
+          { name: "NOODLECUP_SERVER_URL", value: "http://127.0.0.1:4317" },
+          { name: "NOODLECUP_INTERNAL_MCP_TOKEN", value: "tok-internal" },
+        ],
+      },
+      {
+        type: "http",
+        name: "notion",
+        url: "https://mcp.notion.com/mcp",
+        headers: [{ name: "Authorization", value: "Bearer ntn-secret" }],
+      },
+    ]);
+    expect(warnings.some((w) => w.includes("MISSING_HDR"))).toBe(true);
+    expect(warnings.join(" ")).not.toContain("ntn-secret");
+    expect(warnings.join(" ")).not.toContain("tok-internal");
   });
 });

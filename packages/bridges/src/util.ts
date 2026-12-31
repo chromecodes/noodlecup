@@ -136,6 +136,32 @@ export function spawnLogin(cmd: string, args: string[], opts: { env?: NodeJS.Pro
   return new SpawnLoginHandle(child);
 }
 
+/**
+ * Expand `${VAR}` placeholders strictly in memory from `resolvedSecrets` (with
+ * optional fallback lookup). Tracks unresolved variable names without ever
+ * returning or logging secret values.
+ */
+export function expandEnvPlaceholders(
+  raw: string,
+  resolvedSecrets: Record<string, string>,
+  fallbackEnv?: NodeJS.ProcessEnv,
+): { value: string; missing: string[] } {
+  const missing: string[] = [];
+  const value = raw.replace(/\$\{([^}]+)\}/g, (_match, rawKey: string) => {
+    const key = rawKey.trim();
+    if (!key) return "";
+    if (Object.prototype.hasOwnProperty.call(resolvedSecrets, key)) {
+      return resolvedSecrets[key] ?? "";
+    }
+    if (fallbackEnv && typeof fallbackEnv[key] === "string") {
+      return fallbackEnv[key]!;
+    }
+    missing.push(key);
+    return "";
+  });
+  return { value, missing };
+}
+
 export function binaryExists(cmd: string): boolean {
   const path = augmentPath(process.env.PATH ?? "");
   for (const dir of path.split(":")) {

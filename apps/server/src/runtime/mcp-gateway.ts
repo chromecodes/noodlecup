@@ -3,7 +3,12 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { sanitizeProfileKey } from "@noodlecup/browser";
+import {
+  isPlaywrightMcpCommand,
+  resolveDesktopCdpUrl,
+  resolvePlaywrightMcpArgs,
+  sanitizeProfileKey,
+} from "@noodlecup/browser";
 import type {
   McpDiscoveredTool,
   McpGatewayConfig,
@@ -174,6 +179,8 @@ export interface McpGatewayOptions {
   testTimeoutMs?: number;
   /** Optional pre-resolution OAuth refresh hook (called safely before expiry). */
   oauthRefresh?: (server: McpServerRecord) => Promise<unknown>;
+  /** Optional loopback desktop CDP endpoint resolver (used to wire @playwright/mcp to the side-panel browser). */
+  getDesktopCdpUrl?: () => string | null;
 }
 
 interface JsonRpcResult {
@@ -243,6 +250,7 @@ export class McpGateway {
   private readonly testTimeoutMs: number;
   private readonly oauthRefresh?: (server: McpServerRecord) => Promise<unknown>;
   private readonly internalBridge?: { getUrl: () => string | null; getToken: () => string };
+  private readonly getDesktopCdpUrl: () => string | null;
 
   constructor(
     private readonly repos: Repositories,
@@ -254,6 +262,7 @@ export class McpGateway {
     this.testTimeoutMs = opts.testTimeoutMs ?? DEFAULT_TEST_TIMEOUT_MS;
     if (opts.oauthRefresh) this.oauthRefresh = opts.oauthRefresh;
     if (opts.internalBridge) this.internalBridge = opts.internalBridge;
+    this.getDesktopCdpUrl = opts.getDesktopCdpUrl ?? (() => resolveDesktopCdpUrl()?.url ?? null);
 
     const browserDefault =
       opts.browserMcp?.enabled ?? process.env.NOODLECUP_BROWSER_MCP !== "0";
@@ -534,6 +543,39 @@ export class McpGateway {
     };
   }
 
+  /** Compute deterministic env placeholder keys for HTTP headers, avoiding collisions across servers. */
+  private computeHttpHeaderEnvKeys(servers: readonly McpServerRecord[]): Map<string, Map<string, string>> {
+    const counts = new Map<string, number>();
+    const serverHeaders = new Map<string, string[]>();
+    for (const server of servers) {
+      if (server.builtinId !== null || server.transport !== "http" || !server.url) continue;
+      const names = [...server.headerNames];
+      if (
+        server.oauthConnected &&
+        !names.some((name) => name.toLowerCase() === "authorization")
+      ) {
+        names.push("Authorization");
+      }
+      serverHeaders.set(server.id, names);
+      for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+    const result = new Map<string, Map<string, string>>();
+    for (const [serverId, names] of serverHeaders) {
+      const mapping = new Map<string, string>();
+      const safeId = sanitizeProfileKey(serverId).replace(/[^a-zA-Z0-9]+/g, "_").toUpperCase();
+      for (const name of names) {
+        if ((counts.get(name) ?? 0) > 1) {
+          const safeHeader = name.replace(/[^a-zA-Z0-9]+/g, "_").toUpperCase();
+          mapping.set(name, `NOODLECUP_MCP_HDR_${safeId}_${safeHeader}`);
+        } else {
+          mapping.set(name, name);
+        }
+      }
+      result.set(serverId, mapping);
+    }
+    return result;
+  }
+
   /**
    * Resolve all secret env vars for enabled custom MCP servers matching a
    * thread, plus the ephemeral internal bridge env vars when any built-in
@@ -542,8 +584,10 @@ export class McpGateway {
    */
   async resolveEnvSecretsForThread(thread: ThreadRecord): Promise<Record<string, string>> {
     const out: Record<string, string> = {};
+    const servers = this.serversForThread(thread);
+    const headerEnvKeys = this.computeHttpHeaderEnvKeys(servers);
     let hasBuiltin = false;
-    for (const server of this.serversForThread(thread)) {
+    for (const server of servers) {
       if (server.builtinId !== null) {
         hasBuiltin = true;
         continue;
@@ -554,7 +598,11 @@ export class McpGateway {
       }
       if (server.transport === "http" && (server.headerNames.length > 0 || server.oauthConnected)) {
         const resolvedHeaders = await this.resolveHeaderSecrets(server);
-        Object.assign(out, resolvedHeaders);
+        const mapping = headerEnvKeys.get(server.id);
+        for (const [headerName, value] of Object.entries(resolvedHeaders)) {
+          const envKey = mapping?.get(headerName) ?? headerName;
+          out[envKey] = value;
+        }
       }
     }
     if (hasBuiltin) {
@@ -584,16 +632,28 @@ export class McpGateway {
    * custom env vars are emitted only as `${ENV_NAME}` placeholders and both
    * custom secrets and internal bridge credentials are injected via child env.
    */
-  buildSessionConfig(thread: ThreadRecord): { mcpConfigPath: string | null; serverNames: string[]; config: McpGatewayConfig } {
+  buildSessionConfig(thread: ThreadRecord): {
+    mcpConfigPath: string | null;
+    serverNames: string[];
+    config: McpGatewayConfig;
+    warnings: string[];
+  } {
     const profile = sanitizeProfileKey(thread.projectId ?? thread.id);
     const overrides = this.repos.threadMcpOverrides.listByThread(thread.id);
     const hasOverrides = overrides.length > 0;
     const mcpServers: Record<string, McpGatewayServerEntry> = {};
+    const warnings: string[] = [];
+    const effectiveServers = this.serversForThread(thread);
+    const headerEnvKeys = this.computeHttpHeaderEnvKeys(effectiveServers);
+    const cdpEndpoint = this.getDesktopCdpUrl();
 
-    for (const server of this.serversForThread(thread)) {
+    for (const server of effectiveServers) {
       if (server.builtinId === BUILTIN_BROWSER_MCP_ID) {
         const spec = this.findBuiltinSpec(server.builtinId);
-        if (!spec || !existsSync(spec.cliPath)) continue; // CLI not built: omit gracefully
+        if (!spec || !existsSync(spec.cliPath)) {
+          warnings.push(`Skipped built-in "${server.name}": CLI binary not found.`);
+          continue; // CLI not built: omit gracefully
+        }
         const args = [spec.cliPath, "--profile", profile, ...(spec.extraArgs ?? [])];
         mcpServers[server.name] = {
           command: process.execPath,
@@ -604,7 +664,10 @@ export class McpGateway {
       }
       if (server.builtinId === BUILTIN_ORCHESTRATION_MCP_ID || server.builtinId === BUILTIN_DEVTOOLS_MCP_ID) {
         const spec = this.findBuiltinSpec(server.builtinId);
-        if (!spec || !existsSync(spec.cliPath)) continue; // CLI not built: omit gracefully
+        if (!spec || !existsSync(spec.cliPath)) {
+          warnings.push(`Skipped built-in "${server.name}": CLI binary not found.`);
+          continue; // CLI not built: omit gracefully
+        }
         mcpServers[server.name] = {
           command: process.execPath,
           args: [spec.cliPath],
@@ -613,10 +676,16 @@ export class McpGateway {
         continue;
       }
       if (server.transport === "stdio") {
-        if (!server.command) continue;
+        if (!server.command) {
+          warnings.push(`Skipped MCP server "${server.name}": missing command.`);
+          continue;
+        }
+        const args = isPlaywrightMcpCommand(server.command, server.args)
+          ? resolvePlaywrightMcpArgs(server.args, cdpEndpoint)
+          : server.args;
         const entry: McpGatewayServerEntry = {
           command: server.command,
-          ...(server.args.length > 0 ? { args: server.args } : {}),
+          ...(args.length > 0 ? { args } : {}),
         };
         if (server.envNames.length > 0) {
           const envPlaceholders: Record<string, string> = {};
@@ -626,12 +695,16 @@ export class McpGateway {
         mcpServers[server.name] = entry;
       } else if (server.transport === "http" && server.url) {
         const headers: Record<string, string> = {};
-        for (const name of server.headerNames) headers[name] = `\${${name}}`;
-        if (
-          server.oauthConnected &&
-          !server.headerNames.some((name) => name.toLowerCase() === "authorization")
-        ) {
-          headers.Authorization = "Bearer ${Authorization}";
+        const mapping = headerEnvKeys.get(server.id);
+        for (const name of server.headerNames) {
+          headers[name] = `\${${mapping?.get(name) ?? name}}`;
+        }
+        const hasAuthHeader = server.headerNames.some((name) => name.toLowerCase() === "authorization");
+        if (server.oauthConnected && !hasAuthHeader) {
+          // Value injected in memory by resolveHeaderSecrets() already includes the "Bearer " prefix.
+          headers.Authorization = `\${${mapping?.get("Authorization") ?? "Authorization"}}`;
+        } else if (!server.oauthConnected && !hasAuthHeader && server.oauthAuthUrl) {
+          warnings.push(`MCP server "${server.name}" is attached without completed OAuth authorization.`);
         }
         mcpServers[server.name] = {
           url: server.url,
@@ -643,7 +716,7 @@ export class McpGateway {
     const serverNames = Object.keys(mcpServers);
     const config: McpGatewayConfig = { mcpServers };
     if (serverNames.length === 0) {
-      return { mcpConfigPath: null, serverNames, config };
+      return { mcpConfigPath: null, serverNames, config, warnings };
     }
 
     try {
@@ -654,9 +727,9 @@ export class McpGateway {
         : join(dir, `session-${profile}.json`);
       writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
       try { chmodSync(file, 0o600); } catch { /* noop */ }
-      return { mcpConfigPath: file, serverNames, config };
+      return { mcpConfigPath: file, serverNames, config, warnings };
     } catch {
-      return { mcpConfigPath: null, serverNames: [], config: { mcpServers: {} } };
+      return { mcpConfigPath: null, serverNames: [], config: { mcpServers: {} }, warnings };
     }
   }
 
@@ -688,11 +761,15 @@ export class McpGateway {
   private async testStdioServer(server: McpServerRecord, start: number): Promise<McpServerTestResult> {
     const spec = server.builtinId ? this.findBuiltinSpec(server.builtinId) : null;
     const command = spec ? process.execPath : server.command;
-    const args = spec
+    const rawArgs = spec
       ? server.builtinId === BUILTIN_BROWSER_MCP_ID
         ? [spec.cliPath, "--profile", "probe", ...(spec.extraArgs ?? [])]
         : [spec.cliPath]
       : server.args;
+    const args =
+      !spec && isPlaywrightMcpCommand(command, rawArgs)
+        ? resolvePlaywrightMcpArgs(rawArgs, this.getDesktopCdpUrl())
+        : rawArgs;
 
     if (!command) {
       return {

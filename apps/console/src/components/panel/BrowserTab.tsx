@@ -328,6 +328,8 @@ function NativeAgentBrowser({
   const [viewportMode, setViewportMode] = useState<DesktopViewportMode>(loadViewportMode);
   const [partition, setPartition] = useState<PartitionValue>(loadPartition);
   const [occluded, setOccluded] = useState(false);
+  /** Subtle live CDP attachment indicator sourced from desktop app info. */
+  const [cdpEndpoint, setCdpEndpoint] = useState<string | null>(null);
   /** Opt-in annotation mode (default off — existing preview interaction unchanged). */
   const [annotateMode, setAnnotateMode] = useState(false);
   const slotRef = useRef<HTMLDivElement>(null);
@@ -362,6 +364,15 @@ function NativeAgentBrowser({
         if (state.url) setDraft(state.url);
       })
       .catch(() => {});
+    void bridge.app
+      .info()
+      .then((info) => {
+        if (cancelled) return;
+        setCdpEndpoint(info.cdpUrl ?? (info.cdpPort ? `http://127.0.0.1:${info.cdpPort}` : null));
+      })
+      .catch(() => {
+        if (!cancelled) setCdpEndpoint(null);
+      });
     return () => {
       cancelled = true;
       unsubscribe();
@@ -674,6 +685,16 @@ function NativeAgentBrowser({
           />
         </form>
         <ViewportSwitcher mode={viewportMode} onChange={changeViewport} />
+        {cdpEndpoint ? (
+          <span
+            className="hidden shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--muted-foreground)] xl:inline-flex"
+            title={`Playwright / Agent CDP attached at ${cdpEndpoint}`}
+            aria-label={`CDP active at ${cdpEndpoint}`}
+          >
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--success)]" aria-hidden />
+            CDP
+          </span>
+        ) : null}
         {typeof bridge.browser.pickElement === "function" ? (
           <Button
             variant="ghost"

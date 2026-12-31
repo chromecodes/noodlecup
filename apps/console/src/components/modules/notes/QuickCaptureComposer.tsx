@@ -5,6 +5,7 @@ import { api } from "../../../api.js";
 import {
   checklistItemsToBody,
   createDebouncedRunner,
+  isNoteEmpty,
   newChecklistItemId,
   noteTintVar,
   serializeNoteMeta,
@@ -94,9 +95,10 @@ export function QuickCaptureComposer({
   // never captures stale initial closure values (`""` / `[]`).
   const buildPayload = useCallback((): ComposerPayload | null => {
     const s = stateRef.current;
+    if (isNoteEmpty({ title: s.title, body: s.body, items: s.items, kind: s.mode })) {
+      return null; // nothing worth saving (zero HTTP 400)
+    }
     const trimmedTitle = s.title.trim();
-    const hasText = s.mode === "text" ? s.body.trim().length > 0 : s.items.some((i) => i.text.trim().length > 0);
-    if (trimmedTitle.length === 0 && !hasText) return null; // nothing worth saving
     if (s.mode === "checklist") {
       return {
         title: trimmedTitle.length > 0 ? trimmedTitle : null,
@@ -253,6 +255,8 @@ export function QuickCaptureComposer({
     );
   }
 
+  const isEmpty = isNoteEmpty({ title, body, items, kind: mode });
+
   const iconBtn =
     "inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--subtle-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)]";
 
@@ -300,8 +304,8 @@ export function QuickCaptureComposer({
             placeholder="Take a note…"
             aria-label="Note body"
             spellCheck={false}
-            rows={3}
-            className="max-h-64 min-h-16 w-full resize-none border-0 bg-transparent text-[13px] leading-relaxed text-[var(--foreground)] shadow-none outline-none ring-0 placeholder:text-[var(--subtle-foreground)] focus:ring-0"
+            rows={6}
+            className="min-h-[140px] max-h-[50vh] w-full resize-y border-0 bg-transparent px-0 py-1 text-[13px] leading-relaxed text-[var(--foreground)] shadow-none outline-none ring-0 placeholder:text-[var(--subtle-foreground)] focus:ring-0"
           />
         )}
       </div>
@@ -371,15 +375,27 @@ export function QuickCaptureComposer({
             {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : "Save failed"}
           </span>
         ) : null}
-        <button
-          type="button"
-          className={cn(iconBtn, "ml-auto")}
-          aria-label="Save and close"
-          title="Save and close (Esc)"
-          onClick={collapse}
-        >
-          <X className="h-4 w-4" aria-hidden />
-        </button>
+        <div className="ml-auto flex items-center gap-1">
+          <button
+            type="button"
+            disabled={isEmpty}
+            title={isEmpty ? "Add a title, text, or checklist item to save" : "Save note"}
+            aria-label="Save note"
+            onClick={() => void persist()}
+            className="inline-flex h-7 cursor-pointer items-center rounded-md border border-[var(--border-hairline)] px-2.5 text-[11px] font-medium text-[var(--foreground)] transition hover:bg-[var(--state-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            className={iconBtn}
+            aria-label="Save and close"
+            title={isEmpty ? "Close (empty draft discarded)" : "Save and close (Esc)"}
+            onClick={collapse}
+          >
+            <X className="h-4 w-4" aria-hidden />
+          </button>
+        </div>
       </div>
     </div>
   );

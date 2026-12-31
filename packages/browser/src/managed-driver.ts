@@ -60,7 +60,21 @@ export const MAX_SNAPSHOT_NODES = 500;
 export const MAX_SNAPSHOT_DEPTH = 20;
 export const MAX_WAIT_MS = 15_000;
 
-const LOOPBACK_CDP_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/;
+const LOOPBACK_CDP_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):(\d{1,5})$/;
+
+/**
+ * Normalize a candidate CDP URL to a strict loopback `127.0.0.1` HTTP origin
+ * (`null` for `0.0.0.0`, remote hosts, credentials, paths, or invalid ports).
+ */
+export function normalizeLoopbackCdpUrl(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().replace(/\/$/, "");
+  const match = LOOPBACK_CDP_RE.exec(trimmed);
+  if (!match) return null;
+  const port = Number(match[2]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return `http://127.0.0.1:${port}`;
+}
 
 /**
  * Resolve the loopback Electron CDP endpoint: explicit env
@@ -70,20 +84,51 @@ const LOOPBACK_CDP_RE = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d{1,5}$/;
  * Electron Chromium (shared logins, zero duplicate browser) without IPC.
  */
 export function resolveDesktopCdpUrl(): { url: string; source: "env" | "file" } | null {
-  const env = process.env.NOODLECUP_CDP_URL?.trim();
-  if (env) {
-    const normalized = env.replace(/\/$/, "");
-    if (LOOPBACK_CDP_RE.test(normalized)) return { url: normalized, source: "env" };
-  }
+  const env = normalizeLoopbackCdpUrl(process.env.NOODLECUP_CDP_URL);
+  if (env) return { url: env, source: "env" };
   try {
     const home = process.env.NOODLECUP_HOME ?? join(homedir(), ".noodlecup");
     const raw = JSON.parse(readFileSync(join(home, "desktop-cdp.json"), "utf8")) as { httpUrl?: unknown };
-    const url = typeof raw?.httpUrl === "string" ? raw.httpUrl.trim().replace(/\/$/, "") : "";
-    if (LOOPBACK_CDP_RE.test(url)) return { url, source: "file" };
+    const url = normalizeLoopbackCdpUrl(typeof raw?.httpUrl === "string" ? raw.httpUrl : null);
+    if (url) return { url, source: "file" };
   } catch {
     /* no discovery file or malformed */
   }
   return null;
+}
+
+/** True when a stdio MCP command launches Microsoft's `@playwright/mcp` server. */
+export function isPlaywrightMcpCommand(command: string | null | undefined, args: readonly string[]): boolean {
+  const joined = [command ?? "", ...args].join(" ");
+  return /(?:^|[\s/\\])@playwright\/mcp(?:@[^\s]+)?(?:$|[\s/\\])/i.test(joined);
+}
+
+/**
+ * Rewrite `@playwright/mcp` stdio args so it attaches directly to Noodlecup's
+ * live desktop side-panel browser over loopback CDP when available (zero
+ * duplicate visible window), or runs `--headless` as a standalone fallback.
+ * Explicit user flags (`--cdp-endpoint`, `--headless`, `--headed`) are always kept.
+ */
+export function resolvePlaywrightMcpArgs(
+  args: readonly string[],
+  cdpEndpoint: string | null | undefined,
+): string[] {
+  const out = [...args];
+  const hasExplicitFlag = out.some(
+    (arg) =>
+      arg === "--cdp-endpoint" ||
+      arg.startsWith("--cdp-endpoint=") ||
+      arg === "--headless" ||
+      arg === "--headed",
+  );
+  if (hasExplicitFlag) return out;
+  const loopbackCdp = normalizeLoopbackCdpUrl(cdpEndpoint);
+  if (loopbackCdp) {
+    out.push("--cdp-endpoint", loopbackCdp);
+    return out;
+  }
+  out.push("--headless");
+  return out;
 }
 
 export interface ManagedDriverOptions {
@@ -372,10 +417,10 @@ export class ManagedCdpDriver implements BrowserDriver {
     if (this.launching) return this.launching;
 
     this.launching = (async () => {
-      const envCdp = process.env.NOODLECUP_CDP_URL?.trim().replace(/\/$/, "");
       const discovered =
         this.options.connectOverCdp === false ? null : resolveDesktopCdpUrl();
-      const cdpUrl = this.options.cdpUrl ?? envCdp ?? discovered?.url;
+      const explicitCdp = normalizeLoopbackCdpUrl(this.options.cdpUrl) ?? this.options.cdpUrl?.trim();
+      const cdpUrl = explicitCdp || discovered?.url;
       if (cdpUrl) {
         try {
           const { chromium } = await import("playwright-core");
@@ -401,7 +446,7 @@ export class ManagedCdpDriver implements BrowserDriver {
         } catch (error) {
           // Only a discovered stale discovery file falls back to local launch;
           // explicit env/option endpoints surface connection failures.
-          const onlyDiscovered = this.options.cdpUrl === undefined && !envCdp && discovered?.source === "file";
+          const onlyDiscovered = !explicitCdp && discovered?.source === "file";
           if (!onlyDiscovered) throw error;
         }
       }

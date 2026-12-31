@@ -142,19 +142,17 @@ function AssistantMessage({
       {item.streaming || animating ? (
         <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-[var(--primary)] align-middle" />
       ) : item.text ? (
-        <>
-          <MessageActionBar
-            text={item.text}
-            messageKey={item.key}
-            upToSeq={item.upToSeq ?? item.seq}
-            speechSupported={speechSupported}
-            isSpeaking={speakingKey === item.key}
-            onSpeakToggle={onSpeakToggle}
-            {...(onForkThread ? { onFork: onForkThread } : {})}
-            {...(onAnalyzeLoop ? { onAnalyze: onAnalyzeLoop } : {})}
-          />
-          {ratingSlot ? <div className="mt-1.5">{ratingSlot}</div> : null}
-        </>
+        <MessageActionBar
+          text={item.text}
+          messageKey={item.key}
+          upToSeq={item.upToSeq ?? item.seq}
+          ratingSlot={ratingSlot}
+          speechSupported={speechSupported}
+          isSpeaking={speakingKey === item.key}
+          onSpeakToggle={onSpeakToggle}
+          {...(onForkThread ? { onFork: onForkThread } : {})}
+          {...(onAnalyzeLoop ? { onAnalyze: onAnalyzeLoop } : {})}
+        />
       ) : null}
     </div>
   );

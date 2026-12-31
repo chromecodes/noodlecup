@@ -330,3 +330,105 @@ export function resolveThreadPanelState(
     activeTabId: resolveActiveTabId(tabs, preserved ? preserved.activeTabId : null),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Grouped Right Panel `+` Add-Tab Picker Catalog
+// ---------------------------------------------------------------------------
+
+export type RightPanelTabGroupId = "workspace" | "dev_preview" | "tools_knowledge";
+
+export interface RightPanelTabOption {
+  kind: RightPanelTabKind;
+  label: string;
+  description: string;
+  /** Present when `kind === "module"`. */
+  moduleId?: string;
+}
+
+export interface RightPanelTabGroup {
+  id: RightPanelTabGroupId;
+  label: string;
+  options: RightPanelTabOption[];
+}
+
+/**
+ * Canonical grouped catalog for built-in right-panel tabs. Dynamic module
+ * entries are appended into `Tools & Knowledge` by the caller so the picker
+ * stays data-driven without hardcoding registered modules here.
+ */
+export const RIGHT_PANEL_TAB_GROUPS: ReadonlyArray<RightPanelTabGroup> = [
+  {
+    id: "workspace",
+    label: "Workspace",
+    options: [
+      { kind: "info", label: "Info", description: "Thread metadata, model & context" },
+      { kind: "chat", label: "Parallel Chat", description: "Run another thread side-by-side" },
+      { kind: "subagents", label: "Subagents", description: "Inspect spawned subagent trees" },
+      { kind: "brainstorm", label: "Brainstorm", description: "Sketch UI or flows beside chat" },
+    ],
+  },
+  {
+    id: "dev_preview",
+    label: "Dev & Preview",
+    options: [
+      { kind: "browser", label: "Browser", description: "Live preview & CDP agent view" },
+      { kind: "diff", label: "Git Diff", description: "Review uncommitted changes" },
+      { kind: "terminal", label: "Terminal", description: "Integrated shell in worktree" },
+      { kind: "files", label: "Files", description: "Browse & inspect project files" },
+      { kind: "logs", label: "Logs", description: "Stream runtime & server logs" },
+      { kind: "tests", label: "Tests", description: "Run & inspect test suites" },
+    ],
+  },
+  {
+    id: "tools_knowledge",
+    label: "Tools & Knowledge",
+    options: [
+      { kind: "api", label: "API", description: "Send HTTP requests & inspect JSON" },
+      { kind: "db", label: "DB", description: "Browse local SQLite tables" },
+    ],
+  },
+];
+
+/**
+ * Build grouped picker options combining built-in groups with dynamically
+ * registered rail modules, then filter by case-insensitive substring match
+ * across label, description, and group label. Empty groups are omitted.
+ */
+export function filterRightPanelTabOptions(
+  query: string,
+  moduleOptions: ReadonlyArray<Pick<RightPanelTabOption, "moduleId" | "label" | "description">> = [],
+): RightPanelTabGroup[] {
+  const needle = query.trim().toLowerCase();
+  const baseGroups: RightPanelTabGroup[] = RIGHT_PANEL_TAB_GROUPS.map((group) => ({
+    id: group.id,
+    label: group.label,
+    options:
+      group.id === "tools_knowledge" && moduleOptions.length > 0
+        ? [
+            ...group.options,
+            ...moduleOptions.map((mod) => ({
+              kind: "module" as const,
+              label: mod.label,
+              description: mod.description,
+              ...(mod.moduleId !== undefined ? { moduleId: mod.moduleId } : {}),
+            })),
+          ]
+        : [...group.options],
+  }));
+
+  if (!needle) return baseGroups;
+
+  return baseGroups
+    .map((group) => {
+      const groupMatches = group.label.toLowerCase().includes(needle);
+      const options = groupMatches
+        ? group.options
+        : group.options.filter(
+            (opt) =>
+              opt.label.toLowerCase().includes(needle) ||
+              opt.description.toLowerCase().includes(needle),
+          );
+      return { ...group, options };
+    })
+    .filter((group) => group.options.length > 0);
+}

@@ -191,8 +191,14 @@ export class SessionManager {
     if (!this.opts.mcpGateway) return { mcpConfigPath: null, serverNames: [] };
     try {
       const built = this.opts.mcpGateway.buildSessionConfig(thread);
+      for (const warning of built.warnings ?? []) {
+        console.warn(`[noodlecup:mcp] thread=${thread.id} ${warning}`);
+      }
       return { mcpConfigPath: built.mcpConfigPath, serverNames: built.serverNames };
-    } catch {
+    } catch (err) {
+      console.warn(
+        `[noodlecup:mcp] thread=${thread.id} failed to build session config: ${err instanceof Error ? err.message : String(err)}`,
+      );
       return { mcpConfigPath: null, serverNames: [] };
     }
   }

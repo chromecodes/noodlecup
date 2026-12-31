@@ -4,6 +4,7 @@ import {
   compileSendText,
   datetimeLocalToEpochMs,
   decisionStatusTone,
+  defaultBrainstormBoardTitle,
   epochToDatetimeLocal,
   filterBoards,
   formatTokenRange,
@@ -112,5 +113,18 @@ describe("datetime-local conversions", () => {
 describe("BRAINSTORM_TEMPLATES", () => {
   it("covers all four template ids exactly once", () => {
     expect(BRAINSTORM_TEMPLATES.map((t) => t.id)).toEqual(["ui_shell", "flowchart", "sequence", "blank"]);
+  });
+});
+
+describe("defaultBrainstormBoardTitle", () => {
+  it("inherits the thread title when non-empty", () => {
+    expect(defaultBrainstormBoardTitle("Auth Refactor", "Flowchart")).toBe("Auth Refactor — Flowchart");
+    expect(defaultBrainstormBoardTitle("  Checkout UX  ", "UI Shell")).toBe("Checkout UX — UI Shell");
+  });
+
+  it("falls back to '<templateLabel> Sketch' when thread title is blank or missing", () => {
+    expect(defaultBrainstormBoardTitle(null, "Blank")).toBe("Blank Sketch");
+    expect(defaultBrainstormBoardTitle("   ", "Sequence")).toBe("Sequence Sketch");
+    expect(defaultBrainstormBoardTitle(undefined, "")).toBe("Quick Sketch");
   });
 });

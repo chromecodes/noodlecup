@@ -13,6 +13,7 @@ import {
   PenTool,
   Plus,
   ScrollText,
+  Search,
   Send,
   Terminal,
   X,
@@ -29,6 +30,7 @@ import {
   addPanelTab,
   clampPanelWidth,
   closePanelTab,
+  filterRightPanelTabOptions,
   newTabId,
   updatePanelTab,
   type RightPanelState,
@@ -50,7 +52,8 @@ import { SubagentsTab } from "./panel/SubagentsTab.js";
 import { TerminalTab } from "./panel/TerminalTab.js";
 import { TestsTab } from "./panel/TestsTab.js";
 import { BlockErrorBoundary } from "./markdown/BlockErrorBoundary.js";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "./ui/menu.js";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "./ui/menu.js";
+import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 
 /** Everything the panel tabs need from the shell (no prop drilling through App). */
 export interface RightPanelDeps {
@@ -168,8 +171,20 @@ export function RightPanel({
   // Live width during a drag; committed (and persisted) on pointerup.
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const pickerInputRef = useRef<HTMLInputElement>(null);
   const dragState = useRef<{ startX: number; startWidth: number } | null>(null);
   const width = dragWidth ?? state.width;
+
+  useEffect(() => {
+    if (!pickerOpen) {
+      setPickerQuery("");
+      return;
+    }
+    const raf = requestAnimationFrame(() => pickerInputRef.current?.focus());
+    return () => cancelAnimationFrame(raf);
+  }, [pickerOpen]);
 
   useEffect(() => {
     if (!fullscreen) return;
@@ -333,6 +348,9 @@ export function RightPanel({
         return (
           <BrainstormTab
             threadId={deps.thread?.id ?? null}
+            threadTitle={deps.thread?.title ?? null}
+            projectId={deps.project?.id ?? null}
+            projectName={deps.project?.name ?? null}
             theme={deps.theme}
             refreshTick={deps.brainstormTick}
             lastUpdate={deps.lastBrainstormUpdate}
@@ -352,6 +370,15 @@ export function RightPanel({
   // (Parallel Chat tabs cover side-by-side threads) and the currently active
   // rail module (that view already fills the main pane).
   const moduleTabs = getModules().filter((m) => m.id !== "chat" && m.id !== deps.activeModuleId);
+  const groupedPickerOptions = filterRightPanelTabOptions(
+    pickerQuery,
+    moduleTabs.map((mod) => ({
+      moduleId: mod.id,
+      label: mod.label,
+      description: mod.description,
+    })),
+  );
+  const openTabKinds = new Set(state.tabs.map((t) => (t.kind === "module" ? `module:${t.moduleId}` : t.kind)));
 
   return (
     <div
@@ -420,84 +447,93 @@ export function RightPanel({
           {fullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
         </button>
 
-        {/* New tab menu */}
-        <Menu>
-          <MenuTrigger
+        {/* Searchable, grouped New Tab picker */}
+        <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+          <PopoverTrigger
             aria-label="New panel tab"
             title="New tab"
             className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
           >
             <Plus className="h-3.5 w-3.5" />
-          </MenuTrigger>
-          <MenuContent side="bottom" align="end" className="min-w-[180px]">
-            <MenuItem onClick={() => addTab("info")}>
-              <Info className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span>Info</span>
-            </MenuItem>
-            <MenuItem onClick={() => addTab("diff")}>
-              <GitPullRequest className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span>Git Diff</span>
-            </MenuItem>
-            <MenuItem onClick={() => addTab("terminal")}>
-              <Terminal className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span>Terminal</span>
-            </MenuItem>
-            <MenuItem onClick={() => addTab("browser")}>
-              <Globe className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span>Browser</span>
-            </MenuItem>
-            <MenuItem onClick={() => addTab("chat")}>
-              <MessagesSquare className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span>Parallel Chat</span>
-            </MenuItem>
-            <MenuItem onClick={() => addTab("subagents")}>
-              <GitBranch className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span>Subagents</span>
-            </MenuItem>
-            <MenuItem onClick={() => addTab("brainstorm")}>
-              <PenTool className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span>Brainstorm</span>
-            </MenuItem>
-            <MenuSeparator />
-            <div className="px-2.5 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">
-              Developer
+          </PopoverTrigger>
+          <PopoverContent
+            side="bottom"
+            align="end"
+            className="flex w-[340px] max-h-[min(70vh,28rem)] flex-col overflow-hidden p-0"
+          >
+            <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-hairline)] px-2.5 py-2">
+              <Search className="h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]" aria-hidden />
+              <input
+                ref={pickerInputRef}
+                value={pickerQuery}
+                onChange={(e) => setPickerQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setPickerOpen(false);
+                  }
+                }}
+                placeholder="Search tabs & modules…"
+                aria-label="Search right panel tabs"
+                className="min-w-0 flex-1 border-0 bg-transparent text-xs text-[var(--foreground)] outline-none placeholder:text-[var(--subtle-foreground)]"
+              />
             </div>
-            <MenuItem onClick={() => addTab("files")}>
-              <Files className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span>Files</span>
-            </MenuItem>
-            <MenuItem onClick={() => addTab("logs")}>
-              <ScrollText className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span>Logs</span>
-            </MenuItem>
-            <MenuItem onClick={() => addTab("api")}>
-              <Send className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span>API</span>
-            </MenuItem>
-            <MenuItem onClick={() => addTab("db")}>
-              <Database className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span>DB</span>
-            </MenuItem>
-            <MenuItem onClick={() => addTab("tests")}>
-              <FlaskConical className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-              <span>Tests</span>
-            </MenuItem>
-            <MenuSeparator />
-            <div className="px-2.5 pb-1 pt-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">
-              Modules
+            <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+              {groupedPickerOptions.length === 0 ? (
+                <div className="px-2.5 py-6 text-center text-xs text-[var(--subtle-foreground)]">
+                  No tabs match “{pickerQuery.trim()}”.
+                </div>
+              ) : (
+                groupedPickerOptions.map((group, groupIdx) => (
+                  <div key={group.id} className={cn(groupIdx > 0 && "mt-2 border-t border-[var(--border-hairline)] pt-2")}>
+                    <div className="px-2 pb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--subtle-foreground)]">
+                      {group.label}
+                    </div>
+                    <div className="space-y-0.5">
+                      {group.options.map((opt) => {
+                        const mod =
+                          opt.kind === "module" && opt.moduleId
+                            ? moduleTabs.find((m) => m.id === opt.moduleId)
+                            : undefined;
+                        const Icon = mod?.icon ?? TAB_ICON[opt.kind];
+                        const openKey = opt.kind === "module" ? `module:${opt.moduleId}` : opt.kind;
+                        const isOpen = openTabKinds.has(openKey);
+                        return (
+                          <button
+                            key={openKey}
+                            type="button"
+                            onClick={() => {
+                              if (opt.kind === "module" && opt.moduleId) {
+                                addTab("module", { moduleId: opt.moduleId, title: opt.label });
+                              } else {
+                                addTab(opt.kind);
+                              }
+                              setPickerOpen(false);
+                            }}
+                            className="flex w-full cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 text-left transition hover:bg-[var(--state-hover)] focus-visible:bg-[var(--state-hover)] focus-visible:outline-none"
+                          >
+                            <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]" aria-hidden />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-xs font-medium text-[var(--foreground)]">{opt.label}</span>
+                                {isOpen ? (
+                                  <span className="shrink-0 rounded-full bg-[var(--state-active)] px-1.5 py-0.25 text-[9.5px] font-medium text-[var(--muted-foreground)]">
+                                    Open
+                                  </span>
+                                ) : null}
+                              </div>
+                              <p className="truncate text-[10.5px] text-[var(--subtle-foreground)]">{opt.description}</p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
-            {moduleTabs.length === 0 ? (
-              <div className="px-2.5 py-1.5 text-[11px] text-[var(--subtle-foreground)]">No other modules available.</div>
-            ) : (
-              moduleTabs.map((mod) => (
-                <MenuItem key={mod.id} onClick={() => addTab("module", { moduleId: mod.id, title: mod.label })}>
-                  <mod.icon className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
-                  <span>{mod.label}</span>
-                </MenuItem>
-              ))
-            )}
-          </MenuContent>
-        </Menu>
+          </PopoverContent>
+        </Popover>
       </div>
 
       {/* Tab bodies: all mounted, inactive ones hidden (terminals/frames stay warm) */}

@@ -303,4 +303,98 @@ describe("McpGateway", () => {
       db.close();
     }
   });
+
+  it("disambiguates colliding HTTP header secrets, avoids double Bearer, warns on unauthed OAuth, and wires Playwright CDP", async () => {
+    const dir = tempDir("nc-mcp-fixes-");
+    const db = openDb(join(dir, "app.db"));
+    try {
+      const repos = createRepositories(db);
+      const ss = await createSecretStore({ backend: "encrypted-file", homeDir: dir });
+      const proj = repos.projects.create({ name: "p", rootPath: join(dir, "p") });
+      const prof = repos.profiles.create({ harnessId: "opencode", name: "oc", authMethod: "api_key", credentialDir: dir });
+      const thr = repos.threads.create({ projectId: proj.id, profileId: prof.id });
+
+      let cdpUrl: string | null = "http://localhost:51234";
+      const gw = new McpGateway(repos, ss, {
+        home: dir,
+        dbPath: join(dir, "app.db"),
+        browserMcp: { enabled: false },
+        devtoolsMcp: { enabled: false },
+        orchestrationMcp: { enabled: false },
+        getDesktopCdpUrl: () => cdpUrl,
+      });
+
+      const srvA = repos.mcpServers.create({
+        name: "github",
+        transport: "http",
+        url: "https://example.com/github",
+        headerNames: ["Authorization"],
+      });
+      await gw.saveHeaderSecrets(srvA.id, { Authorization: "Bearer gh-token" });
+
+      const srvB = repos.mcpServers.create({
+        name: "notion",
+        transport: "http",
+        url: "https://example.com/notion",
+        oauthConnected: true,
+        headerNames: [],
+      });
+      await ss.set(mcpOauthAccessTokenRef(srvB.id), "notion-oauth-token");
+
+      repos.mcpServers.create({
+        name: "unauthed-oauth",
+        transport: "http",
+        url: "https://example.com/pending",
+        oauthConnected: false,
+        oauthAuthUrl: "https://example.com/oauth/authorize",
+        headerNames: [],
+      });
+
+      repos.mcpServers.create({
+        name: "playwright",
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@playwright/mcp@latest"],
+      });
+
+      const built = gw.buildSessionConfig(thr);
+      const parsed = JSON.parse(readFileSync(built.mcpConfigPath!, "utf8"));
+      const envSecrets = await gw.resolveEnvSecretsForThread(thr);
+
+      // Colliding Authorization headers get unique deterministic env keys.
+      const ghPlaceholder = parsed.mcpServers.github.headers.Authorization as string;
+      const notionPlaceholder = parsed.mcpServers.notion.headers.Authorization as string;
+      expect(ghPlaceholder).not.toBe(notionPlaceholder);
+      expect(ghPlaceholder.startsWith("Bearer ")).toBe(false);
+      expect(notionPlaceholder.startsWith("Bearer ")).toBe(false);
+      const ghKey = ghPlaceholder.slice(2, -1);
+      const notionKey = notionPlaceholder.slice(2, -1);
+      expect(envSecrets[ghKey]).toBe("Bearer gh-token");
+      expect(envSecrets[notionKey]).toBe("Bearer notion-oauth-token");
+
+      // Non-secret diagnostic warning for pending OAuth server.
+      expect(built.warnings.some((w) => w.includes("unauthed-oauth") && w.includes("OAuth"))).toBe(true);
+      expect(built.warnings.join(" ")).not.toContain("notion-oauth-token");
+
+      // Playwright MCP wired to loopback CDP endpoint.
+      expect(parsed.mcpServers.playwright.args).toEqual([
+        "-y",
+        "@playwright/mcp@latest",
+        "--cdp-endpoint",
+        "http://127.0.0.1:51234",
+      ]);
+
+      // Without desktop CDP, Playwright falls back to --headless.
+      cdpUrl = null;
+      const headlessBuilt = gw.buildSessionConfig(thr);
+      const headlessParsed = JSON.parse(readFileSync(headlessBuilt.mcpConfigPath!, "utf8"));
+      expect(headlessParsed.mcpServers.playwright.args).toEqual([
+        "-y",
+        "@playwright/mcp@latest",
+        "--headless",
+      ]);
+    } finally {
+      db.close();
+    }
+  });
 });

@@ -420,6 +420,29 @@ export function isDraftEmpty(draft: NoteDraft): boolean {
 }
 
 /**
+ * True when a note (text or checklist) has no meaningful user content —
+ * strips Keep color frontmatter before checking body whitespace so a tinted
+ * empty note is never sent to `POST /api/notes` or `PATCH /api/notes/:id`
+ * (prevents HTTP 400 validation errors).
+ */
+export function isNoteEmpty(input: {
+  title?: string | null;
+  body?: string | null;
+  items?: ReadonlyArray<Pick<ChecklistItem, "text">>;
+  kind?: "text" | "checklist";
+}): boolean {
+  const titleEmpty = (input.title ?? "").trim().length === 0;
+  if (!titleEmpty) return false;
+  const kind = input.kind ?? "text";
+  if (kind === "checklist") {
+    const hasItemText = (input.items ?? []).some((item) => item.text.trim().length > 0);
+    if (hasItemText) return false;
+  }
+  const { body: stripped } = parseNoteMeta(input.body ?? "");
+  return stripped.trim().length === 0;
+}
+
+/**
  * Normalize the draft (trim title; blank → `null`) and diff it against the
  * last-saved baseline. Returns `null` when nothing changed so the caller can
  * skip the API call entirely; otherwise only the changed fields are returned.

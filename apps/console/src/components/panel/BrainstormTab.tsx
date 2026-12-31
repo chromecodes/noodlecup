@@ -7,7 +7,7 @@ import {
   type BrainstormUpdateEvent,
 } from "../../api.js";
 import type { ThemeMode } from "../../lib/prefs.js";
-import { BRAINSTORM_TEMPLATES } from "../../lib/brainstormUi.js";
+import { BRAINSTORM_TEMPLATES, defaultBrainstormBoardTitle } from "../../lib/brainstormUi.js";
 import { cn } from "../../lib/cn.js";
 import { Button } from "../ui/button.js";
 import { BrainstormSurface } from "../brainstorm/BrainstormSurface.js";
@@ -15,6 +15,12 @@ import { BrainstormSurface } from "../brainstorm/BrainstormSurface.js";
 export interface BrainstormTabProps {
   /** Active thread — the tab auto-loads (or 1-click creates) its linked board. */
   threadId: string | null;
+  /** Active thread title — inherited as the default name for newly created sketches. */
+  threadTitle?: string | null;
+  /** Active project id — linked on newly created sketches when present. */
+  projectId?: string | null;
+  /** Active project name — shown subtly in the quick-sketch picker. */
+  projectName?: string | null;
   theme: ThemeMode;
   /** WS `brainstormTick` — refreshes the board lookup live. */
   refreshTick?: number;
@@ -36,6 +42,9 @@ type TabView = "loading" | "unavailable" | "empty" | "board";
  */
 export function BrainstormTab({
   threadId,
+  threadTitle = null,
+  projectId = null,
+  projectName = null,
   theme,
   refreshTick = 0,
   lastUpdate,
@@ -82,9 +91,10 @@ export function BrainstormTab({
     try {
       const label = BRAINSTORM_TEMPLATES.find((t) => t.id === templateId)?.label ?? "Quick";
       const res = await api.createBrainstorm({
-        title: `${label} Sketch`,
+        title: defaultBrainstormBoardTitle(threadTitle, label),
         threadId,
         templateId,
+        ...(projectId ? { projectId } : {}),
       });
       const b = res.board;
       setBoard({
@@ -124,7 +134,12 @@ export function BrainstormTab({
             message="Open a thread to sketch beside the live chat."
           />
         ) : (
-          <QuickSketchPicker disabledId={creatingTemplate} onCreate={(t) => void createQuickSketch(t)} />
+          <QuickSketchPicker
+            disabledId={creatingTemplate}
+            threadTitle={threadTitle}
+            projectName={projectName}
+            onCreate={(t) => void createQuickSketch(t)}
+          />
         )
       ) : board ? (
         <>
@@ -173,9 +188,13 @@ function PanelState({ icon, message }: { icon: ReactNode; message: string }) {
 /** 1-click starter templates — zero blank-canvas friction (blueprint §1). */
 function QuickSketchPicker({
   disabledId,
+  threadTitle,
+  projectName,
   onCreate,
 }: {
   disabledId: BrainstormTemplateId | null;
+  threadTitle?: string | null;
+  projectName?: string | null;
   onCreate: (templateId: BrainstormTemplateId) => void;
 }) {
   return (
@@ -184,6 +203,11 @@ function QuickSketchPicker({
         <PenTool className="h-3.5 w-3.5 text-[var(--subtle-foreground)]" aria-hidden />
         <p className="text-xs font-semibold text-[var(--foreground)]">New quick sketch</p>
       </div>
+      {threadTitle || projectName ? (
+        <p className="truncate text-[10.5px] text-[var(--subtle-foreground)]">
+          {[projectName, threadTitle].filter(Boolean).join(" · ")}
+        </p>
+      ) : null}
       <p className="text-[11px] leading-relaxed text-[var(--muted-foreground)]">
         Starts a board linked to this thread — wireframe a UI or draft a flow right beside the chat, then send the
         compiled sketch into the composer.

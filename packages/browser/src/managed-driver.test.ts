@@ -2,7 +2,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ManagedCdpDriver, resolveDesktopCdpUrl } from "./managed-driver.js";
+import {
+  isPlaywrightMcpCommand,
+  ManagedCdpDriver,
+  normalizeLoopbackCdpUrl,
+  resolveDesktopCdpUrl,
+  resolvePlaywrightMcpArgs,
+} from "./managed-driver.js";
 
 const envKeys = ["NOODLECUP_CDP_URL", "NOODLECUP_HOME"] as const;
 const saved: Record<string, string | undefined> = {};
@@ -50,5 +56,50 @@ describe("ManagedCdpDriver desktop discovery + gating", () => {
     await expect(driver.runPlaywright("return 1")).rejects.toThrow(/gated/);
     await driver.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("normalizes loopback CDP URLs and rejects non-loopback or malformed values", () => {
+    expect(normalizeLoopbackCdpUrl("http://127.0.0.1:9222/")).toBe("http://127.0.0.1:9222");
+    expect(normalizeLoopbackCdpUrl("http://localhost:51234")).toBe("http://127.0.0.1:51234");
+    expect(normalizeLoopbackCdpUrl("http://[::1]:9222")).toBe("http://127.0.0.1:9222");
+    expect(normalizeLoopbackCdpUrl("http://0.0.0.0:9222")).toBeNull();
+    expect(normalizeLoopbackCdpUrl("http://10.0.0.5:9222")).toBeNull();
+    expect(normalizeLoopbackCdpUrl("http://127.0.0.1:99999")).toBeNull();
+    expect(normalizeLoopbackCdpUrl("http://127.0.0.1:0")).toBeNull();
+  });
+
+  it("detects @playwright/mcp commands and wires --cdp-endpoint or --headless", () => {
+    expect(isPlaywrightMcpCommand("npx", ["-y", "@playwright/mcp@latest"])).toBe(true);
+    expect(isPlaywrightMcpCommand("npx", ["-y", "@playwright/mcp"])).toBe(true);
+    expect(isPlaywrightMcpCommand("node", ["/tmp/custom-mcp.js"])).toBe(false);
+
+    expect(resolvePlaywrightMcpArgs(["-y", "@playwright/mcp@latest"], "http://localhost:51234")).toEqual([
+      "-y",
+      "@playwright/mcp@latest",
+      "--cdp-endpoint",
+      "http://127.0.0.1:51234",
+    ]);
+    expect(resolvePlaywrightMcpArgs(["-y", "@playwright/mcp@latest"], null)).toEqual([
+      "-y",
+      "@playwright/mcp@latest",
+      "--headless",
+    ]);
+    expect(resolvePlaywrightMcpArgs(["-y", "@playwright/mcp@latest", "http://0.0.0.0:9222"], "http://0.0.0.0:9222")).toEqual([
+      "-y",
+      "@playwright/mcp@latest",
+      "http://0.0.0.0:9222",
+      "--headless",
+    ]);
+    // Respects explicit user flags.
+    expect(resolvePlaywrightMcpArgs(["-y", "@playwright/mcp@latest", "--headed"], "http://127.0.0.1:51234")).toEqual([
+      "-y",
+      "@playwright/mcp@latest",
+      "--headed",
+    ]);
+    expect(resolvePlaywrightMcpArgs(["-y", "@playwright/mcp@latest", "--cdp-endpoint=http://127.0.0.1:9999"], "http://127.0.0.1:51234")).toEqual([
+      "-y",
+      "@playwright/mcp@latest",
+      "--cdp-endpoint=http://127.0.0.1:9999",
+    ]);
   });
 });
