@@ -27,12 +27,14 @@ import {
   parsePairingInput,
   saveNativeConnection,
 } from "../../lib/mobileConnection.js";
+import type { ScannedPairingPayloadSuccess } from "../../lib/qrScanner.js";
 import { BrandMark } from "../BrandMark.js";
 import { Alert } from "../ui/alert.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { Input } from "../ui/input.js";
+import { QrScannerDialog } from "./QrScannerDialog.js";
 
 function defaultDeviceName(): string {
   if (typeof navigator === "undefined") return "My Phone";
@@ -65,6 +67,8 @@ export function PairScreen({ onPaired }: PairScreenProps) {
   const [deviceName, setDeviceName] = useState<string>(() => defaultDeviceName());
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [focusPairAfterScan, setFocusPairAfterScan] = useState(false);
 
   const [pairedDevice, setPairedDevice] = useState<{ deviceId: string; deviceName: string } | null>(
     null,
@@ -97,6 +101,28 @@ export function PairScreen({ onPaired }: PairScreenProps) {
       window.history.replaceState(null, "", "/pair");
     }
   }, []);
+
+  // After a successful scan, move keyboard/AT focus to the explicit Pair Device
+  // button — the user still reviews the device name and confirms the tap.
+  useEffect(() => {
+    if (!focusPairAfterScan) return;
+    setFocusPairAfterScan(false);
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById("nc-pair-submit")?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusPairAfterScan]);
+
+  const handleScanDetected = (payload: ScannedPairingPayloadSuccess) => {
+    setScannerOpen(false);
+    if (payload.serverBaseUrl) {
+      setServerUrl(payload.serverBaseUrl);
+    }
+    setQrCode(payload.code);
+    setPin("");
+    setError(null);
+    setFocusPairAfterScan(true);
+  };
 
   const handleServerUrlChange = (raw: string) => {
     const parsed = parsePairingInput(raw);
@@ -298,6 +324,17 @@ export function PairScreen({ onPaired }: PairScreenProps) {
         ) : (
           <Card className="p-5">
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+              <Button
+                type="button"
+                variant="secondary"
+                size="lg"
+                className="w-full"
+                onClick={() => setScannerOpen(true)}
+              >
+                <QrCode className="h-4 w-4" aria-hidden="true" />
+                Scan QR Code
+              </Button>
+
               {error ? (
                 <Alert variant="destructive">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -394,6 +431,7 @@ export function PairScreen({ onPaired }: PairScreenProps) {
               )}
 
               <Button
+                id="nc-pair-submit"
                 type="submit"
                 variant="default"
                 size="lg"
@@ -403,6 +441,15 @@ export function PairScreen({ onPaired }: PairScreenProps) {
                 {submitting ? "Pairing…" : "Pair Device"}
               </Button>
             </form>
+
+            <QrScannerDialog
+              open={scannerOpen}
+              onOpenChange={(next) => {
+                if (!next) setScannerOpen(false);
+              }}
+              allowCodeOnly={!isNative}
+              onDetected={handleScanDetected}
+            />
           </Card>
         )}
       </div>
