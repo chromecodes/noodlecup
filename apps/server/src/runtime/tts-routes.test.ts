@@ -140,4 +140,34 @@ describe("TTS routes", () => {
     expect(stopRes.statusCode).toBe(200);
     expect(stopRes.json()).toMatchObject({ stopped: false });
   });
+
+  it("POST /api/tts/synthesize does not abort over a real HTTP connection when request body closes", async () => {
+    const wav = Buffer.from([0x52, 0x49, 0x46, 0x46, 9, 8, 7, 6]);
+    let sawAbort = false;
+    const fetchMock = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      if (init?.signal?.aborted) {
+        sawAbort = true;
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
+      return new Response(wav, { status: 200, headers: { "content-type": "audio/wav" } });
+    });
+    const service = new KokoroTtsService({
+      baseUrl: "http://127.0.0.1:8756",
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+    const app = makeApp(service);
+    apps.push(app);
+    const address = await app.listen({ port: 0, host: "127.0.0.1" });
+
+    const res = await fetch(`${address}/api/tts/synthesize`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "Real HTTP test", speed: 1.0 }),
+    });
+    expect(sawAbort).toBe(false);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("audio/wav");
+    expect(Buffer.from(await res.arrayBuffer())).toEqual(wav);
+  });
 });

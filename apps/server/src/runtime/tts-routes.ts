@@ -33,7 +33,10 @@ export function registerTtsRoutes(app: FastifyInstance, ttsService: KokoroTtsSer
         abortController.abort();
       }
     };
-    req.raw.on("close", onClose);
+    // Listen on the response stream, not req.raw: in Node.js 16+, req.raw emits
+    // "close" as soon as the POST JSON body finishes reading, which would abort
+    // every real HTTP synthesis request before upstream Kokoro responds.
+    reply.raw.on("close", onClose);
 
     try {
       const result = await ttsService.synthesize(
@@ -56,7 +59,7 @@ export function registerTtsRoutes(app: FastifyInstance, ttsService: KokoroTtsSer
       }
       return reply.code(502).send({ error: "TTS synthesis failed", code: "kokoro_upstream_error" });
     } finally {
-      req.raw.off("close", onClose);
+      reply.raw.off("close", onClose);
     }
   });
 
