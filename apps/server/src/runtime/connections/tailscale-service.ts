@@ -18,6 +18,25 @@ export interface TailscaleOptions {
   env?: NodeJS.ProcessEnv;
 }
 
+/** Options for serve on/off; `httpsPort` selects a non-default HTTPS listener. */
+export interface TailscaleServeOptions extends TailscaleOptions {
+  /**
+   * HTTPS listener port passed as `--https=<port>`. Omitted → tailscale's
+   * default 443. On disable, a set `httpsPort` removes ONLY that port's
+   * mapping so unrelated routes (e.g. `/pvvault` on :443) survive.
+   */
+  httpsPort?: number;
+}
+
+/** Options for status reads; `serveTargetPort` target-matches the serve URL. */
+export interface TailscaleStatusOptions extends TailscaleOptions {
+  /**
+   * When set, `serveUrl` is reported only if a serve handler proxies to this
+   * loopback port — never an unrelated route like `/pvvault → :8787`.
+   */
+  serveTargetPort?: number;
+}
+
 interface SpawnCaptureResult {
   code: number | null;
   stdout: string;
@@ -112,8 +131,38 @@ function parsePeers(raw: unknown): TailscalePeer[] {
   return out;
 }
 
-/** Extract an https URL from `tailscale serve` output or `serve status` JSON. */
-export function parseTailscaleServeUrl(text: string): string | null {
+/**
+ * True when a serve handler `Proxy` target points at `http://<loopback>:<port>`.
+ * Shared by `parseTailscaleServeUrl` and network-info serve discovery.
+ */
+export function isLoopbackProxyTargetForPort(proxyUrl: string, port: number): boolean {
+  try {
+    const parsed = new URL(proxyUrl);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+    if (!isLoopback) return false;
+    const effectivePort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+    return Number(effectivePort) === port;
+  } catch {
+    return false;
+  }
+}
+
+function serveUrlForHostKey(hostKey: string): string {
+  const clean = hostKey.replace(/:443$/, "");
+  return `https://${clean}${hostKey.endsWith(":443") || !hostKey.includes(":") ? "/" : ""}`;
+}
+
+/**
+ * Extract an https URL from `tailscale serve` output or `serve status` JSON.
+ *
+ * With `targetPort`, a JSON `Web` map is only reflected when one of its
+ * handlers proxies to `http://<loopback>:<targetPort>` — so the returned URL
+ * is always THIS server's serve route, never an unrelated one (e.g.
+ * `/pvvault → :8787`); no match → `null`. Without `targetPort`, the legacy
+ * first-Web-key behavior is preserved for plain discovery/fallback callers.
+ */
+export function parseTailscaleServeUrl(text: string, targetPort?: number): string | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
   try {
@@ -121,12 +170,28 @@ export function parseTailscaleServeUrl(text: string): string | null {
     if (typeof parsed === "object" && parsed !== null) {
       const web = (parsed as Record<string, unknown>).Web;
       if (typeof web === "object" && web !== null) {
-        const keys = Object.keys(web as Record<string, unknown>);
-        const host = keys[0];
-        if (host) {
-          const clean = host.replace(/:443$/, "");
-          return `https://${clean}${host.endsWith(":443") || !host.includes(":") ? "/" : ""}`;
+        const entries = Object.entries(web as Record<string, unknown>);
+        if (targetPort !== undefined) {
+          for (const [hostKey, cfg] of entries) {
+            const handlers =
+              typeof cfg === "object" && cfg !== null
+                ? (cfg as Record<string, unknown>).Handlers
+                : undefined;
+            if (typeof handlers !== "object" || handlers === null) continue;
+            for (const handler of Object.values(handlers as Record<string, unknown>)) {
+              const proxy =
+                typeof handler === "object" && handler !== null
+                  ? (handler as Record<string, unknown>).Proxy
+                  : undefined;
+              if (typeof proxy === "string" && isLoopbackProxyTargetForPort(proxy, targetPort)) {
+                return serveUrlForHostKey(hostKey);
+              }
+            }
+          }
+          return null; // serve active, but not for this server — stay honest
         }
+        const host = entries[0]?.[0];
+        if (host) return serveUrlForHostKey(host);
       }
     }
   } catch {
@@ -152,7 +217,7 @@ function parseTailscaleStatusJson(text: string): Omit<TailscaleStatus, "installe
 }
 
 /** Reads `tailscale status --json`; missing CLI returns an honest `installed: false`. */
-export async function getTailscaleStatus(opts: TailscaleOptions = {}): Promise<TailscaleStatus> {
+export async function getTailscaleStatus(opts: TailscaleStatusOptions = {}): Promise<TailscaleStatus> {
   const timeoutMs = opts.timeoutMs ?? 5_000;
   const res = await spawnCapture("tailscale", ["status", "--json"], {
     timeoutMs,
@@ -209,19 +274,20 @@ export async function getTailscaleStatus(opts: TailscaleOptions = {}): Promise<T
     ...(opts.env ? { env: opts.env } : {}),
   });
   if (!serve.spawnError && !serve.timedOut && serve.code === 0) {
-    serveUrl = parseTailscaleServeUrl(serve.stdout);
+    serveUrl = parseTailscaleServeUrl(serve.stdout, opts.serveTargetPort);
   }
   return { installed: true, serveUrl, ...parsed };
 }
 
 /**
- * Opt-in `tailscale serve --bg <port>` HTTPS MagicDNS proxy. Requires an
- * explicit `confirm: true`; refuses otherwise without spawning anything.
+ * Opt-in `tailscale serve --bg [--https=<httpsPort>] <port>` HTTPS MagicDNS
+ * proxy. Requires an explicit `confirm: true`; refuses otherwise without
+ * spawning anything. `httpsPort` omitted → tailscale default 443.
  */
 export async function enableTailscaleServe(
   port: number,
   confirm: boolean,
-  opts: TailscaleOptions = {},
+  opts: TailscaleServeOptions = {},
 ): Promise<TailscaleServeResult> {
   if (confirm !== true) {
     return {
@@ -234,8 +300,19 @@ export async function enableTailscaleServe(
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return { ok: false, serveUrl: null, output: "", error: "Invalid port" };
   }
+  if (opts.httpsPort !== undefined && (!Number.isInteger(opts.httpsPort) || opts.httpsPort < 1 || opts.httpsPort > 65535)) {
+    return { ok: false, serveUrl: null, output: "", error: "Invalid https port" };
+  }
   const timeoutMs = opts.timeoutMs ?? 10_000;
-  const res = await spawnCapture("tailscale", ["serve", "--bg", String(port)], {
+  const res = await spawnCapture(
+    "tailscale",
+    [
+      "serve",
+      "--bg",
+      ...(opts.httpsPort !== undefined ? [`--https=${opts.httpsPort}`] : []),
+      String(port),
+    ],
+    {
     timeoutMs,
     ...(opts.env ? { env: opts.env } : {}),
   });
@@ -258,10 +335,20 @@ export async function enableTailscaleServe(
   };
 }
 
-/** `tailscale serve off` — disables the HTTPS MagicDNS proxy. */
-export async function disableTailscaleServe(opts: TailscaleOptions = {}): Promise<TailscaleServeResult> {
+/**
+ * Disables the HTTPS MagicDNS proxy. With `httpsPort`, runs
+ * `tailscale serve --https=<port> off` so ONLY that port's mapping is removed
+ * (unrelated routes like `/pvvault` on :443 survive); otherwise full `serve off`.
+ */
+export async function disableTailscaleServe(opts: TailscaleServeOptions = {}): Promise<TailscaleServeResult> {
+  if (opts.httpsPort !== undefined && (!Number.isInteger(opts.httpsPort) || opts.httpsPort < 1 || opts.httpsPort > 65535)) {
+    return { ok: false, serveUrl: null, output: "", error: "Invalid https port" };
+  }
   const timeoutMs = opts.timeoutMs ?? 10_000;
-  const res = await spawnCapture("tailscale", ["serve", "off"], {
+  const res = await spawnCapture(
+    "tailscale",
+    opts.httpsPort !== undefined ? ["serve", `--https=${opts.httpsPort}`, "off"] : ["serve", "off"],
+    {
     timeoutMs,
     ...(opts.env ? { env: opts.env } : {}),
   });

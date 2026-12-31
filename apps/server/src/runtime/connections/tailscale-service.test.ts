@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -15,22 +15,35 @@ function tempDir(prefix = "nc-ts-"): string {
   dirs.push(d);
   return d;
 }
-function writeTailscale(dir: string): string {
+const DEFAULT_SERVE_STATUS =
+  '{"Web":{"box.tail.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:4317"}}}}}';
+
+function writeTailscale(dir: string, serveStatusJson: string = DEFAULT_SERVE_STATUS): string {
   mkdirSync(dir, { recursive: true });
   const p = join(dir, "tailscale");
   writeFileSync(
     p,
     `#!/bin/sh
+if [ -n "$FAKE_TS_LOG" ]; then
+  for a in "$@"; do echo "$a"; done >> "$FAKE_TS_LOG"
+fi
 if [ "$1" = "status" ]; then
   echo '{"BackendState":"Running","Self":{"HostName":"box","DNSName":"box.tail.ts.net.","TailscaleIPs":["100.64.0.1"]},"Peer":{"p1":{"HostName":"laptop","DNSName":"laptop.tail.ts.net.","TailscaleIPs":["100.64.0.2"],"Online":true,"OS":"linux"},"p2":{"HostName":"phone","DNSName":"phone.tail.ts.net.","TailscaleIPs":["100.64.0.3"],"Online":false,"OS":"ios"}}}'
   exit 0
 fi
 if [ "$1" = "serve" ] && [ "$2" = "status" ]; then
-  echo '{"Web":{"box.tail.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:4317"}}}}}'
+  echo '${serveStatusJson}'
   exit 0
 fi
 if [ "$1" = "serve" ] && [ "$2" = "--bg" ]; then
-  echo "Available within your tailnet: https://box.tail.ts.net:443/"
+  case "$*" in
+    *--https=8443*) echo "Available within your tailnet: https://box.tail.ts.net:8443/" ;;
+    *) echo "Available within your tailnet: https://box.tail.ts.net:443/" ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "serve" ] && [ "$3" = "off" ]; then
+  echo "serve off"
   exit 0
 fi
 if [ "$1" = "serve" ] && [ "$2" = "off" ]; then
@@ -128,5 +141,88 @@ describe("tailscale-service", () => {
     expect(parseTailscaleServeUrl("https://box.tail.ts.net:443/path")).toBe("https://box.tail.ts.net/path");
     expect(parseTailscaleServeUrl("no url here")).toBeNull();
     expect(parseTailscaleServeUrl("")).toBeNull();
+  });
+
+  it("target-matches serve URLs to the Noodlecup port, never unrelated routes", () => {
+    const multiRoute = JSON.stringify({
+      Web: {
+        "box.tail.ts.net:443": { Handlers: { "/pvvault": { Proxy: "http://127.0.0.1:8787" } } },
+        "box.tail.ts.net:8443": { Handlers: { "/": { Proxy: "http://127.0.0.1:4317" } } },
+      },
+    });
+    // The :8443 route proxies to Noodlecup (4317) — that is the honest serveUrl.
+    expect(parseTailscaleServeUrl(multiRoute, 4317)).toBe("https://box.tail.ts.net:8443");
+    // A target with no matching handler stays null instead of reporting /pvvault.
+    expect(parseTailscaleServeUrl(multiRoute, 9999)).toBeNull();
+    // Legacy first-key behavior without a target port is unchanged.
+    expect(parseTailscaleServeUrl(multiRoute)).toBe("https://box.tail.ts.net/");
+    // 443 target keeps the trailing-slash normalization.
+    const only443 = JSON.stringify({
+      Web: { "box.tail.ts.net:443": { Handlers: { "/": { Proxy: "http://127.0.0.1:4317" } } } },
+    });
+    expect(parseTailscaleServeUrl(only443, 4317)).toBe("https://box.tail.ts.net/");
+  });
+
+  it("reports target-matched serveUrl in status and null for unrelated routes", async () => {
+    const dir = tempDir();
+    const bin = join(dir, "bin");
+    writeTailscale(
+      bin,
+      JSON.stringify({
+        Web: {
+          "box.tail.ts.net:443": { Handlers: { "/pvvault": { Proxy: "http://127.0.0.1:8787" } } },
+          "box.tail.ts.net:8443": { Handlers: { "/": { Proxy: "http://127.0.0.1:4317" } } },
+        },
+      }),
+    );
+    const env = { ...process.env, PATH: bin };
+    const matched = await getTailscaleStatus({ env, serveTargetPort: 4317 });
+    expect(matched.serveUrl).toBe("https://box.tail.ts.net:8443");
+    const unmatched = await getTailscaleStatus({ env, serveTargetPort: 9999 });
+    expect(unmatched.serveUrl).toBeNull();
+  });
+
+  it("passes --https=<port> safely via spawn argv and validates it", async () => {
+    const dir = tempDir();
+    const bin = join(dir, "bin");
+    writeTailscale(bin);
+    const log = join(dir, "ts-args.log");
+    const env = { ...process.env, PATH: bin, FAKE_TS_LOG: log };
+
+    const enabled = await enableTailscaleServe(4317, true, { env, httpsPort: 8443 });
+    expect(enabled.ok).toBe(true);
+    expect(enabled.error).toBeNull();
+    // Text-output fallback keeps the CLI's trailing slash (same as the :443 path).
+    expect(enabled.serveUrl).toBe("https://box.tail.ts.net:8443/");
+
+    const disabled = await disableTailscaleServe({ env, httpsPort: 8443 });
+    expect(disabled.ok).toBe(true);
+    expect(disabled.error).toBeNull();
+
+    const logged = readFileSync(log, "utf8").split("\n").filter(Boolean);
+    expect(logged).toEqual(
+      expect.arrayContaining(["serve", "--bg", "--https=8443", "4317", "--https=8443", "off"]),
+    );
+    // No shell metacharacters ever reach argv (single --https token, no interpolation).
+    expect(logged.some((line) => line.includes(" ") || /[;&|`$]/.test(line))).toBe(false);
+
+    // Invalid https ports are refused before spawning anything.
+    for (const bad of [0, 70000, 1.5, -1]) {
+      const refused = await enableTailscaleServe(4317, true, { env, httpsPort: bad });
+      expect(refused.ok).toBe(false);
+      expect(refused.error).toBe("Invalid https port");
+      const refusedOff = await disableTailscaleServe({ env, httpsPort: bad });
+      expect(refusedOff.ok).toBe(false);
+      expect(refusedOff.error).toBe("Invalid https port");
+    }
+
+    // Legacy default (no httpsPort) keeps the original argv shape.
+    const legacyOn = await enableTailscaleServe(4317, true, { env });
+    expect(legacyOn.ok).toBe(true);
+    expect(legacyOn.serveUrl).toBe("https://box.tail.ts.net/");
+    const legacyOff = await disableTailscaleServe({ env });
+    expect(legacyOff.ok).toBe(true);
+    const loggedAfter = readFileSync(log, "utf8").split("\n").filter(Boolean);
+    expect(loggedAfter.slice(-5)).toEqual(["serve", "--bg", "4317", "serve", "off"]);
   });
 });

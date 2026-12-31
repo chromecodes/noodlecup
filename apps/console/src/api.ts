@@ -204,6 +204,17 @@ export function isMissingEndpoint(e: unknown): boolean {
 /** Result wrapper for optional Track A endpoints: `data` on success, `null` when unsupported. */
 export type Optional<T> = { ok: true; data: T } | { ok: false; data: null };
 
+/**
+ * Honest result of `tailscale serve` on/off. The server answers 200 even when
+ * the CLI fails (`ok: false` + `error`), so callers MUST check `ok`.
+ */
+export interface TailscaleServeOutcome {
+  ok: boolean;
+  serveUrl: string | null;
+  output: string;
+  error: string | null;
+}
+
 async function optional<T>(promise: Promise<T>): Promise<Optional<T>> {
   try {
     return { ok: true, data: await promise };
@@ -909,12 +920,20 @@ export const api = {
   // ---- Phase T4–T7: Tailscale ----
   getTailscaleStatus: () => optionalReq<TailscaleStatus>("GET", "/api/connections/tailscale/status"),
   /** Opt-in HTTPS MagicDNS proxy for the private tailnet (explicit confirm). */
-  enableTailscaleServe: (port?: number) =>
-    req<{ ok: true; serveUrl?: string | null }>("POST", "/api/connections/tailscale/serve", {
+  enableTailscaleServe: (port?: number, httpsPort?: number) =>
+    req<TailscaleServeOutcome>("POST", "/api/connections/tailscale/serve", {
       ...(port !== undefined ? { port } : {}),
+      ...(httpsPort !== undefined ? { httpsPort } : {}),
       confirm: true,
     }),
-  disableTailscaleServe: () => req<{ ok: true }>("POST", "/api/connections/tailscale/serve/off", {}),
+  /**
+   * Disable serve. With `httpsPort`, removes ONLY that HTTPS port's mapping
+   * (`--https=<port> off`), preserving unrelated routes like `/pvvault` :443.
+   */
+  disableTailscaleServe: (httpsPort?: number) =>
+    req<TailscaleServeOutcome>("POST", "/api/connections/tailscale/serve/off", {
+      ...(httpsPort !== undefined ? { httpsPort } : {}),
+    }),
 
   // ---- Phase T4–T7: Read-only database registry ----
   listDbConnections: () => optionalReq<DbConnectionRecord[]>("GET", "/api/connections/databases"),

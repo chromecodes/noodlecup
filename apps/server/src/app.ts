@@ -91,6 +91,7 @@ import {
   SnoozeThreadInputSchema,
   SshExecInputSchema,
   TailscaleServeInputSchema,
+  TailscaleServeOffInputSchema,
   TerminalInputSchema,
   TestRunKindSchema,
   ThreadNotifyParentSchema,
@@ -124,6 +125,7 @@ import { createSecretStore, type SecretStore } from "./secrets/store.js";
 import {
   installHttpGuards,
   isOriginAllowed,
+  NATIVE_MOBILE_ORIGINS,
   parseOriginList,
   SlidingWindowRateLimiter,
 } from "./security/http-guards.js";
@@ -574,6 +576,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     }
     return out;
   };
+  // Assigned right after MobileAuthService construction; the origins getter
+  // below is invoked per request, so native Capacitor origins join the allowlist
+  // automatically whenever Mobile Connect is enabled (zero env vars).
+  let mobileAuthForOrigins: MobileAuthService | null = null;
   const meshAllowedOrigins = (): string[] => {
     const ms = repos.meshSettings.get();
     const out: string[] = [];
@@ -590,6 +596,9 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
           /* ignore */
         }
       }
+    }
+    if (mobileAuthForOrigins?.enabled === true) {
+      out.push(...NATIVE_MOBILE_ORIGINS);
     }
     return out;
   };
@@ -609,6 +618,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
       : {}),
     ...(opts.mobileAuth?.trustProxy !== undefined ? { trustProxy: opts.mobileAuth.trustProxy } : {}),
   });
+  mobileAuthForOrigins = mobileAuth;
   app.addHook("onRequest", createMobileAuthHook(mobileAuth));
   app.setErrorHandler((err, _req, reply) => {
     const payload = safeErrorResponse(err);
@@ -3631,21 +3641,41 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
 
   // ---- Tailscale status + opt-in serve (explicit confirm) ----
-  app.get("/api/connections/tailscale/status", async () => getTailscaleStatus());
+  // Resolves the real listener port so serve target-matching and the default
+  // serve target never hardcode 4317 when PORT/NOODLECUP_PORT differs.
+  const resolveNoodlecupServePort = (): number => {
+    const addr = app.server.address();
+    if (typeof addr === "object" && addr !== null) return addr.port;
+    return Number(process.env.PORT ?? process.env.NOODLECUP_PORT ?? "4317");
+  };
+  app.get("/api/connections/tailscale/status", async () =>
+    getTailscaleStatus({ serveTargetPort: resolveNoodlecupServePort() }),
+  );
   app.post("/api/connections/tailscale/serve", async (req, reply) => {
     const p = parse(TailscaleServeInputSchema, req.body);
     if (!p.success) return reply.code(400).send(bad(400, "tailscale serve requires explicit confirm: true"));
     const data = p.data!;
-    const result = await enableTailscaleServe(data.port ?? 4317, true);
+    const targetPort = data.port ?? resolveNoodlecupServePort();
+    const result = await enableTailscaleServe(targetPort, true, {
+      ...(data.httpsPort !== undefined ? { httpsPort: data.httpsPort } : {}),
+    });
     auditLog(repos, req, "tailscale.serve.enable", { type: "tailscale", id: "serve" }, result.ok ? "ok" : "error", {
-      port: data.port ?? 4317,
+      port: targetPort,
+      ...(data.httpsPort !== undefined ? { httpsPort: data.httpsPort } : {}),
       serveUrl: result.serveUrl,
     });
     return result;
   });
-  app.post("/api/connections/tailscale/serve/off", async (req) => {
-    const result = await disableTailscaleServe();
-    auditLog(repos, req, "tailscale.serve.disable", { type: "tailscale", id: "serve" }, result.ok ? "ok" : "error", {});
+  app.post("/api/connections/tailscale/serve/off", async (req, reply) => {
+    const p = parse(TailscaleServeOffInputSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid tailscale serve off payload"));
+    const data = p.data!;
+    const result = await disableTailscaleServe({
+      ...(data.httpsPort !== undefined ? { httpsPort: data.httpsPort } : {}),
+    });
+    auditLog(repos, req, "tailscale.serve.disable", { type: "tailscale", id: "serve" }, result.ok ? "ok" : "error", {
+      ...(data.httpsPort !== undefined ? { httpsPort: data.httpsPort } : {}),
+    });
     return result;
   });
 

@@ -1655,9 +1655,22 @@ export type TailscaleStatus = z.infer<typeof TailscaleStatusSchema>;
 
 export const TailscaleServeInputSchema = z.object({
   port: z.number().int().min(1).max(65535).optional(),
+  /**
+   * Optional HTTPS listener port for `tailscale serve --https=<port>`.
+   * Omitted → tailscale's default 443. Use 8443 to keep existing :443 routes
+   * (e.g. /pvvault) untouched.
+   */
+  httpsPort: z.number().int().min(1).max(65535).optional(),
   confirm: z.literal(true),
 });
 export type TailscaleServeInput = z.infer<typeof TailscaleServeInputSchema>;
+
+/** Optional body for `POST /api/connections/tailscale/serve/off`. */
+export const TailscaleServeOffInputSchema = z.object({
+  /** When set, removes only this HTTPS port's mapping (`--https=<port> off`). */
+  httpsPort: z.number().int().min(1).max(65535).optional(),
+});
+export type TailscaleServeOffInput = z.infer<typeof TailscaleServeOffInputSchema>;
 
 export const DbConnectionEngineSchema = z.enum(["sqlite", "postgres", "mysql"]);
 export type DbConnectionEngine = z.infer<typeof DbConnectionEngineSchema>;

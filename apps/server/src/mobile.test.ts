@@ -430,6 +430,13 @@ describe("mobile connect v2 end-to-end", () => {
       });
       expect(evilOriginStatus).toBe(403);
 
+      // Native Capacitor WebView origins are auto-allowed when Mobile Connect
+      // is enabled (default) — no NOODLECUP_ALLOWED_ORIGINS env var needed.
+      const nativeMobileWs = await openWs(ctx.wsUrl, { origin: "https://localhost" });
+      await closeWs(nativeMobileWs);
+      const capacitorWs = await openWs(ctx.wsUrl, { origin: "capacitor://localhost" });
+      await closeWs(capacitorWs);
+
       const unauthRemoteStatus = await expectWsRejected(ctx.wsUrl, {
         "x-forwarded-for": "100.64.0.9",
       });

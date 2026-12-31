@@ -52,6 +52,7 @@ import {
   requestNotificationPermission,
 } from "../../lib/notifications.js";
 import { CopyButton } from "../CopyButton.js";
+import { TailscaleHttpsCard } from "./TailscaleHttpsCard.js";
 import { Alert } from "../ui/alert.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
@@ -324,9 +325,23 @@ export function MobileConnectSection() {
 
   const pairingExpired = pairing ? pairing.expiresAt <= nowMs : false;
   const insecureSelectedUrl = isUrlInsecureRemote(selectedUrl);
-  const tailscaleServeCmd = networkInfo
-    ? `tailscale serve --bg http://127.0.0.1:${networkInfo.port}`
-    : "";
+
+  // Auto-select the active Tailscale HTTPS serve URL for pairing QR codes when
+  // the current selection is empty or still the pre-serve suggestion. Custom
+  // URLs typed by the user are never stomped.
+  const handleServeUrlChange = useCallback(
+    (url: string) => {
+      const clean = url.replace(/\/+$/, "");
+      setSelectedUrl((prev) => {
+        const trimmed = prev.trim();
+        if (!trimmed) return clean;
+        const suggestion = networkInfo?.tailscale.suggestedUrl?.trim().replace(/\/+$/, "") ?? "";
+        if (suggestion && trimmed === suggestion) return clean;
+        return prev;
+      });
+    },
+    [networkInfo],
+  );
 
   const handleGeneratePairing = async () => {
     setPairingBusy(true);
@@ -692,30 +707,6 @@ export function MobileConnectSection() {
             </SettingsField>
           </div>
 
-          {networkInfo?.tailscale.installed && !networkInfo.tailscale.loggedIn ? (
-            <Alert variant="warning">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                Tailscale is installed but not logged in
-                {networkInfo.tailscale.note ? `: ${networkInfo.tailscale.note}` : "."}
-              </span>
-            </Alert>
-          ) : networkInfo?.tailscale.installed && !networkInfo.tailscale.serveConfigured ? (
-            <Alert variant="info">
-              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <div className="min-w-0 flex-1 space-y-1.5">
-                <p>
-                  {networkInfo.tailscale.note ||
-                    "Tailscale is installed but Serve is not configured yet. Run this command to expose Noodlecup over private Let's Encrypt HTTPS:"}
-                </p>
-                <div className="flex items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--canvas)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--foreground)]">
-                  <code className="min-w-0 flex-1 truncate">{tailscaleServeCmd}</code>
-                  <CopyButton text={tailscaleServeCmd} label="Copy tailscale serve command" />
-                </div>
-              </div>
-            </Alert>
-          ) : null}
-
           {networkInfo?.headscale.configured ? (
             <Alert variant="info">
               <Shield className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -746,6 +737,18 @@ export function MobileConnectSection() {
             </Alert>
           ) : null}
         </div>
+      </SettingsGroup>
+
+      {/* 1b. Tailscale HTTPS — 1-click serve with HTTPS-port safety */}
+      <SettingsGroup
+        title="Tailscale HTTPS"
+        description="One-click private tailnet HTTPS for this console — no CLI, no environment variables. Port 8443 by default keeps existing :443 routes untouched."
+      >
+        <TailscaleHttpsCard
+          serverPort={networkInfo?.port}
+          onServeUrlChange={handleServeUrlChange}
+          onStatusChanged={() => void loadNetworkInfo()}
+        />
       </SettingsGroup>
 
       {/* 2. Pair a Device */}

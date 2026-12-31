@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import Fastify, { type FastifyInstance } from "fastify";
 import {
   DEFAULT_RATE_LIMIT_RULES,
+  NATIVE_MOBILE_ORIGINS,
   SlidingWindowRateLimiter,
   WAITLIST_RATE_LIMIT,
   frameOptionForPath,
@@ -114,6 +115,17 @@ describe("pure host/origin helpers", () => {
     ).toBe(true);
     expect(isOriginAllowed("not a url")).toBe(false);
     expect(isOriginAllowed("ftp://127.0.0.1:5173")).toBe(false);
+    // Exact allowlist entries pass for any scheme (Capacitor WebView origins).
+    expect(
+      isOriginAllowed("capacitor://localhost", { allowedOrigins: ["capacitor://localhost"] }),
+    ).toBe(true);
+    expect(
+      isOriginAllowed("https://localhost", { allowedOrigins: [...NATIVE_MOBILE_ORIGINS] }),
+    ).toBe(true);
+    // Unknown custom schemes are still rejected even with an allowlist present.
+    expect(isOriginAllowed("myapp://localhost", { allowedOrigins: ["capacitor://localhost"] })).toBe(
+      false,
+    );
     expect(normalizeOrigin(" HTTP://Example.COM/ ")).toBe("http://example.com");
     expect(parseOriginList("http://a.test/, http://b.test")).toEqual([
       "http://a.test",
@@ -142,9 +154,91 @@ describe("pure host/origin helpers", () => {
     expect(
       isExplicitlyAllowedOrigin("https://evil.example", ["https://localhost", "https://*.example.com"]),
     ).toBeNull();
+    // Exact allowlist entries are honored for any scheme (Capacitor iOS origin;
+    // its URL.origin is null in Node, so the raw normalized origin is reflected).
     expect(
       isExplicitlyAllowedOrigin("capacitor://localhost", ["https://localhost", "capacitor://localhost"]),
+    ).toBe("capacitor://localhost");
+    // …but only when literally listed; unlisted custom schemes stay denied.
+    expect(isExplicitlyAllowedOrigin("capacitor://localhost", ["https://localhost"])).toBeNull();
+    expect(isExplicitlyAllowedOrigin("myapp://localhost", ["https://localhost"])).toBeNull();
+    // Wildcards never match custom schemes.
+    expect(
+      isExplicitlyAllowedOrigin("capacitor://localhost", ["capacitor://*.example.com"]),
     ).toBeNull();
+    expect(NATIVE_MOBILE_ORIGINS).toEqual(["https://localhost", "capacitor://localhost"]);
+  });
+
+  it("auto-allows exact native Capacitor origins with full CORS when Mobile Connect is enabled", async () => {
+    const app = Fastify();
+    apps.push(app);
+    // Simulates app.ts: native origins join the dynamic allowlist only while
+    // Mobile Connect (mobileAuth.enabled) is on — zero env vars required.
+    let mobileConnectEnabled = true;
+    installHttpGuards(app, {
+      getAllowedOrigins: () => (mobileConnectEnabled ? [...NATIVE_MOBILE_ORIGINS] : []),
+    });
+    app.get("/api/ping", async () => ({ ok: true }));
+    app.post("/api/write", async () => ({ ok: true }));
+    app.patch("/api/write", async () => ({ ok: true }));
+    app.delete("/api/write", async () => ({ ok: true }));
+
+    for (const origin of NATIVE_MOBILE_ORIGINS) {
+      // OPTIONS preflight -> 204 with exact reflection, never "*".
+      const preflight = await app.inject({
+        method: "OPTIONS",
+        url: "/api/write",
+        headers: { host: "127.0.0.1:4317", origin, "access-control-request-method": "POST" },
+      });
+      expect(preflight.statusCode).toBe(204);
+      expect(preflight.headers["access-control-allow-origin"]).toBe(origin);
+      expect(preflight.headers["access-control-allow-origin"]).not.toBe("*");
+      expect(preflight.headers["access-control-allow-credentials"]).toBe("true");
+      expect(preflight.headers["vary"]).toBe("Origin");
+
+      // Real GET/POST/PATCH/DELETE responses carry the same complete CORS grant.
+      for (const method of ["GET", "POST", "PATCH", "DELETE"] as const) {
+        const res = await app.inject({
+          method,
+          url: method === "GET" ? "/api/ping" : "/api/write",
+          headers: { host: "127.0.0.1:4317", origin },
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.headers["access-control-allow-origin"]).toBe(origin);
+        expect(res.headers["access-control-allow-origin"]).not.toBe("*");
+        expect(res.headers["access-control-allow-credentials"]).toBe("true");
+        expect(res.headers["vary"]).toBe("Origin");
+      }
+    }
+
+    // Unknown custom scheme is never granted (not in the allowlist).
+    const unknown = await app.inject({
+      method: "POST",
+      url: "/api/write",
+      headers: { host: "127.0.0.1:4317", origin: "myapp://localhost" },
+    });
+    expect(unknown.statusCode).toBe(403);
+    expect(unknown.headers["access-control-allow-origin"]).toBeUndefined();
+
+    // Disabling Mobile Connect removes the native origins entirely.
+    mobileConnectEnabled = false;
+    const disabled = await app.inject({
+      method: "GET",
+      url: "/api/ping",
+      headers: { host: "127.0.0.1:4317", origin: "https://localhost" },
+    });
+    expect(disabled.headers["access-control-allow-origin"]).toBeUndefined();
+  });
+
+  it("accepts Tailscale Serve MagicDNS Host headers with non-443 ports", async () => {
+    const { app } = makeApp();
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/ping",
+      headers: { host: "hameed-ideapad-gaming-3-15ihu6.tail0b74af.ts.net:8443" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
   });
 
   it("classifies listen addresses and security headers per path", () => {

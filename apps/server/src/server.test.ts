@@ -2469,6 +2469,7 @@ case "$1 $2" in
   "status --json") echo '{"BackendState":"Running","Self":{"HostName":"box","DNSName":"box.tail.ts.net.","TailscaleIPs":["100.64.0.1"]},"Peer":{}}'; exit 0;;
   "serve --bg") echo "https://box.tail.ts.net/"; exit 0;;
   "serve off") echo "serve disabled"; exit 0;;
+  "serve --https=8443") echo "serve disabled"; exit 0;;
   "serve status") echo '{}'; exit 0;;
 esac
 exit 1
@@ -2600,8 +2601,23 @@ exit 1
         const off = await j("POST", "/api/connections/tailscale/serve/off");
         expect(off.status).toBe(200);
         expect(off.json).toMatchObject({ ok: true, error: null });
+        // httpsPort passthrough: scoped serve + scoped off keep :443 routes safe.
+        expect(
+          (await j("POST", "/api/connections/tailscale/serve", { httpsPort: 0, confirm: true })).status,
+        ).toBe(400);
+        const servedHttps = await j("POST", "/api/connections/tailscale/serve", {
+          httpsPort: 8443,
+          confirm: true,
+        });
+        expect(servedHttps.status).toBe(200);
+        expect(servedHttps.json).toMatchObject({ ok: true, error: null });
+        const offScoped = await j("POST", "/api/connections/tailscale/serve/off", { httpsPort: 8443 });
+        expect(offScoped.status).toBe(200);
+        expect(offScoped.json).toMatchObject({ ok: true, error: null });
         const tsArgs = readFileSync(tsLog, "utf8").split("\n").filter(Boolean);
-        expect(tsArgs).toEqual(expect.arrayContaining(["serve", "--bg", "4567", "off"]));
+        expect(tsArgs).toEqual(
+          expect.arrayContaining(["serve", "--bg", "4567", "off", "--https=8443"]),
+        );
       });
 
       const list = await j("GET", "/api/connections/ssh");

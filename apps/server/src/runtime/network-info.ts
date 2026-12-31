@@ -13,7 +13,10 @@ import type {
   NetworkRecommendedUrl,
   TailscaleInfo,
 } from "@noodlecup/domain";
-import { parseTailscaleServeUrl } from "./connections/tailscale-service.js";
+import {
+  isLoopbackProxyTargetForPort,
+  parseTailscaleServeUrl,
+} from "./connections/tailscale-service.js";
 import { runSpawnCapture, spawnMissingCli } from "./spawn-capture.js";
 
 const TAILSCALE_TIMEOUT_MS = 3_000;
@@ -69,19 +72,6 @@ export function extractLanIpv4s(
     }
   }
   return [...seen].sort((a, b) => a.localeCompare(b));
-}
-
-function isLoopbackProxyTargetForPort(proxyUrl: string, port: number): boolean {
-  try {
-    const parsed = new URL(proxyUrl);
-    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-    const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
-    if (!isLoopback) return false;
-    const effectivePort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
-    return Number(effectivePort) === port;
-  } catch {
-    return false;
-  }
 }
 
 function inspectServeForPort(

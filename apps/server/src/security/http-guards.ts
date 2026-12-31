@@ -5,6 +5,16 @@ const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 export const WAITLIST_RATE_LIMIT = 10;
 
+/**
+ * Exact native Capacitor WebView origins, auto-allowed when Mobile Connect
+ * (`MobileAuthService.enabled`) is on — no manual `NOODLECUP_ALLOWED_ORIGINS`
+ * needed. `https://localhost` is the Android scheme (`androidScheme: "https"`
+ * in apps/mobile/capacitor.config.ts); `capacitor://localhost` is the iOS
+ * WKWebView scheme. Only ever matched as exact allowlist entries — never
+ * wildcarded.
+ */
+export const NATIVE_MOBILE_ORIGINS = ["https://localhost", "capacitor://localhost"] as const;
+
 /** True for loopback hostnames (`localhost`, `*.localhost`, `127.x`, `::1`). */
 export function isLoopbackHostname(hostname: string): boolean {
   if (typeof hostname !== "string") return false;
@@ -141,8 +151,29 @@ function matchesAllowedOrigin(
 }
 
 /**
- * Return the normalized `http:`/`https:` Origin header ONLY when it matches an
- * explicit entry in `allowedOrigins`. Never returns `*`, `null`, or `file://`.
+ * True when the origin matches an allowlist entry LITERALLY (no wildcards).
+ * Exact entries are honored for any scheme so the Capacitor WebView origins
+ * (`capacitor://localhost`, whose `URL.origin` is `null` in Node) receive
+ * scoped CORS reflection; wildcard (`*.`) entries keep matching http(s) only.
+ */
+function isExactAllowlistedOrigin(
+  normalized: string,
+  canonical: string | null,
+  allowedOrigins: readonly string[],
+): boolean {
+  for (const allowed of allowedOrigins) {
+    const normalizedAllowed = normalizeOrigin(allowed);
+    if (!normalizedAllowed || normalizedAllowed === "*") continue;
+    if (normalizedAllowed === normalized) return true;
+    if (canonical !== null && normalizedAllowed === canonical) return true;
+  }
+  return false;
+}
+
+/**
+ * Return the normalized Origin header ONLY when it matches an explicit entry
+ * in `allowedOrigins` (exact entries for any scheme, wildcards for http(s)).
+ * Never returns `*`, `null`, or `file://`.
  */
 export function isExplicitlyAllowedOrigin(
   origin: string | undefined | null,
@@ -160,19 +191,25 @@ export function isExplicitlyAllowedOrigin(
   } catch {
     return null;
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
   if (url.username || url.password || url.search || url.hash) return null;
   if (url.pathname !== "/" && url.pathname !== "") return null;
 
   const normalized = normalizeOrigin(trimmed);
-  const canonical = normalizeOrigin(url.origin);
+  // Opaque origins (e.g. `capacitor://localhost`) serialize as the STRING "null";
+  // treat those as “no canonical” and fall back to the raw normalized origin.
+  const canonical =
+    typeof url.origin === "string" && url.origin !== "null" ? normalizeOrigin(url.origin) : null;
+  if (isExactAllowlistedOrigin(normalized, canonical, allowedOrigins)) {
+    return canonical ?? normalized;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
   if (
     !matchesAllowedOrigin(url, normalized, allowedOrigins) &&
-    !matchesAllowedOrigin(url, canonical, allowedOrigins)
+    !(canonical !== null && matchesAllowedOrigin(url, canonical, allowedOrigins))
   ) {
     return null;
   }
-  return canonical;
+  return canonical ?? normalized;
 }
 
 /**
@@ -196,9 +233,19 @@ export function isOriginAllowed(
   } catch {
     return false;
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
 
   const normalized = normalizeOrigin(trimmed);
+  // Opaque origins serialize as the STRING "null" — never a usable canonical.
+  const canonical =
+    typeof url.origin === "string" && url.origin !== "null" ? normalizeOrigin(url.origin) : null;
+  // Exact allowlist entries pass for any scheme (Capacitor WebView origins
+  // such as `capacitor://localhost`); this also covers the `/ws` upgrade.
+  if (isExactAllowlistedOrigin(normalized, canonical, opts.allowedOrigins ?? [])) {
+    return true;
+  }
+
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+
   if (matchesAllowedOrigin(url, normalized, opts.allowedOrigins ?? [])) {
     return true;
   }

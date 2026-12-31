@@ -363,11 +363,7 @@ export function PairScreen({ onPaired }: PairScreenProps) {
                     className="h-10 w-full font-mono text-base sm:text-sm"
                   />
                   <p className="text-[11px] leading-relaxed text-[var(--muted-foreground)]">
-                    Paste your host origin or full pairing link. On the host machine, set{" "}
-                    <code className="rounded bg-[var(--canvas)] px-1 py-0.5 font-mono text-[10px]">
-                      NOODLECUP_ALLOWED_ORIGINS=https://localhost,capacitor://localhost
-                    </code>{" "}
-                    to allow Capacitor requests over Tailscale.
+                    Scan the QR code in Settings → Mobile Connect, or paste the pairing link.
                   </p>
                 </div>
               ) : null}
