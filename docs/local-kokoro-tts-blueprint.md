@@ -1,6 +1,6 @@
 # Local Kokoro TTS & Linux Speech-Dispatcher Blueprint
 
-> **Status:** Ready for execution
+> **Status:** Shipped — merged via `48af45d` (215/215 test files, 2,302/2,302 tests passed; desktop repacked)
 > **Date:** 2026-12-31
 > **Scope:** Desktop Linux Web Speech fix, loopback Kokoro-82M daemon server proxy (`tts-service.ts` + `tts-routes.ts`), console dual-engine playback (`auto` / `kokoro` / `browser`), dynamic voice UI, tests. Zero DB migrations, zero new npm dependencies, zero held-branch touches.
 
