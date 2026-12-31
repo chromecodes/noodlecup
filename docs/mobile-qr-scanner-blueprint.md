@@ -90,3 +90,8 @@ Controlled `<Dialog open onOpenChange>` (Base-UI primitive, same pattern as `Too
 6. **Static audit** on all touched `.ts`/`.tsx` + manifest: zero hex/rgb/hsl colors, zero native `<select>`, zero `window.confirm`, zero SQL, zero real secrets (the single grep hit is a fake test fixture asserting scanned text never leaks into error messages).
 7. **Scope audit:** `git status` shows only the 8 in-scope files (blueprint, `qrScanner.ts`/`.test.ts`, `QrScannerDialog.tsx`, `PairScreen.tsx`, console `package.json`, `pnpm-lock.yaml`, `AndroidManifest.xml`); generated Capacitor assets and APKs are gitignored. No push, no merge, held branches untouched.
 8. **Honest limitation:** camera permission UX, `getUserMedia` behavior in the Capacitor `https://localhost` WebView, and real-world QR decode on the OnePlus Nord N10 5G cannot be exercised in this environment — they require the user to install this APK post-merge. Everything CI can verify (compile, unit logic, synthetic decode, manifest merge) is green.
+
+## 8. Post-Install Fix — Camera Preview Mount Race (`videoRef.current === null`)
+- **Symptom on device:** `QrScannerDialog` consistently showed *"The camera preview could not be rendered. Use the photo option below instead."* even after `getUserMedia()` succeeded.
+- **Root cause:** `<video ref={videoRef} />` was conditionally mounted only when `phase === "scanning"`, while `start()` read `videoRef.current` while `phase` was still `"starting"`.
+- **Fix:** Keep `<video ref={videoRef} />` mounted whenever `phase !== "unavailable"` (rendering the `"Requesting camera access…"` overlay until `phase === "scanning"`), and wait briefly via `requestAnimationFrame` if the dialog portal commits on the next frame before attaching `stream`.

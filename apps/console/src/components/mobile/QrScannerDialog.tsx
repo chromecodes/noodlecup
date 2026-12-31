@@ -216,7 +216,18 @@ export function QrScannerDialog({
           return;
         }
         streamRef.current = stream;
-        const video = videoRef.current;
+        let video = videoRef.current;
+        for (let attempt = 0; !video && attempt < 10 && !isStale(); attempt += 1) {
+          await new Promise<void>((resolve) => {
+            if (typeof requestAnimationFrame === "function") {
+              requestAnimationFrame(() => resolve());
+            } else {
+              setTimeout(resolve, 16);
+            }
+          });
+          video = videoRef.current;
+        }
+        if (isStale()) return;
         if (!video) {
           stopAll();
           setPhase("unavailable");
@@ -304,38 +315,44 @@ export function QrScannerDialog({
         className="max-w-md"
       >
         <div className="space-y-3">
-          {phase === "starting" ? (
-            <div className="flex flex-col items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--canvas)] px-4 py-10 text-center">
-              <ScanLine className="h-6 w-6 text-[var(--muted-foreground)]" aria-hidden="true" />
-              <p className="text-xs text-[var(--muted-foreground)]">Requesting camera access…</p>
-            </div>
-          ) : null}
-
-          {phase === "scanning" ? (
+          {phase !== "unavailable" ? (
             <div className="space-y-2.5">
-              <div className="relative overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--canvas)]">
+              <div className="relative min-h-[220px] overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--canvas)]">
                 <video
                   ref={videoRef}
                   muted
                   playsInline
                   autoPlay
-                  className="block h-auto max-h-[50vh] w-full object-cover"
+                  className={
+                    phase === "scanning"
+                      ? "block h-auto max-h-[50vh] w-full object-cover"
+                      : "block h-[220px] w-full object-cover opacity-0"
+                  }
                 />
-                <div
-                  className="pointer-events-none absolute inset-0 flex items-center justify-center"
-                  aria-hidden="true"
-                >
-                  <div className="relative h-48 w-48 sm:h-56 sm:w-56">
-                    <span className="absolute left-0 top-0 h-7 w-7 rounded-tl-xl border-l-2 border-t-2 border-[var(--primary)]" />
-                    <span className="absolute right-0 top-0 h-7 w-7 rounded-tr-xl border-r-2 border-t-2 border-[var(--primary)]" />
-                    <span className="absolute bottom-0 left-0 h-7 w-7 rounded-bl-xl border-b-2 border-l-2 border-[var(--primary)]" />
-                    <span className="absolute bottom-0 right-0 h-7 w-7 rounded-br-xl border-b-2 border-r-2 border-[var(--primary)]" />
+                {phase === "starting" ? (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 py-10 text-center">
+                    <ScanLine className="h-6 w-6 text-[var(--muted-foreground)]" aria-hidden="true" />
+                    <p className="text-xs text-[var(--muted-foreground)]">Requesting camera access…</p>
                   </div>
-                </div>
+                ) : (
+                  <div
+                    className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                    aria-hidden="true"
+                  >
+                    <div className="relative h-48 w-48 sm:h-56 sm:w-56">
+                      <span className="absolute left-0 top-0 h-7 w-7 rounded-tl-xl border-l-2 border-t-2 border-[var(--primary)]" />
+                      <span className="absolute right-0 top-0 h-7 w-7 rounded-tr-xl border-r-2 border-t-2 border-[var(--primary)]" />
+                      <span className="absolute bottom-0 left-0 h-7 w-7 rounded-bl-xl border-b-2 border-l-2 border-[var(--primary)]" />
+                      <span className="absolute bottom-0 right-0 h-7 w-7 rounded-br-xl border-b-2 border-r-2 border-[var(--primary)]" />
+                    </div>
+                  </div>
+                )}
               </div>
-              <p className="text-center text-xs text-[var(--muted-foreground)]">
-                Point camera at the QR code in Settings → Mobile Connect
-              </p>
+              {phase === "scanning" ? (
+                <p className="text-center text-xs text-[var(--muted-foreground)]">
+                  Point camera at the QR code in Settings → Mobile Connect
+                </p>
+              ) : null}
               {scanError ? (
                 <Alert variant="destructive" role="alert">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
