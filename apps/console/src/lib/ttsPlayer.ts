@@ -37,6 +37,13 @@ export const TTS_PREFS_CHANGED_EVENT = "noodlecup:tts-prefs-changed";
 export const BASE_WPM = 150;
 /** Max words per chunk: keeps utterances short (browsers stall on very long ones) and seeking precise. */
 export const MAX_CHUNK_WORDS = 42;
+/** Smaller opening chunk target for Kokoro so time-to-first-audio drops while chunk 1 prefetches. */
+export const KOKORO_FIRST_CHUNK_WORDS = 16;
+
+export interface SplitSpeechChunksOptions {
+  /** Optional smaller word budget applied only to chunk 0 (prefers sentence, then clause, then word boundary). */
+  firstChunkMaxWords?: number;
+}
 
 const SECONDS_PER_WORD = 60 / BASE_WPM;
 
@@ -169,36 +176,82 @@ function splitSentences(text: string): string[] {
 }
 
 /** Split an over-long sentence into comma/semicolon/colon/dash clauses. */
-function splitClauses(sentence: string): string[] {
-  if (countWords(sentence) <= MAX_CHUNK_WORDS) return [sentence];
+function splitClauses(sentence: string, maxWords: number): string[] {
+  if (countWords(sentence) <= maxWords) return [sentence];
   return sentence
     .split(/[,;:]\s+|\s+[—–]\s+/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
 }
 
+function appendWithinBudget(pieces: string[], text: string, maxWords: number): void {
+  const words = text.split(" ");
+  if (words.length <= maxWords) {
+    pieces.push(text);
+    return;
+  }
+  for (let i = 0; i < words.length; i += maxWords) {
+    pieces.push(words.slice(i, i + maxWords).join(" "));
+  }
+}
+
 /**
  * Chunk cleaned speech text into natural sentence/clause pieces with
  * base-rate (1x) timing, ready for chunk-by-chunk playback and real seeking.
  * Every chunk stays within {@link MAX_CHUNK_WORDS} words (hard word-split as
- * a last resort for delimiter-free run-ons).
+ * a last resort for delimiter-free run-ons). When `options.firstChunkMaxWords`
+ * is provided, chunk 0 uses that smaller budget while subsequent chunks keep
+ * {@link MAX_CHUNK_WORDS} so playback starts quickly without over-fragmenting.
  */
-export function splitSpeechChunks(text: string): SpeechChunk[] {
+export function splitSpeechChunks(text: string, options?: SplitSpeechChunksOptions): SpeechChunk[] {
   const cleaned = (text ?? "").replace(/\s+/g, " ").trim();
   if (!cleaned) return [];
+  const rawFirstMax = options?.firstChunkMaxWords;
+  const firstMaxWords =
+    typeof rawFirstMax === "number" && Number.isFinite(rawFirstMax) && rawFirstMax > 0
+      ? Math.max(1, Math.floor(rawFirstMax))
+      : MAX_CHUNK_WORDS;
+
+  const sentences = splitSentences(cleaned);
   const pieces: string[] = [];
-  for (const sentence of splitSentences(cleaned)) {
-    for (const clause of splitClauses(sentence)) {
-      const words = clause.split(" ");
-      if (words.length <= MAX_CHUNK_WORDS) {
-        pieces.push(clause);
+
+  for (let s = 0; s < sentences.length; s += 1) {
+    const sentence = sentences[s]!;
+    if (pieces.length === 0 && firstMaxWords < MAX_CHUNK_WORDS) {
+      if (countWords(sentence) <= firstMaxWords) {
+        pieces.push(sentence);
         continue;
       }
-      for (let i = 0; i < words.length; i += MAX_CHUNK_WORDS) {
-        pieces.push(words.slice(i, i + MAX_CHUNK_WORDS).join(" "));
+      const clauses = splitClauses(sentence, firstMaxWords);
+      const firstClause = clauses[0]!;
+      const firstClauseWords = firstClause.split(" ");
+      if (firstClauseWords.length <= firstMaxWords) {
+        pieces.push(firstClause);
+        const remainder = clauses.slice(1).join(", ");
+        if (remainder) {
+          for (const clause of splitClauses(remainder, MAX_CHUNK_WORDS)) {
+            appendWithinBudget(pieces, clause, MAX_CHUNK_WORDS);
+          }
+        }
+      } else {
+        pieces.push(firstClauseWords.slice(0, firstMaxWords).join(" "));
+        const restOfFirst = firstClauseWords.slice(firstMaxWords).join(" ");
+        const tailClauses = clauses.slice(1);
+        const combinedRemainder = [restOfFirst, ...tailClauses].filter((p) => p.length > 0).join(", ");
+        if (combinedRemainder) {
+          for (const clause of splitClauses(combinedRemainder, MAX_CHUNK_WORDS)) {
+            appendWithinBudget(pieces, clause, MAX_CHUNK_WORDS);
+          }
+        }
       }
+      continue;
+    }
+
+    for (const clause of splitClauses(sentence, MAX_CHUNK_WORDS)) {
+      appendWithinBudget(pieces, clause, MAX_CHUNK_WORDS);
     }
   }
+
   let startSec = 0;
   return pieces.map((piece, index) => {
     const durationSec = countWords(piece) * SECONDS_PER_WORD;

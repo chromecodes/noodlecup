@@ -8,11 +8,27 @@ import {
   resolveEffectiveTtsEngine,
   splitSpeechChunks,
   writeTtsPrefs,
+  KOKORO_FIRST_CHUNK_WORDS,
   TTS_PREFS_CHANGED_EVENT,
   type EffectiveTtsEngine,
   type SpeechChunk,
   type TtsPrefs,
 } from "../lib/ttsPlayer.js";
+import {
+  TtsAudioCache,
+  clampPlaybackRateRatio,
+  isPlaybackRateCompatible,
+  nextPrefetchChunkIndex,
+} from "../lib/ttsPrefetch.js";
+
+interface InFlightPrefetch {
+  index: number;
+  voice: string | null;
+  synthSpeed: number;
+  jobId: string;
+  controller: AbortController;
+  promise: Promise<Blob>;
+}
 
 export interface KokoroTtsStatusState {
   status: TtsEngineStatus | null;
@@ -296,12 +312,14 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
   const voicesRef = useRef(voices);
   voicesRef.current = voices;
 
-  // Kokoro HTMLAudioElement & cancellation refs
+  // Kokoro HTMLAudioElement, cache, prefetch & cancellation refs
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const blobUrlRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const jobIdRef = useRef<string | null>(null);
   const chunkSynthRateRef = useRef(1);
+  const cacheRef = useRef<TtsAudioCache>(new TtsAudioCache());
+  const prefetchRef = useRef<InFlightPrefetch | null>(null);
 
   const revokeBlobUrl = useCallback(() => {
     if (blobUrlRef.current) {
@@ -314,8 +332,22 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
     }
   }, []);
 
+  const cancelPrefetch = useCallback((sendRemoteCancel: boolean) => {
+    const pf = prefetchRef.current;
+    prefetchRef.current = null;
+    if (!pf) return;
+    try {
+      pf.controller.abort();
+    } catch {
+      /* noop */
+    }
+    if (sendRemoteCancel && pf.jobId) {
+      void api.cancelTts(pf.jobId).catch(() => {});
+    }
+  }, []);
+
   const cancelKokoroInFlight = useCallback(
-    (sendRemoteCancel: boolean) => {
+    (sendRemoteCancel: boolean, options?: { keepPrefetch?: boolean }) => {
       const controller = abortRef.current;
       abortRef.current = null;
       if (controller) {
@@ -329,6 +361,9 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
       jobIdRef.current = null;
       if (sendRemoteCancel && jobId) {
         void api.cancelTts(jobId).catch(() => {});
+      }
+      if (!options?.keepPrefetch) {
+        cancelPrefetch(sendRemoteCancel);
       }
       const audio = audioRef.current;
       if (audio) {
@@ -346,12 +381,12 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
       revokeBlobUrl();
       setSynthesizing(false);
     },
-    [revokeBlobUrl],
+    [cancelPrefetch, revokeBlobUrl],
   );
 
   const cancelAllEngines = useCallback(
-    (sendRemoteCancel: boolean) => {
-      cancelKokoroInFlight(sendRemoteCancel);
+    (sendRemoteCancel: boolean, options?: { keepPrefetch?: boolean }) => {
+      cancelKokoroInFlight(sendRemoteCancel, options);
       try {
         synth()?.cancel();
       } catch {
@@ -363,6 +398,8 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
 
   const finishSession = useCallback(
     (preserveError = false) => {
+      cancelPrefetch(true);
+      cacheRef.current.clear();
       keyRef.current = null;
       activeEngineRef.current = "none";
       setActiveEngineState("none");
@@ -378,7 +415,7 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
       chunkIndexRef.current = -1;
       if (!preserveError) setError(null);
     },
-    [],
+    [cancelPrefetch],
   );
 
   const stop = useCallback(() => {
@@ -439,80 +476,191 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
     return audioRef.current;
   }, []);
 
-  const playKokoroChunk = useCallback(
-    (index: number, gen: number) => {
-      const chunk = chunksRef.current[index];
-      if (!chunk) return;
-      cancelKokoroInFlight(true);
-      activeEngineRef.current = "kokoro";
-      setActiveEngineState("kokoro");
-      chunkIndexRef.current = index;
-      chunkStartRef.current = performance.now();
-      setSynthesizing(true);
-      setError(null);
+  const maybeStartPrefetch = useCallback(
+    (currentIndex: number, gen: number) => {
+      if (genRef.current !== gen || activeEngineRef.current !== "kokoro") return;
+      const voice = kokoroVoiceRef.current;
+      const currentRate = rateRef.current;
+      const existing = prefetchRef.current;
+      const targetIndex = nextPrefetchChunkIndex({
+        currentIndex,
+        totalChunks: chunksRef.current.length,
+        paused: pausedRef.current,
+        voice,
+        rate: currentRate,
+        cache: cacheRef.current,
+        inFlightIndex: existing?.index ?? null,
+        inFlightVoice: existing?.voice ?? null,
+        inFlightSynthSpeed: existing?.synthSpeed ?? null,
+      });
+      if (targetIndex === null) return;
+      const nextChunk = chunksRef.current[targetIndex];
+      if (!nextChunk) return;
+
+      if (existing) cancelPrefetch(true);
 
       const controller = new AbortController();
       const jobId = makeJobId();
-      const synthSpeed = rateRef.current;
-      abortRef.current = controller;
-      jobIdRef.current = jobId;
-
-      void api
+      const synthSpeed = currentRate;
+      const record: InFlightPrefetch = {
+        index: targetIndex,
+        voice,
+        synthSpeed,
+        jobId,
+        controller,
+        promise: null as unknown as Promise<Blob>,
+      };
+      const promise = api
         .synthesizeTts({
-          text: chunk.text,
-          ...(kokoroVoiceRef.current ? { voice: kokoroVoiceRef.current } : {}),
+          text: nextChunk.text,
+          ...(voice ? { voice } : {}),
           speed: synthSpeed,
           jobId,
           signal: controller.signal,
         })
         .then((blob) => {
-          if (genRef.current !== gen || controller.signal.aborted) return;
-          const blobUrl = URL.createObjectURL(blob);
+          if (genRef.current === gen && !controller.signal.aborted) {
+            cacheRef.current.set({ chunkIndex: targetIndex, voice, synthSpeed, blob });
+          }
+          if (prefetchRef.current === record) prefetchRef.current = null;
+          return blob;
+        });
+      // Failure while chunk N is still playing must stay silent and never interrupt N.
+      // Any caller awaiting `record.promise` after N ends still observes the rejection.
+      void promise.catch(() => {
+        if (prefetchRef.current === record) prefetchRef.current = null;
+      });
+      record.promise = promise;
+      prefetchRef.current = record;
+    },
+    [cancelPrefetch],
+  );
+
+  const attachAndPlayKokoroBlob = useCallback(
+    (index: number, gen: number, blob: Blob, synthSpeed: number) => {
+      if (genRef.current !== gen) return;
+      const blobUrl = URL.createObjectURL(blob);
+      revokeBlobUrl();
+      blobUrlRef.current = blobUrl;
+      chunkSynthRateRef.current = synthSpeed;
+
+      const audio = ensureAudio();
+      audio.src = blobUrl;
+      audio.playbackRate = clampPlaybackRateRatio(rateRef.current, synthSpeed);
+      setSynthesizing(false);
+
+      audio.onended = () => {
+        if (genRef.current !== gen) return;
+        revokeBlobUrl();
+        const next = chunkIndexRef.current + 1;
+        if (next < chunksRef.current.length) {
+          offsetRef.current = elapsedRef.current;
+          playKokoroChunkRef.current(next, gen);
+        } else {
+          finishSession(false);
+        }
+      };
+
+      audio.onerror = () => {
+        if (genRef.current !== gen) return;
+        revokeBlobUrl();
+        setError("Audio playback failed");
+        finishSession(true);
+      };
+
+      if (pausedRef.current) return;
+
+      chunkStartRef.current = performance.now();
+      void audio
+        .play()
+        .then(() => {
+          if (genRef.current !== gen || pausedRef.current) return;
+          maybeStartPrefetch(index, gen);
+        })
+        .catch((playErr: unknown) => {
+          if (genRef.current !== gen) return;
           revokeBlobUrl();
-          blobUrlRef.current = blobUrl;
-          chunkSynthRateRef.current = synthSpeed;
+          cancelPrefetch(true);
+          if (
+            prefsRef.current.engine === "auto" &&
+            synth() !== null &&
+            voicesRef.current.length > 0
+          ) {
+            playBrowserChunkRef.current(index, gen);
+            return;
+          }
+          setError(formatTtsError(playErr));
+          finishSession(true);
+        });
+    },
+    [cancelPrefetch, ensureAudio, finishSession, maybeStartPrefetch, revokeBlobUrl],
+  );
 
-          const audio = ensureAudio();
-          audio.src = blobUrl;
-          audio.playbackRate = Math.min(2, Math.max(0.5, rateRef.current / synthSpeed));
-          setSynthesizing(false);
+  const playKokoroChunk = useCallback(
+    (index: number, gen: number) => {
+      const chunk = chunksRef.current[index];
+      if (!chunk) return;
+      const voice = kokoroVoiceRef.current;
+      const currentRate = rateRef.current;
 
-          audio.onended = () => {
-            if (genRef.current !== gen) return;
-            revokeBlobUrl();
-            const next = chunkIndexRef.current + 1;
-            if (next < chunksRef.current.length) {
-              offsetRef.current = elapsedRef.current;
-              playKokoroChunkRef.current(next, gen);
-            } else {
-              finishSession(false);
-            }
-          };
+      const pf = prefetchRef.current;
+      const matchingPrefetch =
+        pf &&
+        pf.index === index &&
+        pf.voice === voice &&
+        isPlaybackRateCompatible(currentRate, pf.synthSpeed)
+          ? pf
+          : null;
 
-          audio.onerror = () => {
-            if (genRef.current !== gen) return;
-            revokeBlobUrl();
-            setError("Audio playback failed");
-            finishSession(true);
-          };
+      cancelKokoroInFlight(true, { keepPrefetch: matchingPrefetch !== null });
+      activeEngineRef.current = "kokoro";
+      setActiveEngineState("kokoro");
+      chunkIndexRef.current = index;
+      chunkStartRef.current = performance.now();
+      setError(null);
 
-          if (pausedRef.current) return;
+      // 1. Cache hit: play immediately with zero HTTP request and zero spinner.
+      const cached = cacheRef.current.get(index, voice, currentRate);
+      if (cached) {
+        if (matchingPrefetch) cancelPrefetch(true);
+        attachAndPlayKokoroBlob(index, gen, cached.blob, cached.synthSpeed);
+        return;
+      }
 
-          chunkStartRef.current = performance.now();
-          void audio.play().catch((playErr: unknown) => {
-            if (genRef.current !== gen) return;
-            revokeBlobUrl();
-            if (
-              prefsRef.current.engine === "auto" &&
-              synth() !== null &&
-              voicesRef.current.length > 0
-            ) {
-              playBrowserChunkRef.current(index, gen);
-              return;
-            }
-            setError(formatTtsError(playErr));
-            finishSession(true);
-          });
+      // 2. In-flight prefetch reuse (avoid double synthesis) or 3. fresh fetch.
+      let controller: AbortController;
+      let jobId: string;
+      let synthSpeed: number;
+      let blobPromise: Promise<Blob>;
+
+      if (matchingPrefetch) {
+        prefetchRef.current = null;
+        controller = matchingPrefetch.controller;
+        jobId = matchingPrefetch.jobId;
+        synthSpeed = matchingPrefetch.synthSpeed;
+        blobPromise = matchingPrefetch.promise;
+      } else {
+        controller = new AbortController();
+        jobId = makeJobId();
+        synthSpeed = currentRate;
+        blobPromise = api.synthesizeTts({
+          text: chunk.text,
+          ...(voice ? { voice } : {}),
+          speed: synthSpeed,
+          jobId,
+          signal: controller.signal,
+        });
+      }
+
+      abortRef.current = controller;
+      jobIdRef.current = jobId;
+      setSynthesizing(true);
+
+      void blobPromise
+        .then((blob) => {
+          if (genRef.current !== gen || controller.signal.aborted) return;
+          cacheRef.current.set({ chunkIndex: index, voice, synthSpeed, blob });
+          attachAndPlayKokoroBlob(index, gen, blob, synthSpeed);
         })
         .catch((err: unknown) => {
           if (genRef.current !== gen || controller.signal.aborted) return;
@@ -523,6 +671,7 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
             synth() !== null &&
             voicesRef.current.length > 0
           ) {
+            cancelPrefetch(true);
             playBrowserChunkRef.current(index, gen);
             return;
           }
@@ -534,7 +683,7 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
           if (jobIdRef.current === jobId) jobIdRef.current = null;
         });
     },
-    [cancelKokoroInFlight, ensureAudio, finishSession, revokeBlobUrl],
+    [attachAndPlayKokoroBlob, cancelKokoroInFlight, cancelPrefetch, finishSession],
   );
   playKokoroChunkRef.current = playKokoroChunk;
 
@@ -579,11 +728,15 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
       }
       const text = speechText(rawMarkdown);
       if (!text) return;
-      const chunks = splitSpeechChunks(text);
+      const chunks =
+        targetEngine === "kokoro"
+          ? splitSpeechChunks(text, { firstChunkMaxWords: KOKORO_FIRST_CHUNK_WORDS })
+          : splitSpeechChunks(text);
       if (chunks.length === 0) return;
 
       const gen = ++genRef.current;
       cancelAllEngines(true);
+      cacheRef.current.clear();
       chunksRef.current = chunks;
       chunkIndexRef.current = -1;
       offsetRef.current = 0;
@@ -651,10 +804,18 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
       if (audio && blobUrlRef.current) {
         // Do NOT overwrite offsetRef here: audio.currentTime already retains
         // the elapsed offset inside the paused chunk.
-        void audio.play().catch((err: unknown) => {
-          setError(formatTtsError(err));
-          finishSession(true);
-        });
+        const currentGen = genRef.current;
+        const currentIndex = chunkIndexRef.current;
+        void audio
+          .play()
+          .then(() => {
+            if (genRef.current !== currentGen || pausedRef.current) return;
+            maybeStartPrefetch(currentIndex, currentGen);
+          })
+          .catch((err: unknown) => {
+            setError(formatTtsError(err));
+            finishSession(true);
+          });
       } else {
         offsetRef.current = elapsedRef.current;
         playKokoroChunkRef.current(chunkIndexRef.current, genRef.current);
@@ -673,7 +834,7 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
         }
       }
     }
-  }, [finishSession]);
+  }, [finishSession, maybeStartPrefetch]);
 
   const togglePause = useCallback(() => {
     if (pausedRef.current) resume();
@@ -693,8 +854,16 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
       const index = chunkIndexForTime(chunks, target * rateRef.current);
       if (index < 0) return;
 
+      const pf = prefetchRef.current;
+      const keepPrefetch =
+        engine === "kokoro" &&
+        pf !== null &&
+        pf.index === index &&
+        pf.voice === kokoroVoiceRef.current &&
+        isPlaybackRateCompatible(rateRef.current, pf.synthSpeed);
+
       const gen = ++genRef.current;
-      cancelAllEngines(true);
+      cancelAllEngines(true, { keepPrefetch });
       elapsedRef.current = target;
       setElapsedSec(target);
       chunkIndexRef.current = index;
@@ -749,13 +918,15 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
       }
       if ((next.kokoroVoice ?? null) !== kokoroVoiceRef.current) {
         kokoroVoiceRef.current = next.kokoroVoice ?? null;
+        cancelPrefetch(true);
+        cacheRef.current.clear();
         if (activeEngineRef.current === "kokoro") restart = true;
       }
       if (restart) restartCurrentChunk();
     };
     window.addEventListener(TTS_PREFS_CHANGED_EVENT, onPrefsChanged);
     return () => window.removeEventListener(TTS_PREFS_CHANGED_EVENT, onPrefsChanged);
-  }, [restartCurrentChunk]);
+  }, [cancelPrefetch, restartCurrentChunk]);
 
   // Live timer: advances elapsedSec every 250ms while playing.
   useEffect(() => {

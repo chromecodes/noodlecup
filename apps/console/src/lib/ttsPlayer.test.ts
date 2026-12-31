@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BASE_WPM,
+  KOKORO_FIRST_CHUNK_WORDS,
   MAX_CHUNK_WORDS,
   TTS_ENGINES,
   TTS_PREFS_CHANGED_EVENT,
@@ -194,6 +195,69 @@ describe("splitSpeechChunks", () => {
   it("collapses whitespace before chunking", () => {
     const chunks = splitSpeechChunks("Hello   world.\n\nNext  line.");
     expect(chunks.map((c) => c.text)).toEqual(["Hello world.", "Next line."]);
+  });
+
+  it("uses firstChunkMaxWords for chunk 0 and keeps sentence boundary when early", () => {
+    const opening = Array.from({ length: 10 }, (_, i) => `intro${i}`).join(" ");
+    const second = Array.from({ length: 30 }, (_, i) => `body${i}`).join(" ");
+    const chunks = splitSpeechChunks(`${opening}. ${second}.`, {
+      firstChunkMaxWords: KOKORO_FIRST_CHUNK_WORDS,
+    });
+    expect(KOKORO_FIRST_CHUNK_WORDS).toBe(16);
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]?.text).toBe(`${opening}.`);
+    expect(chunks[1]?.text).toBe(`${second}.`);
+  });
+
+  it("splits chunk 0 at a clause boundary when the first sentence exceeds firstChunkMaxWords", () => {
+    const clauseA = Array.from({ length: 10 }, (_, i) => `a${i}`).join(" ");
+    const clauseB = Array.from({ length: 24 }, (_, i) => `b${i}`).join(" ");
+    const chunks = splitSpeechChunks(`${clauseA}, ${clauseB}.`, {
+      firstChunkMaxWords: KOKORO_FIRST_CHUNK_WORDS,
+    });
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]?.text).toBe(clauseA);
+    expect(chunks[1]?.text).toBe(`${clauseB}.`);
+  });
+
+  it("falls back to word split for chunk 0 without fragmenting the remainder", () => {
+    const words = Array.from({ length: 35 }, (_, i) => `w${i}`);
+    const chunks = splitSpeechChunks(`${words.join(" ")}.`, {
+      firstChunkMaxWords: KOKORO_FIRST_CHUNK_WORDS,
+    });
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]?.text.split(" ")).toHaveLength(KOKORO_FIRST_CHUNK_WORDS);
+    expect(chunks[1]?.text.split(" ")).toHaveLength(35 - KOKORO_FIRST_CHUNK_WORDS);
+  });
+
+  it("keeps short text as a single chunk when firstChunkMaxWords is set", () => {
+    const chunks = splitSpeechChunks("Short greeting here.", {
+      firstChunkMaxWords: KOKORO_FIRST_CHUNK_WORDS,
+    });
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]?.text).toBe("Short greeting here.");
+  });
+
+  it("preserves exact cumulative startSec and durationSec with firstChunkMaxWords", () => {
+    const words = Array.from({ length: 50 }, (_, i) => `t${i}`);
+    const chunks = splitSpeechChunks(`${words.join(" ")}.`, {
+      firstChunkMaxWords: KOKORO_FIRST_CHUNK_WORDS,
+    });
+    let expectedStart = 0;
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i]!;
+      expect(chunk.index).toBe(i);
+      expect(chunk.startSec).toBeCloseTo(expectedStart);
+      expectedStart += chunk.durationSec;
+    }
+    expect(expectedStart).toBeCloseTo((50 * 60) / BASE_WPM);
+  });
+
+  it("keeps default behavior unchanged when options are omitted", () => {
+    const words = Array.from({ length: 35 }, (_, i) => `d${i}`).join(" ");
+    const chunks = splitSpeechChunks(`${words}.`);
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]?.text).toBe(`${words}.`);
   });
 });
 
