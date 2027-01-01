@@ -35,7 +35,10 @@ const SERVER_INFO = {
   version: "0.1.0",
 };
 
-/** The 10 orchestration tool definitions (exported for live tool-profile summaries). */
+/**
+ * The 10 orchestration tool definitions (exported for live tool-profile summaries).
+ * Module tools such as `brainstorm_*` live on the `noodlecup-devtools` MCP server.
+ */
 export const TOOL_DEFINITIONS = [
   {
     name: "lock_read",

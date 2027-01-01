@@ -9,6 +9,7 @@ import {
   filterBoards,
   formatTokenRange,
   groupBoardsByProject,
+  partitionBrainstormBoards,
   taskStatusTone,
 } from "./brainstormUi.js";
 import type { BrainstormBoardSummary } from "../api.js";
@@ -126,5 +127,29 @@ describe("defaultBrainstormBoardTitle", () => {
     expect(defaultBrainstormBoardTitle(null, "Blank")).toBe("Blank Sketch");
     expect(defaultBrainstormBoardTitle("   ", "Sequence")).toBe("Sequence Sketch");
     expect(defaultBrainstormBoardTitle(undefined, "")).toBe("Quick Sketch");
+  });
+});
+
+describe("partitionBrainstormBoards", () => {
+  it("deduplicates by id and places thread-linked boards before project sketches sorted by updatedAt desc", () => {
+    const t1 = { ...board("b1", "p1", 10, "Thread A"), threadId: "thr-1" };
+    const t2 = { ...board("b2", "p1", 30, "Thread B"), threadId: "thr-1" };
+    const standalone = { ...board("b3", "p1", 50, "Standalone"), threadId: null };
+    const sibling = { ...board("b4", "p1", 20, "Other Thread"), threadId: "thr-2" };
+    const staleDup = { ...board("b1", "p1", 5, "Thread A (stale)"), threadId: "thr-1" };
+
+    const res = partitionBrainstormBoards([t1, t2], [staleDup, standalone, sibling], "thr-1");
+    expect(res.threadBoards.map((b) => b.id)).toEqual(["b2", "b1"]);
+    expect(res.threadBoards[1]?.title).toBe("Thread A");
+    expect(res.projectBoards.map((b) => b.id)).toEqual(["b3", "b4"]);
+    expect(res.allBoards.map((b) => b.id)).toEqual(["b2", "b1", "b3", "b4"]);
+  });
+
+  it("places all boards in projectBoards when threadId is null", () => {
+    const a = { ...board("a", "p1", 10), threadId: null };
+    const b = { ...board("b", "p1", 20), threadId: "thr-1" };
+    const res = partitionBrainstormBoards([], [a, b], null);
+    expect(res.threadBoards).toEqual([]);
+    expect(res.projectBoards.map((x) => x.id)).toEqual(["b", "a"]);
   });
 });

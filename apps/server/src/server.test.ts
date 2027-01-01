@@ -1986,7 +1986,7 @@ describe("browser agent routes + policy guard (fake driver)", () => {
       });
       expect(toolsRes.statusCode).toBe(200);
       const toolNames = toolsRes.json().result.tools.map((t: any) => t.name).sort();
-      expect(toolNames).toEqual(["launch_thread", "list_threads", "read_thread", "send_message"]);
+      expect(toolNames).toEqual(["launch_thread", "list_threads", "read_thread", "send_message", "wait_thread"]);
 
       // Create profile and call launch_thread + list_threads + read_thread.
       const prof = createRepositories(db).profiles.create({ harnessId: "mock", name: "hm", authMethod: "api_key", credentialDir: d });
@@ -2254,7 +2254,7 @@ describe("Phase T4-T7 backend routes (tools, connections, secrets, DB, services,
 
       const ex0 = await j("GET", "/api/mcp/expose");
       expect(ex0.status).toBe(200);
-      expect(ex0.json).toMatchObject({ enabled: false, toolCount: 4, tokenConfigured: false });
+      expect(ex0.json).toMatchObject({ enabled: false, toolCount: 5, tokenConfigured: false });
       expect(ex0.json.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
       const rot = await j("POST", "/api/mcp/expose/rotate-token");
       expect(rot.status).toBe(200);

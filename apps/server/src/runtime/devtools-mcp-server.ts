@@ -19,16 +19,19 @@ import {
   BRAINSTORM_COMPILE_FORMATS,
   BRAINSTORM_DECISION_STATUSES,
   BRAINSTORM_NODE_KINDS,
+  BRAINSTORM_TEMPLATE_IDS,
   BrainstormCompileFormatSchema,
   BrainstormDecisionInputSchema,
   BrainstormGraphPatchSchema,
   BrainstormSceneGraphSchema,
   BrainstormTaskProposalSchema,
+  BrainstormTemplateIdSchema,
   CreateCalendarEventSchema,
   CreatePrWatchInputSchema,
   CreateSecretRequestSchema,
   PatchCalendarEventSchema,
   applyAgentGraphPatch,
+  buildBrainstormTemplate,
   compileExcalidrawToGraph,
   estimateTokens,
   hasInternalMcpBridgeEnv,
@@ -103,11 +106,11 @@ const DEFAULT_CHECK_TIMEOUT_MS = 120_000;
 const OPS_TOOL_NAMES = OPS_MCP_TOOLS.map((t) => t.name);
 
 /**
- * The 56 devtools tool definitions (51 core + 5 ops tools from
- * `ops-mcp-tools.ts`, 0-1-integration-wiring-blueprint §2.A; +4 brainstorm
- * tools, brainstorm-dual-surface-blueprint §5). Exported so the live
- * `/api/mcp/tool-profiles` summary is computed from the real definitions
- * (zero hardcoded counts).
+ * The 58 devtools tool definitions (51 core + 5 ops tools from
+ * `ops-mcp-tools.ts`, 0-1-integration-wiring-blueprint §2.A; +6 brainstorm
+ * tools, brainstorm-dual-surface-blueprint §5 & mcp-brainstorm-thread-bridge-blueprint §4).
+ * Exported so the live `/api/mcp/tool-profiles` summary is computed from the
+ * real definitions (zero hardcoded counts).
  */
 export const DEVTOOLS_TOOL_DEFINITIONS = [
   {
@@ -835,6 +838,34 @@ export const DEVTOOLS_TOOL_DEFINITIONS = [
 
   // --- Brainstorm dual-surface tools (brainstorm-dual-surface-blueprint §5) ---
   {
+    name: "brainstorm_list",
+    description: "List brainstorm board summaries filtered by projectId, threadId, or search query q (metadata only — never returns raw Excalidraw scene JSON).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectId: { type: "string", description: "Optional project ID filter." },
+        threadId: { type: "string", description: "Optional thread ID filter." },
+        q: { type: "string", description: "Optional case-insensitive title search query." },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "brainstorm_create",
+    description: "Create a new brainstorm board from a starter template (blank | ui_shell | flowchart | sequence). Defaults threadId and projectId to the caller context when omitted; pass null to create standalone/unscoped. Broadcasts brainstorm_updated.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "Board title." },
+        projectId: { type: ["string", "null"], description: "Optional project ID (defaults to active project)." },
+        threadId: { type: ["string", "null"], description: "Optional thread ID (defaults to caller thread; pass null for standalone)." },
+        templateId: { type: "string", enum: [...BRAINSTORM_TEMPLATE_IDS], description: "Starter template (default blank)." },
+      },
+      required: ["title"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "brainstorm_read",
     description: "Read a brainstorm board as a compact compiled view (ascii | mermaid | semantic) plus decisions, tasks, and honest approxTokens (estimated: true). Never returns raw Excalidraw scene JSON. Defaults to the caller thread's linked board.",
     inputSchema: {
@@ -1138,6 +1169,60 @@ export class DevtoolsMcpHandler {
   }
 
   private async callBrainstormTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    if (name === "brainstorm_list") {
+      const projectId =
+        typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
+      const threadId =
+        typeof args.threadId === "string" && args.threadId.trim() ? args.threadId.trim() : undefined;
+      const q = typeof args.q === "string" && args.q.trim() ? args.q.trim() : undefined;
+      const boards = this.ctx.repos.brainstorm.listSummaries({
+        ...(projectId !== undefined ? { projectId } : {}),
+        ...(threadId !== undefined ? { threadId } : {}),
+        ...(q !== undefined ? { q } : {}),
+      });
+      return { boards };
+    }
+    if (name === "brainstorm_create") {
+      const title = typeof args.title === "string" ? args.title.trim() : "";
+      if (!title) throw new Error('brainstorm_create requires a non-empty "title"');
+      const projectId =
+        args.projectId === null
+          ? null
+          : typeof args.projectId === "string" && args.projectId.trim()
+            ? args.projectId.trim()
+            : (this.ctx.projectId ?? null);
+      const threadId =
+        args.threadId === null
+          ? null
+          : typeof args.threadId === "string" && args.threadId.trim()
+            ? args.threadId.trim()
+            : (this.ctx.threadId ?? null);
+      const rawTemplate =
+        typeof args.templateId === "string" && args.templateId.trim() ? args.templateId.trim() : "blank";
+      const parsedTemplate = BrainstormTemplateIdSchema.safeParse(rawTemplate);
+      if (!parsedTemplate.success) {
+        throw new Error(`templateId must be one of ${BRAINSTORM_TEMPLATE_IDS.join(", ")}`);
+      }
+      const template = buildBrainstormTemplate(parsedTemplate.data);
+      const graph = compileExcalidrawToGraph(template.sceneJson);
+      const created = this.ctx.repos.brainstorm.create({
+        title,
+        projectId,
+        threadId,
+        sceneJson: template.sceneJson,
+        semanticJson: JSON.stringify(graph),
+        asciiCache: renderGraphAsAscii(graph),
+      });
+      this.broadcastBrainstorm(created);
+      return {
+        id: created.id,
+        title: created.title,
+        projectId: created.projectId,
+        threadId: created.threadId,
+        version: created.version,
+        updatedAt: created.updatedAt,
+      };
+    }
     if (name === "brainstorm_read") {
       const rawFormat = typeof args.format === "string" && args.format.trim() ? args.format.trim() : "ascii";
       const parsedFormat = BrainstormCompileFormatSchema.safeParse(rawFormat);
@@ -1290,6 +1375,8 @@ export class DevtoolsMcpHandler {
       return this.ctx.opsHandler.call(name, args);
     }
     switch (name) {
+      case "brainstorm_list":
+      case "brainstorm_create":
       case "brainstorm_read":
       case "brainstorm_upsert_nodes":
       case "brainstorm_log_decision":

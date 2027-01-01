@@ -30,7 +30,7 @@ Priority order when sources disagree: **1. Live code/tests > 2. Active `docs/*.m
 ## Workspaces (12) & Commands
 
 - `packages/`: `domain`, `db`, `bridges`, `browser`, `plugin-sdk`
-- `apps/`: `server` (Fastify + `ws`, `:4317`), `console` (React + Vite, `:5173`), `desktop` (Electron + `WebContentsView`), `extension` (optional MV3 bridge), `web` (static landing page), `cli` (loopback CLI), `mobile` (Capacitor Android shell)
+- `apps/`: `server` (Fastify + `ws`, `:4317`), `console` (React + Vite, `:5173`), `desktop` (Electron + `WebContentsView`), `extension` (optional MV3 bridge), `web` (static landing page), `cli` (loopback CLI), `mobile` (legacy LAN/Tailscale Capacitor shell wrapping `apps/console/dist`), `noodlecup-mobile` (standalone E2EE companion app `app.noodlecup.companion`)
 
 ```sh
 pnpm -r build          # required in fresh worktrees before vitest

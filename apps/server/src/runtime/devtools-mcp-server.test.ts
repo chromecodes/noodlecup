@@ -1023,7 +1023,7 @@ describe("devtools-mcp priority dev tools", () => {
 });
 
 describe("devtools-mcp Code Symbol Index tools", () => {
-  it("lists 56 tools and runs symbol_search, symbol_read, symbol_refs, repo_map, and index_status end-to-end", async () => {
+  it("lists 58 tools and runs symbol_search, symbol_read, symbol_refs, repo_map, and index_status end-to-end", async () => {
     const d = tempDir("nc-symidx-mcp-");
     const home = tempDir("nc-symidx-home-");
     mkdirSync(join(d, "src"), { recursive: true });
@@ -1055,7 +1055,7 @@ describe("devtools-mcp Code Symbol Index tools", () => {
         method: "tools/list",
       })) as any;
       const names = listRes.result.tools.map((t: any) => t.name);
-      expect(names).toHaveLength(56);
+      expect(names).toHaveLength(58);
       for (const expected of ["symbol_search", "symbol_read", "symbol_refs", "repo_map", "index_status"]) {
         expect(names).toContain(expected);
       }
@@ -1129,8 +1129,8 @@ describe("devtools-mcp Code Symbol Index tools", () => {
 describe("devtools-mcp ops tools (observability & deploy wiring)", () => {
   const OPS_NAMES = OPS_MCP_TOOLS.map((t) => t.name);
 
-  it("exposes 56 definitions including all 5 ops tools (in sync with OPS_MCP_TOOLS)", () => {
-    expect(DEVTOOLS_TOOL_DEFINITIONS).toHaveLength(56);
+  it("exposes 58 definitions including all 5 ops tools (in sync with OPS_MCP_TOOLS)", () => {
+    expect(DEVTOOLS_TOOL_DEFINITIONS).toHaveLength(58);
     expect(OPS_MCP_TOOLS).toHaveLength(5);
     for (const ops of OPS_MCP_TOOLS) {
       const def = DEVTOOLS_TOOL_DEFINITIONS.find((t) => t.name === ops.name);
@@ -1200,6 +1200,8 @@ describe("devtools-mcp ops tools (observability & deploy wiring)", () => {
 
 describe("devtools-mcp brainstorm tools", () => {
   const BRAINSTORM_TOOL_NAMES = [
+    "brainstorm_list",
+    "brainstorm_create",
     "brainstorm_read",
     "brainstorm_upsert_nodes",
     "brainstorm_log_decision",
@@ -1244,10 +1246,41 @@ describe("devtools-mcp brainstorm tools", () => {
         method: "tools/list",
       })) as any;
       const names = listRes.result.tools.map((t: any) => t.name);
-      expect(names).toHaveLength(56);
+      expect(names).toHaveLength(58);
       for (const expected of BRAINSTORM_TOOL_NAMES) {
         expect(names).toContain(expected);
       }
+
+      // List returns summaries only (never raw scene JSON).
+      const listedInitial = await call("brainstorm_list", { projectId: "proj-mcp" });
+      expect(listedInitial.isError).toBe(false);
+      expect(listedInitial.data.boards).toHaveLength(1);
+      expect(listedInitial.data.boards[0]).toMatchObject({ id: board.id, title: "Thread board" });
+      expect(listedInitial.data.boards[0]).not.toHaveProperty("sceneJson");
+
+      // Create supports explicit standalone threadId: null and templateId.
+      const createdStandalone = await call("brainstorm_create", {
+        title: "Standalone Flow",
+        projectId: "proj-mcp",
+        threadId: null,
+        templateId: "flowchart",
+      });
+      expect(createdStandalone.isError).toBe(false);
+      expect(createdStandalone.data).toMatchObject({
+        title: "Standalone Flow",
+        projectId: "proj-mcp",
+        threadId: null,
+        version: 1,
+      });
+      expect(broadcasts).toHaveLength(1);
+      const filteredList = await call("brainstorm_list", { projectId: "proj-mcp", q: "standalone" });
+      expect(filteredList.data.boards).toHaveLength(1);
+      expect(filteredList.data.boards[0].id).toBe(createdStandalone.data.id);
+      const threadOnlyList = await call("brainstorm_list", { threadId: "thread-mcp" });
+      expect(threadOnlyList.data.boards.map((b: any) => b.id)).toEqual([board.id]);
+      expect((await call("brainstorm_create", { title: "   " })).isError).toBe(true);
+      expect((await call("brainstorm_create", { title: "Bad", templateId: "nope" })).isError).toBe(true);
+      broadcasts.length = 0;
 
       // Read via context thread default board, never leaking raw scene JSON.
       const readAscii = await call("brainstorm_read");

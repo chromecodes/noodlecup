@@ -96,8 +96,10 @@ Mount via `registerBrainstormRoutes(app, { repos, broadcast })` in `apps/server/
 ### WebSocket Event
 - Broadcast `{ type: "brainstorm_updated", boardId, threadId, projectId, version, updatedAt }` on every board/decision/task mutation so **both** the Standalone module AND the Thread Right Panel update live.
 
-### 4 Built-in MCP Tools (`noodlecup-devtools` `52 → 56`, total wired `89 → 93`)
+### 6 Built-in MCP Tools (`noodlecup-devtools` `52 → 58`, total wired `89 → 95`)
 Sync `apps/console/src/lib/uiGuideHarness.ts` (+ `.test.ts`) in the **same commit**!
+- `brainstorm_list` `(projectId?, threadId?, q?)` — summary metadata only (never raw scene JSON).
+- `brainstorm_create` `(title, projectId?, threadId?, templateId?)` — defaults `threadId`/`projectId` from caller context (`null` allowed for standalone); broadcasts `brainstorm_updated`.
 1. **`brainstorm_read`** `(boardId?, format?: "ascii" | "mermaid" | "semantic")` — defaults to caller's linked thread board (`x-noodlecup-thread-id`). Returns compact compiled view + decisions + draft tasks + `approxTokens` (`estimated: true`).
 2. **`brainstorm_upsert_nodes`** `(boardId?, nodes[], edges[])` — calls `applyAgentGraphPatch`, increments `version`, broadcasts `brainstorm_updated`.
 3. **`brainstorm_log_decision`** `(boardId?, title, status, rationale, nodeId?)` — logs an `open | accepted | rejected` decision tied to the board.

@@ -9,9 +9,18 @@ import {
   type ReactNode,
 } from "react";
 import { api, type BrainstormBoardRecord, type BrainstormBoardSummary, type BrainstormCreateInput } from "../../../api.js";
-import type { ProjectRecord } from "@noodlecup/domain";
+import type {
+  GitStatus,
+  ProfileDiscovery,
+  ProfileRecord,
+  ProjectRecord,
+  ThreadRecord,
+} from "@noodlecup/domain";
+import type { OpenFileInPanelHandler } from "../../FileReferenceLink.js";
 import type { ModuleContext } from "../../../modules/types.js";
 import type { ThemeMode } from "../../../lib/prefs.js";
+
+export type BrainstormPanelTab = "thread" | "details";
 
 /** Everything the Brainstorm module slots need — shared via `wrapSlots`. */
 export interface BrainstormModuleState {
@@ -27,11 +36,27 @@ export interface BrainstormModuleState {
   refresh: () => Promise<void>;
   createBoard: (input: BrainstormCreateInput) => Promise<BrainstormBoardRecord | null>;
   deleteBoard: (id: string) => Promise<boolean>;
+  /** Create a new thread linked to a board and open it in the right-panel Thread tab. */
+  createLinkedThread: (board: BrainstormBoardSummary) => Promise<ThreadRecord | null>;
+  creatingThread: boolean;
   creating: boolean;
+  /** Right-panel inspector tab (`thread` shows the worked sketch's thread inline). */
+  activePanelTab: BrainstormPanelTab;
+  setActivePanelTab: (tab: BrainstormPanelTab) => void;
+  /** Explicit thread id shown inside the right-panel Thread tab (defaults to `selected.threadId`). */
+  panelThreadId: string | null;
+  /** Open a thread inside the Brainstorm right panel without leaving the canvas. */
+  openPanelThread: (threadId: string) => void;
   projects: ProjectRecord[];
+  profiles: ProfileRecord[];
+  threads: ThreadRecord[];
+  discoveries: Record<string, ProfileDiscovery>;
+  discoverLoading: ReadonlySet<string>;
+  gitStatuses: Record<string, GitStatus>;
   /** Shell theme mode for the Excalidraw canvas polarity (defaults to dark). */
   theme: ThemeMode;
   openThread: (threadId: string) => void;
+  onOpenFileInPanel?: OpenFileInPanelHandler;
   onError?: (message: string) => void;
 }
 
@@ -56,6 +81,9 @@ export function BrainstormModuleProvider({ children, ctx }: { children: ReactNod
   const [search, setSearch] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(ctx.brainstormFocusBoardId ?? null);
   const [creating, setCreating] = useState(false);
+  const [creatingThread, setCreatingThread] = useState(false);
+  const [activePanelTab, setActivePanelTab] = useState<BrainstormPanelTab>("details");
+  const [panelThreadId, setPanelThreadId] = useState<string | null>(null);
 
   const onErrorRef = useRef(ctx.onError);
   onErrorRef.current = ctx.onError;
@@ -124,6 +152,53 @@ export function BrainstormModuleProvider({ children, ctx }: { children: ReactNod
     [boards, selectedId],
   );
 
+  // Sync the right-panel default tab and thread whenever the selected board changes.
+  useEffect(() => {
+    const linked = selected?.threadId ?? null;
+    setPanelThreadId(linked);
+    setActivePanelTab(linked ? "thread" : "details");
+  }, [selected?.id, selected?.threadId]);
+
+  const openPanelThread = useCallback((threadId: string) => {
+    setPanelThreadId(threadId);
+    setActivePanelTab("thread");
+  }, []);
+
+  const createLinkedThread = useCallback(
+    async (board: BrainstormBoardSummary): Promise<ThreadRecord | null> => {
+      const readyProfile = ctx.profiles.find((p) => p.status === "ready") ?? ctx.profiles[0] ?? null;
+      if (!readyProfile) {
+        onErrorRef.current?.("Add a provider profile in Settings before starting a thread.");
+        return null;
+      }
+      setCreatingThread(true);
+      try {
+        const thread = await api.createThread({
+          profileId: readyProfile.id,
+          projectId: board.projectId ?? null,
+          title: board.title,
+        });
+        await api.patchBrainstorm(board.id, { threadId: thread.id });
+        setBoards((cur) =>
+          cur.map((b) => (b.id === board.id ? { ...b, threadId: thread.id } : b)),
+        );
+        setPanelThreadId(thread.id);
+        setActivePanelTab("thread");
+        void ctx.refreshAll?.();
+        return thread;
+      } catch (e: unknown) {
+        onErrorRef.current?.(e instanceof Error ? e.message : String(e));
+        return null;
+      } finally {
+        setCreatingThread(false);
+      }
+    },
+    [ctx.profiles, ctx.refreshAll],
+  );
+
+  const emptyDiscoveries = useMemo<Record<string, ProfileDiscovery>>(() => ({}), []);
+  const emptyDiscoverLoading = useMemo<ReadonlySet<string>>(() => new Set<string>(), []);
+
   const state: BrainstormModuleState = {
     boards,
     loading,
@@ -136,10 +211,22 @@ export function BrainstormModuleProvider({ children, ctx }: { children: ReactNod
     refresh,
     createBoard,
     deleteBoard,
+    createLinkedThread,
+    creatingThread,
     creating,
+    activePanelTab,
+    setActivePanelTab,
+    panelThreadId,
+    openPanelThread,
     projects: ctx.projects,
+    profiles: ctx.profiles,
+    threads: ctx.threads,
+    discoveries: ctx.discoveries ?? emptyDiscoveries,
+    discoverLoading: ctx.discoverLoading ?? emptyDiscoverLoading,
+    gitStatuses: ctx.gitStatuses,
     theme: ctx.theme ?? "dark",
     openThread: ctx.openThread,
+    ...(ctx.onOpenFileInPanel ? { onOpenFileInPanel: ctx.onOpenFileInPanel } : {}),
     onError: ctx.onError,
   };
 

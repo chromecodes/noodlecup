@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Maximize2, MessageSquare, PenTool, Plus, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { MessageSquare, PenTool, Plus, RefreshCw } from "lucide-react";
 import {
   api,
   type BrainstormBoardSummary,
@@ -7,9 +7,24 @@ import {
   type BrainstormUpdateEvent,
 } from "../../api.js";
 import type { ThemeMode } from "../../lib/prefs.js";
-import { BRAINSTORM_TEMPLATES, defaultBrainstormBoardTitle } from "../../lib/brainstormUi.js";
+import {
+  BRAINSTORM_TEMPLATES,
+  defaultBrainstormBoardTitle,
+  partitionBrainstormBoards,
+} from "../../lib/brainstormUi.js";
 import { cn } from "../../lib/cn.js";
+import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+  toSelectItems,
+} from "../ui/select.js";
 import { BrainstormSurface } from "../brainstorm/BrainstormSurface.js";
 
 export interface BrainstormTabProps {
@@ -17,7 +32,7 @@ export interface BrainstormTabProps {
   threadId: string | null;
   /** Active thread title — inherited as the default name for newly created sketches. */
   threadTitle?: string | null;
-  /** Active project id — linked on newly created sketches when present. */
+  /** Active project id — linked on newly created sketches and used to list project-level boards. */
   projectId?: string | null;
   /** Active project name — shown subtly in the quick-sketch picker. */
   projectName?: string | null;
@@ -36,9 +51,9 @@ type TabView = "loading" | "unavailable" | "empty" | "board";
 
 /**
  * Surface 2 — Thread Right Panel `brainstorm` tab (dual-surface blueprint
- * §6.6): auto-loads the active thread's linked board, 1-click template
- * quick-sketch creation, `<BrainstormSurface variant="compact" />`, and the
- * `Open Full Board` / `Send to Composer` seams.
+ * §6.6 + mcp-brainstorm-thread-bridge-blueprint §5): loads both thread-linked
+ * boards and project-level sketches, offers a compact board switcher, 1-click
+ * template quick-sketch creation, and `<BrainstormSurface variant="compact" />`.
  */
 export function BrainstormTab({
   threadId,
@@ -52,30 +67,86 @@ export function BrainstormTab({
   onSendToComposer,
   onError,
 }: BrainstormTabProps) {
-  const [board, setBoard] = useState<BrainstormBoardSummary | null>(null);
+  const [threadBoards, setThreadBoards] = useState<BrainstormBoardSummary[]>([]);
+  const [projectBoards, setProjectBoards] = useState<BrainstormBoardSummary[]>([]);
+  const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
   const [view, setView] = useState<TabView>("loading");
   const [creatingTemplate, setCreatingTemplate] = useState<BrainstormTemplateId | null>(null);
 
-  const loadBoard = useCallback(async () => {
-    if (!threadId) {
-      setBoard(null);
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedBoardId;
+  const viewRef = useRef<TabView>("loading");
+  viewRef.current = view;
+
+  const { threadBoards: linkedBoards, projectBoards: otherProjectBoards, allBoards } = useMemo(
+    () => partitionBrainstormBoards(threadBoards, projectBoards, threadId),
+    [threadBoards, projectBoards, threadId],
+  );
+
+  const activeBoard = useMemo(
+    () => allBoards.find((b) => b.id === selectedBoardId) ?? null,
+    [allBoards, selectedBoardId],
+  );
+
+  const selectItems = useMemo(
+    () =>
+      toSelectItems(
+        allBoards.map((b) => ({
+          value: b.id,
+          label: b.title,
+        })),
+      ),
+    [allBoards],
+  );
+
+  const loadBoards = useCallback(async () => {
+    if (!threadId && !projectId) {
+      setThreadBoards([]);
+      setProjectBoards([]);
+      setSelectedBoardId(null);
       setView("empty");
       return;
     }
-    const res = await api.listBrainstorms({ threadId });
-    if (!res.ok) {
+
+    const [threadRes, projectRes] = await Promise.all([
+      threadId ? api.listBrainstorms({ threadId }) : Promise.resolve(null),
+      projectId ? api.listBrainstorms({ projectId }) : Promise.resolve(null),
+    ]);
+
+    if ((threadRes && !threadRes.ok) || (projectRes && !projectRes.ok)) {
       setView("unavailable");
       return;
     }
-    // Most recently updated linked board wins (agents may link several).
-    const latest = [...res.data.boards].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
-    setBoard(latest);
-    setView(latest ? "board" : "empty");
-  }, [threadId]);
+
+    const nextThread = threadRes?.ok ? threadRes.data.boards : [];
+    const nextProject = projectRes?.ok ? projectRes.data.boards : [];
+    const partitioned = partitionBrainstormBoards(nextThread, nextProject, threadId);
+
+    setThreadBoards(partitioned.threadBoards);
+    setProjectBoards(partitioned.projectBoards);
+
+    const currentId = selectedIdRef.current;
+    const stillExists = currentId ? partitioned.allBoards.some((b) => b.id === currentId) : false;
+
+    if (stillExists && currentId) {
+      if (viewRef.current === "loading") setView("board");
+      return;
+    }
+
+    const defaultThreadBoard = partitioned.threadBoards[0] ?? null;
+    if (defaultThreadBoard) {
+      setSelectedBoardId(defaultThreadBoard.id);
+      setView("board");
+    } else {
+      // No thread-linked board: show the picker so project sketches are 1 click away.
+      setSelectedBoardId(null);
+      setView("empty");
+    }
+  }, [threadId, projectId]);
 
   useEffect(() => {
     let cancelled = false;
-    void loadBoard().catch((e: unknown) => {
+    void loadBoards().catch((e: unknown) => {
       if (cancelled) return;
       onError?.(e instanceof Error ? e.message : String(e));
       setView("unavailable");
@@ -83,7 +154,7 @@ export function BrainstormTab({
     return () => {
       cancelled = true;
     };
-  }, [loadBoard, refreshTick]);
+  }, [loadBoards, refreshTick]);
 
   const createQuickSketch = async (templateId: BrainstormTemplateId) => {
     if (!threadId || creatingTemplate) return;
@@ -97,7 +168,7 @@ export function BrainstormTab({
         ...(projectId ? { projectId } : {}),
       });
       const b = res.board;
-      setBoard({
+      const summary: BrainstormBoardSummary = {
         id: b.id,
         projectId: b.projectId,
         threadId: b.threadId,
@@ -109,13 +180,20 @@ export function BrainstormTab({
         version: b.version,
         createdAt: b.createdAt,
         updatedAt: b.updatedAt,
-      });
+      };
+      setThreadBoards((prev) => [summary, ...prev.filter((item) => item.id !== summary.id)]);
+      setSelectedBoardId(summary.id);
       setView("board");
     } catch (e: unknown) {
       onError?.(e instanceof Error ? e.message : String(e));
     } finally {
       setCreatingTemplate(null);
     }
+  };
+
+  const openBoard = (boardId: string) => {
+    setSelectedBoardId(boardId);
+    setView("board");
   };
 
   return (
@@ -128,7 +206,7 @@ export function BrainstormTab({
           message="Brainstorm needs the Brainstorm backend — this server does not expose `/api/brainstorms` yet."
         />
       ) : view === "empty" ? (
-        threadId === null ? (
+        threadId === null && otherProjectBoards.length === 0 ? (
           <PanelState
             icon={<MessageSquare className="h-5 w-5" aria-hidden />}
             message="Open a thread to sketch beside the live chat."
@@ -136,16 +214,20 @@ export function BrainstormTab({
         ) : (
           <QuickSketchPicker
             disabledId={creatingTemplate}
+            canCreate={threadId !== null}
             threadTitle={threadTitle}
             projectName={projectName}
+            linkedBoards={linkedBoards}
+            projectBoards={otherProjectBoards}
+            onSelectBoard={openBoard}
             onCreate={(t) => void createQuickSketch(t)}
           />
         )
-      ) : board ? (
+      ) : activeBoard ? (
         <>
           <BrainstormSurface
-            key={board.id}
-            boardId={board.id}
+            key={activeBoard.id}
+            boardId={activeBoard.id}
             variant="compact"
             theme={theme}
             refreshTick={refreshTick}
@@ -154,20 +236,66 @@ export function BrainstormTab({
             onSendToComposer={onSendToComposer}
             onError={onError}
           />
-          <div className="flex shrink-0 items-center gap-1 border-t border-[var(--border-hairline)] px-2 py-1">
-            <Button variant="ghost" size="xs" onClick={() => setView("empty")}>
-              <Plus className="h-3 w-3" />
-              <span>New Sketch</span>
-            </Button>
+          <div className="flex shrink-0 items-center gap-1.5 border-t border-[var(--border-hairline)] px-2 py-1">
+            {allBoards.length > 0 ? (
+              <Select
+                value={activeBoard.id}
+                onValueChange={(value) => {
+                  if (value === "__new__") {
+                    setView("empty");
+                    return;
+                  }
+                  if (value) openBoard(value);
+                }}
+                items={selectItems}
+              >
+                <SelectTrigger aria-label="Switch brainstorm board" className="h-6 min-w-0 flex-1 px-2 py-0 text-[11px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {linkedBoards.length > 0 ? (
+                    <SelectGroup>
+                      <SelectLabel>Linked to this thread</SelectLabel>
+                      {linkedBoards.map((b) => (
+                        <SelectItem key={b.id} value={b.id}>
+                          {b.title}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  ) : null}
+                  {otherProjectBoards.length > 0 ? (
+                    <SelectGroup>
+                      <SelectLabel>Project sketches</SelectLabel>
+                      {otherProjectBoards.map((b) => (
+                        <SelectItem key={b.id} value={b.id}>
+                          {b.title}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  ) : null}
+                  {threadId ? (
+                    <SelectGroup>
+                      <SelectItem value="__new__">+ New Sketch</SelectItem>
+                    </SelectGroup>
+                  ) : null}
+                </SelectContent>
+              </Select>
+            ) : null}
+            {threadId ? (
+              <Button variant="ghost" size="xs" onClick={() => setView("empty")}>
+                <Plus className="h-3 w-3" />
+                <span>New</span>
+              </Button>
+            ) : null}
             <Button
               variant="ghost"
-              size="xs"
-              className="ml-auto"
-              onClick={() => void loadBoard()}
+              size="icon-sm"
+              className="shrink-0"
+              onClick={() => void loadBoards()}
               aria-label="Refresh board lookup"
+              title="Refresh boards"
             >
               <RefreshCw className="h-3 w-3" />
-              <span>Refresh</span>
             </Button>
           </div>
         </>
@@ -185,48 +313,106 @@ function PanelState({ icon, message }: { icon: ReactNode; message: string }) {
   );
 }
 
-/** 1-click starter templates — zero blank-canvas friction (blueprint §1). */
+/** Board picker (thread-linked + project sketches) and 1-click starter templates. */
 function QuickSketchPicker({
   disabledId,
+  canCreate,
   threadTitle,
   projectName,
+  linkedBoards,
+  projectBoards,
+  onSelectBoard,
   onCreate,
 }: {
   disabledId: BrainstormTemplateId | null;
+  canCreate: boolean;
   threadTitle?: string | null;
   projectName?: string | null;
+  linkedBoards: BrainstormBoardSummary[];
+  projectBoards: BrainstormBoardSummary[];
+  onSelectBoard: (boardId: string) => void;
   onCreate: (templateId: BrainstormTemplateId) => void;
 }) {
   return (
     <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-3">
-      <div className="flex items-center gap-2">
-        <PenTool className="h-3.5 w-3.5 text-[var(--subtle-foreground)]" aria-hidden />
-        <p className="text-xs font-semibold text-[var(--foreground)]">New quick sketch</p>
-      </div>
-      {threadTitle || projectName ? (
-        <p className="truncate text-[10.5px] text-[var(--subtle-foreground)]">
-          {[projectName, threadTitle].filter(Boolean).join(" · ")}
-        </p>
+      {linkedBoards.length > 0 ? (
+        <BoardPickerSection title="Linked to this thread" boards={linkedBoards} onSelect={onSelectBoard} />
       ) : null}
-      <p className="text-[11px] leading-relaxed text-[var(--muted-foreground)]">
-        Starts a board linked to this thread — wireframe a UI or draft a flow right beside the chat, then send the
-        compiled sketch into the composer.
-      </p>
-      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-        {BRAINSTORM_TEMPLATES.map((t) => (
+      {projectBoards.length > 0 ? (
+        <BoardPickerSection
+          title={projectName ? `Project sketches · ${projectName}` : "Project sketches"}
+          boards={projectBoards}
+          showLinkKind
+          onSelect={onSelectBoard}
+        />
+      ) : null}
+      {canCreate ? (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center gap-2">
+            <PenTool className="h-3.5 w-3.5 text-[var(--subtle-foreground)]" aria-hidden />
+            <p className="text-xs font-semibold text-[var(--foreground)]">New quick sketch</p>
+          </div>
+          {threadTitle || projectName ? (
+            <p className="truncate text-[10.5px] text-[var(--subtle-foreground)]">
+              {[projectName, threadTitle].filter(Boolean).join(" · ")}
+            </p>
+          ) : null}
+          <p className="text-[11px] leading-relaxed text-[var(--muted-foreground)]">
+            Starts a board linked to this thread — wireframe a UI or draft a flow right beside the chat, then send the
+            compiled sketch into the composer.
+          </p>
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {BRAINSTORM_TEMPLATES.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                disabled={disabledId !== null}
+                onClick={() => onCreate(t.id)}
+                className={cn(
+                  "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-2.5 py-2 text-left transition hover:border-[var(--ring)] hover:bg-[var(--state-hover)] disabled:pointer-events-none disabled:opacity-40",
+                )}
+              >
+                <span className="text-xs font-medium text-[var(--foreground)]">
+                  {disabledId === t.id ? "Creating…" : t.label}
+                </span>
+                <span className="text-[10.5px] text-[var(--subtle-foreground)]">{t.hint}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function BoardPickerSection({
+  title,
+  boards,
+  showLinkKind = false,
+  onSelect,
+}: {
+  title: string;
+  boards: BrainstormBoardSummary[];
+  showLinkKind?: boolean;
+  onSelect: (boardId: string) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p className="text-[10.5px] font-medium uppercase tracking-wide text-[var(--subtle-foreground)]">{title}</p>
+      <div className="flex flex-col gap-1">
+        {boards.map((b) => (
           <button
-            key={t.id}
+            key={b.id}
             type="button"
-            disabled={disabledId !== null}
-            onClick={() => onCreate(t.id)}
-            className={cn(
-              "flex cursor-pointer flex-col items-start gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-2.5 py-2 text-left transition hover:border-[var(--ring)] hover:bg-[var(--state-hover)] disabled:pointer-events-none disabled:opacity-40",
-            )}
+            onClick={() => onSelect(b.id)}
+            className="flex cursor-pointer items-center justify-between gap-2 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-left transition hover:border-[var(--ring)] hover:bg-[var(--state-hover)]"
           >
-            <span className="text-xs font-medium text-[var(--foreground)]">
-              {disabledId === t.id ? "Creating…" : t.label}
-            </span>
-            <span className="text-[10.5px] text-[var(--subtle-foreground)]">{t.hint}</span>
+            <span className="min-w-0 truncate text-xs font-medium text-[var(--foreground)]">{b.title}</span>
+            {showLinkKind ? (
+              <Badge variant="muted" className="shrink-0 text-[10px]">
+                {b.threadId ? "Other thread" : "Standalone"}
+              </Badge>
+            ) : null}
           </button>
         ))}
       </div>

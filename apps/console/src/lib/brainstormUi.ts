@@ -49,6 +49,48 @@ export function filterBoards<T extends { title: string }>(boards: readonly T[], 
   return boards.filter((b) => b.title.toLowerCase().includes(needle));
 }
 
+export interface PartitionedBrainstormBoards {
+  /** Boards linked to the active thread (most recently updated first). */
+  threadBoards: BrainstormBoardSummary[];
+  /** Other project-level boards (standalone or linked to another thread; most recently updated first). */
+  projectBoards: BrainstormBoardSummary[];
+  /** Deduplicated union ordered with thread-linked boards first, then project sketches. */
+  allBoards: BrainstormBoardSummary[];
+}
+
+/**
+ * Merge and partition thread-linked and project-level boards without duplicates.
+ * Thread-linked boards always come first; standalone and sibling-thread boards
+ * in the same project follow, each sorted by `updatedAt` descending.
+ */
+export function partitionBrainstormBoards(
+  threadBoardsInput: readonly BrainstormBoardSummary[],
+  projectBoardsInput: readonly BrainstormBoardSummary[],
+  threadId: string | null,
+): PartitionedBrainstormBoards {
+  const byId = new Map<string, BrainstormBoardSummary>();
+  for (const b of projectBoardsInput) byId.set(b.id, b);
+  for (const b of threadBoardsInput) byId.set(b.id, b);
+
+  const threadBoards: BrainstormBoardSummary[] = [];
+  const projectBoards: BrainstormBoardSummary[] = [];
+  for (const b of byId.values()) {
+    if (threadId !== null && b.threadId === threadId) {
+      threadBoards.push(b);
+    } else {
+      projectBoards.push(b);
+    }
+  }
+  const byUpdatedDesc = (a: BrainstormBoardSummary, b: BrainstormBoardSummary) => b.updatedAt - a.updatedAt;
+  threadBoards.sort(byUpdatedDesc);
+  projectBoards.sort(byUpdatedDesc);
+  return {
+    threadBoards,
+    projectBoards,
+    allBoards: [...threadBoards, ...projectBoards],
+  };
+}
+
 export interface BrainstormBoardGroup {
   /** `null` = the "No project" group (always rendered last). */
   projectId: string | null;
