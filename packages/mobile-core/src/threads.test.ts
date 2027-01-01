@@ -67,4 +67,25 @@ describe("buildSubagentForest / filterThreads", () => {
     expect(filterThreads(rows, "archived").map((r) => r.id)).toEqual(["2"]);
     expect(filterThreads(rows, "project", { projectId: "p1", search: "alp" }).map((r) => r.id)).toEqual(["1"]);
   });
+  it("all/project exclude archived unless includeArchived (mobile General/Project)", () => {
+    const rows = [
+      { id: "1", title: "Alpha", archivedAt: null, projectId: "p1", status: "idle" },
+      { id: "2", title: "Beta", archivedAt: 9, projectId: "p1", status: "idle" },
+    ] as const;
+    expect(filterThreads(rows, "all").map((r) => r.id)).toEqual(["1"]);
+    expect(filterThreads(rows, "all", { includeArchived: true }).map((r) => r.id)).toEqual(["1", "2"]);
+    expect(filterThreads(rows, "project", { projectId: "p1", includeArchived: true }).map((r) => r.id)).toEqual(["1", "2"]);
+    expect(filterThreads(rows, "project", { projectId: "p2", includeArchived: true })).toEqual([]);
+  });
+  it("working matches running + pending ids, never archived", () => {
+    const rows = [
+      { id: "1", title: "Alpha", archivedAt: null, projectId: "p1", status: "running" },
+      { id: "2", title: "Beta", archivedAt: 9, projectId: "p1", status: "running" },
+      { id: "3", title: "Gamma", archivedAt: null, projectId: "p1", status: "idle" },
+      { id: "4", title: "Delta", archivedAt: null, projectId: "p1", status: "idle" },
+    ] as const;
+    expect(filterThreads(rows, "working").map((r) => r.id)).toEqual(["1"]);
+    expect(filterThreads(rows, "working", { pendingThreadIds: new Set(["4"]) }).map((r) => r.id)).toEqual(["1", "4"]);
+    expect(filterThreads(rows, "working", { search: "gam" })).toEqual([]);
+  });
 });

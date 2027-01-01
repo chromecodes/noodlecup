@@ -6,7 +6,7 @@ import { THEME_CATEGORIES, THEME_DEFINITIONS, TTS_ENGINES, TTS_SPEEDS, formatRed
 import { Badge, BottomSheet, Button, Card, ConfirmDialog, IconButton, ListRow, SectionLabel, SegmentedControl, SheetSelect, StatusDot, ToggleRow, type BadgeTone } from "../components/ui/primitives.js";
 import { copyText, errorText, rpc } from "../lib/rpc.js";
 import { formatBytes, relayHostLabel } from "../lib/format.js";
-import type { MobilePrefs } from "../lib/prefs.js";
+import { parseQuotaRefreshHours, quotaRefreshOptions, type MobilePrefs } from "../lib/prefs.js";
 import type { RelayClient } from "../transport/relayClient.js";
 
 function stateTone(state: string): BadgeTone {
@@ -171,6 +171,19 @@ export function SettingsView({ client, prefs, onPrefs, onUnpaired }: {
           <ToggleRow borderTop={false} label="Foreground sounds" checked={prefs.foregroundSounds} onChange={(v) => set({ foregroundSounds: v })} />
           <ToggleRow label="Foreground haptics" checked={prefs.foregroundHaptics} onChange={(v) => set({ foregroundHaptics: v })} />
           <ToggleRow label="Keep approval banner until acted on" checked={prefs.approvalBannerPersist} onChange={(v) => set({ approvalBannerPersist: v })} />
+          {/* Decision 7: refresh timeframe pref, in sync with the Overview tile (same quotaRefreshOptions) */}
+          <div style={{ padding: "12px 2px", borderTop: "1px solid var(--border-hairline)" }}>
+            <div style={{ fontSize: 15, fontWeight: 600 }}>Quota refresh timeframe</div>
+            <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 2, lineHeight: 1.4, marginBottom: 8 }}>
+              Display window for the Overview refresh estimate. Auto follows real provider reset timestamps — never a fabricated window.
+            </div>
+            <SheetSelect
+              label="Timeframe"
+              value={prefs.quotaRefreshHours === null ? "" : String(prefs.quotaRefreshHours)}
+              options={quotaRefreshOptions()}
+              onChange={(v) => set({ quotaRefreshHours: parseQuotaRefreshHours(v) })}
+            />
+          </div>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, padding: "12px 2px", borderTop: "1px solid var(--border-hairline)", opacity: 0.6 }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 15, fontWeight: 600 }}>Background push notifications</div>

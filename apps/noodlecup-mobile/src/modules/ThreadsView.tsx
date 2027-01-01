@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronRight, Plus, Search, WifiOff } from "lucide-react";
+import { ChevronRight, WifiOff } from "lucide-react";
 import type { ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
 import {
   filterThreads, formatElapsedSince, groupThreadsForMobileInbox, isThreadUnread, threadStatusTone,
 } from "@noodlecup/mobile-core";
-import { Badge, BottomSheet, Button, Card, EmptyState, IconButton, Input, SectionLabel, SegmentedControl, SheetSelect, Skeleton, StatusDot } from "../components/ui/primitives.js";
+import { Badge, BottomSheet, Button, Card, EmptyState, ExpandableSearchHeader, Fab, Input, SectionLabel, SegmentedControl, SheetSelect, Skeleton, StatusDot } from "../components/ui/primitives.js";
 import { rpc, errorText } from "../lib/rpc.js";
 import type { RelayClient } from "../transport/relayClient.js";
 import type { ThreadFilter } from "@noodlecup/mobile-core";
@@ -14,15 +14,22 @@ const TONE_BADGE: Record<string, "success" | "destructive" | "muted" | "warning"
 };
 const DOT_TONE: Record<string, "success" | "destructive" | "muted" | "warning"> = TONE_BADGE;
 
-export function ThreadsView({ client, connected, pendingApprovalThreadIds, onOpenThread }: {
-  client: RelayClient; connected: boolean; pendingApprovalThreadIds: ReadonlySet<string>; onOpenThread: (id: string) => void;
+type PriorityReason = "approval" | "question" | "error";
+
+const REASON_BADGE: Record<PriorityReason, "warning" | "primary" | "destructive"> = {
+  approval: "warning", question: "primary", error: "destructive",
+};
+
+export function ThreadsView({ client, connected, pendingApprovalThreadIds, pendingQuestionThreadIds, onOpenThread }: {
+  client: RelayClient; connected: boolean; pendingApprovalThreadIds: ReadonlySet<string>;
+  pendingQuestionThreadIds?: ReadonlySet<string>; onOpenThread: (id: string) => void;
 }) {
   const [threads, setThreads] = useState<ThreadRecord[] | null>(null);
   const [profiles, setProfiles] = useState<ProfileRecord[]>([]);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<ThreadFilter>("active");
+  const [filter, setFilter] = useState<ThreadFilter>("working");
   const [search, setSearch] = useState("");
   const [showNew, setShowNew] = useState(false);
   const [newProfileId, setNewProfileId] = useState<string | null>(null);
@@ -61,12 +68,39 @@ export function ThreadsView({ client, connected, pendingApprovalThreadIds, onOpe
     } catch { /* model list optional; profile default still applies */ }
   };
 
+  // Decisions 3+4: Working (processing/running) · General (ALL incl. archived) · Project (ALL in project incl. archived).
   const visible = useMemo(() => {
     const all = threads ?? [];
-    return filterThreads(all, filter, { search, projectId: filter === "project" ? (newProjectId ?? undefined) : undefined });
-  }, [threads, filter, search, newProjectId]);
+    return filterThreads(all, filter, {
+      search,
+      projectId: filter === "project" ? (newProjectId ?? undefined) : undefined,
+      includeArchived: filter === "all" || filter === "project",
+      pendingThreadIds: pendingApprovalThreadIds,
+    });
+  }, [threads, filter, search, newProjectId, pendingApprovalThreadIds]);
 
-  const groups = useMemo(() => groupThreadsForMobileInbox(visible, pendingApprovalThreadIds), [visible, pendingApprovalThreadIds]);
+  // groupThreadsForMobileInbox skips archived by design — render them separately below.
+  const activeRows = useMemo(() => visible.filter((t) => t.archivedAt == null), [visible]);
+  const archivedRows = useMemo(() => visible.filter((t) => t.archivedAt != null), [visible]);
+  const groups = useMemo(() => groupThreadsForMobileInbox(activeRows, pendingApprovalThreadIds), [activeRows, pendingApprovalThreadIds]);
+
+  // Decision 5: unified Priority card — approvals, pending questions, failed threads (never archived).
+  const priorityItems = useMemo(() => {
+    const byId = new Map((threads ?? []).map((t) => [t.id, t] as const));
+    const items: Array<{ thread: ThreadRecord; reason: PriorityReason }> = [];
+    const seen = new Set<string>();
+    const push = (id: string, reason: PriorityReason) => {
+      if (seen.has(id)) return;
+      const t = byId.get(id);
+      if (!t || t.archivedAt != null) return;
+      seen.add(id);
+      items.push({ thread: t, reason });
+    };
+    for (const id of pendingApprovalThreadIds) push(id, "approval");
+    for (const id of pendingQuestionThreadIds ?? []) push(id, "question");
+    for (const t of threads ?? []) if (t.status === "error") push(t.id, "error");
+    return items.sort((a, b) => b.thread.updatedAt - a.thread.updatedAt);
+  }, [threads, pendingApprovalThreadIds, pendingQuestionThreadIds]);
 
   const create = async () => {
     if (!newProfileId) return;
@@ -124,6 +158,7 @@ export function ThreadsView({ client, connected, pendingApprovalThreadIds, onOpe
         <span style={{ display: "flex", gap: 6, flexShrink: 0 }}>
           {pendingApprovalThreadIds.has(t.id) ? <Badge tone="warning">approval</Badge> : null}
           {isThreadUnread(t) ? <Badge tone="primary">unread</Badge> : null}
+          {t.archivedAt != null ? <Badge tone="muted">Archived</Badge> : null}
           <Badge tone={TONE_BADGE[tone] ?? "muted"}>{t.status}</Badge>
           <ChevronRight size={16} aria-hidden style={{ color: "var(--subtle-foreground)", alignSelf: "center" }} />
         </span>
@@ -144,25 +179,49 @@ export function ThreadsView({ client, connected, pendingApprovalThreadIds, onOpe
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <h2 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.01em" }}>Threads</h2>
-        <IconButton label="New thread" variant="primary" onClick={() => setShowNew(true)}>
-          <Plus size={19} aria-hidden />
-        </IconButton>
-      </div>
+      {/* Decision 2+6: expanding search icon, no "+ New" in the header — the FAB is the only create entry */}
+      <ExpandableSearchHeader title="Threads" search={search} onSearch={setSearch} placeholder="Search threads…" ariaLabel="Search threads" />
 
-      <div style={{ position: "relative" }}>
-        <Search size={16} aria-hidden style={{ position: "absolute", left: 13, top: "50%", transform: "translateY(-50%)", color: "var(--subtle-foreground)", pointerEvents: "none" }} />
-        <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search threads…" aria-label="Search threads" style={{ paddingLeft: 38, borderRadius: 999 }} />
-      </div>
       <SegmentedControl
         ariaLabel="Thread filter" value={filter} onChange={setFilter}
-        options={[{ value: "active", label: "Active" }, { value: "all", label: "All" }, { value: "archived", label: "Archived" }, { value: "project", label: "Project" }]}
+        options={[{ value: "working", label: "Working" }, { value: "all", label: "General" }, { value: "project", label: "Project" }]}
       />
       {filter === "project" ? (
         <SheetSelect label="Project" value={newProjectId} placeholder="Select project…" options={projects.map((p) => ({ value: p.id, label: p.name }))} onChange={setNewProjectId} />
       ) : null}
       {error ? <p role="alert" style={{ color: "var(--destructive-text)", fontSize: 14, margin: 0 }}>{error}</p> : null}
+
+      {priorityItems.length > 0 ? (
+        <section aria-label="Priority">
+          <SectionLabel right={<span className="tnum" style={{ fontSize: 11, color: "var(--subtle-foreground)" }}>{priorityItems.length}</span>}>
+            <span style={{ color: "var(--warning-text)", textTransform: "uppercase", letterSpacing: "0.08em", fontSize: 11, fontWeight: 700 }}>Priority</span>
+          </SectionLabel>
+          {priorityItems.map(({ thread, reason }) => (
+            <button
+              key={thread.id} type="button" onClick={() => onOpenThread(thread.id)}
+              className="nc-press"
+              style={{
+                display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left",
+                background: reason === "error" ? "var(--surface-destructive)" : "var(--surface-warning)",
+                border: `1px solid ${reason === "error" ? "var(--surface-destructive-border)" : "var(--surface-warning-border)"}`,
+                borderRadius: 14, padding: "12px 12px 12px 14px", color: "var(--foreground)", cursor: "pointer", marginBottom: 8,
+              }}
+            >
+              <StatusDot tone={reason === "error" ? "destructive" : "warning"} pulse={false} />
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                  <span style={{ fontWeight: 600, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>{thread.title}</span>
+                  <Badge tone={REASON_BADGE[reason]}>{reason}</Badge>
+                </span>
+                <span className="tnum" style={{ display: "block", fontSize: 12, color: "var(--muted-foreground)", marginTop: 3 }}>
+                  {formatElapsedSince(thread.updatedAt, now)} ago · {thread.status}
+                </span>
+              </span>
+              <ChevronRight size={16} aria-hidden style={{ color: "var(--subtle-foreground)", alignSelf: "center", flexShrink: 0 }} />
+            </button>
+          ))}
+        </section>
+      ) : null}
 
       {visible.length === 0 ? (
         <Card><EmptyState title="No threads" body="Nothing matches this filter yet." action={<Button variant="primary" onClick={() => setShowNew(true)}>Start a thread</Button>} /></Card>
@@ -172,8 +231,12 @@ export function ThreadsView({ client, connected, pendingApprovalThreadIds, onOpe
           {section("Running", groups.running)}
           {section("Error", groups.error, "destructive")}
           {section("Recent", groups.recent)}
+          {archivedRows.length > 0 ? section("Archived", archivedRows) : null}
         </>
       )}
+
+      {/* Decision 6: single bottom-right FAB — the only create entry on Threads */}
+      <Fab label="New thread" onClick={() => setShowNew(true)} />
 
       {showNew ? (
         <BottomSheet title="New thread" onClose={() => setShowNew(false)}>

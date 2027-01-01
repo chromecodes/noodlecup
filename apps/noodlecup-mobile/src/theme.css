@@ -147,6 +147,19 @@ input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
 /* live status pulse (opacity only) */
 .nc-pulse-dot { animation: nc-pulse 2.4s ease-in-out infinite; }
 
+/* in-flight spinner (RefreshCw while discovering) */
+.nc-spin { animation: nc-spin 0.9s linear infinite; }
+
+/* expanding header search: slides in over the collapsed title row */
+.nc-search-in { animation: nc-search-in var(--dur-view) cubic-bezier(0.2, 0, 0, 1) both; }
+
+/* Google Keep-style note grid: 2 columns, single column on very narrow screens */
+.nc-notes-grid { columns: 2; column-gap: 10px; }
+.nc-notes-grid > * { break-inside: avoid; margin: 0 0 10px; }
+@media (max-width: 359.98px) {
+  .nc-notes-grid { columns: 1; }
+}
+
 /* view enter: soft rise + fade */
 .nc-view-in { animation: nc-view-in var(--dur-view) cubic-bezier(0.2, 0, 0, 1) both; }
 
@@ -176,6 +189,8 @@ input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
 
 @keyframes nc-shimmer { 100% { transform: translateX(100%); } }
 @keyframes nc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@keyframes nc-spin { to { transform: rotate(360deg); } }
+@keyframes nc-search-in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
 @keyframes nc-view-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 @keyframes nc-sheet-in { from { transform: translateY(100%); } to { transform: none; } }
 @keyframes nc-scrim-in { from { opacity: 0; } to { opacity: 1; } }
@@ -189,7 +204,7 @@ input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-  .nc-scanline, .nc-pulse-dot { animation: none !important; }
+  .nc-scanline, .nc-pulse-dot, .nc-spin { animation: none !important; }
 }
 
 /* --- markdown (assistant blocks, permission text) ----------------------- */

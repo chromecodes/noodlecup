@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, Cpu, RefreshCw, Square, WifiOff } from "lucide-react";
 import type { ProfileRecord, ThreadRecord } from "@noodlecup/domain";
 import {
   buildSubagentForest, computeAccumulatedLimits, formatElapsedSince, formatRemainingPct,
-  quotaRemainingTone, type SubagentThreadSummaryLike, type SubagentTreeNode,
+  formatResetCountdown, quotaRemainingTone, type SubagentThreadSummaryLike, type SubagentTreeNode,
 } from "@noodlecup/mobile-core";
-import { Badge, Button, Card, ConfirmDialog, EmptyState, IconButton, ListRow, ProgressBar, SectionLabel, Skeleton, StatusDot } from "../components/ui/primitives.js";
+import { Badge, Button, Card, ConfirmDialog, EmptyState, IconButton, ListRow, ProgressBar, SectionLabel, SheetSelect, Skeleton, StackedQuotaBar, StatusDot } from "../components/ui/primitives.js";
 import { rpc, errorText } from "../lib/rpc.js";
+import { parseQuotaRefreshHours, quotaRefreshLabel, quotaRefreshOptions, type MobilePrefs } from "../lib/prefs.js";
 import type { RelayClient } from "../transport/relayClient.js";
 
 const TONE_VAR: Record<string, string> = { blue: "var(--chart-primary)", yellow: "var(--chart-warning)", red: "var(--chart-destructive)", muted: "var(--chart-muted)" };
@@ -15,15 +16,23 @@ interface SubagentsResponse { parent: unknown; subagents: Array<SubagentThreadSu
 
 type AgentNode = SubagentTreeNode<SubagentThreadSummaryLike & { title: string }>;
 
-export function OverviewView({ client, connected, onOpenThread }: { client: RelayClient; connected: boolean; onOpenThread: (id: string) => void }) {
+export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread }: {
+  client: RelayClient; connected: boolean; prefs: MobilePrefs; onPrefs: (p: MobilePrefs) => void; onOpenThread: (id: string) => void;
+}) {
   const [profiles, setProfiles] = useState<ProfileRecord[] | null>(null);
   const [threads, setThreads] = useState<ThreadRecord[] | null>(null);
   const [subagents, setSubagents] = useState<Array<SubagentThreadSummaryLike & { title: string }>>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [refreshingAll, setRefreshingAll] = useState(false);
   const [stopTarget, setStopTarget] = useState<string | null>(null);
-  const [now] = useState(() => Date.now());
+  // Live clock: countdowns stay honest as time passes (30s tick, minute granularity).
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const load = useCallback(async () => {
     if (!connected) return;
@@ -67,6 +76,37 @@ export function OverviewView({ client, connected, onOpenThread }: { client: Rela
   const forest = buildSubagentForest(subagents);
   const agentCount = running.length + forest.length;
 
+  // Decision 7: live countdown from the soonest real window reset timestamp — never a fixed literal.
+  const soonestResetMs = useMemo(() => {
+    let soonest: number | null = null;
+    for (const w of limits.windows) {
+      if (w.reportingCount === 0 || !w.nextResetAt) continue;
+      const ms = Date.parse(w.nextResetAt);
+      if (Number.isFinite(ms) && (soonest === null || ms < soonest)) soonest = ms;
+    }
+    return soonest;
+  }, [limits]);
+  const resetCountdown = soonestResetMs !== null
+    ? formatResetCountdown(new Date(soonestResetMs).toISOString(), now)
+    : null;
+  const refreshing = refreshingAll || refreshingId !== null;
+  const countdownText = resetCountdown !== null
+    ? `resets in ${resetCountdown}`
+    : prefs.quotaRefreshHours !== null
+      ? `~${quotaRefreshLabel(prefs.quotaRefreshHours)} window (estimate)`
+      : "reset —";
+
+  const refreshAllQuota = async () => {
+    setRefreshingAll(true);
+    try {
+      await Promise.allSettled(
+        (profiles ?? []).map((p) => rpc(client, "POST", `/api/profiles/${encodeURIComponent(p.id)}/discover`)),
+      );
+      await load();
+    } catch (e) { setError(errorText(e)); }
+    finally { setRefreshingAll(false); }
+  };
+
   const agentMeta = (t: { model?: string | null; harnessId?: string | null; updatedAt: number }): string =>
     `${t.harnessId ?? t.model ?? "—"} · updated ${formatElapsedSince(t.updatedAt, now)} ago`;
 
@@ -106,6 +146,32 @@ export function OverviewView({ client, connected, onOpenThread }: { client: Rela
 
       <section aria-label="Quota limits">
         <SectionLabel>Quota limits</SectionLabel>
+        {/* Decision 7: refresh tile — live countdown, spinner while discovering, honest timeframe pref */}
+        <Card style={{ marginBottom: 10, padding: "12px 14px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <IconButton
+              label="Refresh quota now"
+              size={40}
+              disabled={refreshing}
+              style={{ background: "var(--surface-recessed)", border: "1px solid var(--border-hairline)", borderRadius: 10 }}
+              onClick={() => void refreshAllQuota()}
+            >
+              <RefreshCw size={15} aria-hidden className={refreshing ? "nc-spin" : undefined} />
+            </IconButton>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 14, fontWeight: 600 }}>Quota refresh</div>
+              <div className="tnum" style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 1 }}>{countdownText}</div>
+            </div>
+            <div style={{ width: 148, flexShrink: 0 }}>
+              <SheetSelect
+                label="Timeframe"
+                value={prefs.quotaRefreshHours === null ? "" : String(prefs.quotaRefreshHours)}
+                options={quotaRefreshOptions()}
+                onChange={(v) => onPrefs({ ...prefs, quotaRefreshHours: parseQuotaRefreshHours(v) })}
+              />
+            </div>
+          </div>
+        </Card>
         {limits.reportingProfileCount === 0 ? (
           <Card><EmptyState title="No quota reported" body="Profiles have not reported quota yet. Values stay honest — nothing is estimated here." /></Card>
         ) : (
@@ -130,6 +196,19 @@ export function OverviewView({ client, connected, onOpenThread }: { client: Rela
             );
           })
         )}
+        {/* Decision 7: stacked Profiles quota overview above the per-profile rows */}
+        {limits.accounts.length > 0 ? (
+          <Card style={{ marginTop: 10 }}>
+            <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 9 }}>Profiles · pooled quota</div>
+            <StackedQuotaBar
+              segments={limits.accounts.map((a) => ({
+                label: `${a.profileName} · ${a.windowLabel ?? a.windowId}`,
+                usedPct: a.usedPct,
+                toneVar: TONE_VAR[quotaRemainingTone(a.leftPct)] ?? "var(--chart-muted)",
+              }))}
+            />
+          </Card>
+        ) : null}
         {(profiles ?? []).length > 0 ? (
           <Card style={{ marginTop: 10, padding: "4px 14px" }}>
             {(profiles ?? []).map((p) => (
@@ -147,7 +226,7 @@ export function OverviewView({ client, connected, onOpenThread }: { client: Rela
                       void rpc(client, "POST", `/api/profiles/${encodeURIComponent(p.id)}/discover`).then(() => load()).catch((e) => setError(errorText(e))).finally(() => setRefreshingId(null));
                     }}
                   >
-                    {refreshingId === p.id ? "Refreshing…" : "Refresh quota"}
+                    <RefreshCw size={13} aria-hidden className={refreshingId === p.id ? "nc-spin" : undefined} /> {refreshingId === p.id ? "Refreshing…" : "Refresh"}
                   </Button>
                 }
               />

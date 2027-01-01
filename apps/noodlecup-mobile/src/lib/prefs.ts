@@ -1,5 +1,31 @@
 import { DEFAULT_THEME_MODE, TTS_ENGINES, TTS_SPEEDS, type ThemeMode, type TtsEngine, type TtsSpeed } from "@noodlecup/mobile-core";
 
+/** User-selectable quota refresh timeframes (hours). `null` = follow real live window data. */
+export const QUOTA_REFRESH_HOURS = [24, 48, 72, 168] as const;
+export type QuotaRefreshHours = (typeof QUOTA_REFRESH_HOURS)[number];
+
+/** Honest label for the refresh timeframe — never implies a provider-guaranteed window. */
+export function quotaRefreshLabel(hours: QuotaRefreshHours | null): string {
+  if (hours === null) return "Auto (live data)";
+  if (hours === 168) return "7 days";
+  return `${hours}h`;
+}
+
+/** Shared option list for the quota-refresh timeframe pickers (Overview tile + Settings). */
+export function quotaRefreshOptions(): Array<{ value: string; label: string }> {
+  return [
+    { value: "", label: quotaRefreshLabel(null) },
+    ...QUOTA_REFRESH_HOURS.map((h) => ({ value: String(h), label: quotaRefreshLabel(h) })),
+  ];
+}
+
+/** Parse a picker value ("" → null = Auto) into a validated timeframe. */
+export function parseQuotaRefreshHours(value: string): QuotaRefreshHours | null {
+  if (value === "") return null;
+  const n = Number(value);
+  return QUOTA_REFRESH_HOURS.includes(n as QuotaRefreshHours) ? (n as QuotaRefreshHours) : null;
+}
+
 export interface MobilePrefs {
   theme: ThemeMode;
   fontScale: "standard" | "large";
@@ -11,6 +37,8 @@ export interface MobilePrefs {
   foregroundSounds: boolean;
   foregroundHaptics: boolean;
   approvalBannerPersist: boolean;
+  /** Display/reminder timeframe for quota refresh estimates; `null` = real reset timestamps only. */
+  quotaRefreshHours: QuotaRefreshHours | null;
 }
 
 export const DEFAULT_PREFS: MobilePrefs = {
@@ -24,6 +52,7 @@ export const DEFAULT_PREFS: MobilePrefs = {
   foregroundSounds: true,
   foregroundHaptics: true,
   approvalBannerPersist: true,
+  quotaRefreshHours: null,
 };
 
 export const PREFS_KEY = "noodlecup-mobile:prefs";
@@ -37,6 +66,9 @@ export function parsePrefs(raw: string | null): MobilePrefs {
       ...DEFAULT_PREFS, ...v,
       ttsEngine: TTS_ENGINES.includes(v.ttsEngine as TtsEngine) ? (v.ttsEngine as TtsEngine) : "auto",
       ttsSpeed: TTS_SPEEDS.includes(v.ttsSpeed as TtsSpeed) ? (v.ttsSpeed as TtsSpeed) : 1,
+      quotaRefreshHours: QUOTA_REFRESH_HOURS.includes(v.quotaRefreshHours as QuotaRefreshHours)
+        ? (v.quotaRefreshHours as QuotaRefreshHours)
+        : null,
     };
   } catch { return { ...DEFAULT_PREFS }; }
 }

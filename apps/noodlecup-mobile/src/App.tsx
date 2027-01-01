@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BellRing, ChevronRight, Gauge, MessagesSquare, NotebookPen, Settings } from "lucide-react";
+import { Activity, BellRing, ChevronRight, Copy, Gauge, MessagesSquare, NotebookPen, Radio, Settings, Wifi } from "lucide-react";
+import type { ThreadRecord } from "@noodlecup/domain";
 import { RelayClient, type RelayConnectionState } from "./transport/relayClient.js";
 import { PairScreen } from "./components/PairScreen.js";
-import { Badge, StatusDot, type BadgeTone } from "./components/ui/primitives.js";
+import { Badge, BottomSheet, Button, ConnectionDot, IconButton, ListRow, StatusDot, type BadgeTone } from "./components/ui/primitives.js";
 import { OverviewView } from "./modules/OverviewView.js";
 import { ThreadsView } from "./modules/ThreadsView.js";
 import { ThreadDetailView } from "./modules/ThreadDetailView.js";
 import { NotesView } from "./modules/NotesView.js";
 import { SettingsView } from "./modules/SettingsView.js";
 import { loadPrefs, savePrefs, type MobilePrefs } from "./lib/prefs.js";
-import { errorText } from "./lib/rpc.js";
+import { copyText, errorText, rpc } from "./lib/rpc.js";
 import { relayHostLabel } from "./lib/format.js";
 
 type Tab = "overview" | "threads" | "notes" | "settings";
@@ -22,8 +23,14 @@ const STATE_LABEL: Record<RelayConnectionState, string> = {
 
 function stateTone(state: RelayConnectionState): BadgeTone {
   if (state === "connected") return "success";
-  if (state === "error" || state === "revoked") return "destructive";
+  if (state === "error" || state === "revoked" || state === "host_offline") return "destructive";
+  if (state === "unpaired") return "muted";
   return "warning";
+}
+
+/** Decision 1: pulse only for live/establishing states; error & unpaired stay solid. */
+function statePulse(state: RelayConnectionState): boolean {
+  return state === "connected" || state === "connecting" || state === "reconnecting" || state === "handshaking";
 }
 
 export function App() {
@@ -35,15 +42,21 @@ export function App() {
   const [tab, setTab] = useState<Tab>("overview");
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
   const [pendingApprovals, setPendingApprovals] = useState<ReadonlySet<string>>(new Set());
+  const [pendingQuestions, setPendingQuestions] = useState<ReadonlySet<string>>(new Set());
+  const [errorThreadIds, setErrorThreadIds] = useState<ReadonlySet<string>>(new Set());
   const [prefs, setPrefs] = useState<MobilePrefs>(() => loadPrefs());
   const [pairBusy, setPairBusy] = useState(false);
   const [pairError, setPairError] = useState<string | null>(null);
+  const [connOpen, setConnOpen] = useState(false);
+  const [rtt, setRtt] = useState<number | null>(null);
 
   useEffect(() => {
     const offStatus = client.onStatus(setState);
     const offEvent = client.onEvent((e) => {
       if (/permission/i.test(e.kind) && e.threadId) {
         setPendingApprovals((prev) => new Set(prev).add(e.threadId as string));
+      } else if (/question/i.test(e.kind) && e.threadId) {
+        setPendingQuestions((prev) => new Set(prev).add(e.threadId as string));
       }
     });
     // Pair-once-forever: restore + reconnect without any re-scan.
@@ -51,8 +64,20 @@ export function App() {
     return () => { offStatus(); offEvent(); };
   }, [client]);
 
+  // Decision 5: the Priority surface also folds in failed threads, straight from live data.
+  const refreshPriorityThreads = useCallback(async () => {
+    try {
+      const t = await rpc<ThreadRecord[]>(client, "GET", "/api/threads");
+      setErrorThreadIds(new Set(
+        (Array.isArray(t) ? t : []).filter((x) => x.status === "error" && x.archivedAt == null).map((x) => x.id),
+      ));
+    } catch { /* views surface their own fetch errors; the banner stays honest (no invented failures) */ }
+  }, [client]);
+
   const connected = state === "connected";
   const showPair = state === "unpaired" || state === "revoked" || (!client.isPaired && state !== "connecting" && state !== "handshaking");
+
+  useEffect(() => { if (connected) void refreshPriorityThreads(); }, [connected, refreshPriorityThreads, pendingApprovals, pendingQuestions]);
 
   const applyPrefs = useCallback((p: MobilePrefs) => { setPrefs(p); savePrefs(p); }, []);
 
@@ -63,7 +88,15 @@ export function App() {
     finally { setPairBusy(false); }
   }, [client]);
 
-  const approvalCount = pendingApprovals.size;
+  // Decision 5: approvals + pending questions + failed threads — one unified Priority surface.
+  const priorityIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const id of pendingApprovals) ids.add(id);
+    for (const id of pendingQuestions) ids.add(id);
+    for (const id of errorThreadIds) ids.add(id);
+    return ids;
+  }, [pendingApprovals, pendingQuestions, errorThreadIds]);
+  const priorityCount = priorityIds.size;
   const fontSize = prefs.fontScale === "large" ? 17 : 15;
 
   const tabs = useMemo(() => [
@@ -101,13 +134,69 @@ export function App() {
             {relayHostLabel(client.relayUrl)}
           </div>
         </div>
-        <Badge tone={stateTone(state)}>
-          <StatusDot tone={stateTone(state)} pulse={connected} />
-          {STATE_LABEL[state]}
-        </Badge>
+        <ConnectionDot
+          tone={stateTone(state)}
+          pulse={statePulse(state)}
+          label={`Connection: ${STATE_LABEL[state]} — open details`}
+          onClick={() => setConnOpen(true)}
+        />
       </header>
 
-      {connected && approvalCount > 0 && prefs.approvalBannerPersist ? (
+      {connOpen ? (
+        <BottomSheet title="Connection details" onClose={() => setConnOpen(false)}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 9, padding: "4px 2px" }}>
+              <StatusDot tone={stateTone(state)} pulse={statePulse(state)} />
+              <span style={{ flex: 1, fontSize: 15, fontWeight: 600 }}>{STATE_LABEL[state]}</span>
+              <Badge tone="primary">E2EE relay</Badge>
+            </div>
+            <ListRow
+              title="Relay host"
+              subtitle={<span className="nc-code" style={{ fontSize: 12 }}>{relayHostLabel(client.relayUrl)}</span>}
+              leading={<Wifi size={17} aria-hidden style={{ color: "var(--subtle-foreground)" }} />}
+              trailing={
+                <IconButton label="Copy relay URL" size={38} disabled={!client.relayUrl}
+                  style={{ background: "var(--surface-recessed)", border: "1px solid var(--border-hairline)", borderRadius: 10 }}
+                  onClick={() => void copyText(client.relayUrl ?? "")}>
+                  <Copy size={14} aria-hidden />
+                </IconButton>
+              }
+            />
+            <ListRow
+              title={<>SAS safety code <span className="tnum nc-code" style={{ fontSize: 13, color: "var(--primary)" }}>{client.sas ?? "—"}</span></>}
+              subtitle="Compare with your host screen before trusting the tunnel."
+              leading={<Radio size={17} aria-hidden style={{ color: "var(--subtle-foreground)" }} />}
+            />
+            <ListRow
+              title={<>Device ID <span className="tnum nc-code" style={{ fontSize: 12.5, color: "var(--muted-foreground)" }}>{client.deviceId ? `${client.deviceId.slice(0, 10)}…` : "—"}</span></>}
+              leading={<Gauge size={17} aria-hidden style={{ color: "var(--subtle-foreground)" }} />}
+              trailing={
+                <IconButton label="Copy device ID" size={38} disabled={!client.deviceId}
+                  style={{ background: "var(--surface-recessed)", border: "1px solid var(--border-hairline)", borderRadius: 10 }}
+                  onClick={() => void copyText(client.deviceId ?? "")}>
+                  <Copy size={14} aria-hidden />
+                </IconButton>
+              }
+            />
+            <ListRow
+              title={<>Round-trip ping <span className="tnum" style={{ color: rtt === null ? "var(--muted-foreground)" : "var(--success-text)", fontWeight: 700 }}>{rtt === null ? "" : `${rtt} ms`}</span></>}
+              subtitle="Measured through the encrypted tunnel just now."
+              leading={<Activity size={17} aria-hidden style={{ color: "var(--subtle-foreground)" }} />}
+              trailing={
+                <Button variant="ghost" style={{ minHeight: 40, padding: "8px 12px", fontSize: 13.5 }}
+                  onClick={() => void client.pingRtt().then(setRtt)}>
+                  Ping
+                </Button>
+              }
+            />
+            <Button variant="secondary" style={{ minHeight: 48 }} onClick={() => { setConnOpen(false); setTab("settings"); }}>
+              <Settings size={16} aria-hidden /> Open connection settings
+            </Button>
+          </div>
+        </BottomSheet>
+      ) : null}
+
+      {connected && priorityCount > 0 && prefs.approvalBannerPersist ? (
         <button
           type="button"
           className="nc-press"
@@ -120,7 +209,7 @@ export function App() {
         >
           <BellRing size={18} aria-hidden style={{ flexShrink: 0 }} />
           <span className="tnum" style={{ flex: 1 }}>
-            {approvalCount} thread{approvalCount > 1 ? "s" : ""} need{approvalCount > 1 ? "" : "s"} approval — tap to review
+            {priorityCount} thread{priorityCount > 1 ? "s" : ""} need{priorityCount > 1 ? "" : "s"} action — tap to review
           </span>
           <ChevronRight size={16} aria-hidden style={{ flexShrink: 0, opacity: 0.7 }} />
         </button>
@@ -135,9 +224,9 @@ export function App() {
               onEvent={(e) => { if (e.threadId) setPendingApprovals((prev) => { const n = new Set(prev); n.delete(e.threadId as string); return n; }); }}
             />
           ) : tab === "overview" ? (
-            <OverviewView client={client} connected={connected} onOpenThread={(id) => setOpenThreadId(id)} />
+            <OverviewView client={client} connected={connected} prefs={prefs} onPrefs={applyPrefs} onOpenThread={(id) => setOpenThreadId(id)} />
           ) : tab === "threads" ? (
-            <ThreadsView client={client} connected={connected} pendingApprovalThreadIds={pendingApprovals} onOpenThread={(id) => setOpenThreadId(id)} />
+            <ThreadsView client={client} connected={connected} pendingApprovalThreadIds={pendingApprovals} pendingQuestionThreadIds={pendingQuestions} onOpenThread={(id) => setOpenThreadId(id)} />
           ) : tab === "notes" ? (
             <NotesView client={client} connected={connected} />
           ) : (
@@ -183,7 +272,7 @@ export function App() {
                     <Icon size={21} aria-hidden />
                   </span>
                   {label}
-                  {id === "threads" && approvalCount > 0 ? (
+                  {id === "threads" && priorityCount > 0 ? (
                     <span
                       className="tnum"
                       style={{
@@ -193,7 +282,7 @@ export function App() {
                         padding: "0 4px",
                       }}
                     >
-                      {approvalCount}
+                      {priorityCount}
                     </span>
                   ) : null}
                 </button>

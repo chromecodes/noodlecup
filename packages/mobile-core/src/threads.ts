@@ -48,7 +48,13 @@ export function isThreadUnread(thread: Pick<ThreadRecord, "updatedAt" | "lastRea
   return last === 0 || last < thread.updatedAt;
 }
 
-export type ThreadFilter = "active" | "all" | "archived" | "project";
+/**
+ * Thread list filters. `"working"` is the mobile Working tab (processing /
+ * running / pending-permission threads, never archived); `"active"` is kept
+ * as the legacy alias for "everything non-archived". `"all"` / `"project"`
+ * include archived rows only when the caller opts in via `includeArchived`.
+ */
+export type ThreadFilter = "active" | "working" | "all" | "archived" | "project";
 export type ThreadStatusTone = "running" | "error" | "idle" | "muted";
 
 export function threadStatusTone(status: string): ThreadStatusTone {
@@ -116,15 +122,32 @@ export function buildSubagentForest<T extends SubagentThreadSummaryLike>(
 }
 
 /** Flatten a thread list by a data-driven filter + search (title/id/model). */
-export function filterThreads<T extends Pick<ThreadRecord, "id" | "title" | "archivedAt" | "projectId">>(
+export function filterThreads<
+  T extends Pick<ThreadRecord, "id" | "title" | "archivedAt" | "projectId"> & { status?: string },
+>(
   threads: readonly T[],
   filter: ThreadFilter,
-  opts: { projectId?: string | null; search?: string } = {},
+  opts: {
+    projectId?: string | null;
+    search?: string;
+    /** Include archived rows in `all` / `project` (mobile General/Project tabs). Default `false`. */
+    includeArchived?: boolean;
+    /** Threads with pending permission prompts — counted as working. */
+    pendingThreadIds?: ReadonlySet<string>;
+  } = {},
 ): T[] {
   const q = (opts.search ?? "").trim().toLowerCase();
+  const includeArchived = opts.includeArchived ?? false;
   return threads.filter((t) => {
-    if (filter === "archived" && t.archivedAt == null) return false;
-    if (filter !== "archived" && t.archivedAt != null) return false;
+    if (filter === "archived") {
+      if (t.archivedAt == null) return false;
+    } else if (filter === "working") {
+      if (t.archivedAt != null) return false;
+      const busy = t.status === "running" || opts.pendingThreadIds?.has(t.id) === true;
+      if (!busy) return false;
+    } else if (t.archivedAt != null && !includeArchived) {
+      return false;
+    }
     if (filter === "project" && opts.projectId != null && t.projectId !== opts.projectId) return false;
     if (q && !t.title.toLowerCase().includes(q) && !t.id.toLowerCase().includes(q)) return false;
     return true;

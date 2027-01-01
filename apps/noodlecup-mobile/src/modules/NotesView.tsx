@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Archive, Copy, Pencil, Pin, Plus, Search, Trash2, WifiOff } from "lucide-react";
+import { Archive, Copy, MoreVertical, Pencil, Pin, Trash2, WifiOff } from "lucide-react";
 import type { ChecklistItem, NoteRecord } from "@noodlecup/domain";
 import {
   addChecklistItem, checklistProgressOf, collectLabelChips, filterNotes, isNoteEmpty,
   noteColorOf, noteToMarkdown, noteTintVar, parseTagsInput, sortNotes, splitPinnedOthers,
   toggleChecklistItem, type NoteColor, type NoteFilter,
 } from "@noodlecup/mobile-core";
-import { Badge, BottomSheet, Button, Card, ConfirmDialog, EmptyState, Input, SectionLabel, SegmentedControl, SheetSelect, Skeleton, Textarea } from "../components/ui/primitives.js";
+import { Badge, BottomSheet, Button, Card, ConfirmDialog, EmptyState, ExpandableSearchHeader, Fab, IconButton, Input, ListRow, SectionLabel, SegmentedControl, SheetSelect, Skeleton, Textarea } from "../components/ui/primitives.js";
 import { copyText, rpc, RpcError, errorText } from "../lib/rpc.js";
 import type { RelayClient } from "../transport/relayClient.js";
-
-const COLORS: NoteColor[] = ["default", "coral", "sunrise", "sand", "mint", "sage", "storm", "dusk"];
 
 export function NotesView({ client, connected }: { client: RelayClient; connected: boolean }) {
   const [notes, setNotes] = useState<NoteRecord[] | null>(null);
@@ -29,6 +27,7 @@ export function NotesView({ client, connected }: { client: RelayClient; connecte
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [actionsId, setActionsId] = useState<string | null>(null);
   const [conflict, setConflict] = useState<{ mine: () => Promise<void>; serverTitle: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -152,49 +151,54 @@ export function NotesView({ client, connected }: { client: RelayClient; connecte
     </div>
   );
 
+  // Decision 7: Keep-style tinted preview card — title, pinned indicator, inline checklist
+  // toggles (real PATCH), clamped body, tag chips; actions live in a 44px overflow sheet.
   const renderNote = (note: NoteRecord) => {
     const color = noteColorOf(note);
     const progress = checklistProgressOf(note.checklistItems);
     return (
-      <Card key={note.id} style={{ background: noteTintVar(color), marginBottom: 10 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "flex-start" }}>
-          <strong style={{ fontSize: 16, lineHeight: 1.3 }}>{note.title ?? "Untitled"}</strong>
-          <span style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
-            {unsynced.has(note.id) ? <Badge tone="warning">unsynced local draft</Badge> : null}
-            {note.pinned ? <Badge tone="primary">pinned</Badge> : null}
-            {note.archived ? <Badge tone="muted">archived</Badge> : null}
-          </span>
+      <Card key={note.id} style={{ background: noteTintVar(color), padding: 12 }}>
+        <div style={{ display: "flex", gap: 6, alignItems: "flex-start" }}>
+          <strong style={{ fontSize: 15, lineHeight: 1.3, flex: 1, minWidth: 0, wordBreak: "break-word" }}>{note.title ?? "Untitled"}</strong>
+          {note.pinned ? <Pin size={14} aria-label="Pinned" style={{ color: "var(--primary)", flexShrink: 0, marginTop: 2 }} /> : null}
+          <IconButton
+            label="Note actions"
+            size={44}
+            style={{ margin: "-12px -12px -12px 0" }}
+            onClick={() => setActionsId(note.id)}
+          >
+            <MoreVertical size={16} aria-hidden />
+          </IconButton>
         </div>
+        {unsynced.has(note.id) || note.archived ? (
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+            {unsynced.has(note.id) ? <Badge tone="warning">unsynced local draft</Badge> : null}
+            {note.archived ? <Badge tone="muted">archived</Badge> : null}
+          </div>
+        ) : null}
         {note.kind === "checklist" && note.checklistItems.length > 0 ? (
           <div style={{ marginTop: 6 }}>
             {note.checklistItems.slice(0, 4).map((i) => (
-              <label key={i.id} style={{ display: "flex", gap: 10, alignItems: "center", minHeight: 40, fontSize: 15 }}>
-                <input type="checkbox" checked={i.done} onChange={() => void patch(note, { checklistItems: toggleChecklistItem(note.checklistItems, i.id) })} style={{ width: 20, height: 20, accentColor: "var(--primary)", flexShrink: 0 }} />
-                <span style={{ textDecoration: i.done ? "line-through" : "none", color: i.done ? "var(--muted-foreground)" : "var(--foreground)" }}>{i.text}</span>
+              <label key={i.id} style={{ display: "flex", gap: 8, alignItems: "center", minHeight: 36, fontSize: 14 }}>
+                <input type="checkbox" checked={i.done} onChange={() => void patch(note, { checklistItems: toggleChecklistItem(note.checklistItems, i.id) })} style={{ width: 18, height: 18, accentColor: "var(--primary)", flexShrink: 0 }} />
+                <span style={{ textDecoration: i.done ? "line-through" : "none", color: i.done ? "var(--muted-foreground)" : "var(--foreground)", wordBreak: "break-word" }}>{i.text}</span>
               </label>
             ))}
-            <div className="tnum" style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 4 }}>
+            <Badge tone="muted" className="tnum" style={{ marginTop: 4 }}>
               {progress.done}/{progress.total} done{note.checklistItems.length > 4 ? ` · ${note.checklistItems.length - 4} more in editor` : ""}
-            </div>
+            </Badge>
           </div>
         ) : note.body ? (
           <p style={{
-            margin: "8px 0 0", fontSize: 14.5, lineHeight: 1.5, color: "var(--muted-foreground)", whiteSpace: "pre-wrap",
+            margin: "6px 0 0", fontSize: 13.5, lineHeight: 1.5, color: "var(--muted-foreground)", whiteSpace: "pre-wrap", wordBreak: "break-word",
             display: "-webkit-box", WebkitLineClamp: 4, WebkitBoxOrient: "vertical", overflow: "hidden",
           }}>{note.body}</p>
         ) : null}
         {note.tags.length > 0 ? (
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
+          <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 8 }}>
             {note.tags.map((t) => <Badge key={t} tone="muted">#{t}</Badge>)}
           </div>
         ) : null}
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 12 }}>
-          <Button variant="ghost" style={{ minHeight: 40, padding: "8px 10px", fontSize: 13.5 }} onClick={() => startEdit(note)}><Pencil size={14} aria-hidden /> Edit</Button>
-          <Button variant="ghost" style={{ minHeight: 40, padding: "8px 10px", fontSize: 13.5 }} onClick={() => void copyText(noteToMarkdown(note)).then((ok) => setError(ok ? null : "Copy failed — clipboard unavailable."))}><Copy size={14} aria-hidden /> Copy</Button>
-          <Button variant="ghost" style={{ minHeight: 40, padding: "8px 10px", fontSize: 13.5 }} onClick={() => void patch(note, { pinned: !note.pinned })}><Pin size={14} aria-hidden /> {note.pinned ? "Unpin" : "Pin"}</Button>
-          <Button variant="ghost" style={{ minHeight: 40, padding: "8px 10px", fontSize: 13.5 }} onClick={() => void patch(note, { archived: !note.archived })}><Archive size={14} aria-hidden /> {note.archived ? "Unarchive" : "Archive"}</Button>
-          <Button variant="destructive" style={{ minHeight: 40, padding: "8px 10px", fontSize: 13.5, background: "transparent" }} onClick={() => setDeleteId(note.id)}><Trash2 size={14} aria-hidden /> Delete</Button>
-        </div>
       </Card>
     );
   };
@@ -211,7 +215,8 @@ export function NotesView({ client, connected }: { client: RelayClient; connecte
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      <h2 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.01em" }}>Notes</h2>
+      {/* Decision 2+6: expanding search icon with #label hint, no "+ New" in the header */}
+      <ExpandableSearchHeader title="Notes" search={search} onSearch={setSearch} placeholder="Search notes… (#label works too)" ariaLabel="Search notes" />
       {error ? <p role="alert" style={{ color: "var(--muted-foreground)", fontSize: 14, margin: 0, lineHeight: 1.45 }}>{error}</p> : null}
       {conflict ? (
         <Card style={{ border: "1px solid var(--surface-warning-border)", background: "var(--surface-warning)" }}>
@@ -224,10 +229,6 @@ export function NotesView({ client, connected }: { client: RelayClient; connecte
         </Card>
       ) : null}
 
-      <div style={{ position: "relative" }}>
-        <Search size={16} aria-hidden style={{ position: "absolute", left: 13, top: "50%", transform: "translateY(-50%)", color: "var(--subtle-foreground)", pointerEvents: "none" }} />
-        <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search notes… (#label works too)" aria-label="Search notes" style={{ paddingLeft: 38, borderRadius: 999 }} />
-      </div>
       <SegmentedControl ariaLabel="Note filter" value={filter} onChange={setFilter} options={[{ value: "all", label: "All" }, { value: "pinned", label: "Pinned" }, { value: "checklist", label: "Checklist" }, { value: "archived", label: "Archived" }]} />
       <SheetSelect label="Label" value={label} placeholder="All labels" options={[{ value: "", label: "All labels" }, ...chips.map((c) => ({ value: c.label, label: `${c.label} (${c.count})` }))]} onChange={(v) => setLabel(v || null)} />
 
@@ -235,26 +236,32 @@ export function NotesView({ client, connected }: { client: RelayClient; connecte
         <Card><EmptyState title="No notes here" body="Notes matching this filter will appear here. Tap the + button to write one." /></Card>
       ) : (
         <>
-          {pinned.length > 0 ? <section aria-label="Pinned"><SectionLabel>Pinned</SectionLabel>{pinned.map(renderNote)}</section> : null}
-          {others.length > 0 ? <section aria-label="Others"><SectionLabel>Others</SectionLabel>{others.map(renderNote)}</section> : null}
+          {/* Decision 7: Keep-style responsive 2-column grid (single column < 360px) */}
+          {pinned.length > 0 ? <section aria-label="Pinned"><SectionLabel>Pinned</SectionLabel><div className="nc-notes-grid">{pinned.map(renderNote)}</div></section> : null}
+          {others.length > 0 ? <section aria-label="Others"><SectionLabel>Others</SectionLabel><div className="nc-notes-grid">{others.map(renderNote)}</div></section> : null}
         </>
       )}
 
-      {/* floating New-note action (thumb zone, above the nav bar) */}
-      <button
-        type="button"
-        aria-label="New note"
-        className="nc-press"
-        onClick={() => { resetEditor(); setEditorOpen(true); }}
-        style={{
-          position: "fixed", right: 18, bottom: "calc(88px + env(safe-area-inset-bottom))", zIndex: 40,
-          width: 54, height: 54, borderRadius: 999, border: "none", cursor: "pointer",
-          background: "var(--primary)", color: "var(--primary-foreground)",
-          display: "inline-flex", alignItems: "center", justifyContent: "center", boxShadow: "var(--shadow-float)",
-        }}
-      >
-        <Plus size={24} aria-hidden />
-      </button>
+      {/* Decision 6: single bottom-right FAB — the only create entry on Notes */}
+      <Fab label="New note" onClick={() => { resetEditor(); setEditorOpen(true); }} />
+
+      {actionsId !== null ? (
+        <BottomSheet title="Note actions" onClose={() => setActionsId(null)}>
+          {(() => {
+            const note = (notes ?? []).find((n) => n.id === actionsId);
+            if (!note) return <EmptyState title="Note unavailable" body="This note no longer exists on the host." />;
+            return (
+              <div>
+                <ListRow title="Edit" leading={<Pencil size={17} aria-hidden style={{ color: "var(--subtle-foreground)" }} />} onClick={() => { setActionsId(null); startEdit(note); }} />
+                <ListRow title="Copy as markdown" leading={<Copy size={17} aria-hidden style={{ color: "var(--subtle-foreground)" }} />} onClick={() => { setActionsId(null); void copyText(noteToMarkdown(note)).then((ok) => setError(ok ? null : "Copy failed — clipboard unavailable.")); }} />
+                <ListRow title={note.pinned ? "Unpin" : "Pin"} leading={<Pin size={17} aria-hidden style={{ color: "var(--subtle-foreground)" }} />} onClick={() => { setActionsId(null); void patch(note, { pinned: !note.pinned }); }} />
+                <ListRow title={note.archived ? "Unarchive" : "Archive"} leading={<Archive size={17} aria-hidden style={{ color: "var(--subtle-foreground)" }} />} onClick={() => { setActionsId(null); void patch(note, { archived: !note.archived }); }} />
+                <ListRow title={<span style={{ color: "var(--destructive-text)" }}>Delete</span>} leading={<Trash2 size={17} aria-hidden style={{ color: "var(--destructive-text)" }} />} onClick={() => { setActionsId(null); setDeleteId(note.id); }} />
+              </div>
+            );
+          })()}
+        </BottomSheet>
+      ) : null}
 
       {editorOpen ? (
         <BottomSheet

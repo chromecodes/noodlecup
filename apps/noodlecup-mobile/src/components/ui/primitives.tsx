@@ -1,5 +1,5 @@
-import { useEffect, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
-import { AlertTriangle, Check, ChevronDown, X } from "lucide-react";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type Ref, type TextareaHTMLAttributes } from "react";
+import { AlertTriangle, Check, ChevronDown, Plus, Search, X } from "lucide-react";
 
 /* Cohesive mobile primitives for Noodlecup Mobile. One visual language:
    3-tone OKLCH zinc, hairline alpha borders, 44px+ tap targets, GPU-composited
@@ -108,8 +108,8 @@ const fieldStyle: React.CSSProperties = {
   transition: "border-color var(--dur-press) ease-out",
 };
 
-export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
-  return <input {...props} className={`nc-input${props.className ? ` ${props.className}` : ""}`} style={{ ...fieldStyle, ...props.style }} />;
+export function Input({ ref, ...props }: InputHTMLAttributes<HTMLInputElement> & { ref?: Ref<HTMLInputElement> }) {
+  return <input ref={ref} {...props} className={`nc-input${props.className ? ` ${props.className}` : ""}`} style={{ ...fieldStyle, ...props.style }} />;
 }
 
 export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
@@ -162,6 +162,145 @@ export function ProgressBar({ valuePct, toneVar, label }: { valuePct: number | n
   return (
     <div role="progressbar" aria-valuenow={valuePct ?? undefined} aria-valuemin={0} aria-valuemax={100} aria-label={label} style={{ height: 6, borderRadius: 999, background: "var(--surface-recessed)", overflow: "hidden" }}>
       <div style={{ height: "100%", width: `${valuePct ?? 0}%`, background: toneVar, borderRadius: 999 }} />
+    </div>
+  );
+}
+
+/**
+ * 4-state tappable header connection dot: green pulse (connected), amber pulse
+ * (connecting/reconnecting/handshaking), red solid (error/revoked/host offline),
+ * gray solid (unpaired). The visual dot is small; the hit target is a full 44px
+ * button that opens the Connection Details sheet.
+ */
+export function ConnectionDot({ tone, pulse, label, onClick }: { tone: BadgeTone; pulse: boolean; label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      className="nc-press"
+      style={{
+        width: 44, height: 44, flexShrink: 0, borderRadius: 12, border: "none", background: "none",
+        display: "inline-flex", alignItems: "center", justifyContent: "center", cursor: "pointer", padding: 0,
+      }}
+    >
+      <span
+        aria-hidden
+        className={pulse ? "nc-pulse-dot" : undefined}
+        style={{
+          width: 12, height: 12, borderRadius: 999, background: DOT_TONES[tone], display: "inline-block", flexShrink: 0,
+          boxShadow: `0 0 10px color-mix(in oklch, ${DOT_TONES[tone]} 55%, transparent)`,
+        }}
+      />
+    </button>
+  );
+}
+
+/**
+ * Header row with an expanding search: collapsed shows the title + Search icon;
+ * tapping expands a full-width input that smoothly hides the title. `X` clears
+ * while there is text and closes when empty; Escape always closes (clearing).
+ */
+export function ExpandableSearchHeader({ title, search, onSearch, placeholder, ariaLabel }: {
+  title: string; search: string; onSearch: (v: string) => void; placeholder: string; ariaLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
+  const close = () => { setOpen(false); onSearch(""); };
+  if (open) {
+    return (
+      <div className="nc-search-in" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <Input
+          ref={inputRef}
+          value={search}
+          onChange={(e) => onSearch(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Escape") close(); }}
+          placeholder={placeholder}
+          aria-label={ariaLabel ?? placeholder}
+          style={{ borderRadius: 999, flex: 1, minWidth: 0 }}
+        />
+        <IconButton
+          label={search ? "Clear search" : "Close search"}
+          onClick={() => { if (search) onSearch(""); else close(); inputRef.current?.focus(); }}
+        >
+          <X size={18} aria-hidden />
+        </IconButton>
+      </div>
+    );
+  }
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+      <h2 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.01em" }}>{title}</h2>
+      <IconButton label={`Search ${title.toLowerCase()}`} onClick={() => setOpen(true)}>
+        <Search size={19} aria-hidden />
+      </IconButton>
+    </div>
+  );
+}
+
+/** Round floating action button (the only create entry on Threads/Notes), above the frosted dock. */
+export function Fab({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onClick}
+      className="nc-press"
+      style={{
+        position: "fixed", right: 18, bottom: "calc(88px + env(safe-area-inset-bottom))", zIndex: 40,
+        width: 56, height: 56, borderRadius: 999, border: "none", cursor: "pointer",
+        background: "var(--primary)", color: "var(--primary-foreground)",
+        display: "inline-flex", alignItems: "center", justifyContent: "center", boxShadow: "var(--shadow-float)",
+      }}
+    >
+      <Plus size={24} aria-hidden />
+    </button>
+  );
+}
+
+export interface QuotaBarSegment { label: string; usedPct: number | null; toneVar: string }
+
+/**
+ * Slim pooled quota bar: each reporting account contributes `usedPct` of the
+ * shared capacity (`N × 100%`). Unreported accounts stay honest (`—` in the
+ * legend, hairline slot in the bar) — nothing is estimated.
+ */
+export function StackedQuotaBar({ segments, legend = true }: { segments: readonly QuotaBarSegment[]; legend?: boolean }) {
+  const capacity = segments.length;
+  return (
+    <div>
+      <div
+        role="img"
+        aria-label={capacity > 0 ? `Quota usage across ${capacity} account${capacity > 1 ? "s" : ""}` : "No quota accounts"}
+        style={{ display: "flex", height: 8, borderRadius: 999, overflow: "hidden", background: "var(--surface-recessed)", border: "1px solid var(--border-hairline)" }}
+      >
+        {segments.map((s) => (
+          <span
+            key={s.label}
+            title={`${s.label}${s.usedPct === null ? " — not reported" : ` — ${Math.round(s.usedPct)}% used`}`}
+            style={{
+              width: s.usedPct === null ? `${100 / Math.max(capacity, 1)}%` : `${s.usedPct / Math.max(capacity, 1)}%`,
+              background: s.usedPct === null ? "transparent" : s.toneVar,
+              borderRight: "1px solid var(--border-hairline)",
+            }}
+          />
+        ))}
+      </div>
+      {legend ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 9 }}>
+          {segments.map((s) => (
+            <div key={s.label} style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, color: "var(--muted-foreground)" }}>
+              <span aria-hidden style={{ width: 7, height: 7, borderRadius: 999, background: s.usedPct === null ? "var(--border-strong)" : s.toneVar, flexShrink: 0 }} />
+              <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.label}</span>
+              <span className="tnum" style={{ flexShrink: 0, color: s.usedPct === null ? "var(--subtle-foreground)" : "var(--foreground)" }}>
+                {s.usedPct === null ? "—" : `${Math.round(s.usedPct)}% used`}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
