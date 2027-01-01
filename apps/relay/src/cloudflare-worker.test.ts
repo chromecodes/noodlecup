@@ -137,6 +137,7 @@ beforeEach(() => {
 afterEach(() => {
   upgradeResponse.create = originalUpgradeResponse;
   delete (globalThis as { WebSocketPair?: unknown }).WebSocketPair;
+  delete (globalThis as { WebSocketRequestResponsePair?: unknown }).WebSocketRequestResponsePair;
 });
 
 describe("Cloudflare relay worker (fake DO state)", () => {
@@ -397,5 +398,40 @@ describe("Cloudflare relay worker (fake DO state)", () => {
     await upgrade(room);
     expect(created).toHaveLength(1);
     expect(created[0]!.webSocket).toMatchObject({ kind: "client-stub" });
+  });
+
+  it("registers static ping/pong auto-response pair when runtime supports it", () => {
+    const pairs: Array<{ req: string; res: string }> = [];
+    (globalThis as { WebSocketRequestResponsePair?: unknown }).WebSocketRequestResponsePair = class {
+      constructor(public readonly req: string, public readonly res: string) {
+        pairs.push({ req, res });
+      }
+    };
+    const recorded: unknown[] = [];
+    const state = new FakeDurableObjectState() as FakeDurableObjectState & {
+      setWebSocketAutoResponse(pair: unknown): void;
+    };
+    state.setWebSocketAutoResponse = (pair: unknown) => {
+      recorded.push(pair);
+    };
+    new RelayRoomDurableObject(state, {});
+    expect(pairs).toEqual([{ req: '{"type":"ping"}', res: '{"type":"pong"}' }]);
+    expect(recorded).toHaveLength(1);
+  });
+
+  it("handles static ping without ts cleanly", async () => {
+    (globalThis as { WebSocketPair?: unknown }).WebSocketPair = class {
+      constructor() {
+        const server = new FakePairWebSocket();
+        room.pairSockets.push(server);
+        Object.assign(this, { 0: server, 1: { kind: "client-stub" } });
+      }
+    };
+    const room = makeRoom();
+    const host = await upgrade(room);
+    await sendMessage(room, host, JSON.stringify({ type: "join", room: CONFORMANCE_ROOM, role: "host", epoch: 1 }));
+    await sendMessage(room, host, '{"type":"ping"}');
+    const pong = host.sent.find((m) => m.type === "pong");
+    expect(pong).toEqual({ type: "pong" });
   });
 });

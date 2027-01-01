@@ -18,6 +18,7 @@ import type { RelayConfigRecord, RelayDeviceRecord, SqliteDb } from "@noodlecup/
 import {
   DEFAULT_RELAY_URL,
   E2eeSession,
+  RELAY_KEEPALIVE_PING_FRAME,
   RelayOuterMessageSchema,
   StreamCoalescer,
   assertSecureRelayUrl,
@@ -69,6 +70,8 @@ import {
 
 export const RELAY_HOST_IDENTITY_SECRET_REF = "relay:host-identity-jwk";
 export const RELAY_HANDSHAKE_RATE_LIMIT = { limit: 5, windowMs: 60_000 } as const;
+const DEFAULT_KEEPALIVE_INTERVAL_MS = 45_000;
+const DEFAULT_KEEPALIVE_TIMEOUT_MS = 15_000;
 
 /** Static host-facing text for outer relay errors (never reflects server text). */
 const HOST_RELAY_ERROR_TEXT: Record<string, string> = {
@@ -172,6 +175,10 @@ export interface RelayBridgeDeps {
   random?: () => number;
   rateLimiter?: SlidingWindowRateLimiter;
   failureGuard?: PairFailureGuard;
+  /** Interval between static keepalive pings while joined (default 45s). */
+  keepaliveIntervalMs?: number;
+  /** Watchdog timeout awaiting any inbound frame after a ping (default 15s). */
+  keepaliveTimeoutMs?: number;
 }
 
 /** Production `ws`-backed transport (outbound dial only). */
@@ -313,6 +320,12 @@ export class RelayBridge {
   private outerSeq = 0;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly keepaliveIntervalMs: number;
+  private readonly keepaliveTimeoutMs: number;
+  private keepaliveIntervalTimer: ReturnType<typeof setInterval> | null = null;
+  private keepaliveTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastInboundAt = 0;
+  private lastPingSentAt = 0;
   private stopped = true;
   private started = false;
 
@@ -328,6 +341,8 @@ export class RelayBridge {
     this.random = deps.random ?? Math.random;
     this.rateLimiter = deps.rateLimiter ?? new SlidingWindowRateLimiter();
     this.failureGuard = deps.failureGuard ?? new PairFailureGuard({ now: this.now });
+    this.keepaliveIntervalMs = deps.keepaliveIntervalMs ?? DEFAULT_KEEPALIVE_INTERVAL_MS;
+    this.keepaliveTimeoutMs = deps.keepaliveTimeoutMs ?? DEFAULT_KEEPALIVE_TIMEOUT_MS;
     this.coalescer = new StreamCoalescer({
       clock: deps.clock ?? createDefaultClock(),
       onFlush: (batches) => {
@@ -353,6 +368,7 @@ export class RelayBridge {
   stop(): void {
     this.stopped = true;
     this.started = false;
+    this.stopKeepalive();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -399,6 +415,7 @@ export class RelayBridge {
     };
     transport.onClose = () => {
       if (this.transport !== transport) return; // stale transport (restartDialing)
+      this.stopKeepalive();
       this.transport = null;
       this.joined = false;
       for (const entry of this.sessions.values()) {
@@ -466,6 +483,7 @@ export class RelayBridge {
 
   /** Re-dial after a config change (enable/disable, URL, room rotation). */
   private restartDialing(): void {
+    this.stopKeepalive();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -756,8 +774,79 @@ export class RelayBridge {
     this.sendRelayPayload(encodeOuterPayload(frame), target);
   }
 
+  private clearKeepaliveTimeout(): void {
+    if (this.keepaliveTimeoutTimer) {
+      clearTimeout(this.keepaliveTimeoutTimer);
+      this.keepaliveTimeoutTimer = null;
+    }
+  }
+
+  private stopKeepalive(): void {
+    if (this.keepaliveIntervalTimer) {
+      clearInterval(this.keepaliveIntervalTimer);
+      this.keepaliveIntervalTimer = null;
+    }
+    this.clearKeepaliveTimeout();
+  }
+
+  private startKeepalive(): void {
+    this.stopKeepalive();
+    if (this.stopped || !this.joined || !this.transport) return;
+    this.keepaliveIntervalTimer = setInterval(() => {
+      this.sendKeepalivePing();
+    }, this.keepaliveIntervalMs);
+    (this.keepaliveIntervalTimer as { unref?: () => void }).unref?.();
+  }
+
+  private sendKeepalivePing(): void {
+    if (this.stopped || !this.joined || !this.transport) {
+      this.stopKeepalive();
+      return;
+    }
+    this.lastPingSentAt = this.now();
+    try {
+      this.transport.send(RELAY_KEEPALIVE_PING_FRAME);
+    } catch {
+      /* transport gone */
+    }
+    this.clearKeepaliveTimeout();
+    this.keepaliveTimeoutTimer = setTimeout(() => {
+      this.handleKeepaliveTimeout();
+    }, this.keepaliveTimeoutMs);
+    (this.keepaliveTimeoutTimer as { unref?: () => void }).unref?.();
+  }
+
+  private handleKeepaliveTimeout(): void {
+    this.keepaliveTimeoutTimer = null;
+    if (this.stopped || !this.joined) return;
+    if (this.lastInboundAt >= this.lastPingSentAt) return;
+    this.stopKeepalive();
+    this.joined = false;
+    this.state = "disconnected";
+    this.lastError = "relay keepalive timed out";
+    // Null ref first so stale close callbacks are ignored.
+    const transport = this.transport;
+    this.transport = null;
+    for (const entry of this.sessions.values()) {
+      try {
+        entry.session.dispose();
+      } catch {
+        /* noop */
+      }
+    }
+    this.sessions.clear();
+    try {
+      transport?.close();
+    } catch {
+      /* already closed */
+    }
+    this.scheduleReconnect();
+  }
+
   /** Handle one raw outer-relay message (transport seam for tests). */
   async handleRawMessage(data: string): Promise<void> {
+    this.lastInboundAt = this.now();
+    this.clearKeepaliveTimeout();
     let value: unknown;
     try {
       value = JSON.parse(data) as unknown;
@@ -773,9 +862,13 @@ export class RelayBridge {
         this.reconnectAttempt = 0;
         this.lastError = null;
         this.state = "connected";
+        this.startKeepalive();
         return;
       case "ping":
         this.sendRaw({ type: "pong", ts: msg.ts ?? this.now() });
+        return;
+      case "pong":
+        // Watchdog already cleared above on inbound frame.
         return;
       case "error":
         // Never reflect relay-provided message text into status/logs.

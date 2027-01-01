@@ -23,8 +23,9 @@ class FakeSocket implements WebSocketLike {
   onerror: WebSocketLike["onerror"] = null;
   hostValue: FakeHost;
   closed = false;
+  readonly sent: string[] = [];
   constructor(host: FakeHost) { this.hostValue = host; queueMicrotask(() => this.onopen?.()); }
-  send(data: string): void { void this.hostValue.handleFromClient(this, data); }
+  send(data: string): void { this.sent.push(data); void this.hostValue.handleFromClient(this, data); }
   deliver(data: string): void { this.onmessage?.({ data }); }
   close(): void { if (!this.closed) { this.closed = true; this.onclose?.(); } }
 }
@@ -263,6 +264,8 @@ function createTestClient(
     meta?: ReturnType<typeof createMemoryMetaStorage>;
     timers?: TimerHarness;
     connectTimeoutMs?: number;
+    keepaliveIntervalMs?: number;
+    keepaliveTimeoutMs?: number;
   } = {},
 ) {
   const sockets: FakeSocket[] = [];
@@ -281,6 +284,8 @@ function createTestClient(
     setTimer: timers.setTimer,
     clearTimer: timers.clearTimer,
     ...(options.connectTimeoutMs !== undefined ? { connectTimeoutMs: options.connectTimeoutMs } : {}),
+    ...(options.keepaliveIntervalMs !== undefined ? { keepaliveIntervalMs: options.keepaliveIntervalMs } : {}),
+    ...(options.keepaliveTimeoutMs !== undefined ? { keepaliveTimeoutMs: options.keepaliveTimeoutMs } : {}),
   });
   return { client, sockets, secure, meta, timers };
 }
@@ -834,5 +839,74 @@ describe("RelayClient (mock WS host)", () => {
     expect(fixture.host.initCount).toBe(2);
     expect(fixture.host.confirmCount).toBe(2);
     expect(statuses).not.toContain("revoked");
+  });
+
+  it("sends static keepalive ping, stays connected on pong, and reconnects on timeout without revoking", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    const timers = new TimerHarness();
+    const { client, sockets, meta } = createTestClient(fixture.host, {
+      timers,
+      keepaliveIntervalMs: 4000,
+      keepaliveTimeoutMs: 1200,
+    });
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+
+    await client.pair(pairingLinkFor(fixture, 0));
+    expect(client.state).toBe("connected");
+    const firstSocket = sockets[0]!;
+    expect(timers.find(4000)).toHaveLength(1);
+
+    // First keepalive tick sends exact static ping frame.
+    expect(timers.fireNext(4000)).toBe(true);
+    expect(firstSocket.sent).toContain('{"type":"ping"}');
+    expect(timers.find(1200)).toHaveLength(1);
+
+    // Inbound pong cancels timeout and schedules next keepalive interval.
+    firstSocket.deliver('{"type":"pong"}');
+    expect(timers.find(1200)).toHaveLength(0);
+    expect(client.state).toBe("connected");
+    expect(timers.find(4000)).toHaveLength(1);
+
+    // Next ping times out -> transient reconnect (paired preserved, never revoked).
+    expect(timers.fireNext(4000)).toBe(true);
+    expect(timers.find(1200)).toHaveLength(1);
+    expect(timers.fireNext(1200)).toBe(true);
+    expect(firstSocket.closed).toBe(true);
+    expect(client.paired).toBe(true);
+    expect(meta.get("noodlecup-mobile:paired")).toBe("1");
+    expect(client.state).toBe("reconnecting");
+    expect(statuses).not.toContain("revoked");
+    expect(timers.find(500)).toHaveLength(1);
+
+    // Reconnect succeeds cleanly.
+    expect(timers.fireNext(500)).toBe(true);
+    await waitFor(() => sockets.length === 2 && client.state === "connected");
+    expect(client.paired).toBe(true);
+    client.disconnect();
+  });
+
+  it("clears keepalive timers cleanly on disconnect() and unpairAndRevoke()", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    const timers = new TimerHarness();
+    const { client } = createTestClient(fixture.host, {
+      timers,
+      keepaliveIntervalMs: 4000,
+      keepaliveTimeoutMs: 1200,
+    });
+
+    await client.pair(pairingLinkFor(fixture, 0));
+    expect(timers.find(4000)).toHaveLength(1);
+    client.disconnect();
+    expect(timers.find(4000)).toHaveLength(0);
+    expect(timers.find(1200)).toHaveLength(0);
+
+    await client.connect();
+    expect(client.state).toBe("connected");
+    expect(timers.find(4000)).toHaveLength(1);
+    await client.unpairAndRevoke();
+    expect(timers.find(4000)).toHaveLength(0);
+    expect(timers.find(1200)).toHaveLength(0);
+    expect(client.state).toBe("unpaired");
   });
 });

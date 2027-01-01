@@ -1,4 +1,9 @@
-import { RELAY_CLOSE_CODES, RoomIdSchema } from "./protocol.js";
+import {
+  RELAY_CLOSE_CODES,
+  RELAY_KEEPALIVE_PING_FRAME,
+  RELAY_KEEPALIVE_PONG_FRAME,
+  RoomIdSchema,
+} from "./protocol.js";
 import { RelayRoomRouter } from "./room-router.js";
 import type {
   RelayConnMeta,
@@ -41,6 +46,7 @@ export interface RelayDurableObjectState {
   storage: RelayDurableObjectStorage;
   getWebSockets(): RelayDurableObjectWebSocket[];
   acceptWebSocket(ws: RelayDurableObjectWebSocket): void;
+  setWebSocketAutoResponse?(maybeReqResp?: unknown): void;
 }
 
 export interface RelayDurableObjectNamespace {
@@ -90,7 +96,21 @@ export class RelayRoomDurableObject {
     private readonly state: RelayDurableObjectState,
     private readonly env: unknown,
     private readonly logger?: RelayLogger,
-  ) {}
+  ) {
+    // Register static edge ping/pong auto-response so idle keepalives are
+    // answered by Cloudflare without waking this Durable Object.
+    const reqRespPairCtor = (globalThis as {
+      WebSocketRequestResponsePair?: new (request: string, response: string) => unknown;
+    }).WebSocketRequestResponsePair;
+    if (
+      typeof this.state.setWebSocketAutoResponse === "function" &&
+      typeof reqRespPairCtor === "function"
+    ) {
+      this.state.setWebSocketAutoResponse(
+        new reqRespPairCtor(RELAY_KEEPALIVE_PING_FRAME, RELAY_KEEPALIVE_PONG_FRAME),
+      );
+    }
+  }
 
   /** Handle the `/room/<roomId>` WebSocket upgrade for this room's DO. */
   async fetch(request: Request): Promise<Response> {

@@ -26,9 +26,18 @@ export const MAX_CLIENTS_PER_ROOM = 8;
 export const MAX_JOIN_ATTEMPTS_PER_WINDOW = 10;
 export const JOIN_RATE_WINDOW_MS = 10_000;
 
-/** Wire messages (any type) allowed per socket within `MESSAGE_RATE_WINDOW_MS`. */
+/** Message types allowed per socket within `MESSAGE_RATE_WINDOW_MS`. */
 export const MAX_MESSAGES_PER_SECOND = 30;
 export const MESSAGE_RATE_WINDOW_MS = 1_000;
+
+/**
+ * Static outer keepalive JSON frames (no `ts` so Cloudflare edge
+ * WebSocketRequestResponsePair matches verbatim without waking the DO).
+ * Cross-ref: `RELAY_KEEPALIVE_PING_FRAME` / `RELAY_KEEPALIVE_PONG_FRAME` in
+ * `packages/relay-protocol/src/schemas.ts`.
+ */
+export const RELAY_KEEPALIVE_PING_FRAME = '{"type":"ping"}';
+export const RELAY_KEEPALIVE_PONG_FRAME = '{"type":"pong"}';
 
 // ---------------------------------------------------------------------------
 // Field-level validation

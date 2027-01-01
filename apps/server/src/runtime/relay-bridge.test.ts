@@ -882,3 +882,122 @@ describe("relay bridge E2EE flow", () => {
     expect(second!.length).toBeLessThanOrEqual(256);
   });
 });
+
+describe("relay bridge keepalive watchdog", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function makeWatchdogBridge(keepaliveIntervalMs: number, keepaliveTimeoutMs: number) {
+    const fastify = Fastify();
+    await fastify.ready();
+    const sent: string[] = [];
+    let closedCount = 0;
+    let createCount = 0;
+    let currentTransport: RelayTransport | null = null;
+    const db = openDb(":memory:");
+    const bridge = new RelayBridge({
+      db,
+      secretStore: memorySecretStore(),
+      app: fastify as unknown as RelayInjectApp,
+      threadEvents: { listAfterSeq: () => [], maxSeq: () => 0 },
+      keepaliveIntervalMs,
+      keepaliveTimeoutMs,
+      random: () => 0,
+      createTransport: () => {
+        createCount += 1;
+        const t: RelayTransport = {
+          onOpen: null,
+          onMessage: null,
+          onClose: null,
+          onError: null,
+          send: (data: string) => {
+            sent.push(data);
+          },
+          close: () => {
+            closedCount += 1;
+            t.onClose?.();
+          },
+        };
+        currentTransport = t;
+        return t;
+      },
+    });
+    await bridge.patchConfig({ enabled: true, relayUrl: "ws://127.0.0.1:4319/relay" });
+    await bridge.start();
+    const status = bridge.getStatus();
+    currentTransport!.onOpen?.();
+    await bridge.handleRawMessage(
+      JSON.stringify({
+        type: "joined",
+        room: status.roomId,
+        role: "host",
+        epoch: status.epoch,
+        peerPresent: false,
+      }),
+    );
+    return {
+      bridge,
+      fastify,
+      sent,
+      getClosedCount: () => closedCount,
+      getCreateCount: () => createCount,
+      getCurrentTransport: () => currentTransport,
+    };
+  }
+
+  it("sends exact static ping after keepaliveIntervalMs and stays connected on pong", async () => {
+    vi.useFakeTimers();
+    const ctx = await makeWatchdogBridge(1000, 300);
+    try {
+      expect(ctx.bridge.getStatus().state).toBe("connected");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(ctx.sent).toContain('{"type":"ping"}');
+
+      await ctx.bridge.handleRawMessage('{"type":"pong"}');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ctx.bridge.getStatus().state).toBe("connected");
+      expect(ctx.getClosedCount()).toBe(0);
+    } finally {
+      ctx.bridge.stop();
+      await ctx.fastify.close();
+    }
+  });
+
+  it("terminates zombie socket and schedules reconnect when no frame arrives before timeout", async () => {
+    vi.useFakeTimers();
+    const ctx = await makeWatchdogBridge(1000, 300);
+    try {
+      expect(ctx.bridge.getStatus().state).toBe("connected");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(ctx.sent).toContain('{"type":"ping"}');
+
+      // Advance past keepaliveTimeoutMs without any inbound message.
+      await vi.advanceTimersByTimeAsync(300);
+      expect(ctx.getClosedCount()).toBe(1);
+      expect(ctx.bridge.getStatus().state).toBe("disconnected");
+      expect(ctx.bridge.getStatus().lastError).toBe("relay keepalive timed out");
+
+      // Reconnect backoff (500ms with random=0) dials a fresh transport.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ctx.getCreateCount()).toBe(2);
+    } finally {
+      ctx.bridge.stop();
+      await ctx.fastify.close();
+    }
+  });
+
+  it("stops keepalive timers cleanly on stop()", async () => {
+    vi.useFakeTimers();
+    const ctx = await makeWatchdogBridge(1000, 300);
+    try {
+      const sentBeforeStop = ctx.sent.length;
+      ctx.bridge.stop();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(ctx.sent.length).toBe(sentBeforeStop);
+      expect(ctx.getClosedCount()).toBe(1);
+    } finally {
+      await ctx.fastify.close();
+    }
+  });
+});

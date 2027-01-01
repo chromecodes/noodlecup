@@ -27,6 +27,10 @@ export const RELAY_PROTOCOL_VERSION = 1;
 export const RELAY_CRYPTO_SUITE = "p256-hkdf-sha256-aes256gcm";
 export type RelayCryptoSuite = typeof RELAY_CRYPTO_SUITE;
 
+/** Static outer keepalive JSON frames (no `ts` so Cloudflare edge auto-response matches verbatim). */
+export const RELAY_KEEPALIVE_PING_FRAME = '{"type":"ping"}';
+export const RELAY_KEEPALIVE_PONG_FRAME = '{"type":"pong"}';
+
 /** Built-in zero-knowledge Cloudflare Workers relay (users may override). */
 export const DEFAULT_RELAY_URL = "wss://noodlecup-relay.noodlecup-relay.workers.dev/room";
 

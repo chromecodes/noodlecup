@@ -11,6 +11,7 @@ import {
   OutboundQueue,
   StreamCoalescer,
   RELAY_CRYPTO_SUITE,
+  RELAY_KEEPALIVE_PING_FRAME,
   RELAY_PROTOCOL_VERSION,
   buildHandshakeTranscript,
   bytesToBase64Url,
@@ -87,9 +88,15 @@ export interface RelayClientOptions {
   requestTimeoutMs?: number;
   /** Connect/handshake timeout (default 10s). */
   connectTimeoutMs?: number;
+  /** Interval between static keepalive pings while open (default 45s). */
+  keepaliveIntervalMs?: number;
+  /** Watchdog timeout awaiting any inbound frame after a ping (default 15s). */
+  keepaliveTimeoutMs?: number;
 }
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+const DEFAULT_KEEPALIVE_INTERVAL_MS = 45_000;
+const DEFAULT_KEEPALIVE_TIMEOUT_MS = 15_000;
 
 const CONNECT_TIMEOUT_MESSAGE = "Connection timed out — host did not respond";
 
@@ -177,6 +184,8 @@ export class RelayClient {
   private readonly clearTimerFn: (h: unknown) => void;
   private readonly requestTimeoutMs: number;
   private readonly connectTimeoutMs: number;
+  private readonly keepaliveIntervalMs: number;
+  private readonly keepaliveTimeoutMs: number;
 
   private ws: WebSocketLike | null = null;
   private session: E2eeSession | null = null;
@@ -190,6 +199,9 @@ export class RelayClient {
   private reconnectAttempt = 0;
   private reconnectTimer: unknown = null;
   private connectTimer: unknown = null;
+  private keepaliveTimer: unknown = null;
+  private keepaliveTimeoutTimer: unknown = null;
+  private wakeListenersAttached = false;
   private manualClose = false;
   private pendingPairCode: string | null = null;
   private hostPubBase64Url: string | null = null;
@@ -213,6 +225,8 @@ export class RelayClient {
     this.clearTimerFn = options.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+    this.keepaliveIntervalMs = options.keepaliveIntervalMs ?? DEFAULT_KEEPALIVE_INTERVAL_MS;
+    this.keepaliveTimeoutMs = options.keepaliveTimeoutMs ?? DEFAULT_KEEPALIVE_TIMEOUT_MS;
     this.coalescer = new StreamCoalescer({
       clock: {
         now: () => Date.now(),
@@ -277,6 +291,100 @@ export class RelayClient {
     if (this.connectTimer !== null) {
       this.clearTimerFn(this.connectTimer);
       this.connectTimer = null;
+    }
+  }
+  private clearKeepaliveTimeout(): void {
+    if (this.keepaliveTimeoutTimer !== null) {
+      this.clearTimerFn(this.keepaliveTimeoutTimer);
+      this.keepaliveTimeoutTimer = null;
+    }
+  }
+  private stopKeepalive(): void {
+    if (this.keepaliveTimer !== null) {
+      this.clearTimerFn(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+    this.clearKeepaliveTimeout();
+  }
+  private scheduleKeepalivePing(): void {
+    if (this.keepaliveTimer !== null) {
+      this.clearTimerFn(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+    const ws = this.ws;
+    if (this.manualClose || !ws) return;
+    if (this.state !== "connected" && this.state !== "host_offline") return;
+    this.keepaliveTimer = this.setTimer(() => {
+      this.keepaliveTimer = null;
+      if (this.ws !== ws) return;
+      this.sendKeepalivePing(ws);
+    }, this.keepaliveIntervalMs);
+  }
+  private sendKeepalivePing(ws: WebSocketLike): void {
+    if (this.manualClose || this.ws !== ws) return;
+    if (this.state !== "connected" && this.state !== "host_offline") return;
+    try { ws.send(RELAY_KEEPALIVE_PING_FRAME); } catch { /* socket gone */ }
+    this.clearKeepaliveTimeout();
+    this.keepaliveTimeoutTimer = this.setTimer(() => this.onKeepaliveTimeout(ws), this.keepaliveTimeoutMs);
+  }
+  private onKeepaliveTimeout(ws: WebSocketLike): void {
+    this.keepaliveTimeoutTimer = null;
+    if (this.ws !== ws) return;
+    this.stopKeepalive();
+    if (this.manualClose || isTerminalState(this.state)) return;
+    if (!this.paired) {
+      this.failConnection(CONNECT_TIMEOUT_MESSAGE);
+      return;
+    }
+    // Treat missed pong as a transient disconnect: drop zombie socket,
+    // preserve pairing metadata, and reconnect with backoff (never revoke).
+    this.ws = null;
+    this.detachSocket(ws);
+    this.clearSessionAndHandshake(CONNECT_TIMEOUT_MESSAGE);
+    this.settleConnectReject(new Error(CONNECT_TIMEOUT_MESSAGE));
+    this.scheduleReconnect();
+  }
+  private readonly onOnline = (): void => {
+    this.handleWakeEvent();
+  };
+  private readonly onVisibilityChange = (): void => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      this.handleWakeEvent();
+    }
+  };
+  private attachWakeListeners(): void {
+    if (this.wakeListenersAttached) return;
+    let attached = false;
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("online", this.onOnline);
+      attached = true;
+    }
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", this.onVisibilityChange);
+      attached = true;
+    }
+    this.wakeListenersAttached = attached;
+  }
+  private detachWakeListeners(): void {
+    if (!this.wakeListenersAttached) return;
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("online", this.onOnline);
+    }
+    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    }
+    this.wakeListenersAttached = false;
+  }
+  private handleWakeEvent(): void {
+    if (this.manualClose || !this.paired || isTerminalState(this.state)) return;
+    if (!this.ws) {
+      this.reconnectAttempt = 0;
+      this.clearReconnectTimer();
+      void this.connect().catch(() => undefined);
+      return;
+    }
+    if (this.state === "connected" || this.state === "host_offline") {
+      this.sendKeepalivePing(this.ws);
     }
   }
   private clearSessionAndHandshake(reason: string): void {
@@ -344,6 +452,7 @@ export class RelayClient {
   private resetForNewPairing(): void {
     this.clearReconnectTimer();
     this.clearConnectTimer();
+    this.stopKeepalive();
     // Detach the previous socket first (null-before-close) so its handlers can
     // never mutate the fresh pairing.
     this.closeCurrentSocket();
@@ -423,6 +532,8 @@ export class RelayClient {
     previousConnect?.reject(new Error("connection superseded"));
     this.clearReconnectTimer();
     this.clearConnectTimer();
+    this.stopKeepalive();
+    this.attachWakeListeners();
     this.manualClose = false;
     this.hostPresent = false;
     this.handshake = null;
@@ -519,6 +630,13 @@ export class RelayClient {
 
   private async onMessage(ws: WebSocketLike, data: unknown): Promise<void> {
     if (ws !== this.ws) return;
+    this.clearKeepaliveTimeout();
+    if (
+      (this.state === "connected" || this.state === "host_offline") &&
+      this.keepaliveTimer === null
+    ) {
+      this.scheduleKeepalivePing();
+    }
     if (typeof data !== "string") return;
     let msg: Record<string, unknown>;
     try { msg = JSON.parse(data) as Record<string, unknown>; } catch { return; }
@@ -535,6 +653,7 @@ export class RelayClient {
           if (this.state !== "host_offline" && !isTerminalState(this.state)) {
             this.setState("host_offline");
           }
+          this.scheduleKeepalivePing();
           return;
         }
         this.hostPresent = true;
@@ -549,6 +668,7 @@ export class RelayClient {
           if (this.state !== "host_offline" && !isTerminalState(this.state)) {
             this.setState("host_offline");
           }
+          this.scheduleKeepalivePing();
           return;
         }
         if (msg.connected === true) {
@@ -717,6 +837,7 @@ export class RelayClient {
       this.lastError = null;
       this.clearConnectTimer();
       this.setState("connected");
+      this.scheduleKeepalivePing();
       this.connectPromise?.resolve();
       this.connectPromise = null;
       await this.flushOutboundQueue();
@@ -733,6 +854,8 @@ export class RelayClient {
     this.lastError = staticMessage;
     this.clearReconnectTimer();
     this.clearConnectTimer();
+    this.stopKeepalive();
+    this.detachWakeListeners();
     this.clearSessionAndHandshake(staticMessage);
     this.closeCurrentSocket();
     this.clearPendingPairCode();
@@ -747,6 +870,8 @@ export class RelayClient {
     this.lastError = REVOKED_MESSAGE;
     this.clearReconnectTimer();
     this.clearConnectTimer();
+    this.stopKeepalive();
+    this.detachWakeListeners();
     this.clearSessionAndHandshake(REVOKED_MESSAGE);
     this.closeCurrentSocket();
     this.clearPendingPairCode();
@@ -760,6 +885,7 @@ export class RelayClient {
     if (ws !== this.ws) return;
     this.ws = null;
     this.clearConnectTimer();
+    this.stopKeepalive();
     this.session?.dispose(); this.session = null;
     this.handshake = null;
     this.handshakeInitInFlight = false;
@@ -783,6 +909,7 @@ export class RelayClient {
   private onConnectTimeout(ws: WebSocketLike): void {
     if (ws !== this.ws) return;
     this.connectTimer = null;
+    this.stopKeepalive();
     if (!this.paired) {
       this.failConnection(CONNECT_TIMEOUT_MESSAGE);
       return;
@@ -822,6 +949,8 @@ export class RelayClient {
     this.manualClose = true;
     this.clearReconnectTimer();
     this.clearConnectTimer();
+    this.stopKeepalive();
+    this.detachWakeListeners();
     this.rejectPendingRpc(new Error("disconnected"));
     this.settlePing(null);
     this.session?.dispose(); this.session = null;
@@ -834,6 +963,10 @@ export class RelayClient {
     this.setState(this.paired ? "connecting" : "unpaired");
   }
 
+  dispose(): void {
+    this.disconnect();
+  }
+
   /** Unpair & revoke: signed revoke RPC (best-effort), then wipe identity. */
   async unpairAndRevoke(): Promise<void> {
     try {
@@ -844,6 +977,8 @@ export class RelayClient {
     this.manualClose = true;
     this.clearReconnectTimer();
     this.clearConnectTimer();
+    this.stopKeepalive();
+    this.detachWakeListeners();
     this.rejectPendingRpc(new Error("unpaired"));
     this.settlePing(null);
     this.session?.dispose(); this.session = null;
