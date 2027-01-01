@@ -120,7 +120,7 @@ describe("TTS routes", () => {
     expect(res.json()).toEqual({ cancelled: true });
   });
 
-  it("POST /api/tts/start returns 404 when not installed and POST /api/tts/stop returns stopped: false", async () => {
+  it("does not expose manual POST /api/tts/start or /api/tts/stop routes", async () => {
     const fetchMock = vi.fn().mockRejectedValue(new TypeError("ECONNREFUSED"));
     const service = new KokoroTtsService({
       baseUrl: "http://127.0.0.1:8756",
@@ -132,13 +132,9 @@ describe("TTS routes", () => {
 
     const startRes = await app.inject({ method: "POST", url: "/api/tts/start", payload: {} });
     expect(startRes.statusCode).toBe(404);
-    expect(startRes.json()).toMatchObject({
-      error: "kokoro-daemon is not installed on this host",
-    });
 
     const stopRes = await app.inject({ method: "POST", url: "/api/tts/stop", payload: {} });
-    expect(stopRes.statusCode).toBe(200);
-    expect(stopRes.json()).toMatchObject({ stopped: false });
+    expect(stopRes.statusCode).toBe(404);
   });
 
   it("POST /api/tts/synthesize does not abort over a real HTTP connection when request body closes", async () => {

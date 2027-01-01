@@ -4933,6 +4933,11 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   registerBrainstormRoutes(app, { repos, broadcast: (payload) => broadcastAll(payload) });
   const ttsService = new KokoroTtsService();
   registerTtsRoutes(app, ttsService);
+  // Kokoro is the default voice engine: auto-start when installed so replies
+  // never silently drop to the robotic browser fallback. Skip inside Vitest.
+  if (process.env.NOODLECUP_KOKORO_AUTOSTART !== "0" && !process.env.VITEST) {
+    void ttsService.start().catch(() => {});
+  }
   app.post("/api/projects/:id/git/stage", async (req, reply) => {
     const { id } = req.params as { id: string };
     const project = repos.projects.get(id);

@@ -69,10 +69,7 @@ function extractBufferTrimBounds(buffer: AudioBuffer): { startSec: number; durat
 export interface KokoroTtsStatusState {
   status: TtsEngineStatus | null;
   loading: boolean;
-  busy: boolean;
   refresh: () => Promise<TtsEngineStatus | null>;
-  start: () => Promise<TtsEngineStatus | null>;
-  stop: () => Promise<TtsEngineStatus | null>;
 }
 
 export interface SpeechSynthesisState {
@@ -89,8 +86,6 @@ export interface SpeechSynthesisState {
   activeEngine: EffectiveTtsEngine;
   /** Live Kokoro daemon status from `/api/tts/status`. */
   kokoroStatus: TtsEngineStatus | null;
-  /** True while a Kokoro start/stop action is in flight. */
-  kokoroBusy: boolean;
   /** Live playback rate (mirrors `prefs.defaultRate`). */
   rate: number;
   /** Real seconds elapsed so far at the current rate. */
@@ -114,8 +109,6 @@ export interface SpeechSynthesisState {
   setRate: (nextRate: number) => void;
   updatePrefs: (patch: Partial<TtsPrefs>) => void;
   refreshKokoro: () => Promise<TtsEngineStatus | null>;
-  startKokoro: () => Promise<TtsEngineStatus | null>;
-  stopKokoro: () => Promise<TtsEngineStatus | null>;
 }
 
 function synth(): SpeechSynthesis | null {
@@ -159,13 +152,12 @@ function emitKokoroStatusChanged(next: TtsEngineStatus): void {
 }
 
 /**
- * Shared hook to probe and optionally start/stop the local Kokoro TTS daemon.
+ * Shared hook to probe the local Kokoro TTS daemon (auto-started on app launch).
  * Performs one initial fetch and only polls briefly while `starting === true`.
  */
 export function useKokoroTtsStatus(): KokoroTtsStatusState {
   const [status, setStatus] = useState<TtsEngineStatus | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -220,47 +212,7 @@ export function useKokoroTtsStatus(): KokoroTtsStatusState {
     return () => window.clearInterval(id);
   }, [status?.starting, refresh]);
 
-  const start = useCallback(async (): Promise<TtsEngineStatus | null> => {
-    setBusy(true);
-    try {
-      const next = await api.startTtsDaemon();
-      if (mountedRef.current) setStatus(next);
-      emitKokoroStatusChanged(next);
-      return next;
-    } catch (err) {
-      if (err instanceof ApiError && err.json?.status && typeof err.json.status === "object") {
-        const fallbackStatus = err.json.status as TtsEngineStatus;
-        if (mountedRef.current) setStatus(fallbackStatus);
-        emitKokoroStatusChanged(fallbackStatus);
-        return fallbackStatus;
-      }
-      if (mountedRef.current) {
-        setStatus((prev) => (prev ? { ...prev, error: formatTtsError(err) } : null));
-      }
-      return null;
-    } finally {
-      if (mountedRef.current) setBusy(false);
-    }
-  }, []);
-
-  const stop = useCallback(async (): Promise<TtsEngineStatus | null> => {
-    setBusy(true);
-    try {
-      const res = await api.stopTtsDaemon();
-      if (mountedRef.current) setStatus(res.status);
-      emitKokoroStatusChanged(res.status);
-      return res.status;
-    } catch (err) {
-      if (mountedRef.current) {
-        setStatus((prev) => (prev ? { ...prev, error: formatTtsError(err) } : null));
-      }
-      return null;
-    } finally {
-      if (mountedRef.current) setBusy(false);
-    }
-  }, []);
-
-  return { status, loading, busy, refresh, start, stop };
+  return { status, loading, refresh };
 }
 
 /** Load browser voices, keeping the list fresh via the `voiceschanged` event. */
@@ -1363,7 +1315,6 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
     error,
     activeEngine: activeKey !== null ? activeEngineState : resolvedEngine,
     kokoroStatus: kokoro.status,
-    kokoroBusy: kokoro.busy,
     rate,
     elapsedSec,
     durationSec,
@@ -1380,7 +1331,5 @@ export function useSpeechSynthesis(): SpeechSynthesisState {
     setRate,
     updatePrefs,
     refreshKokoro: kokoro.refresh,
-    startKokoro: kokoro.start,
-    stopKokoro: kokoro.stop,
   };
 }

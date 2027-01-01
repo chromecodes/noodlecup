@@ -160,10 +160,7 @@ export function TtsPlayer({ speech }: { speech: SpeechSynthesisState }) {
                 prefs={speech.prefs}
                 voices={speech.voices}
                 kokoroStatus={speech.kokoroStatus}
-                kokoroBusy={speech.kokoroBusy}
                 onRefreshKokoro={() => void speech.refreshKokoro()}
-                onStartKokoro={() => void speech.startKokoro()}
-                onStopKokoro={() => void speech.stopKokoro()}
                 onChange={speech.updatePrefs}
               />
             </PopoverContent>

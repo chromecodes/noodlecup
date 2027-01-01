@@ -24,11 +24,7 @@ export interface TtsSettingsSectionProps {
   voices?: SpeechSynthesisVoice[];
   /** Live local Kokoro daemon status from `/api/tts/status`. */
   kokoroStatus?: TtsEngineStatus | null;
-  /** True while a Kokoro daemon start/stop call is in flight. */
-  kokoroBusy?: boolean;
   onRefreshKokoro?: () => void;
-  onStartKokoro?: () => void;
-  onStopKokoro?: () => void;
   /** Called with a partial patch on every settings change (caller persists it). */
   onChange: (patch: Partial<TtsPrefs>) => void;
   /** Optional card heading (e.g. "Text-to-Speech" on the providers settings page). */
@@ -49,7 +45,7 @@ const UI_MODE_LABELS: Record<TtsUiMode, string> = {
 };
 
 const ENGINE_LABELS: Record<TtsEngine, string> = {
-  auto: "Auto (Kokoro → Browser)",
+  auto: "Auto (Kokoro default → Browser fallback)",
   kokoro: "Kokoro (Local)",
   browser: "Browser Speech",
 };
@@ -87,18 +83,14 @@ function Row({ label, hint, control }: { label: string; hint?: string; control: 
 
 /**
  * Reusable, prop-driven panel with all TTS settings (engine, local Kokoro
- * status/voice/daemon controls, auto-start, browser voice, default speed,
- * screen position, player UI mode). Shared between the floating player popover
- * and Settings → General.
+ * status/voice, auto-start, browser voice, default speed,
+ * screen position, player UI mode). Kokoro launches automatically with the app.
  */
 export function TtsSettingsSection({
   prefs,
   voices = [],
   kokoroStatus,
-  kokoroBusy = false,
   onRefreshKokoro,
-  onStartKokoro,
-  onStopKokoro,
   onChange,
   title,
   className,
@@ -111,8 +103,6 @@ export function TtsSettingsSection({
   const voiceUnavailable = prefs.voiceUri !== null && !voices.some((v) => v.voiceURI === prefs.voiceUri);
   const rateNotInLadder = !TTS_SPEEDS.some((s) => s === prefs.defaultRate);
   const badge = kokoroBadgeProps(kokoroStatus);
-  const canStart = Boolean(kokoroStatus?.installed && !kokoroStatus.ready && !kokoroStatus.starting && onStartKokoro);
-  const canStop = Boolean(kokoroStatus?.managed && (kokoroStatus.ready || kokoroStatus.starting) && onStopKokoro);
 
   return (
     <Card className={cn("px-4 py-2", className)}>
@@ -153,30 +143,10 @@ export function TtsSettingsSection({
 
         <Row
           label="Local Kokoro"
-          hint={kokoroStatus?.error ?? (kokoroStatus?.managed ? "Managed by Noodlecup" : undefined)}
+          hint={kokoroStatus?.error ?? (kokoroStatus?.installed ? "Runs automatically with Noodlecup" : undefined)}
           control={
             <div className="flex items-center gap-1.5">
               <Badge variant={badge.variant}>{badge.label}</Badge>
-              {canStart ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={kokoroBusy}
-                  onClick={onStartKokoro}
-                >
-                  {kokoroBusy ? "Starting…" : "Start"}
-                </Button>
-              ) : null}
-              {canStop ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={kokoroBusy}
-                  onClick={onStopKokoro}
-                >
-                  {kokoroBusy ? "Stopping…" : "Stop"}
-                </Button>
-              ) : null}
               {onRefreshKokoro ? (
                 <Button
                   size="icon-sm"

@@ -67,10 +67,7 @@ export function GeneralSection({ secretBackend }: { secretBackend: string }) {
         prefs={ttsPrefs}
         voices={voices}
         kokoroStatus={kokoro.status}
-        kokoroBusy={kokoro.busy}
         onRefreshKokoro={() => void kokoro.refresh()}
-        onStartKokoro={() => void kokoro.start()}
-        onStopKokoro={() => void kokoro.stop()}
         onChange={updateTtsPrefs}
       />
 

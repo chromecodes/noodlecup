@@ -10,8 +10,9 @@ const SynthesizeBodySchema = z.object({
 });
 
 /**
- * Local Kokoro TTS proxy and optional managed daemon routes.
- * See docs/local-kokoro-tts-blueprint.md §4.2.
+ * Local Kokoro TTS proxy routes (daemon starts automatically on app launch
+ * and stops on shutdown via `KokoroTtsService`).
+ * See docs/kokoro-default-autostart-blueprint.md.
  */
 export function registerTtsRoutes(app: FastifyInstance, ttsService: KokoroTtsService): void {
   app.get("/api/tts/status", async () => {
@@ -67,20 +68,5 @@ export function registerTtsRoutes(app: FastifyInstance, ttsService: KokoroTtsSer
     const q = (req.query ?? {}) as { job_id?: string; jobId?: string };
     const jobId = typeof q.job_id === "string" ? q.job_id : typeof q.jobId === "string" ? q.jobId : undefined;
     return ttsService.cancel(jobId);
-  });
-
-  app.post("/api/tts/start", async (_req, reply) => {
-    const result = await ttsService.start();
-    if (result.notInstalled) {
-      return reply.code(404).send({
-        error: "kokoro-daemon is not installed on this host",
-        status: result.status,
-      });
-    }
-    return reply.code(200).send(result.status);
-  });
-
-  app.post("/api/tts/stop", async () => {
-    return ttsService.stop();
   });
 }

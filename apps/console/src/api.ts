@@ -552,8 +552,6 @@ export const api = {
   },
   cancelTts: (jobId: string) =>
     req<{ cancelled: boolean }>("DELETE", `/api/tts/synthesize?job_id=${encodeURIComponent(jobId)}`),
-  startTtsDaemon: () => req<TtsEngineStatus>("POST", "/api/tts/start", {}),
-  stopTtsDaemon: () => req<{ stopped: boolean; status: TtsEngineStatus }>("POST", "/api/tts/stop", {}),
 
   harnesses: () => req<HarnessInfo[]>("GET", "/api/harnesses"),
   harnessVersions: () => optionalReq<HarnessVersionInfo[]>("GET", "/api/harnesses/versions"),
