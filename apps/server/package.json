@@ -15,6 +15,7 @@
     "@noodlecup/db": "workspace:*",
     "@noodlecup/domain": "workspace:*",
     "@noodlecup/plugin-sdk": "workspace:*",
+    "@noodlecup/relay-protocol": "workspace:*",
     "fastify": "^5.12.10",
     "typescript": "^5.8.0",
     "web-push": "^4.0.0",

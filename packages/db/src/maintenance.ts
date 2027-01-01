@@ -50,6 +50,9 @@ export const DB_STATUS_TABLE_ALLOWLIST: readonly string[] = [
   "brainstorm_boards",
   "brainstorm_decisions",
   "brainstorm_tasks",
+  "relay_config",
+  "relay_devices",
+  "relay_pairing_tokens",
 ];
 
 export interface DbStatus {

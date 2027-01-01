@@ -23,6 +23,7 @@ import {
   MIGRATION_018_SQL,
   MIGRATION_019_SQL,
   MIGRATION_020_SQL,
+  MIGRATION_021_SQL,
 } from "./migrations.js";
 
 export type SqliteDb = DatabaseSync;
@@ -49,6 +50,7 @@ export const MIGRATION_VERSIONS = [
   "018",
   "019",
   "020",
+  "021",
 ] as const;
 
 /**
@@ -260,6 +262,8 @@ export function migrate(db: SqliteDb): void {
   db.exec(MIGRATION_019_SQL);
   // Brainstorm dual-surface boards, decisions, and task DAG.
   db.exec(MIGRATION_020_SQL);
+  // Noodlecup Mobile v2 E2EE relay config/devices/pairing tokens.
+  db.exec(MIGRATION_021_SQL);
   // Diagnostics + upgrade tracking (idempotent across reopens).
   recordMigrationVersions(db);
 }

@@ -10,4 +10,5 @@ export * from "./local-benchmark-reader.js";
 export * from "./connection-probe.js";
 export * from "./maintenance.js";
 export * from "./mobile-repositories.js";
+export * from "./relay-repositories.js";
 export * from "./code-index.js";
