@@ -13,7 +13,6 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from "./ui/menu.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 import { ThreadMenu } from "./ThreadMenu.js";
 import { ThreadMcpOverridesPanel } from "./panel/ThreadMcpOverridesPopover.js";
-import { ThreadNotificationSelect } from "./mobile/ThreadNotificationSelect.js";
 
 const OPEN_IN_APPS: Array<{ app: OpenInAppInput["app"]; label: string; icon: typeof Code }> = [
   { app: "vscode", label: "VS Code", icon: Code },
@@ -235,12 +234,6 @@ export function WorkspaceTopBar({
             </PopoverContent>
           </Popover>
         ) : null}
-        <ThreadNotificationSelect
-          thread={thread}
-          persist={false}
-          compact
-          onChanged={(notificationLevel) => onPatch({ notificationLevel })}
-        />
         {/* Phase T9 D1: IDE split-button — quick-open (VS Code) + app picker */}
         <div
           className={cn(

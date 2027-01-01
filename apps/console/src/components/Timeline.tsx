@@ -746,7 +746,7 @@ export function Timeline({
                         <button
                           type="button"
                           onClick={() => toggleKeyIn(setExpandedJsonKeys, entry.key)}
-                          className="ml-auto shrink-0 cursor-pointer rounded border border-transparent px-1 py-0 text-[10px] text-[var(--subtle-foreground)] opacity-0 transition group-hover:opacity-100 hover:border-[var(--border)] hover:text-[var(--foreground)] focus-visible:opacity-100"
+                          className="ml-auto shrink-0 cursor-pointer rounded border border-transparent px-1 py-0 text-[10px] text-[var(--subtle-foreground)] opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100 [@media(hover:none)]:opacity-100 hover:border-[var(--border)] hover:text-[var(--foreground)] focus-visible:opacity-100"
                           title="Inspect raw event JSON"
                           aria-expanded={jsonOpen}
                         >
@@ -955,7 +955,7 @@ export function Timeline({
                                 {...(onOpenFileReference ? { onOpenInApp: onOpenFileReference } : {})}
                               />
                             </div>
-                            <div className="flex shrink-0 items-center gap-1 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                            <div className="flex shrink-0 items-center gap-1 opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 [@media(hover:none)]:opacity-100">
                               <CopyButton text={item.text} label="Copy message" />
                               {onEditUserMessage ? (
                                 <button

@@ -313,7 +313,7 @@ function CalendarWorkspaceHeader(): ReactNode {
     { id: "agenda", label: "Agenda" },
   ];
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-2">
+    <div className="flex max-w-full flex-wrap items-center gap-2 overflow-x-hidden border-b border-[var(--border-hairline)] px-3 py-2">
       <Button variant="ghost" size="icon-sm" onClick={() => stepAnchor(-1)} aria-label="Previous period">
         <Chevron direction="left" />
       </Button>
@@ -408,22 +408,24 @@ function CalendarWorkspaceBody(): ReactNode {
   // Compact Weekly Provider Limits strip above the active view (blueprint §4.1).
   const strip = quotaFilters.showQuotas ? <CalendarProviderLimitsStrip /> : null;
   if (view === "month") {
+    // Month grid is 7 fractional columns — it fits any viewport (360px+), so
+    // no horizontal scroll strip: clamp to the workspace bounds instead.
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col">
         {strip}
-        <div className="flex min-h-0 flex-1 flex-col overflow-x-auto">
-          <div className="flex min-h-0 min-w-[560px] flex-1 flex-col md:min-w-0">
-            <CalendarMonthView />
-          </div>
+        <div className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-x-hidden">
+          <CalendarMonthView />
         </div>
       </div>
     );
   }
   if (view === "week") {
+    // Week time grid (48px gutter + 7 day columns) genuinely needs ~640px:
+    // internal overflow-x-auto only, never page-wide overflow.
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col">
         {strip}
-        <div className="flex min-h-0 flex-1 flex-col overflow-x-auto">
+        <div className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-x-auto">
           <div className="flex min-h-0 min-w-[640px] flex-1 flex-col md:min-w-0">
             <CalendarTimeGrid mode="week" />
           </div>
@@ -433,14 +435,14 @@ function CalendarWorkspaceBody(): ReactNode {
   }
   if (view === "day") {
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col">
         {strip}
         <CalendarTimeGrid mode="day" />
       </div>
     );
   }
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 min-w-0 max-w-full flex-1 flex-col">
       {strip}
       <CalendarAgendaView />
     </div>

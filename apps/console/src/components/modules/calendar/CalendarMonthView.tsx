@@ -103,7 +103,9 @@ export function CalendarMonthView(): ReactNode {
         {headLabels.map((name, i) => (
           <div
             key={`${name}-${i}`}
-            className="px-2 py-1.5 text-[10px] font-semibold tracking-wider text-[var(--subtle-foreground)] uppercase"
+            // Tighter mobile labels so all 7 day columns fit 360px cleanly;
+            // desktop keeps the roomier tracking/size.
+            className="px-1 py-1 text-[9px] font-semibold tracking-wide text-[var(--subtle-foreground)] uppercase sm:px-2 sm:py-1.5 sm:text-[10px] sm:tracking-wider"
           >
             {name}
           </div>

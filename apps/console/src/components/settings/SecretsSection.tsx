@@ -159,7 +159,7 @@ export function SecretsSection() {
 
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <Input
-                    className="min-w-[220px] flex-1 font-mono text-xs"
+                    className="w-full font-mono text-xs sm:w-auto sm:min-w-[220px] sm:flex-1"
                     type="password"
                     autoComplete="off"
                     placeholder="Secret value (write-only — stored in SecretStore)"

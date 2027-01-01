@@ -1563,7 +1563,9 @@ export function App() {
       theme={theme}
       onToggleTheme={toggleTheme}
       hideFooter
-      width={activeLayout.navWidth}
+      // Mobile drawer owns one single width (fluid `w-full`); the desktop nav
+      // column keeps its shell-resizable inline width.
+      width={isMobile ? undefined : activeLayout.navWidth}
     />
   ) : (
     activeModule?.renderNav?.(moduleContext) ?? null

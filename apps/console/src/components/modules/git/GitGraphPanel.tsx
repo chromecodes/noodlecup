@@ -480,34 +480,39 @@ export function GitGraphPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-1.5">
-        <Select
-          value={graphBranch}
-          items={toSelectItems(branchItems)}
-          onValueChange={(next) => {
-            if (typeof next === "string") setGraphBranch(next);
-          }}
-        >
-          <SelectTrigger aria-label="Filter graph by branch" className="h-7 w-40 text-xs">
-            <SelectValue placeholder="All branches" />
-          </SelectTrigger>
-          <SelectContent>
-            {branchItems.map((item) => (
-              <SelectItem key={item.value} value={item.value}>
-                {item.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+      {/* Toolbar stays inside the panel: wraps at narrow widths (controls drop
+          to a second row) instead of a rigid h-9 row overflowing the right
+          edge; desktop (sm:+) keeps the exact w-40/w-48 single-row layout. */}
+      <div className="flex min-h-9 max-w-full shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border-hairline)] px-3 py-1.5">
+        <div className="min-w-0 flex-1 sm:w-40 sm:flex-none">
+          <Select
+            value={graphBranch}
+            items={toSelectItems(branchItems)}
+            onValueChange={(next) => {
+              if (typeof next === "string") setGraphBranch(next);
+            }}
+          >
+            <SelectTrigger aria-label="Filter graph by branch" className="h-7 w-full text-xs sm:w-40">
+              <SelectValue placeholder="All branches" />
+            </SelectTrigger>
+            <SelectContent>
+              {branchItems.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
         <Input
           value={commitQuery}
           onChange={(e) => setCommitQuery(e.target.value)}
           placeholder="Filter commits…"
           aria-label="Filter commits"
-          className="h-7 w-48 text-xs"
+          className="h-7 min-w-0 flex-1 text-xs sm:w-48 sm:flex-none"
         />
         {matchCount !== null ? (
-          <span className="font-mono text-[11px] text-[var(--subtle-foreground)]">
+          <span className="shrink-0 font-mono text-[11px] text-[var(--subtle-foreground)]">
             {matchCount} match{matchCount === 1 ? "" : "es"}
           </span>
         ) : null}

@@ -498,7 +498,7 @@ export function MobileConnectSection() {
                           : "Web Push is not supported in this browser or context."}
                   </span>
                   {nativeServerUrl ? (
-                    <span className="block font-mono text-[11px] text-[var(--foreground)]">
+                    <span className="block break-all font-mono text-[11px] text-[var(--foreground)]">
                       Host: {nativeServerUrl}
                     </span>
                   ) : null}
@@ -719,7 +719,7 @@ export function MobileConnectSection() {
                     "Headscale does not automatically provision node-level TLS certificates. Put a reverse proxy (for example Caddy with DNS-01 wildcard certs) in front of Noodlecup for trusted mobile HTTPS and Web Push."}
                 </p>
                 {networkInfo.headscale.baseDomain ? (
-                  <p className="font-mono text-[11px] text-[var(--subtle-foreground)]">
+                  <p className="break-all font-mono text-[11px] text-[var(--subtle-foreground)]">
                     Base domain: {networkInfo.headscale.baseDomain}
                   </p>
                 ) : null}
