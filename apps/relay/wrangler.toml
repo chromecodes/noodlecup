@@ -1,0 +1,27 @@
+# noodlecup E2EE relay — Cloudflare Workers + SQLite Durable Objects config.
+#
+# ZERO account IDs, ZERO secrets in this file (AGENTS.md rule 5):
+# authenticate with `wrangler login` / CLOUDFLARE_API_TOKEN in your
+# environment. Never commit credentials.
+#
+# Before deploying, re-read apps/relay/README.md §"Verify live Cloudflare
+# limits" — free-tier entitlements change and must be re-checked live.
+
+name = "noodlecup-relay"
+main = "src/cloudflare-worker.ts"
+compatibility_date = "2025-01-01"
+
+# SQLite-backed Durable Object: one RelayRoom DO per room id
+# (env.RELAY_ROOM.idFromName(roomId)). The exported class is aliased as
+# `RelayRoom` in src/cloudflare-worker.ts to match this migration.
+[[durable_objects.bindings]]
+name = "RELAY_ROOM"
+class_name = "RelayRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayRoom"]
+
+# Observability (optional; logs carry metadata only — never payloads):
+# [observability]
+# enabled = true
