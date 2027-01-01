@@ -359,6 +359,67 @@ importers:
         specifier: 6.2.4
         version: 6.2.4(supports-color@7.2.0)
 
+  apps/noodlecup-mobile:
+    dependencies:
+      '@capacitor/android':
+        specifier: 6.2.4
+        version: 6.2.4(@capacitor/core@6.2.4)
+      '@capacitor/core':
+        specifier: 6.2.4
+        version: 6.2.4
+      '@noodlecup/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
+      '@noodlecup/mobile-core':
+        specifier: workspace:*
+        version: link:../../packages/mobile-core
+      '@noodlecup/relay-protocol':
+        specifier: workspace:*
+        version: link:../../packages/relay-protocol
+      jsqr:
+        specifier: ^1.4.0
+        version: 1.4.0
+      lucide-react:
+        specifier: 1.94.0
+        version: 1.94.0(@types/react@19.3.4)(react@19.3.1)
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.3.1
+        version: 19.3.1(react@19.3.1)
+      react-markdown:
+        specifier: ^10.1.0
+        version: 10.1.0(@types/react@19.3.4)(react@19.3.1)(supports-color@7.2.0)
+      remark-gfm:
+        specifier: ^4.0.1
+        version: 4.0.1(supports-color@7.2.0)
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@capacitor/cli':
+        specifier: 6.2.4
+        version: 6.2.4(supports-color@7.2.0)
+      '@tailwindcss/vite':
+        specifier: ^4.3.5
+        version: 4.3.5(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0))
+      '@types/react':
+        specifier: ^19.3.4
+        version: 19.3.4
+      '@types/react-dom':
+        specifier: ^19.3.0
+        version: 19.3.0(@types/react@19.3.4)
+      '@vitejs/plugin-react':
+        specifier: ^6.3.1
+        version: 6.3.1(vite@8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0))
+      tailwindcss:
+        specifier: ^4.3.5
+        version: 4.3.5
+      vite:
+        specifier: ^8.4.4
+        version: 8.4.4(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)
+
   apps/server:
     dependencies:
       '@noodlecup/bridges':
@@ -443,6 +504,15 @@ importers:
 
   packages/domain:
     dependencies:
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+
+  packages/mobile-core:
+    dependencies:
+      '@noodlecup/domain':
+        specifier: workspace:*
+        version: link:../domain
       zod:
         specifier: ^4.6.7
         version: 4.6.7
