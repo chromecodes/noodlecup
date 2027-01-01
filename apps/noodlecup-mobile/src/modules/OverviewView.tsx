@@ -59,6 +59,21 @@ export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread }
 
   useEffect(() => { void load(); }, [load]);
 
+  const limits = useMemo(
+    () => computeAccumulatedLimits(profiles ?? [], now),
+    [profiles, now],
+  );
+  // Decision 7: live countdown from the soonest real window reset timestamp — never a fixed literal.
+  const soonestResetMs = useMemo(() => {
+    let soonest: number | null = null;
+    for (const w of limits.windows) {
+      if (w.reportingCount === 0 || !w.nextResetAt) continue;
+      const ms = Date.parse(w.nextResetAt);
+      if (Number.isFinite(ms) && (soonest === null || ms < soonest)) soonest = ms;
+    }
+    return soonest;
+  }, [limits]);
+
   if (!connected) return <EmptyState icon={<WifiOff size={30} aria-hidden />} title="Host offline" body="Connect to your host over the E2EE relay to see quota and running agents." />;
   if (loading && !profiles) {
     return (
@@ -71,21 +86,10 @@ export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread }
   }
   if (error) return <EmptyState title="Overview unavailable" body={error} action={<Button onClick={() => void load()}>Retry</Button>} />;
 
-  const limits = computeAccumulatedLimits(profiles ?? [], now);
   const running = (threads ?? []).filter((t) => t.status === "running");
   const forest = buildSubagentForest(subagents);
   const agentCount = running.length + forest.length;
 
-  // Decision 7: live countdown from the soonest real window reset timestamp — never a fixed literal.
-  const soonestResetMs = useMemo(() => {
-    let soonest: number | null = null;
-    for (const w of limits.windows) {
-      if (w.reportingCount === 0 || !w.nextResetAt) continue;
-      const ms = Date.parse(w.nextResetAt);
-      if (Number.isFinite(ms) && (soonest === null || ms < soonest)) soonest = ms;
-    }
-    return soonest;
-  }, [limits]);
   const resetCountdown = soonestResetMs !== null
     ? formatResetCountdown(new Date(soonestResetMs).toISOString(), now)
     : null;
