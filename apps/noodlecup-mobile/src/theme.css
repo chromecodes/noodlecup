@@ -1,0 +1,81 @@
+/* Noodlecup Mobile tokens — strict 3-tone OKLCH zinc (950/900/850 + soft
+   white), values mirror apps/console/src/theme.css `.dark` block with the
+   console hex status/primary values converted to their OKLCH equivalents
+   (this app allows zero hex/rgb/hsl anywhere). */
+@import "tailwindcss";
+
+:root {
+  --canvas: oklch(0.141 0.005 285.823);
+  --background: oklch(0.141 0.005 285.823);
+  --ink: oklch(0.92 0.003 286);
+  --foreground: var(--ink);
+  --muted-foreground: oklch(0.72 0.004 286);
+  --subtle-foreground: oklch(0.58 0.004 286);
+  --readback-foreground: oklch(0.66 0.004 286);
+  --card: oklch(0.21 0.006 285.885);
+  --popover: oklch(0.21 0.006 285.885);
+  --secondary: oklch(0.21 0.006 285.885);
+  --accent: oklch(0.21 0.006 285.885);
+  --muted: oklch(0.21 0.006 285.885);
+  --surface-raised: oklch(0.21 0.006 285.885);
+  --surface-recessed: oklch(0.141 0.005 285.823);
+  --surface-scrim: color-mix(in oklch, oklch(0.141 0.005 285.823) 88%, transparent);
+  --state-hover: color-mix(in oklch, var(--ink) 6%, transparent);
+  --state-active: color-mix(in oklch, var(--ink) 10%, transparent);
+  --border: oklch(0.274 0.006 286.033);
+  --border-hairline: oklch(0.258 0.006 286.0);
+  --border-seam: oklch(0.274 0.006 286.033);
+  --border-strong: oklch(0.34 0.007 286.0);
+  --input: oklch(0.3 0.006 286.0);
+  --primary: oklch(0.701 0.139 262.1);
+  --primary-foreground: oklch(0.141 0.005 285.823);
+  --ring: var(--primary);
+  --surface-selected: color-mix(in oklch, var(--primary) 12%, transparent);
+  --surface-selected-border: color-mix(in oklch, var(--primary) 30%, transparent);
+  --destructive: oklch(0.637 0.208 25.3);
+  --destructive-foreground: oklch(0.98 0.001 286);
+  --destructive-text: oklch(0.72 0.17 25);
+  --surface-destructive: color-mix(in oklch, var(--destructive) 10%, transparent);
+  --surface-destructive-border: color-mix(in oklch, var(--destructive) 32%, transparent);
+  --warning: oklch(0.7686 0.1647 70.08);
+  --warning-text: oklch(0.828 0.16 73);
+  --surface-warning: color-mix(in oklch, var(--warning) 10%, transparent);
+  --surface-warning-border: color-mix(in oklch, var(--warning) 35%, transparent);
+  --attention: var(--warning);
+  --success: oklch(0.723 0.192 149.6);
+  --success-text: oklch(0.791 0.16 153);
+  --radius: 0.625rem;
+  --chart-primary: oklch(0.701 0.139 262.1);
+  --chart-warning: oklch(0.7686 0.1647 70.08);
+  --chart-success: oklch(0.723 0.192 149.6);
+  --chart-destructive: oklch(0.637 0.208 25.3);
+  --chart-file-accent: oklch(0.729 0.127 261.4);
+  --chart-muted: oklch(0.72 0.004 286);
+  --note-tint-default: transparent;
+  --note-tint-coral: color-mix(in oklch, var(--destructive) 11%, transparent);
+  --note-tint-sunrise: color-mix(in oklch, var(--warning) 13%, transparent);
+  --note-tint-sand: color-mix(in oklch, oklch(0.82 0.15 92) 18%, transparent);
+  --note-tint-mint: color-mix(in oklch, oklch(0.8 0.12 172) 18%, transparent);
+  --note-tint-sage: color-mix(in oklch, var(--success) 12%, transparent);
+  --note-tint-storm: color-mix(in oklch, var(--primary) 13%, transparent);
+  --note-tint-dusk: color-mix(in oklch, oklch(0.66 0.16 302) 16%, transparent);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+}
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
+}
+* { box-sizing: border-box; }
+
+.nc-input { font-size: 16px; min-height: 44px; }
+.nc-touch { min-height: 44px; min-width: 44px; }
+.nc-code { font-family: var(--font-mono); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+.nc-markdown pre { overflow-x: auto; background: var(--surface-recessed); padding: 10px; border-radius: 8px; }
+.nc-markdown code { font-family: var(--font-mono); font-size: 13px; }
+.nc-markdown a { color: var(--primary); }

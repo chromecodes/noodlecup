@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Noodlecup Mobile</string>
+    <string name="title_activity_main">Noodlecup Mobile</string>
+    <string name="package_name">app.noodlecup.companion</string>
+    <string name="custom_url_scheme">app.noodlecup.companion</string>
+</resources>
