@@ -304,7 +304,11 @@ export function Sidebar({
   onToggleTheme: () => void;
   /** When true, Providers + theme toggle are omitted (they live on the activity rail instead). */
   hideFooter?: boolean;
-  /** Shell-controlled Module Nav Column width (overrides the default 260px). */
+  /**
+   * Shell-controlled Module Nav Column width (fixed inline width, desktop).
+   * Omit (mobile drawer) to render fluid `w-full` so the sidebar shares the
+   * drawer's single width — header, body, and footer keep exact edges.
+   */
   width?: number;
 }) {
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(() => new Set(readCollapsedProjectsPref()));
@@ -466,8 +470,8 @@ export function Sidebar({
 
   return (
     <aside
-      className="flex h-full min-h-0 min-w-0 shrink-0 flex-col bg-transparent"
-      style={{ width: width ?? 260 }}
+      className={cn("flex h-full min-h-0 min-w-0 shrink-0 flex-col bg-transparent", width == null && "w-full")}
+      style={width != null ? { width } : undefined}
     >
       {/* Flat BB-style top row: ⊕ New thread + quiet Filter / Collapse icons */}
       <div className="flex items-center gap-1 px-2 py-2">
@@ -604,7 +608,7 @@ export function Sidebar({
                   onClick={onNewThread}
                   title="New thread"
                   aria-label="New standalone thread"
-                  className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:opacity-100 group-hover:opacity-100"
+                  className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-100 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                 >
                   <Plus className="h-3 w-3" />
                 </button>
@@ -633,7 +637,7 @@ export function Sidebar({
                   <>
                     <button
                       type="button"
-                      className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:opacity-100 group-hover:opacity-100"
+                      className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-100 transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                       title={`New thread in ${p.name}`}
                       aria-label={`New thread in ${p.name}`}
                       onClick={() => onNewThreadForProject(p.id)}
@@ -642,7 +646,7 @@ export function Sidebar({
                     </button>
                     <button
                       type="button"
-                      className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-0 transition hover:bg-[var(--surface-destructive)] hover:text-[var(--destructive-text)] focus-visible:opacity-100 group-hover:opacity-100"
+                      className="cursor-pointer rounded p-0.5 text-[var(--subtle-foreground)] opacity-100 transition hover:bg-[var(--surface-destructive)] hover:text-[var(--destructive-text)] focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                       title="Delete project"
                       aria-label={`Delete project ${p.name}`}
                       onClick={() => onDeleteProject(p.id)}

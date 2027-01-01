@@ -140,7 +140,10 @@ export function FourColumnShell({
           aria-label={SHELL_COLUMN_NAMES.moduleWorkspace}
           className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--background)]"
         >
-          <ColumnHeader label="Module Workspace Column top bar" className="px-0 py-0">
+          {/* Mobile-only: `h-auto min-h-10` lets a wrapping module workspace header
+              (e.g. Git's title + branch selector + tabs) grow the bar instead of
+              clipping inside the fixed desktop `h-10` strip. */}
+          <ColumnHeader label="Module Workspace Column top bar" className="h-auto min-h-10 px-0 py-0">
             {workspaceHeader}
           </ColumnHeader>
           <div className="flex min-h-0 flex-1 flex-col">{workspace}</div>
@@ -175,7 +178,7 @@ export function FourColumnShell({
             role="dialog"
             aria-modal="true"
             aria-label={SHELL_COLUMN_NAMES.moduleNav}
-            className="fixed inset-y-0 left-0 z-50 flex w-[min(88vw,320px)] flex-col border-r border-[var(--sidebar-border)] bg-[var(--sidebar)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-2xl"
+            className="fixed inset-y-0 left-0 z-50 flex w-[min(88vw,320px)] max-w-full flex-col overflow-x-hidden border-r border-[var(--sidebar-border)] bg-[var(--sidebar)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-2xl"
           >
             <div className="flex min-h-11 shrink-0 items-center gap-2 border-b border-[var(--border-hairline)] px-3">
               <div className="flex min-w-0 flex-1 items-center gap-2">{navHeader}</div>
@@ -201,7 +204,7 @@ export function FourColumnShell({
             role="dialog"
             aria-modal="true"
             aria-label={SHELL_COLUMN_NAMES.moduleSubActions}
-            className="fixed inset-y-0 right-0 z-50 flex w-[min(94vw,420px)] flex-col border-l border-[var(--border-hairline)] bg-[var(--background)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-2xl"
+            className="fixed inset-y-0 right-0 z-50 flex w-[min(94vw,420px)] max-w-full flex-col overflow-x-hidden border-l border-[var(--border-hairline)] bg-[var(--background)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-2xl"
           >
             <ColumnHeader label="Module Sub Actions Column top bar">{subActionsHeader}</ColumnHeader>
             <div className="flex min-h-0 flex-1 flex-col">{subActions}</div>

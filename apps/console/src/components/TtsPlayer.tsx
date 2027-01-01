@@ -13,6 +13,14 @@ const POSITION_CLASSES: Record<TtsPosition, string> = {
   "top-right": "top-4 right-4",
 };
 
+/**
+ * Viewport clamp for the floating bar: on narrow (<640px) screens the bar is
+ * pinned to `100vw - 2rem` (matching the 16px position gutters) so no control
+ * ever escapes the viewport; `sm:`+ restores content-sized width. Shared by
+ * the player and the error alert so all 4 positions stay clamped.
+ */
+const VIEWPORT_CLAMP = "w-[calc(100vw-2rem)] max-w-[calc(100vw-2rem)] sm:w-auto sm:max-w-none";
+
 const iconBtn =
   "inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] outline-none transition hover:bg-[var(--state-hover)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]";
 
@@ -39,10 +47,11 @@ export function TtsPlayer({ speech }: { speech: SpeechSynthesisState }) {
         aria-label="Text-to-speech error"
         className={cn(
           "fixed z-40 flex items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--popover)] px-3 py-1.5 text-xs text-[var(--destructive-text)] shadow-xl",
+          VIEWPORT_CLAMP,
           POSITION_CLASSES[prefs.position] ?? POSITION_CLASSES["bottom-center"],
         )}
       >
-        <span className="max-w-[280px] truncate" title={speech.error}>
+        <span className="min-w-0 max-w-[280px] truncate" title={speech.error}>
           {speech.error}
         </span>
         <button type="button" className={iconBtn} aria-label="Dismiss error" title="Dismiss error" onClick={speech.stop}>
@@ -57,7 +66,8 @@ export function TtsPlayer({ speech }: { speech: SpeechSynthesisState }) {
       role="region"
       aria-label="Text-to-speech player"
       className={cn(
-        "fixed z-40 flex items-center gap-1.5 rounded-2xl border border-[var(--border)] bg-[var(--popover)] px-2.5 py-1.5 shadow-xl",
+        "fixed z-40 flex items-center gap-1 rounded-2xl border border-[var(--border)] bg-[var(--popover)] px-2 py-1.5 shadow-xl sm:gap-1.5 sm:px-2.5",
+        VIEWPORT_CLAMP,
         POSITION_CLASSES[prefs.position] ?? POSITION_CLASSES["bottom-center"],
       )}
     >
@@ -79,7 +89,7 @@ export function TtsPlayer({ speech }: { speech: SpeechSynthesisState }) {
 
       {!compact ? (
         <>
-          <span className="max-w-[160px] truncate text-xs font-medium text-[var(--foreground)]" title={title}>
+          <span className="min-w-0 max-w-[160px] truncate text-xs font-medium text-[var(--foreground)]" title={title}>
             {title}
           </span>
           <span className={divider} />
@@ -98,8 +108,11 @@ export function TtsPlayer({ speech }: { speech: SpeechSynthesisState }) {
 
       {!compact ? (
         <>
+          {/* Narrow screens keep only the elapsed time so every control fits
+              inside the 360px viewport clamp; the total returns at `sm:`+. */}
           <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--muted-foreground)]">
-            {formatPlayerTime(speech.elapsedSec)} / ~{formatPlayerTime(speech.durationSec)}
+            {formatPlayerTime(speech.elapsedSec)}
+            <span className="hidden sm:inline"> / ~{formatPlayerTime(speech.durationSec)}</span>
           </span>
           <span className={divider} />
         </>
@@ -142,7 +155,7 @@ export function TtsPlayer({ speech }: { speech: SpeechSynthesisState }) {
             >
               <Settings2 className="h-3.5 w-3.5" />
             </PopoverTrigger>
-            <PopoverContent side="top" align="end" sideOffset={10} className="w-[310px]">
+            <PopoverContent side="top" align="end" sideOffset={10} className="w-[310px] max-w-[calc(100vw-1rem)]">
               <TtsSettingsSection
                 prefs={speech.prefs}
                 voices={speech.voices}

@@ -331,7 +331,8 @@ export function ConnectionsSection() {
                 <span className="text-[var(--muted-foreground)]">Hostname</span>
                 <Input className="w-full font-mono text-xs" placeholder="10.0.0.5 or build.internal" value={form.hostname} onChange={(e) => setForm((f) => ({ ...f, hostname: e.target.value }))} />
               </label>
-              <div className="grid grid-cols-3 gap-2">
+              {/* 2 columns on mobile (User + Port), 3rd slot returns at sm: */}
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 <label className="space-y-1 text-xs">
                   <span className="text-[var(--muted-foreground)]">User</span>
                   <Input className="w-full font-mono text-xs" placeholder="ubuntu" value={form.user} onChange={(e) => setForm((f) => ({ ...f, user: e.target.value }))} />
@@ -340,7 +341,6 @@ export function ConnectionsSection() {
                   <span className="text-[var(--muted-foreground)]">Port</span>
                   <Input className="w-full font-mono text-xs" inputMode="numeric" placeholder="22" value={form.port} onChange={(e) => setForm((f) => ({ ...f, port: e.target.value }))} />
                 </label>
-                <div className="col-span-1" />
               </div>
             </div>
             <label className="block space-y-1 text-xs">

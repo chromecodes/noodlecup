@@ -31,7 +31,18 @@ export function MessageActionBar({ text, messageKey, upToSeq, ratingSlot, speech
     : "Text-to-speech is not supported in this browser";
 
   return (
-    <div className={cn("mt-1.5 flex flex-wrap items-center gap-1.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100", isSpeaking && "opacity-100", className)}>
+    <div
+      className={cn(
+        // Touch screens never hover: keep Copy · Rating · TTS · Fork · Loop
+        // Analyse always visible below `sm:` and on `hover:none` devices;
+        // desktop keeps the quiet hover/focus reveal.
+        "mt-1.5 flex flex-wrap items-center gap-1.5 opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 [@media(hover:none)]:opacity-100",
+        // While speaking the Stop control must stay visible everywhere —
+        // override both the base and the `sm:` hover-hide.
+        isSpeaking && "opacity-100 sm:opacity-100",
+        className,
+      )}
+    >
       <Tooltip content="Copy message">
         <CopyButton text={text} label="Copy message" />
       </Tooltip>

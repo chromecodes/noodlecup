@@ -414,12 +414,18 @@ export function GitWorkspaceHeaderSlot() {
   const status = selectedProjectId !== null ? (statuses[selectedProjectId] ?? null) : null;
 
   return (
-    <div className="flex w-full min-w-0 flex-wrap items-center gap-2 px-3 py-1 md:flex-nowrap">
-      <span className="shrink-0 text-[13px] font-semibold text-[var(--foreground)]">
+    // Strictly inside the section bounds: full-width wrapping row that never
+    // escapes the workspace header on narrow screens (mobile shell lets the
+    // bar grow via `h-auto min-h-10`); desktop keeps the nowrap single row.
+    <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-2 overflow-x-hidden px-3 py-1 md:flex-nowrap">
+      <span
+        className="min-w-0 max-w-[50%] truncate text-[13px] font-semibold text-[var(--foreground)] md:max-w-none md:shrink-0"
+        title={project ? `Git · ${project.name}` : "Git"}
+      >
         Git{project ? ` · ${project.name}` : ""}
       </span>
       {project ? (
-        <div className="ml-1 flex min-w-0 items-center gap-1.5">
+        <div className="ml-1 flex min-w-0 max-w-full items-center gap-1.5 sm:max-w-none">
           <GitBranchSelector
             projectId={project.id}
             status={status}
