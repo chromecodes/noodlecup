@@ -86,7 +86,9 @@ describe("relay desktop-loopback routes", () => {
     const status = loopback.json() as Record<string, unknown>;
     expect(status.enabled).toBe(false);
     expect(status.state).toBe("disabled");
-    expect(status.relayUrl).toBeNull();
+    expect(typeof status.relayUrl).toBe("string");
+    expect(status.relayUrl).toBe(status.defaultRelayUrl);
+    expect(status.isCustomRelay).toBe(false);
     expect(typeof status.roomId).toBe("string");
 
     const remote = await app.inject({
@@ -170,11 +172,31 @@ describe("relay desktop-loopback routes", () => {
     expect(res.payload).not.toContain("devicePubJwk");
   });
 
-  it("pairing without a configured relay URL fails honestly", async () => {
+  it("pairs using the built-in default relay and resets custom overrides", async () => {
     harness = await makeHarness();
-    const res = await harness.app.inject({ method: "POST", url: "/api/relay/pair", payload: {} });
-    expect(res.statusCode).toBe(400);
-    expect(String((res.json() as { error: string }).error)).toContain("relay URL");
+    const pairDefault = await harness.app.inject({ method: "POST", url: "/api/relay/pair", payload: {} });
+    expect(pairDefault.statusCode).toBe(200);
+    const defaultBody = pairDefault.json() as { link: string; roomId: string };
+    const parsedDefault = parsePairingLink(defaultBody.link);
+    expect(parsedDefault.relay).toContain(`/room/${defaultBody.roomId}`);
+
+    const custom = await harness.app.inject({
+      method: "PATCH",
+      url: "/api/relay/config",
+      payload: { relayUrl: "wss://custom.example.com/room" },
+    });
+    expect(custom.statusCode).toBe(200);
+    expect((custom.json() as { isCustomRelay: boolean; relayUrl: string }).isCustomRelay).toBe(true);
+
+    const reset = await harness.app.inject({
+      method: "PATCH",
+      url: "/api/relay/config",
+      payload: { relayUrl: null },
+    });
+    expect(reset.statusCode).toBe(200);
+    const resetBody = reset.json() as { isCustomRelay: boolean; relayUrl: string; defaultRelayUrl: string };
+    expect(resetBody.isCustomRelay).toBe(false);
+    expect(resetBody.relayUrl).toBe(resetBody.defaultRelayUrl);
   });
 
   it("lists public device metadata only and revokes with epoch bump", async () => {

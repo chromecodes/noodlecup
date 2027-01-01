@@ -12,7 +12,7 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Repositories } from "@noodlecup/db";
-import { assertSecureRelayUrl } from "@noodlecup/relay-protocol";
+import { DEFAULT_RELAY_URL, assertSecureRelayUrl } from "@noodlecup/relay-protocol";
 import { z } from "zod";
 import { auditLog } from "../security/audit.js";
 import type { MobileAuthService, MobileRequestLike } from "./mobile-auth.js";
@@ -85,7 +85,9 @@ export function registerRelayRoutes(app: FastifyInstance, deps: RelayRoutesDeps)
       });
       return {
         enabled: updated.enabled,
-        relayUrl: updated.relayUrl,
+        relayUrl: updated.relayUrl ?? DEFAULT_RELAY_URL,
+        defaultRelayUrl: DEFAULT_RELAY_URL,
+        isCustomRelay: updated.relayUrl !== null,
         roomId: updated.roomId,
         epoch: updated.epoch,
         updatedAt: updated.updatedAt,

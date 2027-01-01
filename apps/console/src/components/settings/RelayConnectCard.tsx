@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, QrCode, RefreshCw, Shield, Smartphone, Trash2 } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, QrCode, RefreshCw, Shield, Smartphone, Trash2 } from "lucide-react";
 import { api, type RelayDeviceView, type RelayPairingView, type RelayStatusView } from "../../api.js";
 import { formatRelativeSeen } from "../../lib/mobile.js";
 import { CopyButton } from "../CopyButton.js";
@@ -56,8 +56,9 @@ export function RelayConnectCard() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [relayUrlInput, setRelayUrlInput] = useState("");
   const [urlDirty, setUrlDirty] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [deviceLabel, setDeviceLabel] = useState("");
-  const [busy, setBusy] = useState<"save" | "toggle" | "pair" | "revoke" | null>(null);
+  const [busy, setBusy] = useState<"save" | "reset" | "toggle" | "pair" | "revoke" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pairing, setPairing] = useState<RelayPairingView | null>(null);
   const [disableDialogOpen, setDisableDialogOpen] = useState(false);
@@ -74,7 +75,7 @@ export function RelayConnectCard() {
       setDevices(nextDevices);
       if (!urlSeededRef.current) {
         urlSeededRef.current = true;
-        setRelayUrlInput(nextStatus.relayUrl ?? "");
+        setRelayUrlInput(nextStatus.isCustomRelay ? nextStatus.relayUrl : "");
       }
     } catch (err: unknown) {
       if (!quiet) setLoadError(err instanceof Error ? err.message : String(err));
@@ -99,6 +100,7 @@ export function RelayConnectCard() {
   const badge = status ? stateBadge(status.state) : null;
   const enabled = status?.enabled ?? false;
   const configuredUrl = status?.relayUrl ?? null;
+  const isCustomRelay = status?.isCustomRelay ?? false;
   const pairingExpired = pairing ? pairing.expiresAt <= nowMs : false;
 
   const handleSaveUrl = async () => {
@@ -120,28 +122,30 @@ export function RelayConnectCard() {
     }
   };
 
+  const handleResetUrl = async () => {
+    setBusy("reset");
+    setActionError(null);
+    try {
+      await api.patchRelayConfig({ relayUrl: null });
+      setRelayUrlInput("");
+      setUrlDirty(false);
+      await load(true);
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : "Failed to reset relay URL");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const handleToggle = async (next: boolean) => {
     if (!next) {
       setDisableDialogOpen(true);
       return;
     }
-    const trimmed = relayUrlInput.trim();
-    if (!configuredUrl && !trimmed) {
-      setActionError("Enter and save a relay URL before enabling the E2EE relay.");
-      return;
-    }
-    if (trimmed && !relayUrlInputValid(trimmed)) {
-      setActionError("Enter a wss:// relay URL (ws:// is allowed only on loopback).");
-      return;
-    }
     setBusy("toggle");
     setActionError(null);
     try {
-      await api.patchRelayConfig({
-        enabled: true,
-        ...(trimmed && trimmed !== configuredUrl ? { relayUrl: trimmed } : {}),
-      });
-      setUrlDirty(false);
+      await api.patchRelayConfig({ enabled: true });
       await load(true);
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : "Failed to enable relay");
@@ -244,31 +248,71 @@ export function RelayConnectCard() {
         </Button>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
-        <SettingsField
-          label="Relay URL"
-          htmlFor="nc-relay-url"
-          hint="wss://… in production; ws://127.0.0.1… only for local development."
-        >
-          <Input
-            id="nc-relay-url"
-            value={relayUrlInput}
-            onChange={(e) => {
-              setRelayUrlInput(e.target.value);
-              setUrlDirty(true);
-            }}
-            placeholder="wss://relay.example.com/room"
-            className="w-full font-mono text-xs"
-          />
-        </SettingsField>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy !== null || (!urlDirty && relayUrlInput.trim() === (configuredUrl ?? ""))}
-          onClick={() => void handleSaveUrl()}
-        >
-          {busy === "save" ? "Saving…" : "Save URL"}
-        </Button>
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] text-[var(--muted-foreground)]">
+            {isCustomRelay && configuredUrl ? (
+              <>
+                Custom relay: <span className="font-mono">{configuredUrl}</span>
+              </>
+            ) : (
+              "Using built-in zero-knowledge relay (no setup required)."
+            )}
+          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setAdvancedOpen((open) => !open)}
+            aria-expanded={advancedOpen}
+          >
+            {advancedOpen ? (
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            Advanced
+          </Button>
+        </div>
+        {advancedOpen ? (
+          <div className="space-y-3 rounded-md border border-[var(--border)] bg-[var(--canvas)] p-3">
+            <SettingsField
+              label="Custom / Self-hosted relay URL"
+              htmlFor="nc-relay-url"
+              hint="Leave empty to use the built-in relay. wss://… in production; ws://127.0.0.1… only for local dev."
+            >
+              <Input
+                id="nc-relay-url"
+                value={relayUrlInput}
+                onChange={(e) => {
+                  setRelayUrlInput(e.target.value);
+                  setUrlDirty(true);
+                }}
+                placeholder={status?.defaultRelayUrl ?? "wss://relay.example.com/room"}
+                className="w-full font-mono text-xs"
+              />
+            </SettingsField>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy !== null || !relayUrlInput.trim() || (!urlDirty && isCustomRelay)}
+                onClick={() => void handleSaveUrl()}
+              >
+                {busy === "save" ? "Saving…" : "Save custom URL"}
+              </Button>
+              {isCustomRelay ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy !== null}
+                  onClick={() => void handleResetUrl()}
+                >
+                  {busy === "reset" ? "Resetting…" : "Reset to default"}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <Alert variant="info">
@@ -294,19 +338,13 @@ export function RelayConnectCard() {
           <Button
             variant="default"
             size="sm"
-            disabled={busy !== null || !configuredUrl}
+            disabled={busy !== null || !status}
             onClick={() => void handleGeneratePairing()}
-            title={configuredUrl ? undefined : "Save a relay URL first"}
           >
             <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
             {busy === "pair" ? "Generating…" : pairing ? "Regenerate Pairing QR" : "Generate Pairing QR"}
           </Button>
         </div>
-        {!configuredUrl ? (
-          <p className="text-[11px] text-[var(--muted-foreground)]">
-            Save a relay URL above to enable pairing.
-          </p>
-        ) : null}
 
         {pairing ? (
           <div className="flex flex-col items-start gap-5 sm:flex-row sm:items-center">

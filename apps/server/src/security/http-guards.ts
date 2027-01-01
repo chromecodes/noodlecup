@@ -396,6 +396,13 @@ export class SlidingWindowRateLimiter {
     this.hits.clear();
   }
 
+  /** Clear only buckets whose key starts with `prefix` (e.g. `relay-handshake:`). */
+  resetPrefix(prefix: string): void {
+    for (const key of this.hits.keys()) {
+      if (key.startsWith(prefix)) this.hits.delete(key);
+    }
+  }
+
   size(): number {
     return this.hits.size;
   }

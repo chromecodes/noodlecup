@@ -225,7 +225,9 @@ export type RelayConnectionState =
 
 export interface RelayStatusView {
   enabled: boolean;
-  relayUrl: string | null;
+  relayUrl: string;
+  defaultRelayUrl: string;
+  isCustomRelay: boolean;
   roomId: string;
   epoch: number;
   state: RelayConnectionState;
@@ -237,7 +239,9 @@ export interface RelayStatusView {
 
 export interface RelayConfigView {
   enabled: boolean;
-  relayUrl: string | null;
+  relayUrl: string;
+  defaultRelayUrl: string;
+  isCustomRelay: boolean;
   roomId: string;
   epoch: number;
   updatedAt: number;

@@ -202,6 +202,19 @@ describe("WsTicketStore & PairFailureGuard", () => {
     guard.reset("10.0.0.3");
     expect(guard.checkLocked("10.0.0.3").locked).toBe(false);
   });
+
+  it("clearAll wipes every lockout entry (fresh relay QR clears stale device lockouts)", () => {
+    const guard = new PairFailureGuard({ maxFailures: 2, windowMs: 10_000, lockoutMs: 10_000, now: () => 1_000 });
+    guard.recordFailure("device-a");
+    guard.recordFailure("device-a");
+    guard.recordFailure("device-b");
+    guard.recordFailure("device-b");
+    expect(guard.checkLocked("device-a").locked).toBe(true);
+    expect(guard.checkLocked("device-b").locked).toBe(true);
+    guard.clearAll();
+    expect(guard.checkLocked("device-a").locked).toBe(false);
+    expect(guard.checkLocked("device-b").locked).toBe(false);
+  });
 });
 
 describe("MobileAuthService", () => {

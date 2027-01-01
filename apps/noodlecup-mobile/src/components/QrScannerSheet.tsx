@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import jsQR from "jsqr";
-import { Button, EmptyState } from "./ui/primitives.js";
+import { Image as ImageIcon, X } from "lucide-react";
+import { Button, EmptyState, IconButton } from "./ui/primitives.js";
 
 interface BarcodeDetectorLike { detect(source: CanvasImageSource): Promise<Array<{ rawValue?: string }>> }
 
@@ -15,6 +16,7 @@ function createNativeDetector(): BarcodeDetectorLike | null {
  * first render (before getUserMedia resolves) to avoid the mount race the
  * console scanner hit. Detection: native BarcodeDetector when available,
  * else jsQR on canvas frames; photo-file fallback via capture input.
+ * (Detection/cleanup logic is intentionally untouched by the UI rework.)
  */
 export function QrScannerSheet({ open, onClose, onText }: { open: boolean; onClose: () => void; onText: (text: string) => void }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -86,23 +88,58 @@ export function QrScannerSheet({ open, onClose, onText }: { open: boolean; onClo
   }, [open]);
 
   if (!open) return null;
+
+  const corner = (pos: React.CSSProperties): React.CSSProperties => ({
+    position: "absolute", width: 30, height: 30, borderColor: "var(--primary)", borderStyle: "solid", borderWidth: 0, ...pos,
+  });
+
   return (
-    <div style={{ position: "fixed", inset: 0, zIndex: 70, background: "var(--canvas)", display: "flex", flexDirection: "column", padding: 16, paddingTop: "calc(16px + env(safe-area-inset-top))" }} role="dialog" aria-modal="true" aria-label="Scan pairing QR">
+    <div
+      className="nc-scrim-in"
+      style={{
+        position: "fixed", inset: 0, zIndex: 70, background: "var(--canvas)", display: "flex", flexDirection: "column",
+        padding: 16, paddingTop: "calc(14px + env(safe-area-inset-top))", paddingBottom: "calc(16px + env(safe-area-inset-bottom))",
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Scan pairing QR"
+    >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <div style={{ fontSize: 18, fontWeight: 700 }}>Scan pairing QR</div>
-        <Button variant="ghost" onClick={onClose}>Cancel</Button>
+        <div style={{ fontSize: 17, fontWeight: 700 }}>Scan pairing QR</div>
+        <IconButton label="Close scanner" onClick={onClose}><X size={20} aria-hidden /></IconButton>
       </div>
+
       {/* video stays mounted for the whole sheet lifetime (mount-race guard) */}
-      <video ref={videoRef} playsInline muted style={{ width: "100%", maxHeight: "52dvh", borderRadius: 14, border: "1px solid var(--border-strong)", marginTop: 14, background: "var(--surface-recessed)" }} />
-      <canvas ref={canvasRef} style={{ display: "none" }} />
-      {error ? <EmptyState title="Camera unavailable" body={error} /> : null}
-      <p style={{ color: "var(--muted-foreground)", fontSize: 13 }}>
-        Point at the QR in desktop Settings → Mobile Connect ({usingJsqr ? "photo/JS decoder" : "native detector"}).
-      </p>
-      <label style={{ display: "block", marginTop: 8 }}>
-        <span style={{ fontSize: 14, fontWeight: 600 }}>Or choose a QR photo</span>
+      <div
+        style={{
+          position: "relative", width: "min(100%, 340px)", aspectRatio: "1 / 1", margin: "18px auto",
+          borderRadius: 20, overflow: "hidden", background: "var(--surface-recessed)", border: "1px solid var(--border-strong)",
+        }}
+      >
+        <video ref={videoRef} playsInline muted style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />
+        <canvas ref={canvasRef} style={{ display: "none" }} />
+        {/* viewfinder reticle */}
+        <span aria-hidden style={corner({ top: 12, left: 12, borderTopWidth: 2.5, borderLeftWidth: 2.5, borderTopLeftRadius: 10 })} />
+        <span aria-hidden style={corner({ top: 12, right: 12, borderTopWidth: 2.5, borderRightWidth: 2.5, borderTopRightRadius: 10 })} />
+        <span aria-hidden style={corner({ bottom: 12, left: 12, borderBottomWidth: 2.5, borderLeftWidth: 2.5, borderBottomLeftRadius: 10 })} />
+        <span aria-hidden style={corner({ bottom: 12, right: 12, borderBottomWidth: 2.5, borderRightWidth: 2.5, borderBottomRightRadius: 10 })} />
+        {!error ? <span aria-hidden className="nc-scanline" /> : null}
+      </div>
+
+      {error ? (
+        <EmptyState title="Camera unavailable" body={error} />
+      ) : (
+        <p style={{ color: "var(--muted-foreground)", fontSize: 13, textAlign: "center", margin: "2px 8px" }}>
+          Point at the QR in desktop Settings → Mobile Connect ({usingJsqr ? "photo/JS decoder" : "native detector"}).
+        </p>
+      )}
+
+      <div style={{ flex: 1 }} />
+
+      <label style={{ display: "block" }}>
         <input
-          type="file" accept="image/*" capture="environment" style={{ display: "block", marginTop: 8 }}
+          type="file" accept="image/*" capture="environment"
+          style={{ position: "absolute", width: 1, height: 1, opacity: 0, overflow: "hidden" }}
           onChange={async (e) => {
             const file = e.target.files?.[0];
             if (!file) return;
@@ -119,7 +156,18 @@ export function QrScannerSheet({ open, onClose, onText }: { open: boolean; onClo
             } catch { setError("Could not read that photo. Try again or paste the link."); }
           }}
         />
+        <span
+          className="nc-touch nc-press"
+          style={{
+            width: "100%", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8,
+            borderRadius: 12, padding: "12px 16px", fontSize: 15, fontWeight: 600, cursor: "pointer",
+            background: "var(--surface-raised)", color: "var(--foreground)", border: "1px solid var(--border-strong)",
+          }}
+        >
+          <ImageIcon size={17} aria-hidden /> Or choose a QR photo
+        </span>
       </label>
+      <Button variant="ghost" style={{ width: "100%", marginTop: 8 }} onClick={onClose}>Cancel</Button>
     </div>
   );
 }

@@ -28,7 +28,10 @@ import {
   type HandshakeResp,
 } from "@noodlecup/relay-protocol";
 import type { SecretStore } from "../secrets/store.js";
+import { SlidingWindowRateLimiter } from "../security/http-guards.js";
+import { PairFailureGuard } from "./mobile-auth.js";
 import {
+  RELAY_HANDSHAKE_RATE_LIMIT,
   RelayBridge,
   isRelayRpcAllowed,
   type RelayInjectApp,
@@ -104,11 +107,19 @@ class FakePhone {
   deviceId = generateDeviceId();
   session: E2eeSession | null = null;
   handshakeError: string | null = null;
+  readonly hostErrors: Array<{ code: string; message?: string }> = [];
   readonly events: Array<Record<string, unknown>> = [];
   private readonly rpcWaiters = new Map<string, (r: PhoneRpcResult) => void>();
   private outerSeq = 0;
   private clientEph: Awaited<ReturnType<typeof generateEphemeralEcdhKeyPair>> | null = null;
   private clientNonce: Uint8Array | null = null;
+  private pendingConfirm: {
+    roomId: string;
+    epoch: number;
+    deviceId: string;
+    sig: string;
+    confirm: string;
+  } | null = null;
   private readonly relay: FakeRelay;
 
   constructor(
@@ -118,6 +129,8 @@ class FakePhone {
       pairCode?: string;
       identity?: Awaited<ReturnType<typeof generateIdentityKeyPair>>;
       deviceId?: string;
+      autoConfirm?: boolean;
+      tamperConfirm?: boolean;
     },
   ) {
     this.relay = relay;
@@ -187,6 +200,14 @@ class FakePhone {
     } catch {
       probe = null;
     }
+    if (probe?.type === "error") {
+      this.hostErrors.push({
+        code: String(probe.code ?? ""),
+        ...(typeof probe.message === "string" ? { message: probe.message } : {}),
+      });
+      this.session = null;
+      return;
+    }
     if (probe?.type === "handshake-resp") {
       await this.handleResp(probe as unknown as HandshakeResp);
       return;
@@ -243,16 +264,34 @@ class FakePhone {
     const sig = await signBytes(identity.privateKey, transcript);
     const confirm = await computeKeyConfirmation(keys.confirm, transcriptHash, "client");
     this.session = new E2eeSession({ role: "client", epoch: resp.epoch, keys });
+    this.pendingConfirm = {
+      roomId: resp.roomId,
+      epoch: resp.epoch,
+      deviceId: this.deviceId,
+      sig: bytesToBase64Url(sig),
+      confirm,
+    };
+    if (this.opts.autoConfirm === false) return;
+    this.sendStoredConfirm();
+  }
+
+  hasStoredConfirm(): boolean {
+    return this.pendingConfirm !== null;
+  }
+
+  sendStoredConfirm(overrides: { tamperSig?: boolean; tamperConfirm?: boolean } = {}): void {
+    const pending = this.pendingConfirm;
+    if (!pending) throw new Error("phone has no stored handshake-confirm");
     this.sendPayload(
       JSON.stringify({
         type: "handshake-confirm",
         v: 1,
         suite: "p256-hkdf-sha256-aes256gcm",
-        roomId: resp.roomId,
-        epoch: resp.epoch,
-        deviceId: this.deviceId,
-        sig: bytesToBase64Url(sig),
-        confirm,
+        roomId: pending.roomId,
+        epoch: pending.epoch,
+        deviceId: pending.deviceId,
+        sig: overrides.tamperSig || this.opts.tamperConfirm ? "AAAA" : pending.sig,
+        confirm: overrides.tamperConfirm || this.opts.tamperConfirm ? "AAAA" : pending.confirm,
       }),
     );
   }
@@ -304,15 +343,24 @@ function memorySecretStore(): SecretStore & { values: Map<string, string> } {
   };
 }
 
+interface HarnessOptions {
+  now?: () => number;
+  rateLimiter?: SlidingWindowRateLimiter;
+  failureGuard?: PairFailureGuard;
+}
+
 interface Harness {
   bridge: RelayBridge;
   relay: FakeRelay;
   secretStore: ReturnType<typeof memorySecretStore>;
   app: RelayInjectApp & { close: () => Promise<void> };
   events: Array<{ seq: number; threadId: string; type: string; payloadJson: string }>;
+  now: () => number;
+  rateLimiter: SlidingWindowRateLimiter;
+  failureGuard: PairFailureGuard;
 }
 
-async function makeHarness(): Promise<Harness> {
+async function makeHarness(options: HarnessOptions = {}): Promise<Harness> {
   const fastify = Fastify();
   fastify.get("/api/profiles", async () => [{ id: "p1", name: "canary-profile" }]);
   fastify.get("/api/threads/:id/subagents", async (req) => ({
@@ -332,6 +380,9 @@ async function makeHarness(): Promise<Harness> {
   const relay = new FakeRelay();
   const secretStore = memorySecretStore();
   const db = openDb(":memory:");
+  const now = options.now ?? Date.now;
+  const rateLimiter = options.rateLimiter ?? new SlidingWindowRateLimiter();
+  const failureGuard = options.failureGuard ?? new PairFailureGuard({ now });
   const bridge = new RelayBridge({
     db,
     secretStore,
@@ -346,7 +397,10 @@ async function makeHarness(): Promise<Harness> {
       queueMicrotask(() => t.emitOpen());
       return t;
     },
+    now,
     random: () => 0,
+    rateLimiter,
+    failureGuard,
   });
   await bridge.patchConfig({ enabled: true, relayUrl: "ws://127.0.0.1:4319/relay" });
   await bridge.start();
@@ -356,6 +410,9 @@ async function makeHarness(): Promise<Harness> {
     secretStore,
     app: fastify as never,
     events,
+    now,
+    rateLimiter,
+    failureGuard,
   };
 }
 
@@ -395,7 +452,7 @@ describe("relay bridge E2EE flow", () => {
       pinnedHostPubB64: parsed.hostPub,
       pairCode: parsed.pairCode,
     });
-    await phone.connect(parsed.room, 0);
+    await phone.connect(parsed.room, parsed.epoch);
     await vi.waitFor(() => expect(phone.session).not.toBeNull(), { timeout: 3000, interval: 10 });
     await vi.waitFor(() => expect(bridge.getStatus().activeSessionCount).toBe(1), {
       timeout: 3000,
@@ -479,6 +536,7 @@ describe("relay bridge E2EE flow", () => {
     await reconnected.connect(parsed.room, outcome.epoch);
     await new Promise((r) => setTimeout(r, 150));
     expect(reconnected.session).toBeNull();
+    expect(reconnected.hostErrors.map((e) => e.code)).toContain("revoked");
     expect(bridge.getStatus().activeSessionCount).toBe(0);
   });
 
@@ -492,7 +550,7 @@ describe("relay bridge E2EE flow", () => {
       pinnedHostPubB64: parsed.hostPub,
       pairCode: parsed.pairCode,
     });
-    await phone.connect(parsed.room, 0);
+    await phone.connect(parsed.room, parsed.epoch);
     await vi.waitFor(() => expect(bridge.getStatus().activeSessionCount).toBe(1), {
       timeout: 3000,
       interval: 10,
@@ -523,7 +581,7 @@ describe("relay bridge E2EE flow", () => {
       pinnedHostPubB64: parsed.hostPub,
       pairCode: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     });
-    await impostor.connect(parsed.room, 0);
+    await impostor.connect(parsed.room, parsed.epoch);
     await vi.waitFor(() => expect(impostor.handshakeError).not.toBeNull(), {
       timeout: 3000,
       interval: 10,
@@ -531,5 +589,296 @@ describe("relay bridge E2EE flow", () => {
     expect(impostor.session).toBeNull();
     expect(bridge.getStatus().activeSessionCount).toBe(0);
     expect(bridge.repo.getDevice(impostor.deviceId)).toBeNull();
+  });
+
+  it("pairing link carries config epoch and fresh QR clears poisoned guards and pending handshake", async () => {
+    let clock = 100_000;
+    const now = () => clock;
+    const rateLimiter = new SlidingWindowRateLimiter();
+    const failureGuard = new PairFailureGuard({
+      maxFailures: 2, windowMs: 60_000, lockoutMs: 60_000, now,
+    });
+    harness = await makeHarness({ now, rateLimiter, failureGuard });
+    const { bridge, relay } = harness;
+    const epoch = bridge.repo.bumpEpoch(now());
+    expect(epoch).toBe(1);
+
+    const first = await bridge.createPairing("First");
+    const parsedFirst = parsePairingLink(first.link);
+    expect(parsedFirst.epoch).toBe(1);
+    const phone = new FakePhone(relay, {
+      pinnedHostPubB64: parsedFirst.hostPub,
+      pairCode: parsedFirst.pairCode,
+      autoConfirm: false,
+    });
+    await phone.connect(parsedFirst.room, parsedFirst.epoch);
+    await vi.waitFor(() => expect(phone.hasStoredConfirm()).toBe(true), {
+      timeout: 3000, interval: 10,
+    });
+    const deviceId = phone.deviceId;
+
+    // Poison host lockout + handshake limiter and leave an unrelated bucket hit.
+    failureGuard.recordFailure(deviceId);
+    failureGuard.recordFailure(deviceId);
+    expect(failureGuard.checkLocked(deviceId).locked).toBe(true);
+    // The initial handshake already consumed one slot; start from a known empty bucket.
+    rateLimiter.resetPrefix(`relay-handshake:${deviceId}`);
+    for (let i = 0; i < RELAY_HANDSHAKE_RATE_LIMIT.limit; i += 1) {
+      expect(rateLimiter.consume(
+        `relay-handshake:${deviceId}`, RELAY_HANDSHAKE_RATE_LIMIT, now(),
+      ).allowed).toBe(true);
+    }
+    expect(rateLimiter.consume(
+      `relay-handshake:${deviceId}`, RELAY_HANDSHAKE_RATE_LIMIT, now(),
+    ).allowed).toBe(false);
+    expect(rateLimiter.consume(
+      "mobile-pair:203.0.113.7", { limit: 1, windowMs: 60_000 }, now(),
+    ).allowed).toBe(true);
+
+    const fresh = await bridge.createPairing("Fresh");
+    const parsedFresh = parsePairingLink(fresh.link);
+    expect(parsedFresh.epoch).toBe(1);
+    expect(new URL(fresh.link).searchParams.get("epoch")).toBe("1");
+    expect(failureGuard.checkLocked(deviceId).locked).toBe(false);
+    expect(rateLimiter.consume(
+      `relay-handshake:${deviceId}`, RELAY_HANDSHAKE_RATE_LIMIT, now(),
+    ).allowed).toBe(true);
+    expect(rateLimiter.consume(
+      "mobile-pair:203.0.113.7", { limit: 1, windowMs: 60_000 }, now(),
+    ).allowed).toBe(false);
+
+    // Stale confirm from the previous QR cannot complete a cleared pending handshake.
+    phone.sendStoredConfirm();
+    await vi.waitFor(() => expect(phone.hostErrors.map((e) => e.code)).toContain("handshake_rejected"), {
+      timeout: 3000, interval: 10,
+    });
+    expect(bridge.getStatus().activeSessionCount).toBe(0);
+    expect(bridge.repo.getDevice(deviceId)).toBeNull();
+
+    // The same device pairs cleanly with the fresh QR despite the poisoned state.
+    const freshPhone = new FakePhone(relay, {
+      pinnedHostPubB64: parsedFresh.hostPub,
+      pairCode: parsedFresh.pairCode,
+      identity: await phone.identityPromise,
+      deviceId,
+    });
+    await freshPhone.connect(parsedFresh.room, parsedFresh.epoch);
+    await vi.waitFor(() => expect(bridge.getStatus().activeSessionCount).toBe(1), {
+      timeout: 3000, interval: 10,
+    });
+    expect(bridge.repo.getDevice(deviceId)?.revokedAt).toBeNull();
+  });
+
+  it("revoked same-device re-pairs with a fresh QR at the new epoch and clears revokedAt", async () => {
+    harness = await makeHarness();
+    const { bridge, relay } = harness;
+    const first = await bridge.createPairing("Phone");
+    const parsed = parsePairingLink(first.link);
+    const phone = new FakePhone(relay, {
+      pinnedHostPubB64: parsed.hostPub,
+      pairCode: parsed.pairCode,
+    });
+    await phone.connect(parsed.room, parsed.epoch);
+    await vi.waitFor(() => expect(bridge.getStatus().activeSessionCount).toBe(1), {
+      timeout: 3000, interval: 10,
+    });
+    const deviceId = phone.deviceId;
+    const profile = await phone.rpc("GET", "/api/profiles");
+    expect(profile.status).toBe(200);
+
+    const revoked = bridge.revokeDevice(deviceId);
+    expect(revoked.revoked).toBe(true);
+    expect(revoked.epoch).toBe(1);
+    expect(bridge.repo.getDevice(deviceId)?.revokedAt).not.toBeNull();
+
+    // Pinned reconnect without a fresh QR receives a static cleartext revoked error.
+    const oldPhone = new FakePhone(relay, {
+      pinnedHostPubB64: parsed.hostPub,
+      identity: await phone.identityPromise,
+      deviceId,
+    });
+    await oldPhone.connect(parsed.room, revoked.epoch);
+    await vi.waitFor(() => expect(oldPhone.hostErrors.map((e) => e.code)).toContain("revoked"), {
+      timeout: 3000, interval: 10,
+    });
+    expect(oldPhone.session).toBeNull();
+    expect(bridge.getStatus().activeSessionCount).toBe(0);
+
+    const fresh = await bridge.createPairing("Phone again");
+    const parsedFresh = parsePairingLink(fresh.link);
+    expect(parsedFresh.epoch).toBe(1);
+    const repaired = new FakePhone(relay, {
+      pinnedHostPubB64: parsedFresh.hostPub,
+      pairCode: parsedFresh.pairCode,
+      identity: await phone.identityPromise,
+      deviceId,
+    });
+    await repaired.connect(parsedFresh.room, parsedFresh.epoch);
+    await vi.waitFor(() => expect(bridge.getStatus().activeSessionCount).toBe(1), {
+      timeout: 3000, interval: 10,
+    });
+    const row = bridge.repo.getDevice(deviceId);
+    expect(row).not.toBeNull();
+    expect(row!.revokedAt).toBeNull();
+    expect(row!.epoch).toBe(1);
+    const rpc = await repaired.rpc("GET", "/api/profiles");
+    expect(rpc.status).toBe(200);
+  });
+
+  it("stale epoch handshake gets static epoch_mismatch without poisoning the failure guard", async () => {
+    const clock = 500_000;
+    const now = () => clock;
+    const failureGuard = new PairFailureGuard({
+      maxFailures: 1, windowMs: 60_000, lockoutMs: 60_000, now,
+    });
+    harness = await makeHarness({ now, failureGuard });
+    const { bridge, relay } = harness;
+    const pairing = await bridge.createPairing("Phone");
+    const parsed = parsePairingLink(pairing.link);
+    expect(bridge.repo.bumpEpoch(now())).toBe(1);
+
+    const stalePhone = new FakePhone(relay, {
+      pinnedHostPubB64: parsed.hostPub,
+      pairCode: parsed.pairCode,
+    });
+    await stalePhone.connect(parsed.room, 0);
+    await vi.waitFor(() => expect(stalePhone.hostErrors.map((e) => e.code)).toContain("epoch_mismatch"), {
+      timeout: 3000, interval: 10,
+    });
+    expect(failureGuard.checkLocked(stalePhone.deviceId).locked).toBe(false);
+    expect(bridge.getStatus().activeSessionCount).toBe(0);
+
+    const goodPhone = new FakePhone(relay, {
+      pinnedHostPubB64: parsed.hostPub,
+      pairCode: parsed.pairCode,
+      identity: await stalePhone.identityPromise,
+      deviceId: stalePhone.deviceId,
+    });
+    await goodPhone.connect(parsed.room, 1);
+    await vi.waitFor(() => expect(bridge.getStatus().activeSessionCount).toBe(1), {
+      timeout: 3000, interval: 10,
+    });
+  });
+
+  it("host replies static rate_limited when the relay handshake limiter is exhausted", async () => {
+    const clock = 700_000;
+    const now = () => clock;
+    const rateLimiter = new SlidingWindowRateLimiter();
+    harness = await makeHarness({ now, rateLimiter });
+    const { bridge, relay } = harness;
+    const pairing = await bridge.createPairing("Phone");
+    const parsed = parsePairingLink(pairing.link);
+    const phone = new FakePhone(relay, {
+      pinnedHostPubB64: parsed.hostPub,
+      pairCode: parsed.pairCode,
+    });
+    for (let i = 0; i < RELAY_HANDSHAKE_RATE_LIMIT.limit; i += 1) {
+      rateLimiter.consume(`relay-handshake:${phone.deviceId}`, RELAY_HANDSHAKE_RATE_LIMIT, now());
+    }
+    await phone.connect(parsed.room, parsed.epoch);
+    await vi.waitFor(() => expect(phone.hostErrors.map((e) => e.code)).toContain("rate_limited"), {
+      timeout: 3000, interval: 10,
+    });
+    expect(bridge.getStatus().activeSessionCount).toBe(0);
+  });
+
+  it("host replies static pairing_locked when the failure guard is locked", async () => {
+    const clock = 800_000;
+    const now = () => clock;
+    const failureGuard = new PairFailureGuard({
+      maxFailures: 1, windowMs: 60_000, lockoutMs: 60_000, now,
+    });
+    harness = await makeHarness({ now, failureGuard });
+    const { bridge, relay } = harness;
+    const pairing = await bridge.createPairing("Phone");
+    const parsed = parsePairingLink(pairing.link);
+    const phone = new FakePhone(relay, {
+      pinnedHostPubB64: parsed.hostPub,
+      pairCode: parsed.pairCode,
+    });
+    failureGuard.recordFailure(phone.deviceId);
+    expect(failureGuard.checkLocked(phone.deviceId).locked).toBe(true);
+    await phone.connect(parsed.room, parsed.epoch);
+    await vi.waitFor(() => expect(phone.hostErrors.map((e) => e.code)).toContain("pairing_locked"), {
+      timeout: 3000, interval: 10,
+    });
+    expect(bridge.getStatus().activeSessionCount).toBe(0);
+  });
+
+  it("host replies static pairing_rejected when no pairing is pending", async () => {
+    harness = await makeHarness();
+    const { bridge, relay } = harness;
+    const hostPub = await bridge.getHostPublicKeyB64();
+    const status = bridge.getStatus();
+    const phone = new FakePhone(relay, { pinnedHostPubB64: hostPub });
+    await phone.connect(status.roomId, status.epoch);
+    await vi.waitFor(() => expect(phone.hostErrors.map((e) => e.code)).toContain("pairing_rejected"), {
+      timeout: 3000, interval: 10,
+    });
+    expect(bridge.getStatus().activeSessionCount).toBe(0);
+  });
+
+  it("host replies static handshake_rejected when confirm verification fails", async () => {
+    harness = await makeHarness();
+    const { bridge, relay } = harness;
+    const pairing = await bridge.createPairing("Phone");
+    const parsed = parsePairingLink(pairing.link);
+    const phone = new FakePhone(relay, {
+      pinnedHostPubB64: parsed.hostPub,
+      pairCode: parsed.pairCode,
+      tamperConfirm: true,
+    });
+    await phone.connect(parsed.room, parsed.epoch);
+    await vi.waitFor(() => expect(phone.hostErrors.map((e) => e.code)).toContain("handshake_rejected"), {
+      timeout: 3000, interval: 10,
+    });
+    expect(bridge.getStatus().activeSessionCount).toBe(0);
+    expect(bridge.repo.getDevice(phone.deviceId)).toBeNull();
+  });
+
+  it("host replies static pairing_rejected when the pairing token is expired at confirm", async () => {
+    let clock = 1_000_000;
+    const now = () => clock;
+    harness = await makeHarness({ now });
+    const { bridge, relay } = harness;
+    const pairing = await bridge.createPairing("Phone");
+    const parsed = parsePairingLink(pairing.link);
+    const phone = new FakePhone(relay, {
+      pinnedHostPubB64: parsed.hostPub,
+      pairCode: parsed.pairCode,
+      autoConfirm: false,
+    });
+    await phone.connect(parsed.room, parsed.epoch);
+    await vi.waitFor(() => expect(phone.hasStoredConfirm()).toBe(true), {
+      timeout: 3000, interval: 10,
+    });
+    clock = pairing.expiresAt + 1;
+    phone.sendStoredConfirm();
+    await vi.waitFor(() => expect(phone.hostErrors.map((e) => e.code)).toContain("pairing_rejected"), {
+      timeout: 3000, interval: 10,
+    });
+    expect(bridge.getStatus().activeSessionCount).toBe(0);
+    expect(bridge.repo.getDevice(phone.deviceId)).toBeNull();
+  });
+
+  it("records bounded static lastError for outer relay errors without reflecting message text", async () => {
+    harness = await makeHarness();
+    const { bridge } = harness;
+    const canary = `CANARY-${"x".repeat(400)}`;
+    await bridge.handleRawMessage(JSON.stringify({
+      type: "error", code: "epoch_mismatch", message: canary,
+    }));
+    const first = bridge.getStatus().lastError;
+    expect(first).toBeTruthy();
+    expect(first).not.toContain("CANARY");
+    expect(first!.length).toBeLessThanOrEqual(256);
+
+    await bridge.handleRawMessage(JSON.stringify({
+      type: "error", code: "some_unknown_code", message: "ANOTHER-CANARY-MESSAGE",
+    }));
+    const second = bridge.getStatus().lastError;
+    expect(second).toBeTruthy();
+    expect(second).not.toContain("ANOTHER-CANARY");
+    expect(second!.length).toBeLessThanOrEqual(256);
   });
 });

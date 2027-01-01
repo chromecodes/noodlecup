@@ -27,6 +27,9 @@ export const RELAY_PROTOCOL_VERSION = 1;
 export const RELAY_CRYPTO_SUITE = "p256-hkdf-sha256-aes256gcm";
 export type RelayCryptoSuite = typeof RELAY_CRYPTO_SUITE;
 
+/** Built-in zero-knowledge Cloudflare Workers relay (users may override). */
+export const DEFAULT_RELAY_URL = "wss://noodlecup-relay.noodlecup-relay.workers.dev/room";
+
 export const RELAY_ROLE_VALUES = ["host", "client"] as const;
 export const RelayRoleSchema = z.enum(RELAY_ROLE_VALUES);
 export type RelayRole = z.infer<typeof RelayRoleSchema>;
@@ -309,6 +312,8 @@ export const SECRET_FRAGMENT_KEYS = ["hostPub", "pairCode", "sas"] as const;
 export const PairingLinkPayloadSchema = z.object({
   relay: z.string().min(1).max(2048),
   room: RoomIdSchema,
+  /** Non-secret room epoch carried in the query; legacy links default to 0. */
+  epoch: EpochSchema.default(0),
   hostPub: Base64UrlSchema,
   pairCode: PairCodeSchema,
   sas: SasCodeSchema,
@@ -347,6 +352,20 @@ export function assertSecureRelayUrl(relayUrl: string): URL {
 }
 
 /**
+ * Resolve the concrete WebSocket dial URL for a room. Cloudflare Workers route
+ * `/room/<roomId>` to a per-room Durable Object, so bare `/room` (or `/room/`)
+ * base URLs get `/<encodeURIComponent(roomId)>` appended. Already-scoped URLs
+ * (e.g. `/room/<id>` or `/relay`) are returned unchanged (idempotent).
+ */
+export function resolveRelayRoomUrl(relayUrl: string, roomId: string): string {
+  const url = assertSecureRelayUrl(relayUrl);
+  if (/^\/room\/?$/.test(url.pathname)) {
+    url.pathname = `/room/${encodeURIComponent(roomId)}`;
+  }
+  return url.toString();
+}
+
+/**
  * Parse a `noodlecup-mobile://pair?...#...` link. Secret material is accepted
  * only from the fragment; any pairing secret found in the query string is a
  * hard error (leak hygiene, §2.3).
@@ -376,6 +395,14 @@ export function parsePairingLink(link: string): PairingLinkPayload {
   const room = url.searchParams.get("room");
   if (!relay) throw new PairingLinkError("pairing link is missing the relay parameter");
   if (!room) throw new PairingLinkError("pairing link is missing the room parameter");
+  const epochRaw = url.searchParams.get("epoch");
+  let epoch: number | undefined;
+  if (epochRaw !== null) {
+    if (!/^\d+$/.test(epochRaw)) {
+      throw new PairingLinkError("pairing link epoch must be a non-negative integer");
+    }
+    epoch = Number(epochRaw);
+  }
   if (!url.hash || url.hash.length < 2) {
     throw new PairingLinkError("pairing link is missing the #fragment with secret material");
   }
@@ -387,7 +414,14 @@ export function parsePairingLink(link: string): PairingLinkPayload {
   if (!pairCode) throw new PairingLinkError("fragment is missing pairCode");
   if (!sas) throw new PairingLinkError("fragment is missing sas");
   assertSecureRelayUrl(relay);
-  const parsed = PairingLinkPayloadSchema.safeParse({ relay, room, hostPub, pairCode, sas });
+  const parsed = PairingLinkPayloadSchema.safeParse({
+    relay,
+    room,
+    ...(epoch !== undefined ? { epoch } : {}),
+    hostPub,
+    pairCode,
+    sas,
+  });
   if (!parsed.success) {
     const issue = parsed.error.issues[0]?.message ?? "unknown validation failure";
     throw new PairingLinkError(`pairing payload failed validation: ${issue}`);
@@ -399,7 +433,11 @@ export function parsePairingLink(link: string): PairingLinkPayload {
 export function formatPairingLink(payload: PairingLinkPayload): string {
   const validated = PairingLinkPayloadSchema.parse(payload);
   assertSecureRelayUrl(validated.relay);
-  const query = new URLSearchParams({ relay: validated.relay, room: validated.room });
+  const query = new URLSearchParams({
+    relay: validated.relay,
+    room: validated.room,
+    epoch: String(validated.epoch),
+  });
   const fragment = new URLSearchParams({
     hostPub: validated.hostPub,
     pairCode: validated.pairCode,

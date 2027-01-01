@@ -299,6 +299,18 @@ describe("pure host/origin helpers", () => {
     limiter.reset();
     expect(limiter.size()).toBe(0);
   });
+
+  it("SlidingWindowRateLimiter.resetPrefix only clears matching buckets", () => {
+    const limiter = new SlidingWindowRateLimiter();
+    const rule = { limit: 1, windowMs: 1000 };
+    expect(limiter.consume("relay-handshake:a", rule, 100).allowed).toBe(true);
+    expect(limiter.consume("relay-handshake:b", rule, 100).allowed).toBe(true);
+    expect(limiter.consume("mobile-pair:1.2.3.4", rule, 100).allowed).toBe(true);
+    limiter.resetPrefix("relay-handshake:");
+    expect(limiter.consume("relay-handshake:a", rule, 200).allowed).toBe(true);
+    expect(limiter.consume("relay-handshake:b", rule, 200).allowed).toBe(true);
+    expect(limiter.consume("mobile-pair:1.2.3.4", rule, 200).allowed).toBe(false);
+  });
 });
 
 describe("installHttpGuards Fastify hooks", () => {

@@ -324,6 +324,58 @@ export function runRoomRouterConformance(
       expect(f.snapshot().forwardedFrames).toBe(1);
     });
 
+    it("duplicate deviceId unicast routes to the latest socket and stale close suppresses offline", () => {
+      const host = f.open("h1");
+      const oldClient = f.open("c1");
+      const newClient = f.open("c2");
+      f.joinHost("h1", 1);
+      f.joinClient("c1", 1, "device-a");
+      f.joinClient("c2", 1, "device-a");
+      host.sent.length = 0;
+      oldClient.sent.length = 0;
+      newClient.sent.length = 0;
+
+      const latestFrame = {
+        type: "relay" as const,
+        room: CONFORMANCE_ROOM,
+        from: "host" as const,
+        to: "device-a",
+        frameSeq: 7,
+        payload: "latest-device-socket",
+      };
+      f.raw("h1", latestFrame);
+      expect(newClient.sent).toEqual([latestFrame]);
+      expect(oldClient.sent.some((m) => m.type === "relay")).toBe(false);
+
+      // The stale socket closing must not tell the host the device is offline.
+      host.sent.length = 0;
+      f.close("c1");
+      expect(
+        host.sent.some(
+          (m) => m.type === "peer-status" && m.role === "client" && m.connected === false,
+        ),
+      ).toBe(false);
+
+      // The replacement socket still receives unicast traffic.
+      f.relay("h1", "host", "device-a", 8, "still-connected");
+      expect(
+        newClient.sent.some((m) => m.type === "relay" && m.payload === "still-connected"),
+      ).toBe(true);
+
+      // Final close does broadcast offline honestly.
+      host.sent.length = 0;
+      f.close("c2");
+      expect(host.sent).toEqual([
+        {
+          type: "peer-status",
+          room: CONFORMANCE_ROOM,
+          role: "client",
+          deviceId: "device-a",
+          connected: false,
+        },
+      ]);
+    });
+
     it("host→client to an unknown deviceId answers peer_offline to the host", () => {
       f.open("h1");
       const c1 = f.open("c1");

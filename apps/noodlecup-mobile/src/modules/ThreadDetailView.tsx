@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Copy, GitFork, Play, Square, Star, Volume2 } from "lucide-react";
+import {
+  ArrowDown, ArrowLeft, Check, ChevronDown, Copy, GitFork, Info, MoreVertical,
+  SendHorizontal, Square, Star, Volume2, X,
+} from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { ThreadEventRecord, ThreadRecord } from "@noodlecup/domain";
 import { splitSpeechChunks } from "@noodlecup/mobile-core";
-import { Badge, Button, Card, ConfirmDialog, EmptyState, Textarea } from "../components/ui/primitives.js";
+import { Badge, Banner, BottomSheet, Button, Card, ConfirmDialog, EmptyState, IconButton, ListRow, Textarea } from "../components/ui/primitives.js";
 import { parseThreadEvent, pendingPermissionIds, type ParsedThreadEvent } from "../lib/threadEvents.js";
 import { copyText, rpc, errorText } from "../lib/rpc.js";
 import { isSlowOrMeteredConnection, type MobilePrefs } from "../lib/prefs.js";
@@ -23,10 +26,15 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [ttsBusy, setTtsBusy] = useState(false);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [showJump, setShowJump] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const atBottomRef = useRef(true);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const load = useCallback(async () => {
@@ -56,10 +64,25 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
     });
   }, [client, threadId, load, onEvent]);
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [events.length]);
+  // No scroll hijack: auto-scroll only while the user is already at the bottom.
+  useEffect(() => {
+    if (atBottomRef.current) bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [events.length]);
+
+  const onScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    atBottomRef.current = atBottom;
+    setShowJump(!atBottom);
+  }, []);
 
   const parsed = useMemo(() => events.map(parseThreadEvent), [events]);
   const pending = useMemo(() => pendingPermissionIds(parsed), [parsed]);
+  const lastAssistant = useMemo(
+    () => [...parsed].reverse().find((e) => !e.isPermission && !e.collapsible && e.text) ?? null,
+    [parsed],
+  );
 
   const send = async () => {
     const text = draft.trim();
@@ -113,76 +136,209 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
 
   const toggle = (seq: number) => setExpanded((prev) => { const n = new Set(prev); if (n.has(seq)) n.delete(seq); else n.add(seq); return n; });
 
+  const quietAction = (label: string, icon: React.ReactNode, onClick: () => void, disabled = false) => (
+    <IconButton label={label} size={38} disabled={disabled} onClick={onClick}
+      style={{ background: "var(--surface-recessed)", border: "1px solid var(--border-hairline)", borderRadius: 10 }}>
+      {icon}
+    </IconButton>
+  );
+
   const renderEvent = (e: ParsedThreadEvent) => {
     if (e.isPermission && e.permissionRequestId) {
       const stillPending = pending.includes(e.permissionRequestId);
       return (
-        <Card key={e.seq} style={{ borderColor: "var(--surface-warning-border)", marginBottom: 10 }}>
-          <div style={{ fontWeight: 700, color: "var(--warning-text)" }}>Permission requested</div>
-          {e.text ? <div className="nc-markdown" style={{ fontSize: 14 }}><ReactMarkdown remarkPlugins={[remarkGfm]}>{e.text}</ReactMarkdown></div> : null}
+        <div key={e.seq} style={{ margin: "4px 0 12px", borderRadius: 16, border: "1px solid var(--surface-warning-border)", background: "var(--surface-warning)", padding: "12px 14px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, color: "var(--warning-text)", fontSize: 14.5 }}>
+            <Badge tone="warning">permission</Badge> requested
+            {!stillPending ? <Badge tone="muted" style={{ marginLeft: "auto" }}>no longer pending</Badge> : null}
+          </div>
+          {e.text ? <div className="nc-markdown" style={{ fontSize: 14, marginTop: 8 }}><ReactMarkdown remarkPlugins={[remarkGfm]}>{e.text}</ReactMarkdown></div> : null}
           {stillPending ? (
-            <div style={{ display: "flex", gap: 10, marginTop: 10 }}>
-              <Button variant="primary" style={{ flex: 1 }} onClick={() => void decide(e.permissionRequestId, "allow")}>Approve</Button>
-              <Button variant="destructive" style={{ flex: 1 }} onClick={() => void decide(e.permissionRequestId, "deny")}>Deny</Button>
+            <div style={{ display: "flex", gap: 10, marginTop: 12 }}>
+              <Button variant="primary" style={{ flex: 1 }} onClick={() => void decide(e.permissionRequestId, "allow")}><Check size={16} aria-hidden /> Approve</Button>
+              <Button variant="destructive" style={{ flex: 1 }} onClick={() => void decide(e.permissionRequestId, "deny")}><X size={16} aria-hidden /> Deny</Button>
             </div>
-          ) : <Badge tone="muted">no longer pending</Badge>}
-        </Card>
+          ) : null}
+        </div>
       );
     }
     if (e.collapsible) {
       const open = expanded.has(e.seq);
       return (
-        <Card key={e.seq} style={{ marginBottom: 8 }}>
-          <button type="button" className="nc-touch" onClick={() => toggle(e.seq)} style={{ background: "none", border: "none", color: "var(--foreground)", fontWeight: 600, width: "100%", textAlign: "left", cursor: "pointer" }}>
-            {open ? "▾" : "▸"} {e.toolName ?? e.type}
+        <div key={e.seq} style={{ margin: "0 0 8px", borderRadius: 12, border: "1px solid var(--border-hairline)", background: "var(--card)", overflow: "hidden" }}>
+          <button
+            type="button" onClick={() => toggle(e.seq)}
+            style={{
+              display: "flex", alignItems: "center", gap: 8, width: "100%", minHeight: 44, padding: "8px 12px",
+              background: "none", border: "none", color: "var(--muted-foreground)", fontSize: 13.5, fontWeight: 600,
+              textAlign: "left", cursor: "pointer",
+            }}
+          >
+            <ChevronDown size={15} aria-hidden style={{ transform: open ? "none" : "rotate(-90deg)", transition: "transform 140ms ease-out", flexShrink: 0 }} />
+            {e.toolName ?? e.type}
           </button>
-          {open ? <div className="nc-code" style={{ marginTop: 6 }}>{e.text ?? JSON.stringify(e.raw)}</div> : null}
-        </Card>
+          {open ? (
+            <div className="nc-code" style={{ margin: "0 10px 10px", padding: "8px 10px", borderRadius: 8, background: "var(--surface-recessed)" }}>
+              {e.text ?? JSON.stringify(e.raw)}
+            </div>
+          ) : null}
+        </div>
       );
     }
     if (!e.text) return null;
+
+    // Real shipped event type from the host bridge: user turns bubble right.
+    if (e.type === "user_message") {
+      return (
+        <div key={e.seq} style={{ display: "flex", justifyContent: "flex-end", margin: "0 0 12px" }}>
+          <div style={{
+            maxWidth: "85%", background: "var(--surface-selected)", border: "1px solid var(--surface-selected-border)",
+            borderRadius: "16px 16px 4px 16px", padding: "9px 12px", fontSize: 15, lineHeight: 1.5, whiteSpace: "pre-wrap", wordBreak: "break-word",
+          }}>
+            {e.text}
+          </div>
+        </div>
+      );
+    }
+
     return (
-      <div key={e.seq} style={{ marginBottom: 12 }}>
-        <div className="nc-markdown" style={{ fontSize: 15 }}><ReactMarkdown remarkPlugins={[remarkGfm]}>{e.text}</ReactMarkdown></div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
-          <Button variant="ghost" onClick={() => void copyText(e.text ?? "")}><Copy size={15} aria-hidden /> Copy</Button>
-          <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-            <Star size={15} aria-hidden />
+      <div key={e.seq} style={{ margin: "0 0 14px" }}>
+        <div className="nc-markdown"><ReactMarkdown remarkPlugins={[remarkGfm]}>{e.text}</ReactMarkdown></div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginTop: 7 }}>
+          {quietAction("Copy message", <Copy size={15} aria-hidden />, () => void copyText(e.text ?? ""))}
+          <span role="group" aria-label="Rate this reply" style={{ display: "inline-flex", gap: 2, padding: "0 4px" }}>
             {[1, 2, 3, 4, 5].map((n) => (
-              <Button key={n} variant="ghost" style={{ minWidth: 44, padding: "8px 6px" }} aria-label={`Rate ${n} of 5`} onClick={() => void rpc(client, "PUT", `/api/threads/${encodeURIComponent(threadId)}/ratings`, { rating: n }).then(() => setNotice(`Rated ${n}/5.`)).catch((err) => setNotice(errorText(err)))}>{n}</Button>
+              <IconButton
+                key={n} size={34} label={`Rate ${n} of 5`}
+                onClick={() => void rpc(client, "PUT", `/api/threads/${encodeURIComponent(threadId)}/ratings`, { rating: n }).then(() => setNotice(`Rated ${n}/5.`)).catch((err) => setNotice(errorText(err)))}
+              >
+                <Star size={14} aria-hidden style={{ color: "var(--subtle-foreground)" }} />
+              </IconButton>
             ))}
           </span>
-          <Button variant="ghost" disabled={ttsBusy} onClick={() => void speak(e.text ?? "")}><Volume2 size={15} aria-hidden /> {ttsBusy ? "Speaking…" : "Listen"}</Button>
-          <Button variant="ghost" onClick={() => void rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId)}/fork`, { upToSeq: e.seq }).then(() => setNotice("Fork created.")).catch((err) => setNotice(errorText(err)))}><GitFork size={15} aria-hidden /> Fork</Button>
+          {quietAction(ttsBusy ? "Speaking…" : "Listen", <Volume2 size={15} aria-hidden />, () => void speak(e.text ?? ""), ttsBusy)}
+          {quietAction("Fork from here", <GitFork size={15} aria-hidden />, () =>
+            void rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId)}/fork`, { upToSeq: e.seq }).then(() => setNotice("Fork created.")).catch((err) => setNotice(errorText(err))))}
         </div>
       </div>
     );
   };
 
+  const running = thread?.status === "running";
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 10, height: "100%" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <Button variant="ghost" onClick={onBack}><ArrowLeft size={18} aria-hidden /> Threads</Button>
+    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, paddingBottom: 10 }}>
+        <IconButton label="Back to threads" onClick={onBack}><ArrowLeft size={19} aria-hidden /></IconButton>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontWeight: 700, fontSize: 17, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{thread?.title ?? "Thread"}</div>
-          <div style={{ fontSize: 12, color: "var(--muted-foreground)" }}>{thread?.status ?? "—"}{pending.length > 0 ? ` · ${pending.length} approval${pending.length > 1 ? "s" : ""} needed` : ""}</div>
+          <div style={{ fontWeight: 700, fontSize: 16.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", letterSpacing: "-0.01em" }}>{thread?.title ?? "Thread"}</div>
+          <div className="tnum" style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--muted-foreground)" }}>
+            {running ? <span aria-hidden style={{ width: 7, height: 7, borderRadius: 999, background: "var(--success)", display: "inline-block" }} className="nc-pulse-dot" /> : null}
+            {thread?.status ?? "—"}
+            {pending.length > 0 ? <span> · {pending.length} approval{pending.length > 1 ? "s" : ""} needed</span> : null}
+          </div>
         </div>
-        {thread?.status === "running" ? <Button variant="destructive" onClick={() => setCancelOpen(true)}><Square size={15} aria-hidden /> Stop</Button> : null}
-      </div>
-      {notice ? <p role="status" style={{ color: "var(--muted-foreground)", fontSize: 14, margin: 0 }}>{notice}</p> : null}
-      {error ? <p role="alert" style={{ color: "var(--destructive-text)", fontSize: 14, margin: 0 }}>{error}</p> : null}
-
-      <div style={{ flex: 1, overflowY: "auto", minHeight: 200 }}>
-        {parsed.length === 0 ? <EmptyState title="No messages yet" body="Send the first message below." /> : parsed.map(renderEvent)}
-        <div ref={bottomRef} />
+        {running ? (
+          <Button variant="destructive" style={{ minHeight: 40, padding: "8px 12px", fontSize: 13.5 }} onClick={() => setCancelOpen(true)}>
+            <Square size={13} aria-hidden /> Stop
+          </Button>
+        ) : null}
+        <IconButton label="Thread actions" onClick={() => setMenuOpen(true)}><MoreVertical size={19} aria-hidden /></IconButton>
       </div>
 
-      <div>
-        <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={thread?.status === "running" ? "Steer the running agent…" : "Message…"} aria-label="Message" rows={3} />
-        <div style={{ display: "flex", gap: 10, marginTop: 8 }}>
-          <Button variant="primary" style={{ flex: 1 }} disabled={!draft.trim() || sending} onClick={() => void send()}><Play size={16} aria-hidden /> {sending ? "Sending…" : thread?.status === "running" ? "Steer" : "Send"}</Button>
+      {notice ? <div style={{ marginBottom: 8 }}><Banner tone="muted" role="status">{notice}</Banner></div> : null}
+      {error ? <div style={{ marginBottom: 8 }}><Banner tone="destructive" role="alert">{error}</Banner></div> : null}
+
+      <div style={{ position: "relative", flex: 1, minHeight: 200, display: "flex", flexDirection: "column" }}>
+        <div ref={scrollRef} onScroll={onScroll} style={{ flex: 1, overflowY: "auto", paddingTop: 2 }}>
+          {parsed.length === 0 ? <EmptyState title="No messages yet" body="Send the first message below." /> : parsed.map(renderEvent)}
+          <div ref={bottomRef} />
+        </div>
+        {showJump ? (
+          <button
+            type="button"
+            className="nc-press nc-blur"
+            onClick={() => { atBottomRef.current = true; setShowJump(false); bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }}
+            style={{
+              position: "absolute", bottom: 10, right: 10, display: "inline-flex", alignItems: "center", gap: 6,
+              borderRadius: 999, border: "1px solid var(--border-strong)", padding: "8px 13px",
+              color: "var(--foreground)", fontSize: 13, fontWeight: 600, cursor: "pointer", boxShadow: "var(--shadow-float)",
+            }}
+          >
+            <ArrowDown size={14} aria-hidden /> Jump to latest
+          </button>
+        ) : null}
+      </div>
+
+      <div style={{ paddingTop: 10, paddingBottom: "calc(10px + env(safe-area-inset-bottom))" }}>
+        <div style={{ display: "flex", alignItems: "flex-end", gap: 8, background: "var(--surface-recessed)", border: "1px solid var(--input)", borderRadius: 22, padding: "6px 6px 6px 14px" }}>
+          <Textarea
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder={running ? "Steer the running agent…" : "Message…"}
+            aria-label="Message"
+            rows={1}
+            style={{ background: "transparent", border: "none", padding: "8px 0", minHeight: 40, maxHeight: 120, resize: "none", flex: 1 }}
+          />
+          <IconButton
+            label={sending ? "Sending…" : running ? "Steer" : "Send"}
+            variant="primary" size={40}
+            disabled={!draft.trim() || sending}
+            onClick={() => void send()}
+            style={{ borderRadius: 999, flexShrink: 0 }}
+          >
+            <SendHorizontal size={17} aria-hidden />
+          </IconButton>
         </div>
       </div>
+
+      {menuOpen ? (
+        <BottomSheet title="Thread actions" onClose={() => setMenuOpen(false)}>
+          <div>
+            {running ? (
+              <ListRow
+                borderTop={false} title="Stop turn" subtitle="Cancels the running turn on the host."
+                leading={<Square size={17} aria-hidden style={{ color: "var(--destructive-text)" }} />}
+                onClick={() => { setMenuOpen(false); setCancelOpen(true); }}
+              />
+            ) : null}
+            {lastAssistant ? (
+              <>
+                <ListRow
+                  borderTop={running} title="Fork latest reply" subtitle={`Fork the thread up to seq ${lastAssistant.seq}.`}
+                  leading={<GitFork size={17} aria-hidden style={{ color: "var(--foreground)" }} />}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId)}/fork`, { upToSeq: lastAssistant.seq }).then(() => setNotice("Fork created.")).catch((err) => setNotice(errorText(err)));
+                  }}
+                />
+                <ListRow
+                  title="Listen to last reply" subtitle={ttsBusy ? "Speaking…" : "Read the latest assistant reply aloud."}
+                  leading={<Volume2 size={17} aria-hidden style={{ color: "var(--foreground)" }} />}
+                  onClick={() => { setMenuOpen(false); void speak(lastAssistant.text ?? ""); }}
+                />
+              </>
+            ) : null}
+            <ListRow
+              borderTop={!!lastAssistant} title="Thread info" subtitle="Title, status and event count."
+              leading={<Info size={17} aria-hidden style={{ color: "var(--foreground)" }} />}
+              onClick={() => { setMenuOpen(false); setInfoOpen(true); }}
+            />
+          </div>
+        </BottomSheet>
+      ) : null}
+
+      {infoOpen ? (
+        <BottomSheet title="Thread info" onClose={() => setInfoOpen(false)}>
+          <div className="tnum" style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 14 }}>
+            <div><strong style={{ fontSize: 15 }}>{thread?.title ?? "Thread"}</strong></div>
+            <div style={{ color: "var(--muted-foreground)" }}>Status: {thread?.status ?? "—"}</div>
+            <div style={{ color: "var(--muted-foreground)" }}>Model: {thread?.model ?? "—"}</div>
+            <div style={{ color: "var(--muted-foreground)" }}>Events loaded: {events.length}</div>
+            <div className="nc-code" style={{ color: "var(--muted-foreground)" }}>ID: {threadId}</div>
+          </div>
+        </BottomSheet>
+      ) : null}
 
       <ConfirmDialog open={cancelOpen} title="Stop this turn?" body="Cancels the running turn. Never queued offline." confirmLabel="Stop turn" destructive
         onConfirm={() => { setCancelOpen(false); void rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId)}/cancel`).then(() => load()).catch((e) => setError(errorText(e))); }}

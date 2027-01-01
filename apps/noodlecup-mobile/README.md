@@ -19,14 +19,34 @@ pnpm --filter @noodlecup/noodlecup-mobile run build:android  # cap sync + gradle
 (matching `apps/mobile` conventions), so the app stays pairable via paste or
 photo fallback on camera-less devices.
 
+## UI design system
+
+The companion UI follows `docs/noodlecup-mobile-ui-rework-blueprint.md`: strict
+3-tone OKLCH zinc (`950` canvas / `900` raised / `850` recessed + soft white ink,
+zero hardcoded hex anywhere), status color only via semantic tokens, custom
+sheets instead of native `select`/`confirm`, ≥ 44 px tap targets, safe-area-aware
+edge-to-edge chrome, frosted floating nav bar, skeleton shimmer, live status
+pulse, GPU-composited press/view/sheet motion with strict
+`prefers-reduced-motion` support, and `tabular-nums` for all numeric readouts
+(quotas, RTT, SAS code, countdowns). Transport/pairing/security behavior is
+untouched by the rework.
+
 ## Honest Phase 3 notes
 
 - **Secure storage:** `src/transport/secureStorage.ts` defines the
-  `SecureStorageAdapter` seam. The bundled default is **in-memory only**
-  (dev/tests). Private identity keys (`pairCode` + private JWK) are never
-  written to plain `localStorage`, but persistent Keystore-backed storage
-  still needs the physical-device plugin spike before "pair once forever"
-  can claim persistence across app kills in production.
+  `SecureStorageAdapter` seam. On native Android the default is the bundled
+  first-party `KeystoreStorage` Capacitor plugin
+  (`android/.../KeystoreStoragePlugin.java`): values are wrapped with an
+  AndroidKeyStore AES-256-GCM key (fresh random IV per write) and stored as
+  `v1:<iv>:<ciphertext+tag>` envelopes in app-private SharedPreferences, so
+  private identity keys (`pairCode` + private JWK) survive full app kills.
+  `android:allowBackup="false"` prevents restoring unrecoverable
+  Keystore-bound ciphertext; corruption rejects explicitly with
+  `decryption_failed` / `keystore_error` (never a silent `null` or plaintext
+  downgrade). `minSdkVersion` was raised 22 → 23 for Keystore AES-GCM.
+  Web/dev still falls back to in-memory. Design + contract:
+  `docs/mobile-android-keystore-blueprint.md`. **Pending:** physical-device
+  verification (kill / reboot / clear-data) has not been run yet.
 - **Host bridge (Phase 2, parallel):** RPC paths/events follow the blueprint
   (`/api/profiles`, `/api/threads`, `/api/notes`, `/api/tts/*`, ratings,
   fork/cancel/permissions). Event payload parsing is defensive

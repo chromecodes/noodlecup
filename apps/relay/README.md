@@ -115,27 +115,34 @@ npx wrangler deploy         # uses wrangler.toml (main = src/cloudflare-worker.t
 - Unlike the Node adapter, the DO's room epoch survives full disconnects
   (stored), so a revocation bump cannot be forgotten by a restart.
 
-**Verify live Cloudflare limits before deploying** — figures below are
-commonly cited for the Workers Free plan but entitlements change; re-check
-Cloudflare's live limits/pricing pages and record the date in this file:
+**Verify live Cloudflare limits before deploying** — checked against
+`developers.cloudflare.com` on **2027-01-01** (entitlements can change;
+re-check before future plan changes):
 
-- [ ] Requests/day entitlement (commonly cited ≈ 100 000/day) — and how WS
-      **messages** count against requests vs duration billing.
-- [ ] CPU time per invocation (commonly cited ≈ 10 ms free) — the relay only
-      copies bytes + parses small JSON headers, but verify.
-- [ ] WebSocket **Hibernation** availability on your plan + incoming/outgoing
-      hibernation message accounting.
-- [ ] Durable Objects **SQLite storage** quota (this relay stores one tiny
-      metadata row per room ever used — a few dozen bytes; plan pruning if
-      you create millions of rooms).
-- [ ] `compatibility_date` in `wrangler.toml` — bump to deploy day.
-- [ ] Set the real `account_id`/route in your local (uncommitted) config or
-      via `wrangler.toml` env vars — never commit it.
+- [x] Requests/day entitlement: **100,000 requests/day** Workers Free AND
+      **100,000 requests/day** Durable Objects Free (includes HTTP requests,
+      RPC sessions, WebSocket messages, and alarm invocations; resets 00:00 UTC).
+- [x] CPU time per invocation: **10 ms CPU time** on Workers Free (network/IO
+      waits do not count).
+- [x] WebSocket **Hibernation**: supported on Free plan; up to **32,768**
+      WebSocket connections per DO, max received WS message **32 MiB**; idle
+      hibernated connections do not consume duration.
+- [x] Durable Objects **SQLite storage**: only SQLite-backed DOs are on Free;
+      **5 GB** total storage pool per account (**10 GB** per DO), max 100 DO
+      classes.
+- [x] `wrangler deploy --dry-run` verified clean (799.97 KiB / 126.31 KiB gzip,
+      binding `env.RELAY_ROOM`).
+- [ ] `compatibility_date` in `wrangler.toml` — verify against live deploy
+      date if upgrading.
+- [ ] Set the real `account_id`/route in your local (uncommitted) env only —
+      never commit it.
 
-> **Honest status:** the Cloudflare adapter is verified against a fake
-> Durable Object state + WebSocket stubs in this repo. It is **not yet
-> live-deployed**; the checklist above gates the first deploy (blueprint §5,
-> Phase 1 exit).
+> **Live deploy status (2027-01-01):** Deployed to Cloudflare Workers Free
+> at `https://noodlecup-relay.noodlecup-relay.workers.dev` (default relay base
+> URL: `wss://noodlecup-relay.noodlecup-relay.workers.dev/room`, resolved to
+> `/room/<roomId>` by `resolveRelayRoomUrl`). `GET http://.../health` returns
+> `200 {"ok":true,"service":"noodlecup-relay"}`; re-check HTTPS/WSS once
+> Universal SSL finishes provisioning for the new `*.workers.dev` subdomain.
 
 ## Zero-knowledge guarantee & security notes
 

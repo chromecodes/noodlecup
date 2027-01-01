@@ -16,6 +16,7 @@ import { DEFAULT_DEVICE_SCOPES } from "@noodlecup/domain";
 import { RelayRepository } from "@noodlecup/db";
 import type { RelayConfigRecord, RelayDeviceRecord, SqliteDb } from "@noodlecup/db";
 import {
+  DEFAULT_RELAY_URL,
   E2eeSession,
   RelayOuterMessageSchema,
   StreamCoalescer,
@@ -42,6 +43,7 @@ import {
   generatePairCode,
   importIdentityPrivateJwk,
   importIdentityPublicSpki,
+  resolveRelayRoomUrl,
   sha256,
   signBytes,
   utf8ToBytes,
@@ -68,6 +70,23 @@ import {
 export const RELAY_HOST_IDENTITY_SECRET_REF = "relay:host-identity-jwk";
 export const RELAY_HANDSHAKE_RATE_LIMIT = { limit: 5, windowMs: 60_000 } as const;
 
+/** Static host-facing text for outer relay errors (never reflects server text). */
+const HOST_RELAY_ERROR_TEXT: Record<string, string> = {
+  epoch_mismatch: "Relay rejected the room epoch; re-pair required",
+  room_mismatch: "Relay rejected the room identifier",
+  invalid_message: "Relay rejected a malformed message",
+  rate_limited: "Relay rate limit exceeded",
+  frame_too_large: "Relay rejected an oversized frame",
+  not_joined: "Relay connection is not joined",
+  peer_offline: "Relay peer is offline",
+  room_full: "Relay room is full",
+  host_already_present: "Relay reports another host is connected",
+};
+
+function hostRelayErrorText(code: string): string {
+  return HOST_RELAY_ERROR_TEXT[code] ?? "Relay reported an error";
+}
+
 export type RelayConnectionState =
   | "disabled"
   | "disconnected"
@@ -77,7 +96,12 @@ export type RelayConnectionState =
 
 export interface RelayStatusView {
   enabled: boolean;
-  relayUrl: string | null;
+  /** Effective relay URL (custom override, or built-in DEFAULT_RELAY_URL). */
+  relayUrl: string;
+  /** Built-in managed zero-knowledge relay URL. */
+  defaultRelayUrl: string;
+  /** True when the user configured a custom relay URL override. */
+  isCustomRelay: boolean;
   roomId: string;
   epoch: number;
   state: RelayConnectionState;
@@ -403,13 +427,10 @@ export class RelayBridge {
       this.state = "disabled";
       return;
     }
-    if (!cfg.relayUrl) {
-      this.state = "disconnected";
-      this.lastError = null;
-      return;
-    }
+    const effectiveUrl = cfg.relayUrl ?? DEFAULT_RELAY_URL;
+    let dialUrl: string;
     try {
-      assertSecureRelayUrl(cfg.relayUrl);
+      dialUrl = resolveRelayRoomUrl(effectiveUrl, cfg.roomId);
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err);
       this.state = "error";
@@ -418,7 +439,7 @@ export class RelayBridge {
     this.state = "connecting";
     const factory = this.deps.createTransport ?? ((url: string) => new WsRelayTransport(url));
     try {
-      this.attachTransport(factory(cfg.relayUrl));
+      this.attachTransport(factory(dialUrl));
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err);
       this.state = "error";
@@ -429,7 +450,7 @@ export class RelayBridge {
   private scheduleReconnect(): void {
     if (this.stopped || this.reconnectTimer) return;
     const cfg = this.repo.getConfig(this.now());
-    if (!cfg.enabled || !cfg.relayUrl) return;
+    if (!cfg.enabled) return;
     const attempt = Math.min(this.reconnectAttempt, 6);
     this.reconnectAttempt += 1;
     const backoff = Math.min(30_000, 500 * 2 ** attempt);
@@ -514,7 +535,9 @@ export class RelayBridge {
     else if (state === "disabled") state = "disconnected";
     return {
       enabled: cfg.enabled,
-      relayUrl: cfg.relayUrl,
+      relayUrl: cfg.relayUrl ?? DEFAULT_RELAY_URL,
+      defaultRelayUrl: DEFAULT_RELAY_URL,
+      isCustomRelay: cfg.relayUrl !== null,
       roomId: cfg.roomId,
       epoch: cfg.epoch,
       state,
@@ -571,11 +594,15 @@ export class RelayBridge {
     epoch: number;
   }> {
     const cfg = this.repo.getConfig(this.now());
-    if (!cfg.relayUrl) {
-      throw new Error("relay URL is not configured");
-    }
-    assertSecureRelayUrl(cfg.relayUrl);
+    const effectiveUrl = cfg.relayUrl ?? DEFAULT_RELAY_URL;
+    const dialUrl = resolveRelayRoomUrl(effectiveUrl, cfg.roomId);
     const identity = await this.ensureIdentity();
+    // A freshly issued QR starts a clean pairing window: drop a stale pending
+    // handshake, relay-handshake rate buckets, and failure lockouts so earlier
+    // failed/stale attempts can never block the same device re-pairing.
+    this.pendingHandshake = null;
+    this.rateLimiter.resetPrefix("relay-handshake:");
+    this.failureGuard.clearAll();
     const pairCode = generatePairCode();
     const codeHash = sha256Hex(pairCode);
     const cleanLabel = (label ?? "").trim().slice(0, 128);
@@ -592,8 +619,9 @@ export class RelayBridge {
       await sha256(concatBytes(base64UrlToBytes(identity.publicSpkiB64), utf8ToBytes(pairCode))),
     );
     const link = formatPairingLink({
-      relay: cfg.relayUrl,
+      relay: dialUrl,
       room: cfg.roomId,
+      epoch: cfg.epoch,
       hostPub: identity.publicSpkiB64,
       pairCode,
       sas,
@@ -749,6 +777,10 @@ export class RelayBridge {
       case "ping":
         this.sendRaw({ type: "pong", ts: msg.ts ?? this.now() });
         return;
+      case "error":
+        // Never reflect relay-provided message text into status/logs.
+        this.lastError = hostRelayErrorText(msg.code);
+        return;
       case "relay": {
         const cfg = this.repo.getConfig(this.now());
         if (msg.room !== cfg.roomId) return;
@@ -879,6 +911,11 @@ export class RelayBridge {
     });
   }
 
+  /** Send a static cleartext error payload to one client device. */
+  private sendHostError(code: string, deviceId: string): void {
+    this.sendRelayPayload(JSON.stringify({ type: "error", code }), deviceId);
+  }
+
   private async handleHandshakeInit(probe: unknown, _to: string): Promise<void> {
     const parsed = HandshakeInitSchema.safeParse(probe);
     if (!parsed.success) return;
@@ -890,10 +927,22 @@ export class RelayBridge {
       RELAY_HANDSHAKE_RATE_LIMIT,
       this.now(),
     );
-    if (!decision.allowed) return;
-    if (this.failureGuard.checkLocked(init.deviceId).locked) return;
-    if (init.roomId !== cfg.roomId || init.epoch !== cfg.epoch) {
-      this.failureGuard.recordFailure(init.deviceId);
+    if (!decision.allowed) {
+      this.sendHostError("rate_limited", init.deviceId);
+      return;
+    }
+    if (this.failureGuard.checkLocked(init.deviceId).locked) {
+      this.sendHostError("pairing_locked", init.deviceId);
+      return;
+    }
+    if (init.roomId !== cfg.roomId) {
+      this.sendHostError("room_mismatch", init.deviceId);
+      return;
+    }
+    if (init.epoch !== cfg.epoch) {
+      // Explicitly a stale epoch (e.g. after revocation/QR refresh): fail
+      // fast without counting toward the pairing failure lockout.
+      this.sendHostError("epoch_mismatch", init.deviceId);
       return;
     }
 
@@ -902,16 +951,24 @@ export class RelayBridge {
     let pairCodeMix: string | undefined;
     let pairCodeHash: string | null = null;
     let label = device?.label ?? "";
+    const activePairing =
+      this.pendingPairing !== null && this.now() < this.pendingPairing.expiresAt
+        ? this.pendingPairing
+        : null;
 
     if (device && device.revokedAt === null && (await this.storedPubMatches(device, init.senderPub))) {
       mode = "pinned";
-    } else if (this.pendingPairing && this.now() < this.pendingPairing.expiresAt) {
+    } else if (activePairing !== null) {
       mode = "pairing";
-      pairCodeMix = this.pendingPairing.pairCode;
-      pairCodeHash = this.pendingPairing.codeHash;
-      label = this.pendingPairing.label || label;
+      pairCodeMix = activePairing.pairCode;
+      pairCodeHash = activePairing.codeHash;
+      label = activePairing.label || label;
+    } else if (device && device.revokedAt !== null) {
+      this.sendHostError("revoked", init.deviceId);
+      return;
     } else {
       this.failureGuard.recordFailure(init.deviceId);
+      this.sendHostError("pairing_rejected", init.deviceId);
       return;
     }
 
@@ -967,11 +1024,19 @@ export class RelayBridge {
     if (!parsed.success) return;
     const confirmMsg: HandshakeConfirm = parsed.data;
     const pending = this.pendingHandshake;
-    if (!pending || pending.deviceId !== confirmMsg.deviceId) return;
+    if (!pending || pending.deviceId !== confirmMsg.deviceId) {
+      this.sendHostError("handshake_rejected", confirmMsg.deviceId);
+      return;
+    }
     const cfg = this.repo.getConfig(this.now());
-    if (confirmMsg.roomId !== cfg.roomId || confirmMsg.epoch !== cfg.epoch) {
-      this.failureGuard.recordFailure(confirmMsg.deviceId);
+    if (confirmMsg.roomId !== cfg.roomId) {
       this.pendingHandshake = null;
+      this.sendHostError("room_mismatch", confirmMsg.deviceId);
+      return;
+    }
+    if (confirmMsg.epoch !== cfg.epoch) {
+      this.pendingHandshake = null;
+      this.sendHostError("epoch_mismatch", confirmMsg.deviceId);
       return;
     }
 
@@ -996,18 +1061,21 @@ export class RelayBridge {
     if (!verified) {
       this.failureGuard.recordFailure(confirmMsg.deviceId);
       this.pendingHandshake = null;
+      this.sendHostError("handshake_rejected", confirmMsg.deviceId);
       return;
     }
 
     if (pending.mode === "pairing") {
       if (!pending.pairCodeHash) {
         this.pendingHandshake = null;
+        this.sendHostError("pairing_rejected", confirmMsg.deviceId);
         return;
       }
       const consumed = this.repo.consumePairingToken(pending.pairCodeHash, this.now());
       if (!consumed) {
         this.failureGuard.recordFailure(confirmMsg.deviceId);
         this.pendingHandshake = null;
+        this.sendHostError("pairing_rejected", confirmMsg.deviceId);
         return;
       }
       this.pendingPairing = null;
@@ -1015,7 +1083,9 @@ export class RelayBridge {
       try {
         pubJwk = await this.senderPubToJwk(pending.senderPubB64);
       } catch {
+        this.failureGuard.recordFailure(confirmMsg.deviceId);
         this.pendingHandshake = null;
+        this.sendHostError("handshake_rejected", confirmMsg.deviceId);
         return;
       }
       this.repo.upsertDevice({

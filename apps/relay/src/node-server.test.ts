@@ -204,6 +204,59 @@ describe("Node relay server — real ws end-to-end", () => {
     expect(await host.next()).toEqual({ type: "pong", ts: 77 });
   });
 
+  it("routes duplicate deviceId unicast to the latest socket and suppresses stale close", async () => {
+    const server = await startServer();
+    const host = await connect(server, `/room/${ROOM}`);
+    const oldClient = await connect(server, `/room/${ROOM}`);
+    const newClient = await connect(server, `/room/${ROOM}`);
+
+    await joinHost(host);
+    await joinClient(oldClient, "device-a");
+    await joinClient(newClient, "device-a");
+    expect(await host.next()).toMatchObject({
+      type: "peer-status",
+      role: "client",
+      deviceId: "device-a",
+      connected: true,
+    });
+    expect(await host.next()).toMatchObject({
+      type: "peer-status",
+      role: "client",
+      deviceId: "device-a",
+      connected: true,
+    });
+
+    host.send({ type: "relay", room: ROOM, from: "host", to: "device-a", frameSeq: 10, payload: "latest-frame" });
+    expect(await newClient.next()).toMatchObject({ type: "relay", payload: "latest-frame" });
+    expect(oldClient.inbox.some((m) => m.type === "relay" && m.payload === "latest-frame")).toBe(false);
+
+    oldClient.close();
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    expect(
+      host.inbox.some(
+        (m) => m.type === "peer-status" && m.role === "client" && m.connected === false,
+      ),
+    ).toBe(false);
+
+    newClient.send({
+      type: "relay",
+      room: ROOM,
+      from: "client",
+      to: "host",
+      frameSeq: 11,
+      payload: "replacement-alive",
+    });
+    expect(await host.next()).toMatchObject({ type: "relay", payload: "replacement-alive" });
+
+    newClient.close();
+    expect(await host.next()).toMatchObject({
+      type: "peer-status",
+      role: "client",
+      deviceId: "device-a",
+      connected: false,
+    });
+  });
+
   it("/health exposes metadata only — no room ids, no payloads", async () => {
     const server = await startServer();
     const host = await connect(server, `/room/${ROOM}`);

@@ -31,6 +31,7 @@ import {
   importIdentityPrivateJwk,
   importIdentityPublicSpki,
   parsePairingLink,
+  resolveRelayRoomUrl,
   sha256,
   signBytes,
   utf8ToBytes,
@@ -43,11 +44,11 @@ import {
 import {
   IDENTITY_PRIVATE_JWK_KEY,
   PENDING_PAIR_CODE_KEY,
+  createDefaultSecureStorage,
   createLocalMetaStorage,
   createMemoryMetaStorage,
   type MetaStorageAdapter,
   type SecureStorageAdapter,
-  InMemorySecureStorage,
 } from "./secureStorage.js";
 
 export type RelayConnectionState =
@@ -84,6 +85,41 @@ export interface RelayClientOptions {
   setTimer?: (cb: () => void, ms: number) => unknown;
   clearTimer?: (h: unknown) => void;
   requestTimeoutMs?: number;
+  /** Connect/handshake timeout (default 10s). */
+  connectTimeoutMs?: number;
+}
+
+const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+
+const CONNECT_TIMEOUT_MESSAGE = "Connection timed out — host did not respond";
+
+const HANDSHAKE_FAILED_MESSAGE =
+  "Encrypted handshake failed — scan a fresh pairing QR and try again.";
+
+const REVOKED_MESSAGE =
+  "This device was revoked by your host. Scan a fresh pairing QR to pair again.";
+
+const RELAY_ERROR_MESSAGES: Record<string, string> = {
+  epoch_mismatch:
+    "Connection rejected: the room epoch changed — scan a fresh pairing QR to pair again.",
+  room_mismatch:
+    "Connection rejected: room mismatch — scan a fresh pairing QR to pair again.",
+  pairing_rejected:
+    "Pairing rejected: the pairing code is invalid or expired — generate a fresh QR and try again.",
+  handshake_rejected:
+    "Handshake rejected by host — scan a fresh pairing QR and try again.",
+  rate_limited: "Too many pairing attempts — wait a moment and try again.",
+  pairing_locked:
+    "Pairing temporarily locked after repeated failures — wait and try again.",
+};
+
+function relayErrorMessage(code: string): string {
+  return RELAY_ERROR_MESSAGES[code] ?? "Connection rejected by host — scan a fresh pairing QR and try again.";
+}
+
+/** Terminal states where no new handshake may start (also defeats TS narrowing across awaits). */
+function isTerminalState(state: RelayConnectionState): boolean {
+  return state === "error" || state === "revoked" || state === "unpaired";
 }
 
 const META = {
@@ -96,6 +132,15 @@ const META = {
   sas: "noodlecup-mobile:sas",
   epoch: "noodlecup-mobile:epoch",
 } as const;
+
+const PAIRING_META_KEYS = [
+  META.relay,
+  META.room,
+  META.hostPub,
+  META.sas,
+  META.epoch,
+  META.paired,
+] as const;
 
 /** Exponential backoff with jitter, capped at 30s (blueprint §2.5). */
 export function backoffDelayMs(attempt: number, random: () => number = Math.random): number {
@@ -122,6 +167,7 @@ export class RelayClient {
   relayUrl: string | null = null;
   roomId: string | null = null;
   paired = false;
+  lastError: string | null = null;
 
   private readonly secure: SecureStorageAdapter;
   private readonly meta: MetaStorageAdapter;
@@ -130,14 +176,20 @@ export class RelayClient {
   private readonly setTimer: (cb: () => void, ms: number) => unknown;
   private readonly clearTimerFn: (h: unknown) => void;
   private readonly requestTimeoutMs: number;
+  private readonly connectTimeoutMs: number;
 
   private ws: WebSocketLike | null = null;
   private session: E2eeSession | null = null;
   private identity: IdentityKeyPair | null = null;
+  private identityPubB64: string | null = null;
   private handshake: HandshakeState | null = null;
+  private handshakeInitInFlight = false;
+  private handshakeRespInFlight = false;
+  private hostPresent = false;
   private frameSeq = 0;
   private reconnectAttempt = 0;
   private reconnectTimer: unknown = null;
+  private connectTimer: unknown = null;
   private manualClose = false;
   private pendingPairCode: string | null = null;
   private hostPubBase64Url: string | null = null;
@@ -151,13 +203,16 @@ export class RelayClient {
   private connectPromise: { resolve: () => void; reject: (e: Error) => void } | null = null;
 
   constructor(options: RelayClientOptions = {}) {
-    this.secure = options.secureStorage ?? new InMemorySecureStorage();
+    // Native Android: Keystore-backed plugin (persists across kills/reboots).
+    // Elsewhere: in-memory fallback. See docs/mobile-android-keystore-blueprint.md.
+    this.secure = options.secureStorage ?? createDefaultSecureStorage();
     this.meta = options.metaStorage ?? (typeof localStorage !== "undefined" ? createLocalMetaStorage() : createMemoryMetaStorage());
     this.wsFactory = options.webSocketFactory ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
     this.random = options.random ?? Math.random;
     this.setTimer = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
     this.clearTimerFn = options.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
+    this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.coalescer = new StreamCoalescer({
       clock: {
         now: () => Date.now(),
@@ -210,23 +265,117 @@ export class RelayClient {
     for (const cb of this.eventListeners) cb(e);
   }
 
+  // ---- timers / socket / pending-call cleanup --------------------------------
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      this.clearTimerFn(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+  private clearConnectTimer(): void {
+    if (this.connectTimer !== null) {
+      this.clearTimerFn(this.connectTimer);
+      this.connectTimer = null;
+    }
+  }
+  private clearSessionAndHandshake(reason: string): void {
+    this.session?.dispose();
+    this.session = null;
+    this.handshake = null;
+    this.handshakeInitInFlight = false;
+    this.handshakeRespInFlight = false;
+    this.hostPresent = false;
+    this.rejectPendingRpc(new Error(reason));
+    this.settlePing(null);
+  }
+  private detachSocket(ws: WebSocketLike): void {
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onclose = null;
+    ws.onerror = null;
+    try { ws.close(); } catch { /* already closed */ }
+  }
+  private closeCurrentSocket(): WebSocketLike | null {
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) this.detachSocket(ws);
+    return ws;
+  }
+  private rejectPendingRpc(err: Error): void {
+    for (const [id, pend] of this.pendingRpc) {
+      this.pendingRpc.delete(id);
+      this.clearTimerFn(pend.timer);
+      pend.reject(err);
+    }
+  }
+  private settlePing(value: number | null): void {
+    const ping = this.pingInFlight;
+    this.pingInFlight = null;
+    ping?.resolve(value);
+  }
+  private settleConnectReject(err: Error): void {
+    const pending = this.connectPromise;
+    this.connectPromise = null;
+    pending?.reject(err);
+  }
+  private clearPairingMeta(): void {
+    for (const key of PAIRING_META_KEYS) this.meta.remove(key);
+    this.relayUrl = null;
+    this.roomId = null;
+    this.hostPubBase64Url = null;
+    this.sas = null;
+    this.epoch = 0;
+    this.paired = false;
+  }
+  private clearPendingPairCode(): void {
+    this.pendingPairCode = null;
+    void this.secure.delete(PENDING_PAIR_CODE_KEY).catch(() => undefined);
+  }
+
+  // ---- pairing / connect entrypoints -----------------------------------------
+
   /** Pair once from a QR pairing link. Secret fragment material only. */
   async pair(link: string): Promise<void> {
     const payload = parsePairingLink(link);
     await this.applyPairing(payload, payload.pairCode);
   }
 
+  private resetForNewPairing(): void {
+    this.clearReconnectTimer();
+    this.clearConnectTimer();
+    // Detach the previous socket first (null-before-close) so its handlers can
+    // never mutate the fresh pairing.
+    this.closeCurrentSocket();
+    this.clearSessionAndHandshake("pairing restarted");
+    this.rejectPendingConnect(new Error("pairing restarted"));
+    this.pendingPairCode = null;
+    this.clearPairingMeta();
+    this.frameSeq = 0;
+    this.reconnectAttempt = 0;
+    this.manualClose = false;
+    this.lastError = null;
+  }
+
+  private rejectPendingConnect(err: Error): void {
+    this.settleConnectReject(err);
+  }
+
   private async applyPairing(payload: PairingLinkPayload, pairCode: string | null): Promise<void> {
+    this.resetForNewPairing();
     this.hostPubBase64Url = payload.hostPub;
     this.relayUrl = payload.relay;
     this.roomId = payload.room;
     this.sas = payload.sas;
+    this.epoch = payload.epoch;
     this.pendingPairCode = pairCode;
     if (pairCode) await this.secure.set(PENDING_PAIR_CODE_KEY, pairCode);
+    else await this.secure.delete(PENDING_PAIR_CODE_KEY);
     this.meta.set(META.hostPub, payload.hostPub);
     this.meta.set(META.relay, payload.relay);
     this.meta.set(META.room, payload.room);
     this.meta.set(META.sas, payload.sas);
+    this.meta.set(META.epoch, String(payload.epoch));
     await this.ensureIdentity();
     await this.openSocket(false);
   }
@@ -249,12 +398,14 @@ export class RelayClient {
       if (!pubB64) throw new Error("identity public key missing from metadata");
       const publicKey = await importIdentityPublicSpki(base64UrlToBytes(pubB64));
       this.identity = { publicKey, privateKey };
+      this.identityPubB64 = pubB64;
     } else {
       this.identity = await generateIdentityKeyPair();
       const jwk = await exportIdentityPrivateJwk(this.identity.privateKey);
       await this.secure.set(IDENTITY_PRIVATE_JWK_KEY, JSON.stringify(jwk));
       const pub = await exportIdentityPublicSpki(this.identity.publicKey);
-      this.meta.set(META.identityPub, bytesToBase64Url(pub));
+      this.identityPubB64 = bytesToBase64Url(pub);
+      this.meta.set(META.identityPub, this.identityPubB64);
     }
     if (!this.deviceId) {
       this.deviceId = generateDeviceId();
@@ -267,17 +418,52 @@ export class RelayClient {
     if (!this.relayUrl || !this.roomId || !this.deviceId || !this.hostPubBase64Url) {
       return Promise.reject(new Error("missing pairing metadata"));
     }
+    const previousConnect = this.connectPromise;
+    this.connectPromise = null;
+    previousConnect?.reject(new Error("connection superseded"));
+    this.clearReconnectTimer();
+    this.clearConnectTimer();
     this.manualClose = false;
+    this.hostPresent = false;
+    this.handshake = null;
+    this.handshakeInitInFlight = false;
+    this.handshakeRespInFlight = false;
     this.setState(isReconnect ? "reconnecting" : "connecting");
     return new Promise<void>((resolve, reject) => {
       this.connectPromise = { resolve, reject };
       let ws: WebSocketLike;
-      try { ws = this.wsFactory(this.relayUrl as string); } catch (e) { reject(e as Error); return; }
+      try {
+        const dialUrl = resolveRelayRoomUrl(this.relayUrl as string, this.roomId as string);
+        ws = this.wsFactory(dialUrl);
+      } catch (e) {
+        const err = e instanceof Error ? e : new Error(String(e));
+        if (this.paired) {
+          this.settleConnectReject(err);
+          this.scheduleReconnect();
+        } else {
+          this.failConnection(err.message);
+        }
+        return;
+      }
       this.ws = ws;
-      ws.onopen = () => { void this.afterOpen(ws); };
-      ws.onmessage = (ev) => { void this.onMessage(ev.data); };
-      ws.onclose = () => { this.onSocketClose(); };
-      ws.onerror = () => { this.setState(this.paired ? "error" : "error"); };
+      this.connectTimer = this.setTimer(() => this.onConnectTimeout(ws), this.connectTimeoutMs);
+      ws.onopen = () => {
+        if (this.ws !== ws) return;
+        void this.afterOpen(ws);
+      };
+      ws.onmessage = (ev) => {
+        if (this.ws !== ws) return;
+        void this.onMessage(ws, ev.data).catch(() => {
+          if (this.ws !== ws) return;
+          this.failConnection("Relay connection failed");
+        });
+      };
+      ws.onclose = () => { this.onSocketClose(ws); };
+      ws.onerror = () => {
+        if (this.ws !== ws) return;
+        // Transport errors are followed by close (or the connect timeout), which
+        // owns reconnect/terminal handling.
+      };
     });
   }
 
@@ -286,49 +472,96 @@ export class RelayClient {
     this.sendOuter({ type: "join", room: this.roomId, role: "client", epoch: this.epoch, deviceId: this.deviceId ?? undefined });
   }
 
-  private sendOuter(msg: unknown): void { this.ws?.send(JSON.stringify(msg)); }
+  private sendOuter(msg: unknown): void {
+    if (!this.ws) return;
+    try { this.ws.send(JSON.stringify(msg)); } catch { /* socket gone */ }
+  }
 
   private sendRelayPayload(payload: string): void {
     this.frameSeq += 1;
     this.sendOuter({ type: "relay", room: this.roomId, from: "client", to: "host", frameSeq: this.frameSeq, payload });
   }
 
-  private async beginHandshake(): Promise<void> {
-    const identity = await this.ensureIdentity();
-    const eph = await generateEphemeralEcdhKeyPair();
-    const clientNonce = generateNonce();
-    this.handshake = { eph, clientNonce, epoch: this.epoch };
-    this.setState("handshaking");
-    const init = {
-      type: "handshake-init", v: RELAY_PROTOCOL_VERSION, suite: RELAY_CRYPTO_SUITE,
-      roomId: this.roomId, epoch: this.epoch, role: "client",
-      senderPub: bytesToBase64Url(await exportIdentityPublicSpki(identity.publicKey)),
-      ephPub: bytesToBase64Url(eph.publicKeyRaw),
-      nonce: bytesToBase64Url(clientNonce),
-      deviceId: this.deviceId,
-    };
-    this.sendRelayPayload(JSON.stringify(init));
+  private async initiateHandshake(ws: WebSocketLike): Promise<void> {
+    if (ws !== this.ws) return;
+    if (!this.hostPresent) return;
+    if (this.session || this.handshake || this.handshakeInitInFlight) return;
+    if (isTerminalState(this.state)) return;
+    this.handshakeInitInFlight = true;
+    const epochAtStart = this.epoch;
+    try {
+      const identity = await this.ensureIdentity();
+      if (ws !== this.ws || !this.hostPresent || this.session || this.handshake) return;
+      if (isTerminalState(this.state)) return;
+      const senderPub = this.identityPubB64 ?? bytesToBase64Url(await exportIdentityPublicSpki(identity.publicKey));
+      if (ws !== this.ws || !this.hostPresent || this.session || this.handshake) return;
+      const eph = await generateEphemeralEcdhKeyPair();
+      const clientNonce = generateNonce();
+      if (ws !== this.ws || !this.hostPresent || this.session || this.handshake) return;
+      if (isTerminalState(this.state)) return;
+      this.handshake = { eph, clientNonce, epoch: epochAtStart };
+      this.setState("handshaking");
+      const init = {
+        type: "handshake-init", v: RELAY_PROTOCOL_VERSION, suite: RELAY_CRYPTO_SUITE,
+        roomId: this.roomId, epoch: epochAtStart, role: "client",
+        senderPub,
+        ephPub: bytesToBase64Url(eph.publicKeyRaw),
+        nonce: bytesToBase64Url(clientNonce),
+        deviceId: this.deviceId,
+      };
+      this.sendRelayPayload(JSON.stringify(init));
+    } catch {
+      if (ws === this.ws) this.failConnection(HANDSHAKE_FAILED_MESSAGE);
+    } finally {
+      if (ws === this.ws) this.handshakeInitInFlight = false;
+    }
   }
 
-  private async onMessage(data: unknown): Promise<void> {
+  private async onMessage(ws: WebSocketLike, data: unknown): Promise<void> {
+    if (ws !== this.ws) return;
     if (typeof data !== "string") return;
     let msg: Record<string, unknown>;
     try { msg = JSON.parse(data) as Record<string, unknown>; } catch { return; }
     switch (msg.type) {
       case "joined": {
-        if (typeof msg.epoch === "number") { this.epoch = msg.epoch; this.meta.set(META.epoch, String(this.epoch)); }
-        if (msg.peerPresent === false && !this.session) this.setState("host_offline");
-        await this.beginHandshake();
+        if (ws !== this.ws) return;
+        if (typeof msg.epoch === "number") {
+          this.epoch = msg.epoch;
+          this.meta.set(META.epoch, String(this.epoch));
+        }
+        if (msg.peerPresent === false) {
+          this.hostPresent = false;
+          this.clearSessionAndHandshake("host offline");
+          if (this.state !== "host_offline" && !isTerminalState(this.state)) {
+            this.setState("host_offline");
+          }
+          return;
+        }
+        this.hostPresent = true;
+        await this.initiateHandshake(ws);
         return;
       }
       case "peer-status": {
-        if (msg.connected === false && this.state === "connected") this.setState("host_offline");
+        if (ws !== this.ws) return;
+        if (msg.connected === false) {
+          this.hostPresent = false;
+          this.clearSessionAndHandshake("host offline");
+          if (this.state !== "host_offline" && !isTerminalState(this.state)) {
+            this.setState("host_offline");
+          }
+          return;
+        }
+        if (msg.connected === true) {
+          this.hostPresent = true;
+          if (!this.session) await this.initiateHandshake(ws);
+        }
         return;
       }
       case "error": {
+        if (ws !== this.ws) return;
         const code = String(msg.code ?? "");
-        if (/revok/i.test(code)) { await this.markRevoked(); return; }
-        this.setState("error");
+        if (/revok/i.test(code)) this.markRevoked();
+        else this.failConnection(relayErrorMessage(code));
         return;
       }
       case "pong": {
@@ -339,27 +572,52 @@ export class RelayClient {
         return;
       }
       case "relay": {
+        if (ws !== this.ws) return;
         const payload = typeof msg.payload === "string" ? msg.payload : "";
-        await this.onRelayPayload(payload);
+        await this.onRelayPayload(ws, payload);
         return;
       }
       default: return;
     }
   }
 
-  private async onRelayPayload(payload: string): Promise<void> {
-    // Handshake frames travel as JSON payloads (public values only).
-    if (!this.session) {
-      let hs: Record<string, unknown> | null = null;
-      try { hs = JSON.parse(payload) as Record<string, unknown>; } catch { hs = null; }
-      if (hs?.type === "handshake-resp") { await this.handleHandshakeResp(hs); return; }
-      if (hs?.type === "error" || /revok/i.test(String(hs?.code ?? ""))) { await this.markRevoked(); return; }
+  private async onRelayPayload(ws: WebSocketLike, payload: string): Promise<void> {
+    if (ws !== this.ws) return;
+    // Cleartext host errors / handshake frames are JSON payloads (never secret).
+    let clear: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(payload) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        clear = parsed as Record<string, unknown>;
+      }
+    } catch {
+      clear = null;
     }
+    if (clear?.type === "error") {
+      const code = String(clear.code ?? "");
+      if (/revok/i.test(code)) this.markRevoked();
+      else this.failConnection(relayErrorMessage(code));
+      return;
+    }
+    if (clear?.type === "handshake-resp") {
+      if (!this.handshake || this.session || this.handshakeRespInFlight) return;
+      const hs = this.handshake;
+      this.handshakeRespInFlight = true;
+      try {
+        await this.handleHandshakeResp(ws, hs, clear);
+      } finally {
+        if (ws === this.ws) this.handshakeRespInFlight = false;
+      }
+      return;
+    }
+    if (!this.session) return;
     // Encrypted frames: opaque outer payload.
     try {
       const frame = decodeOuterPayload(payload);
-      if (!this.session) return;
-      const opened = await this.session.openFrame(frame);
+      const session = this.session;
+      if (!session) return;
+      const opened = await session.openFrame(frame);
+      if (ws !== this.ws || this.session !== session) return;
       this.lastTransportSeq = opened.header.seq;
       const text = new TextDecoder().decode(opened.plaintext);
       if (opened.header.kind === "chunk") {
@@ -403,10 +661,12 @@ export class RelayClient {
     this.emitEvent({ kind: typeof p.type === "string" ? p.type : kind, streamId, ...(threadId ? { threadId } : {}), ...(seq !== undefined ? { seq } : {}), payload: parsed, raw: parsed });
   }
 
-  private async handleHandshakeResp(resp: Record<string, unknown>): Promise<void> {
+  private async handleHandshakeResp(ws: WebSocketLike, hs: HandshakeState, resp: Record<string, unknown>): Promise<void> {
+    if (ws !== this.ws || this.handshake !== hs || this.session) return;
+    if (!this.hostPresent) return;
+    if (isTerminalState(this.state)) return;
     try {
-      const hs = this.handshake;
-      if (!hs || !this.identity || !this.hostPubBase64Url) throw new Error("handshake state missing");
+      if (!this.identity || !this.hostPubBase64Url) throw new Error("handshake state missing");
       const epoch = typeof resp.epoch === "number" ? resp.epoch : hs.epoch;
       const hostEphPub = base64UrlToBytes(String(resp.ephPub));
       const hostNonce = base64UrlToBytes(String(resp.nonce));
@@ -429,11 +689,16 @@ export class RelayClient {
       if (!confirmOk) throw new Error("host key confirmation failed");
       const clientSig = await signBytes(this.identity.privateKey, transcript);
       const clientConfirm = await computeKeyConfirmation(keys.confirm, transcriptHash, "client");
+      if (ws !== this.ws || this.handshake !== hs || this.session || !this.hostPresent) return;
+      if (isTerminalState(this.state)) return;
+      const session = new E2eeSession({ role: "client", epoch, keys });
       this.epoch = epoch;
       this.sas = computedSas;
       this.meta.set(META.epoch, String(epoch));
       this.meta.set(META.sas, computedSas);
-      this.session = new E2eeSession({ role: "client", epoch, keys });
+      this.session = session;
+      this.handshake = null;
+      this.handshakeInitInFlight = false;
       this.sendRelayPayload(JSON.stringify({
         type: "handshake-confirm", v: RELAY_PROTOCOL_VERSION, suite: RELAY_CRYPTO_SUITE,
         roomId: this.roomId, epoch, deviceId: this.deviceId,
@@ -442,50 +707,130 @@ export class RelayClient {
       // Pairing secret consumed: never persisted beyond first handshake.
       this.pendingPairCode = null;
       await this.secure.delete(PENDING_PAIR_CODE_KEY);
+      // The host may reject the confirm synchronously while we awaited storage;
+      // never overwrite a terminal error/socket reset with a late "connected".
+      if (ws !== this.ws || this.session !== session) return;
+      if (isTerminalState(this.state)) return;
       this.paired = true;
       this.meta.set(META.paired, "1");
       this.reconnectAttempt = 0;
+      this.lastError = null;
+      this.clearConnectTimer();
       this.setState("connected");
-      this.connectPromise?.resolve(); this.connectPromise = null;
+      this.connectPromise?.resolve();
+      this.connectPromise = null;
       await this.flushOutboundQueue();
-    } catch (e) {
-      await this.markRevoked(e instanceof Error ? e.message : "handshake failed");
+    } catch {
+      if (ws !== this.ws) return;
+      if (isTerminalState(this.state)) return;
+      this.failConnection(HANDSHAKE_FAILED_MESSAGE);
     }
   }
 
-  private async markRevoked(_reason?: string): Promise<void> {
-    this.session?.dispose(); this.session = null;
-    this.paired = false;
-    this.meta.remove(META.paired);
-    await this.secure.delete(PENDING_PAIR_CODE_KEY);
-    this.pendingPairCode = null;
+  private failConnection(message: string): void {
+    const staticMessage = message.slice(0, 256);
+    const err = new Error(staticMessage);
+    this.lastError = staticMessage;
+    this.clearReconnectTimer();
+    this.clearConnectTimer();
+    this.clearSessionAndHandshake(staticMessage);
+    this.closeCurrentSocket();
+    this.clearPendingPairCode();
+    this.clearPairingMeta();
+    this.manualClose = false;
+    this.setState("error");
+    this.rejectPendingConnect(err);
+  }
+
+  private markRevoked(): void {
+    const err = new Error(REVOKED_MESSAGE);
+    this.lastError = REVOKED_MESSAGE;
+    this.clearReconnectTimer();
+    this.clearConnectTimer();
+    this.clearSessionAndHandshake(REVOKED_MESSAGE);
+    this.closeCurrentSocket();
+    this.clearPendingPairCode();
+    this.clearPairingMeta();
+    this.manualClose = false;
     this.setState("revoked");
-    this.connectPromise?.reject(new Error("pairing revoked or handshake rejected")); this.connectPromise = null;
-    this.ws?.close(); this.ws = null;
+    this.rejectPendingConnect(err);
   }
 
-  private onSocketClose(): void {
-    this.session?.dispose(); this.session = null;
+  private onSocketClose(ws: WebSocketLike): void {
+    if (ws !== this.ws) return;
     this.ws = null;
-    for (const [id, pend] of this.pendingRpc) { this.clearTimerFn(pend.timer); pend.reject(new Error("connection closed")); this.pendingRpc.delete(id); }
-    if (this.manualClose || this.state === "revoked" || this.state === "unpaired") return;
-    if (this.paired || this.pendingPairCode) {
-      this.reconnectCount += 1;
-      this.setState("reconnecting");
-      const delay = backoffDelayMs(this.reconnectAttempt, this.random);
-      this.reconnectAttempt += 1;
-      this.reconnectTimer = this.setTimer(() => {
-        void this.openSocket(true).catch(() => this.scheduleReconnect());
-      }, delay);
+    this.clearConnectTimer();
+    this.session?.dispose(); this.session = null;
+    this.handshake = null;
+    this.handshakeInitInFlight = false;
+    this.handshakeRespInFlight = false;
+    this.hostPresent = false;
+    this.rejectPendingRpc(new Error("connection closed"));
+    this.settlePing(null);
+    if (this.manualClose || isTerminalState(this.state)) {
+      this.settleConnectReject(new Error("connection closed"));
+      return;
     }
+    if (!this.paired) {
+      // Pairing attempts never loop reconnects: fail cleanly and reject pair().
+      this.failConnection("Connection closed before pairing completed");
+      return;
+    }
+    this.settleConnectReject(new Error("connection closed"));
+    this.scheduleReconnect();
   }
-  private scheduleReconnect(): void { this.onSocketClose(); }
+
+  private onConnectTimeout(ws: WebSocketLike): void {
+    if (ws !== this.ws) return;
+    this.connectTimer = null;
+    if (!this.paired) {
+      this.failConnection(CONNECT_TIMEOUT_MESSAGE);
+      return;
+    }
+    // Already-paired paths treat timeouts as transient transport failures:
+    // keep pairing metadata, drop the stale socket, and retry with backoff.
+    this.ws = null;
+    this.detachSocket(ws);
+    this.session?.dispose(); this.session = null;
+    this.handshake = null;
+    this.handshakeInitInFlight = false;
+    this.handshakeRespInFlight = false;
+    this.hostPresent = false;
+    this.rejectPendingRpc(new Error(CONNECT_TIMEOUT_MESSAGE));
+    this.settlePing(null);
+    this.settleConnectReject(new Error(CONNECT_TIMEOUT_MESSAGE));
+    this.scheduleReconnect();
+  }
+
+  private scheduleReconnect(): void {
+    if (this.manualClose || !this.paired) return;
+    if (isTerminalState(this.state)) return;
+    this.clearReconnectTimer();
+    this.reconnectCount += 1;
+    this.setState("reconnecting");
+    const delay = backoffDelayMs(this.reconnectAttempt, this.random);
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = this.setTimer(() => {
+      this.reconnectTimer = null;
+      if (this.manualClose || !this.paired) return;
+      if (isTerminalState(this.state)) return;
+      void this.openSocket(true).catch(() => undefined);
+    }, delay);
+  }
 
   disconnect(): void {
     this.manualClose = true;
-    if (this.reconnectTimer) { this.clearTimerFn(this.reconnectTimer); this.reconnectTimer = null; }
+    this.clearReconnectTimer();
+    this.clearConnectTimer();
+    this.rejectPendingRpc(new Error("disconnected"));
+    this.settlePing(null);
     this.session?.dispose(); this.session = null;
-    this.ws?.close(); this.ws = null;
+    this.handshake = null;
+    this.handshakeInitInFlight = false;
+    this.handshakeRespInFlight = false;
+    this.hostPresent = false;
+    this.closeCurrentSocket();
+    this.settleConnectReject(new Error("disconnected"));
     this.setState(this.paired ? "connecting" : "unpaired");
   }
 
@@ -497,19 +842,33 @@ export class RelayClient {
       }
     } catch { /* socket may be down; local wipe proceeds regardless */ }
     this.manualClose = true;
+    this.clearReconnectTimer();
+    this.clearConnectTimer();
+    this.rejectPendingRpc(new Error("unpaired"));
+    this.settlePing(null);
     this.session?.dispose(); this.session = null;
-    this.ws?.close(); this.ws = null;
+    this.handshake = null;
+    this.handshakeInitInFlight = false;
+    this.handshakeRespInFlight = false;
+    this.hostPresent = false;
+    this.closeCurrentSocket();
+    this.settleConnectReject(new Error("unpaired"));
     await this.secure.clear();
     for (const k of Object.values(META)) this.meta.remove(k);
-    this.paired = false; this.identity = null; this.pendingPairCode = null;
+    this.paired = false; this.identity = null; this.identityPubB64 = null; this.pendingPairCode = null;
+    this.relayUrl = null; this.roomId = null; this.hostPubBase64Url = null; this.sas = null; this.epoch = 0;
+    this.deviceId = null; this.lastError = null;
     this.outboundQueue.clear();
     this.threadSeq.clear();
     this.setState("unpaired");
   }
 
   private async sealPayload(kind: "rpc-req" | "event" | "ping" | "pong" | "bye", payload: unknown, streamId = "client"): Promise<void> {
-    if (!this.session) throw new Error("not connected (no E2EE session)");
-    const frame = await this.session.sealFrame({ streamId, kind, plaintext: utf8ToBytes(JSON.stringify(payload)) });
+    const session = this.session;
+    const ws = this.ws;
+    if (!session || !ws) throw new Error("not connected (no E2EE session)");
+    const frame = await session.sealFrame({ streamId, kind, plaintext: utf8ToBytes(JSON.stringify(payload)) });
+    if (this.session !== session || this.ws !== ws) throw new Error("connection changed before send");
     this.sendRelayPayload(encodeOuterPayload(frame));
   }
 
@@ -521,7 +880,16 @@ export class RelayClient {
       const timer = this.setTimer(() => { this.pendingRpc.delete(correlationId); reject(new Error(`RPC timeout: ${method} ${path}`)); }, this.requestTimeoutMs);
       this.pendingRpc.set(correlationId, { resolve, reject, timer });
     });
-    await this.sealPayload("rpc-req", { type: "rpc-req", correlationId, method, path, ...(body !== undefined ? { body } : {}) }, `rpc:${correlationId}`);
+    try {
+      await this.sealPayload("rpc-req", { type: "rpc-req", correlationId, method, path, ...(body !== undefined ? { body } : {}) }, `rpc:${correlationId}`);
+    } catch (e) {
+      const pend = this.pendingRpc.get(correlationId);
+      if (pend) {
+        this.pendingRpc.delete(correlationId);
+        this.clearTimerFn(pend.timer);
+        pend.reject(e instanceof Error ? e : new Error(String(e)));
+      }
+    }
     return result;
   }
 
@@ -579,6 +947,7 @@ export class RelayClient {
       deviceId: this.deviceId,
       sas: this.sas,
       paired: this.paired,
+      lastError: this.lastError,
       queuedActions: this.outboundQueue.size,
     };
   }

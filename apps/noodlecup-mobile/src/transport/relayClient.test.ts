@@ -8,7 +8,12 @@ import {
   type HandshakeInit, type HandshakeResp,
 } from "@noodlecup/relay-protocol";
 import { RelayClient, backoffDelayMs, type WebSocketLike } from "./relayClient.js";
-import { InMemorySecureStorage, createMemoryMetaStorage } from "./secureStorage.js";
+import {
+  IDENTITY_PRIVATE_JWK_KEY,
+  InMemorySecureStorage,
+  PENDING_PAIR_CODE_KEY,
+  createMemoryMetaStorage,
+} from "./secureStorage.js";
 
 /** Minimal fake host + relay speaking the outer/inner protocol (host side). */
 class FakeSocket implements WebSocketLike {
@@ -34,25 +39,90 @@ class FakeHost {
   epoch = 0;
   sawPairCodeInOuter = false;
   revoked = false;
-  constructor(pairCode: string, room: string) { this.pairCode = pairCode; this.room = room; }
+  hostOnline = true;
+  sendPeerStatusOnJoin = true;
+  peerPresentOnJoin: boolean | null = null;
+  ignoreInits = false;
+  rejectInitCode: string | null = null;
+  rejectConfirmCode: string | null = null;
+  tamperConfirm = false;
+  outerErrorOnJoin: { code: string; message?: string } | null = null;
+  initCount = 0;
+  confirmCount = 0;
+  joinCount = 0;
+  readonly joinEpochs: number[] = [];
+  readonly sentHandshakePayloads: string[] = [];
+  hostPubB64: string | null = null;
+  private pairCodeForHandshake: string | null;
+
+  constructor(pairCode: string, room: string) {
+    this.pairCode = pairCode;
+    this.room = room;
+    this.pairCodeForHandshake = pairCode || null;
+  }
+
+  setPairingSecret(pairCode: string): void {
+    this.pairCode = pairCode;
+    this.pairCodeForHandshake = pairCode;
+  }
+
+  sendPeerStatus(sock: FakeSocket, connected: boolean): void {
+    sock.deliver(JSON.stringify({ type: "peer-status", room: this.room, role: "host", connected }));
+  }
+
+  setHostOnline(sock: FakeSocket, online: boolean): void {
+    this.hostOnline = online;
+    this.sendPeerStatus(sock, online);
+  }
+
+  deliverHostError(sock: FakeSocket, code: string): void {
+    sock.deliver(JSON.stringify({
+      type: "relay", room: this.room, from: "host", to: "client", frameSeq: 500,
+      payload: JSON.stringify({ type: "error", code }),
+    }));
+  }
+
+  sendOuterError(sock: FakeSocket, code: string, message = "relay error"): void {
+    sock.deliver(JSON.stringify({ type: "error", code, message }));
+  }
 
   async handleFromClient(sock: FakeSocket, data: string): Promise<void> {
     if (this.pairCode && data.includes(this.pairCode)) this.sawPairCodeInOuter = true;
     let msg: Record<string, unknown>;
     try { msg = JSON.parse(data) as Record<string, unknown>; } catch { return; }
-    if (msg.type === "join") { sock.deliver(JSON.stringify({ type: "joined", room: this.room, role: "client", epoch: this.epoch, peerPresent: true })); return; }
+    if (msg.type === "join") {
+      this.joinCount += 1;
+      this.joinEpochs.push(Number(msg.epoch ?? 0));
+      if (this.outerErrorOnJoin) {
+        sock.deliver(JSON.stringify({
+          type: "error", code: this.outerErrorOnJoin.code,
+          message: this.outerErrorOnJoin.message ?? "error",
+        }));
+        return;
+      }
+      const peerPresent = this.peerPresentOnJoin ?? this.hostOnline;
+      sock.deliver(JSON.stringify({ type: "joined", room: this.room, role: "client", epoch: this.epoch, peerPresent }));
+      if (this.sendPeerStatusOnJoin) this.sendPeerStatus(sock, this.hostOnline);
+      return;
+    }
     if (msg.type !== "relay") return;
     const payload = String(msg.payload ?? "");
-    if (!this.session) {
-      let hs: Record<string, unknown> | null = null;
-      try { hs = JSON.parse(payload) as Record<string, unknown>; } catch { return; }
-      if (hs?.type === "handshake-init") { await this.respondInit(sock, hs as unknown as HandshakeInit); return; }
-      if (hs?.type === "handshake-confirm") {
-        // Session already created at resp time (keys mirror client's).
-        return;
+    let probe: Record<string, unknown> | null = null;
+    try { probe = JSON.parse(payload) as Record<string, unknown>; } catch { probe = null; }
+    if (probe?.type === "handshake-init") {
+      this.session = null;
+      await this.respondInit(sock, probe as unknown as HandshakeInit);
+      return;
+    }
+    if (probe?.type === "handshake-confirm") {
+      this.confirmCount += 1;
+      if (this.rejectConfirmCode) {
+        this.session = null;
+        this.deliverHostError(sock, this.rejectConfirmCode);
       }
       return;
     }
+    if (!this.session) return;
     try {
       const frame = decodeOuterPayload(payload);
       const opened = await this.session.openFrame(frame);
@@ -78,7 +148,16 @@ class FakeHost {
   }
 
   async respondInit(sock: FakeSocket, init: HandshakeInit): Promise<void> {
-    this.hostIdentity = await generateIdentityKeyPair();
+    this.initCount += 1;
+    if (this.ignoreInits) return;
+    if (this.rejectInitCode) {
+      this.deliverHostError(sock, this.rejectInitCode);
+      return;
+    }
+    if (this.hostIdentity === null) this.hostIdentity = await generateIdentityKeyPair();
+    if (this.hostPubB64 === null) {
+      this.hostPubB64 = bytesToBase64Url(await exportIdentityPublicSpki(this.hostIdentity.publicKey));
+    }
     this.hostEph = await generateEphemeralEcdhKeyPair();
     this.hostNonce = generateNonce();
     const transcript = buildHandshakeTranscript({
@@ -88,23 +167,122 @@ class FakeHost {
     });
     const hash = await sha256(transcript);
     const shared = await deriveEcdhSharedBits(this.hostEph.privateKey, base64UrlToBytes(init.ephPub));
-    const keys = await deriveSessionKeys({ sharedBits: shared, transcriptHash: hash, pairCode: this.pairCode });
+    const pairCode = this.pairCodeForHandshake;
+    const keys = await deriveSessionKeys({
+      sharedBits: shared, transcriptHash: hash, ...(pairCode ? { pairCode } : {}),
+    });
+    const confirm = this.tamperConfirm
+      ? "AAAA"
+      : await computeKeyConfirmation(keys.confirm, hash, "host");
     const resp: HandshakeResp = {
       type: "handshake-resp", v: 1, suite: "p256-hkdf-sha256-aes256gcm", roomId: init.roomId, epoch: init.epoch, role: "host",
-      senderPub: bytesToBase64Url(await exportIdentityPublicSpki(this.hostIdentity.publicKey)),
+      senderPub: this.hostPubB64,
       ephPub: bytesToBase64Url(this.hostEph.publicKeyRaw), nonce: bytesToBase64Url(this.hostNonce),
       sig: bytesToBase64Url(await signBytes(this.hostIdentity.privateKey, transcript)),
-      confirm: await computeKeyConfirmation(keys.confirm, hash, "host"),
+      confirm,
     };
-    // stash pinned host pub + session for the test assertions
-    (this as unknown as { hostPubB64: string }).hostPubB64 = resp.senderPub;
+    this.pairCodeForHandshake = null;
     this.session = new E2eeSession({ role: "host", epoch: init.epoch, keys });
-    sock.deliver(JSON.stringify({ type: "relay", room: this.room, from: "host", to: "client", frameSeq: 1, payload: JSON.stringify(resp) }));
+    const payload = JSON.stringify(resp);
+    this.sentHandshakePayloads.push(payload);
+    sock.deliver(JSON.stringify({ type: "relay", room: this.room, from: "host", to: "client", frameSeq: 1, payload }));
   }
 
   async revoke(sock: FakeSocket): Promise<void> {
     sock.deliver(JSON.stringify({ type: "error", code: "revoked", message: "device revoked" }));
   }
+}
+
+interface ScheduledTimer { id: number; cb: () => void; ms: number; cleared: boolean }
+
+class TimerHarness {
+  readonly timers: ScheduledTimer[] = [];
+  private seq = 0;
+  readonly setTimer = (cb: () => void, ms: number): unknown => {
+    const timer: ScheduledTimer = { id: ++this.seq, cb, ms, cleared: false };
+    this.timers.push(timer);
+    return timer.id;
+  };
+  readonly clearTimer = (handle: unknown): void => {
+    const timer = this.timers.find((t) => t.id === handle);
+    if (timer) timer.cleared = true;
+  };
+  find(ms: number): ScheduledTimer[] {
+    return this.timers.filter((t) => !t.cleared && t.ms === ms);
+  }
+  active(): ScheduledTimer[] {
+    return this.timers.filter((t) => !t.cleared);
+  }
+  fireNext(ms: number): boolean {
+    const timer = this.find(ms)[0];
+    if (!timer) return false;
+    timer.cleared = true;
+    timer.cb();
+    return true;
+  }
+}
+
+const pause = (ms = 20): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(condition: () => boolean, timeoutMs = 3000): Promise<void> {
+  const start = Date.now();
+  while (!condition()) {
+    if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
+    await pause(5);
+  }
+}
+
+async function makePinnedHost(options: { hostOnline?: boolean; epoch?: number } = {}) {
+  const pairCode = generatePairCode();
+  const room = generateRoomId();
+  const hostIdentity = await generateIdentityKeyPair();
+  const hostPub = bytesToBase64Url(await exportIdentityPublicSpki(hostIdentity.publicKey));
+  const host = new FakeHost(pairCode, room);
+  host.hostIdentity = hostIdentity;
+  host.hostPubB64 = hostPub;
+  host.hostOnline = options.hostOnline ?? true;
+  host.epoch = options.epoch ?? 0;
+  return { host, room, pairCode, hostPub, hostIdentity };
+}
+
+function pairingLinkFor(fixture: { host: FakeHost; room: string; hostPub: string; pairCode: string }, epoch = fixture.host.epoch): string {
+  return formatPairingLink({
+    relay: "ws://127.0.0.1:4317/room",
+    room: fixture.room,
+    hostPub: fixture.hostPub,
+    pairCode: fixture.pairCode,
+    sas: "123456",
+    epoch,
+  });
+}
+
+function createTestClient(
+  host: FakeHost,
+  options: {
+    secure?: InMemorySecureStorage;
+    meta?: ReturnType<typeof createMemoryMetaStorage>;
+    timers?: TimerHarness;
+    connectTimeoutMs?: number;
+  } = {},
+) {
+  const sockets: FakeSocket[] = [];
+  const secure = options.secure ?? new InMemorySecureStorage();
+  const meta = options.meta ?? createMemoryMetaStorage();
+  const timers = options.timers ?? new TimerHarness();
+  const client = new RelayClient({
+    secureStorage: secure,
+    metaStorage: meta,
+    webSocketFactory: () => {
+      const socket = new FakeSocket(host);
+      sockets.push(socket);
+      return socket;
+    },
+    random: () => 0.5,
+    setTimer: timers.setTimer,
+    clearTimer: timers.clearTimer,
+    ...(options.connectTimeoutMs !== undefined ? { connectTimeoutMs: options.connectTimeoutMs } : {}),
+  });
+  return { client, sockets, secure, meta, timers };
 }
 
 describe("RelayClient (mock WS host)", () => {
@@ -130,20 +308,23 @@ describe("RelayClient (mock WS host)", () => {
     const hostIdentity = await generateIdentityKeyPair();
     host.hostIdentity = hostIdentity;
     const hostPub = bytesToBase64Url(await exportIdentityPublicSpki(hostIdentity.publicKey));
+    let isFirstHandshake = true;
     host.respondInit = async (sock, init) => {
+      const hsPairCode = isFirstHandshake ? pairCode : undefined;
+      isFirstHandshake = false;
       host.hostEph = await generateEphemeralEcdhKeyPair();
       host.hostNonce = generateNonce();
       const transcript = buildHandshakeTranscript({ roomId: init.roomId, epoch: init.epoch, hostEphPub: host.hostEph.publicKeyRaw, clientEphPub: base64UrlToBytes(init.ephPub), hostNonce: host.hostNonce, clientNonce: base64UrlToBytes(init.nonce) });
       const hash = await sha256(transcript);
       const shared = await deriveEcdhSharedBits(host.hostEph.privateKey, base64UrlToBytes(init.ephPub));
-      const keys = await deriveSessionKeys({ sharedBits: shared, transcriptHash: hash, pairCode });
+      const keys = await deriveSessionKeys({ sharedBits: shared, transcriptHash: hash, ...(hsPairCode ? { pairCode: hsPairCode } : {}) });
       const resp: HandshakeResp = { type: "handshake-resp", v: 1, suite: "p256-hkdf-sha256-aes256gcm", roomId: init.roomId, epoch: init.epoch, role: "host", senderPub: hostPub, ephPub: bytesToBase64Url(host.hostEph.publicKeyRaw), nonce: bytesToBase64Url(host.hostNonce), sig: bytesToBase64Url(await signBytes(hostIdentity.privateKey, transcript)), confirm: await computeKeyConfirmation(keys.confirm, hash, "host") };
       host.session = new E2eeSession({ role: "host", epoch: init.epoch, keys });
       sock.deliver(JSON.stringify({ type: "relay", room, from: "host", to: "client", frameSeq: 1, payload: JSON.stringify(resp) }));
     };
     void pinnedHostPub;
 
-    const link = formatPairingLink({ relay: "ws://127.0.0.1:4317/room", room, hostPub, pairCode, sas: "123456" });
+    const link = formatPairingLink({ relay: "ws://127.0.0.1:4317/room", room, hostPub, pairCode, sas: "123456", epoch: 0 });
     const events: Array<{ kind: string; seq?: number }> = [];
     client.onEvent((e) => events.push({ kind: e.kind, ...(e.seq !== undefined ? { seq: e.seq } : {}) }));
     await client.pair(link);
@@ -187,10 +368,471 @@ describe("RelayClient (mock WS host)", () => {
     expect(client.diagnostics().paired).toBe(false);
   });
 
+  it("reconnects after full restart using persisted identity without exportKey error", async () => {
+    const pairCode = generatePairCode();
+    const room = generateRoomId();
+    const hostIdentity = await generateIdentityKeyPair();
+    const hostPub = bytesToBase64Url(await exportIdentityPublicSpki(hostIdentity.publicKey));
+    const host = new FakeHost(pairCode, room);
+    host.hostIdentity = hostIdentity;
+    let isFirstHandshake = true;
+    host.respondInit = async (sock, init) => {
+      const hsPairCode = isFirstHandshake ? pairCode : undefined;
+      isFirstHandshake = false;
+      host.hostEph = await generateEphemeralEcdhKeyPair();
+      host.hostNonce = generateNonce();
+      const transcript = buildHandshakeTranscript({ roomId: init.roomId, epoch: init.epoch, hostEphPub: host.hostEph.publicKeyRaw, clientEphPub: base64UrlToBytes(init.ephPub), hostNonce: host.hostNonce, clientNonce: base64UrlToBytes(init.nonce) });
+      const hash = await sha256(transcript);
+      const shared = await deriveEcdhSharedBits(host.hostEph.privateKey, base64UrlToBytes(init.ephPub));
+      const keys = await deriveSessionKeys({ sharedBits: shared, transcriptHash: hash, ...(hsPairCode ? { pairCode: hsPairCode } : {}) });
+      const resp: HandshakeResp = { type: "handshake-resp", v: 1, suite: "p256-hkdf-sha256-aes256gcm", roomId: init.roomId, epoch: init.epoch, role: "host", senderPub: hostPub, ephPub: bytesToBase64Url(host.hostEph.publicKeyRaw), nonce: bytesToBase64Url(host.hostNonce), sig: bytesToBase64Url(await signBytes(hostIdentity.privateKey, transcript)), confirm: await computeKeyConfirmation(keys.confirm, hash, "host") };
+      host.session = new E2eeSession({ role: "host", epoch: init.epoch, keys });
+      sock.deliver(JSON.stringify({ type: "relay", room, from: "host", to: "client", frameSeq: 1, payload: JSON.stringify(resp) }));
+    };
+
+    const secure = new InMemorySecureStorage();
+    const meta = createMemoryMetaStorage();
+    const link = formatPairingLink({ relay: "ws://127.0.0.1:4317/room", room, hostPub, pairCode, sas: "123456", epoch: 0 });
+
+    // Session 1: fresh pair.
+    const first = new RelayClient({
+      secureStorage: secure, metaStorage: meta,
+      webSocketFactory: () => new FakeSocket(host),
+      random: () => 0.5,
+    });
+    await first.pair(link);
+    expect(first.state).toBe("connected");
+    first.disconnect();
+    host.session = null;
+
+    // Session 2: brand-new RelayClient instance simulating full app kill + restart.
+    const restarted = new RelayClient({
+      secureStorage: secure, metaStorage: meta,
+      webSocketFactory: () => new FakeSocket(host),
+      random: () => 0.5,
+    });
+    expect(restarted.isPaired).toBe(true);
+    await restarted.connect();
+    expect(restarted.state).toBe("connected");
+    restarted.disconnect();
+  });
+
   it("handshake helpers sanity (host sig verify path used by client)", async () => {
     const a = await generateIdentityKeyPair();
     const pub = await importIdentityPublicSpki(await exportIdentityPublicSpki(a.publicKey));
     const sig = await signBytes(a.privateKey, utf8ToBytes("x"));
     expect(await verifyBytes(pub, sig, utf8ToBytes("x"))).toBe(true);
+  });
+
+  it("re-pair resets runtime state, adopts link epoch, closes old socket, ignores stale callbacks", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    const timers = new TimerHarness();
+    const { client, sockets, secure, meta } = createTestClient(fixture.host, { timers });
+
+    await client.pair(pairingLinkFor(fixture, 0));
+    expect(client.state).toBe("connected");
+    expect(client.epoch).toBe(0);
+    const deviceId = client.deviceId;
+    const identityBefore = await secure.get(IDENTITY_PRIVATE_JWK_KEY);
+    expect(deviceId).toBeTruthy();
+    expect(identityBefore).toBeTruthy();
+
+    const oldSocket = sockets[0]!;
+    expect(oldSocket.closed).toBe(false);
+
+    const pairCode2 = generatePairCode();
+    fixture.host.epoch = 1;
+    fixture.host.setPairingSecret(pairCode2);
+    const link2 = pairingLinkFor({ ...fixture, pairCode: pairCode2 }, 1);
+
+    await client.pair(link2);
+    expect(sockets.length).toBe(2);
+    expect(oldSocket.closed).toBe(true);
+    expect(client.state).toBe("connected");
+    expect(client.paired).toBe(true);
+    expect(client.epoch).toBe(1);
+    expect(meta.get("noodlecup-mobile:epoch")).toBe("1");
+    expect(fixture.host.joinEpochs).toEqual([0, 1]);
+    expect(fixture.host.initCount).toBe(2);
+    expect(client.deviceId).toBe(deviceId);
+    expect(await secure.get(IDENTITY_PRIVATE_JWK_KEY)).toBe(identityBefore);
+
+    // Late callbacks from the detached socket must never mutate the new connection.
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+    oldSocket.onclose?.();
+    oldSocket.deliver(JSON.stringify({
+      type: "relay", room: fixture.room, from: "host", to: "client", frameSeq: 99,
+      payload: JSON.stringify({ type: "error", code: "revoked" }),
+    }));
+    await pause();
+    expect(client.state).toBe("connected");
+    expect(client.paired).toBe(true);
+    expect(statuses).not.toContain("revoked");
+    expect(statuses).not.toContain("reconnecting");
+    expect(timers.find(500)).toHaveLength(0);
+  });
+
+  it("re-pair cancels a pending reconnect timer from the previous pairing", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    const timers = new TimerHarness();
+    const { client, sockets } = createTestClient(fixture.host, { timers });
+    await client.pair(pairingLinkFor(fixture, 0));
+    expect(client.state).toBe("connected");
+
+    sockets[0]!.close();
+    expect(client.state).toBe("reconnecting");
+    const reconnectTimers = timers.find(500);
+    expect(reconnectTimers).toHaveLength(1);
+    const oldTimer = reconnectTimers[0]!;
+
+    const pairCode2 = generatePairCode();
+    fixture.host.epoch = 1;
+    fixture.host.setPairingSecret(pairCode2);
+    await client.pair(pairingLinkFor({ ...fixture, pairCode: pairCode2 }, 1));
+
+    expect(oldTimer.cleared).toBe(true);
+    expect(timers.find(500)).toHaveLength(0);
+    expect(sockets.length).toBe(2);
+    expect(client.state).toBe("connected");
+    expect(client.epoch).toBe(1);
+  });
+
+  it("duplicate joined + peer-status starts exactly one handshake and never revokes", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    const { client } = createTestClient(fixture.host);
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+    await client.pair(pairingLinkFor(fixture, 0));
+    expect(client.state).toBe("connected");
+    expect(client.paired).toBe(true);
+    expect(fixture.host.initCount).toBe(1);
+    expect(fixture.host.confirmCount).toBe(1);
+    expect(statuses).not.toContain("revoked");
+    expect(statuses).not.toContain("error");
+  });
+
+  it("host offline waits for peer-status connected before handshaking", async () => {
+    const fixture = await makePinnedHost({ hostOnline: false, epoch: 0 });
+    const { client, sockets } = createTestClient(fixture.host);
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+    let settled: "pending" | "resolved" | "rejected" = "pending";
+    let pairError: unknown = null;
+    const pairPromise = client.pair(pairingLinkFor(fixture, 0)).then(
+      () => { settled = "resolved"; },
+      (e) => { settled = "rejected"; pairError = e; },
+    );
+
+    await waitFor(() => fixture.host.joinCount === 1);
+    await pause();
+    expect(fixture.host.initCount).toBe(0);
+    expect(client.state).toBe("host_offline");
+    expect(settled).toBe("pending");
+
+    const socket = sockets[0]!;
+    fixture.host.setHostOnline(socket, true);
+    await pairPromise;
+    expect(settled).toBe("resolved");
+    expect(pairError).toBeNull();
+    expect(client.state).toBe("connected");
+    expect(fixture.host.initCount).toBe(1);
+
+    fixture.host.sendPeerStatus(socket, true);
+    await pause();
+    expect(fixture.host.initCount).toBe(1);
+    expect(statuses).not.toContain("revoked");
+  });
+
+  it("handshake verification failure fails cleanly without revocation or reconnect loop", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    fixture.host.tamperConfirm = true;
+    const timers = new TimerHarness();
+    const { client, sockets, secure, meta } = createTestClient(fixture.host, { timers });
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+
+    let error: unknown = null;
+    try {
+      await client.pair(pairingLinkFor(fixture, 0));
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect(client.state).toBe("error");
+    expect(client.paired).toBe(false);
+    expect(meta.get("noodlecup-mobile:paired")).toBeNull();
+    expect(meta.get("noodlecup-mobile:room")).toBeNull();
+    expect(meta.get("noodlecup-mobile:host-pub")).toBeNull();
+    expect(meta.get("noodlecup-mobile:sas")).toBeNull();
+    expect(meta.get("noodlecup-mobile:epoch")).toBeNull();
+    expect(meta.get("noodlecup-mobile:device-id")).toBe(client.deviceId);
+    expect(statuses).toContain("error");
+    expect(statuses).not.toContain("revoked");
+    expect(client.lastError).toBeTruthy();
+    expect(client.lastError).not.toContain(fixture.pairCode);
+    expect(await secure.get(PENDING_PAIR_CODE_KEY)).toBeNull();
+    expect(await secure.get(IDENTITY_PRIVATE_JWK_KEY)).toBeTruthy();
+    expect(timers.active().filter((t) => t.ms === 500 || t.ms === 1234)).toHaveLength(0);
+    expect(sockets[0]!.closed).toBe(true);
+    await pause();
+    expect(sockets.length).toBe(1);
+  });
+
+  it("unpaired handshake timeout rejects pairing promptly and stops timers", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    fixture.host.ignoreInits = true;
+    const timers = new TimerHarness();
+    const { client, sockets, meta } = createTestClient(fixture.host, { timers, connectTimeoutMs: 1234 });
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+
+    let error: unknown = null;
+    const pairPromise = client.pair(pairingLinkFor(fixture, 0)).catch((e) => { error = e; });
+    await waitFor(() => fixture.host.initCount >= 1);
+    expect(timers.find(1234)).toHaveLength(1);
+
+    expect(timers.fireNext(1234)).toBe(true);
+    await pairPromise;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/timed out|timeout/i);
+    expect(client.state).toBe("error");
+    expect(client.paired).toBe(false);
+    expect(meta.get("noodlecup-mobile:paired")).toBeNull();
+    expect(statuses).not.toContain("revoked");
+    expect(client.lastError).toMatch(/timed out|timeout/i);
+    expect(timers.active().filter((t) => t.ms === 1234 || t.ms === 500)).toHaveLength(0);
+    expect(sockets[0]!.closed).toBe(true);
+    await pause();
+    expect(sockets.length).toBe(1);
+  });
+
+  it("paired reconnect timeout is transient: keeps pairing and reschedules backoff", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    const timers = new TimerHarness();
+    const { client, sockets, meta } = createTestClient(fixture.host, { timers, connectTimeoutMs: 7000 });
+    await client.pair(pairingLinkFor(fixture, 0));
+    expect(client.state).toBe("connected");
+    expect(client.paired).toBe(true);
+
+    fixture.host.ignoreInits = true;
+    sockets[0]!.close();
+    expect(client.state).toBe("reconnecting");
+    expect(client.paired).toBe(true);
+    expect(timers.find(500)).toHaveLength(1);
+    expect(timers.fireNext(500)).toBe(true);
+
+    await waitFor(() => sockets.length === 2 && fixture.host.joinCount === 2);
+    const secondSocket = sockets[1]!;
+    expect(client.paired).toBe(true);
+    expect(meta.get("noodlecup-mobile:paired")).toBe("1");
+    expect(fixture.host.initCount).toBe(2);
+    expect(timers.find(7000)).toHaveLength(1);
+
+    expect(timers.fireNext(7000)).toBe(true);
+    expect(secondSocket.closed).toBe(true);
+    expect(client.paired).toBe(true);
+    expect(meta.get("noodlecup-mobile:paired")).toBe("1");
+    expect(client.state).toBe("reconnecting");
+    expect(timers.find(1000)).toHaveLength(1);
+    expect(timers.find(7000)).toHaveLength(0);
+    expect(timers.find(500)).toHaveLength(0);
+
+    fixture.host.ignoreInits = false;
+    expect(timers.fireNext(1000)).toBe(true);
+    await waitFor(() => sockets.length === 3 && client.state === "connected");
+    expect(client.paired).toBe(true);
+    expect(fixture.host.initCount).toBe(3);
+  });
+
+  it("cleartext epoch_mismatch during handshake fails promptly without revocation", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    fixture.host.rejectInitCode = "epoch_mismatch";
+    const timers = new TimerHarness();
+    const { client, sockets, meta } = createTestClient(fixture.host, { timers, connectTimeoutMs: 1234 });
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+
+    let error: unknown = null;
+    try {
+      await client.pair(pairingLinkFor(fixture, 0));
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect(client.state).toBe("error");
+    expect(client.paired).toBe(false);
+    expect(meta.get("noodlecup-mobile:paired")).toBeNull();
+    expect(statuses).toContain("error");
+    expect(statuses).not.toContain("revoked");
+    expect(client.lastError).toMatch(/epoch/i);
+    expect(client.lastError).not.toContain(fixture.pairCode);
+    expect(timers.active().filter((t) => t.ms === 1234 || t.ms === 500)).toHaveLength(0);
+    expect(sockets[0]!.closed).toBe(true);
+    expect(fixture.host.initCount).toBe(1);
+  });
+
+  it("cleartext pairing_rejected after optimistic session clears session and pairing meta", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    fixture.host.rejectConfirmCode = "pairing_rejected";
+    const timers = new TimerHarness();
+    const { client, sockets, secure, meta } = createTestClient(fixture.host, { timers, connectTimeoutMs: 1234 });
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+
+    let error: unknown = null;
+    let settled: "pending" | "resolved" | "rejected" = "pending";
+    const pairPromise = client.pair(pairingLinkFor(fixture, 0)).then(
+      () => { settled = "resolved"; },
+      (e) => { settled = "rejected"; error = e; },
+    );
+    await pause(80);
+    await pairPromise;
+    expect(fixture.host.confirmCount).toBe(1);
+    expect(settled).toBe("rejected");
+    expect(error).toBeInstanceOf(Error);
+    expect(client.state).toBe("error");
+    expect(client.paired).toBe(false);
+    expect(meta.get("noodlecup-mobile:paired")).toBeNull();
+    expect(meta.get("noodlecup-mobile:room")).toBeNull();
+    expect(statuses).toContain("error");
+    expect(statuses).not.toContain("revoked");
+    expect(client.lastError).toMatch(/pair/i);
+    expect(client.lastError).not.toContain(fixture.pairCode);
+    expect(await secure.get(PENDING_PAIR_CODE_KEY)).toBeNull();
+    expect(await secure.get(IDENTITY_PRIVATE_JWK_KEY)).toBeTruthy();
+    expect(timers.active().filter((t) => t.ms === 1234 || t.ms === 500)).toHaveLength(0);
+    expect(sockets[0]!.closed).toBe(true);
+    await expect(client.request("GET", "/api/threads")).rejects.toThrow();
+    expect(await client.pingRtt()).toBeNull();
+  });
+
+  it("outer relay epoch_mismatch rejects an in-flight pairing and stops reconnect", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    fixture.host.ignoreInits = true;
+    const timers = new TimerHarness();
+    const { client, sockets, meta } = createTestClient(fixture.host, { timers, connectTimeoutMs: 1234 });
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+
+    let settled: "pending" | "resolved" | "rejected" = "pending";
+    const pairPromise = client.pair(pairingLinkFor(fixture, 0)).then(
+      () => { settled = "resolved"; },
+      () => { settled = "rejected"; },
+    );
+    await waitFor(() => fixture.host.joinCount === 1 && fixture.host.initCount >= 1);
+    const socket = sockets[0]!;
+    socket.deliver(JSON.stringify({ type: "error", code: "epoch_mismatch", message: "stale epoch" }));
+    socket.close();
+    await pairPromise;
+
+    expect(settled).toBe("rejected");
+    expect(client.state).toBe("error");
+    expect(client.paired).toBe(false);
+    expect(meta.get("noodlecup-mobile:paired")).toBeNull();
+    expect(meta.get("noodlecup-mobile:room")).toBeNull();
+    expect(statuses).toContain("error");
+    expect(statuses).not.toContain("revoked");
+    expect(client.lastError).toMatch(/epoch/i);
+    expect(timers.active().filter((t) => t.ms === 1234 || t.ms === 500)).toHaveLength(0);
+    expect(socket.closed).toBe(true);
+    await pause();
+    expect(sockets.length).toBe(1);
+  });
+
+  it("background epoch eviction clears pairing metadata, exposes lastError, and stops reconnects", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    const timers = new TimerHarness();
+    const { client, sockets, secure, meta } = createTestClient(fixture.host, { timers });
+    await client.pair(pairingLinkFor(fixture, 0));
+    expect(client.state).toBe("connected");
+    const deviceId = client.deviceId;
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+
+    const socket = sockets[0]!;
+    socket.deliver(JSON.stringify({
+      type: "error", code: "epoch_mismatch", message: "this connection's epoch is stale",
+    }));
+    socket.close();
+    await waitFor(() => client.state === "error");
+    expect(client.paired).toBe(false);
+    expect(meta.get("noodlecup-mobile:paired")).toBeNull();
+    expect(meta.get("noodlecup-mobile:relay")).toBeNull();
+    expect(meta.get("noodlecup-mobile:room")).toBeNull();
+    expect(meta.get("noodlecup-mobile:host-pub")).toBeNull();
+    expect(meta.get("noodlecup-mobile:sas")).toBeNull();
+    expect(meta.get("noodlecup-mobile:epoch")).toBeNull();
+    expect(meta.get("noodlecup-mobile:device-id")).toBe(deviceId);
+    expect(client.deviceId).toBe(deviceId);
+    expect(await secure.get(IDENTITY_PRIVATE_JWK_KEY)).toBeTruthy();
+    expect(client.lastError).toMatch(/epoch/i);
+    expect(statuses).not.toContain("revoked");
+    expect(timers.find(500)).toHaveLength(0);
+    await pause();
+    expect(sockets.length).toBe(1);
+  });
+
+  it("explicit revoked clears pairing state and timers without wiping identity", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    const timers = new TimerHarness();
+    const { client, sockets, secure, meta } = createTestClient(fixture.host, { timers });
+    await client.pair(pairingLinkFor(fixture, 0));
+    expect(client.state).toBe("connected");
+    const deviceId = client.deviceId;
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+
+    const socket = sockets[0]!;
+    socket.deliver(JSON.stringify({
+      type: "relay", room: fixture.room, from: "host", to: "client", frameSeq: 77,
+      payload: JSON.stringify({ type: "error", code: "revoked" }),
+    }));
+    await waitFor(() => client.state === "revoked");
+    expect(client.paired).toBe(false);
+    expect(meta.get("noodlecup-mobile:paired")).toBeNull();
+    expect(await secure.get(PENDING_PAIR_CODE_KEY)).toBeNull();
+    expect(await secure.get(IDENTITY_PRIVATE_JWK_KEY)).toBeTruthy();
+    expect(client.deviceId).toBe(deviceId);
+    expect(statuses).toContain("revoked");
+    expect(timers.active().filter((t) => t.ms === 500 || t.ms === 1234)).toHaveLength(0);
+    socket.close();
+    await pause();
+    expect(timers.find(500)).toHaveLength(0);
+    expect(sockets.length).toBe(1);
+  });
+
+  it("host offline clears optimistic session, ignores duplicate handshake-resp, and handshakes once on return", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    const timers = new TimerHarness();
+    const { client, sockets } = createTestClient(fixture.host, { timers });
+    await client.pair(pairingLinkFor(fixture, 0));
+    expect(client.state).toBe("connected");
+    expect(fixture.host.initCount).toBe(1);
+    const statuses: string[] = [];
+    client.onStatus((s) => statuses.push(s));
+    const socket = sockets[0]!;
+    const duplicateResp = fixture.host.sentHandshakePayloads[0]!;
+
+    fixture.host.setHostOnline(socket, false);
+    await waitFor(() => client.state === "host_offline");
+    expect(client.paired).toBe(true);
+
+    socket.deliver(JSON.stringify({
+      type: "relay", room: fixture.room, from: "host", to: "client", frameSeq: 55,
+      payload: duplicateResp,
+    }));
+    await pause();
+    expect(client.state).toBe("host_offline");
+    expect(client.paired).toBe(true);
+    expect(statuses).not.toContain("revoked");
+    expect(statuses).not.toContain("error");
+
+    fixture.host.setHostOnline(socket, true);
+    await waitFor(() => client.state === "connected");
+    expect(client.paired).toBe(true);
+    expect(fixture.host.initCount).toBe(2);
+    expect(fixture.host.confirmCount).toBe(2);
+    expect(statuses).not.toContain("revoked");
   });
 });

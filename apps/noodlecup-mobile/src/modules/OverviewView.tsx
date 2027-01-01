@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Activity, Cpu, RefreshCw, Square, WifiOff } from "lucide-react";
 import type { ProfileRecord, ThreadRecord } from "@noodlecup/domain";
 import {
   buildSubagentForest, computeAccumulatedLimits, formatElapsedSince, formatRemainingPct,
-  quotaRemainingTone, type SubagentThreadSummaryLike,
+  quotaRemainingTone, type SubagentThreadSummaryLike, type SubagentTreeNode,
 } from "@noodlecup/mobile-core";
-import { Badge, Button, Card, ConfirmDialog, EmptyState } from "../components/ui/primitives.js";
+import { Badge, Button, Card, ConfirmDialog, EmptyState, IconButton, ListRow, ProgressBar, SectionLabel, Skeleton, StatusDot } from "../components/ui/primitives.js";
 import { rpc, errorText } from "../lib/rpc.js";
 import type { RelayClient } from "../transport/relayClient.js";
 
 const TONE_VAR: Record<string, string> = { blue: "var(--chart-primary)", yellow: "var(--chart-warning)", red: "var(--chart-destructive)", muted: "var(--chart-muted)" };
 
 interface SubagentsResponse { parent: unknown; subagents: Array<SubagentThreadSummaryLike & { title: string }> }
+
+type AgentNode = SubagentTreeNode<SubagentThreadSummaryLike & { title: string }>;
 
 export function OverviewView({ client, connected, onOpenThread }: { client: RelayClient; connected: boolean; onOpenThread: (id: string) => void }) {
   const [profiles, setProfiles] = useState<ProfileRecord[] | null>(null);
@@ -48,37 +50,62 @@ export function OverviewView({ client, connected, onOpenThread }: { client: Rela
 
   useEffect(() => { void load(); }, [load]);
 
-  if (!connected) return <EmptyState title="Host offline" body="Connect to your host over the E2EE relay to see quota and running agents." />;
-  if (loading && !profiles) return <EmptyState title="Loading overview…" />;
+  if (!connected) return <EmptyState icon={<WifiOff size={30} aria-hidden />} title="Host offline" body="Connect to your host over the E2EE relay to see quota and running agents." />;
+  if (loading && !profiles) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }} aria-label="Loading overview" role="status">
+        <Card><Skeleton h={16} w="55%" /><Skeleton h={44} style={{ marginTop: 12 }} /><Skeleton h={12} style={{ marginTop: 10 }} /></Card>
+        <Card><Skeleton h={16} w="40%" /><Skeleton h={44} style={{ marginTop: 12 }} /></Card>
+        <Card><Skeleton h={16} w="48%" /><Skeleton h={64} style={{ marginTop: 12 }} /></Card>
+      </div>
+    );
+  }
   if (error) return <EmptyState title="Overview unavailable" body={error} action={<Button onClick={() => void load()}>Retry</Button>} />;
 
   const limits = computeAccumulatedLimits(profiles ?? [], now);
   const running = (threads ?? []).filter((t) => t.status === "running");
   const forest = buildSubagentForest(subagents);
-  const renderNode = (node: { thread: SubagentThreadSummaryLike & { title: string }; depth: number; children: never[] }, indent: number): React.ReactNode => (
-    <div key={node.thread.id} style={{ marginLeft: indent * 18, padding: "8px 0", borderTop: "1px solid var(--border)" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
-        <button type="button" onClick={() => onOpenThread(node.thread.id)} style={{ background: "none", border: "none", color: "var(--foreground)", fontSize: 15, fontWeight: 600, textAlign: "left", padding: 0, cursor: "pointer" }}>
-          {node.thread.title || node.thread.id}
-        </button>
-        <Badge tone={node.thread.status === "running" ? "success" : "muted"}>{node.thread.status}</Badge>
-      </div>
-      <div style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
-        {node.thread.harnessId ?? "—"} · {node.thread.model ?? "—"} · updated {formatElapsedSince(node.thread.updatedAt, now)} ago
-      </div>
-      {(node as { children: Array<{ thread: SubagentThreadSummaryLike & { title: string }; depth: number; children: never[] }> }).children.map((c) => renderNode(c as never, indent + 1))}
+  const agentCount = running.length + forest.length;
+
+  const agentMeta = (t: { model?: string | null; harnessId?: string | null; updatedAt: number }): string =>
+    `${t.harnessId ?? t.model ?? "—"} · updated ${formatElapsedSince(t.updatedAt, now)} ago`;
+
+  const renderNode = (node: AgentNode, indent: number): React.ReactNode => (
+    <div key={node.thread.id} style={{ marginLeft: indent > 0 ? 14 : 0, paddingLeft: indent > 0 ? 10 : 0, borderLeft: indent > 0 ? "2px solid var(--border-hairline)" : "none" }}>
+      <ListRow
+        title={node.thread.title || node.thread.id}
+        subtitle={agentMeta(node.thread)}
+        leading={<StatusDot tone={node.thread.status === "running" ? "success" : "muted"} pulse={node.thread.status === "running"} />}
+        onClick={() => onOpenThread(node.thread.id)}
+        trailing={<Badge tone={node.thread.status === "running" ? "success" : "muted"}>{node.thread.status}</Badge>}
+      />
+      {node.children.map((c) => renderNode(c, indent + 1))}
     </div>
   );
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <h2 style={{ margin: 0, fontSize: 20 }}>Overview</h2>
-        <Button variant="ghost" onClick={() => void load()}><RefreshCw size={16} aria-hidden /> Refresh</Button>
+        <h2 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.01em" }}>Overview</h2>
+        <IconButton label="Refresh overview" onClick={() => void load()} disabled={loading}>
+          <RefreshCw size={17} aria-hidden style={loading ? { opacity: 0.5 } : undefined} />
+        </IconButton>
       </div>
 
+      {/* host status hero strip — derived counts only, never fabricated */}
+      <Card style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 14px" }}>
+        <StatusDot tone="success" pulse />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 15, fontWeight: 600 }}>Host online — E2EE relay</div>
+          <div className="tnum" style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 1 }}>
+            {agentCount === 0 ? "All quiet — nothing running" : `${agentCount} agent${agentCount > 1 ? "s" : ""} running · ${limits.reportingProfileCount} profile${limits.reportingProfileCount === 1 ? "" : "s"} reporting quota`}
+          </div>
+        </div>
+        <Activity size={18} aria-hidden style={{ color: "var(--subtle-foreground)", flexShrink: 0 }} />
+      </Card>
+
       <section aria-label="Quota limits">
-        <h3 style={{ fontSize: 15, margin: "4px 0 8px" }}>Quota limits</h3>
+        <SectionLabel>Quota limits</SectionLabel>
         {limits.reportingProfileCount === 0 ? (
           <Card><EmptyState title="No quota reported" body="Profiles have not reported quota yet. Values stay honest — nothing is estimated here." /></Card>
         ) : (
@@ -86,14 +113,16 @@ export function OverviewView({ client, connected, onOpenThread }: { client: Rela
             const tone = quotaRemainingTone(w.leftPct);
             return (
               <Card key={w.windowKey} style={{ marginBottom: 10 }}>
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <strong>{w.title}</strong>
-                  <span>{w.leftPct === null ? "—" : formatRemainingPct(w.leftPct)} left</span>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
+                  <strong style={{ fontSize: 15 }}>{w.title}</strong>
+                  <span className="tnum" style={{ fontSize: 15, fontWeight: 700, color: tone === "muted" ? "var(--muted-foreground)" : "var(--foreground)" }}>
+                    {w.leftPct === null ? "—" : formatRemainingPct(w.leftPct)} left
+                  </span>
                 </div>
-                <div style={{ height: 10, borderRadius: 999, background: "var(--muted)", marginTop: 8, overflow: "hidden" }} role="progressbar" aria-valuenow={w.leftPct ?? undefined} aria-valuemin={0} aria-valuemax={100} aria-label={`${w.title} remaining`}>
-                  <div style={{ height: "100%", width: `${w.leftPct ?? 0}%`, background: TONE_VAR[tone] }} />
+                <div style={{ marginTop: 8 }}>
+                  <ProgressBar valuePct={w.leftPct} toneVar={TONE_VAR[tone] ?? "var(--chart-muted)"} label={`${w.title} remaining`} />
                 </div>
-                <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 6 }}>
+                <div className="tnum" style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 7 }}>
                   {w.reportingCount} reporting · {w.resetCountdown ? `resets in ${w.resetCountdown}` : "reset —"}
                   {w.refreshLine ? ` · ${w.refreshLine}` : ""}
                 </div>
@@ -101,43 +130,56 @@ export function OverviewView({ client, connected, onOpenThread }: { client: Rela
             );
           })
         )}
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {(profiles ?? []).map((p) => (
-            <div key={p.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-              <div style={{ fontSize: 14 }}>
-                <div style={{ fontWeight: 600 }}>{p.name}</div>
-                <div style={{ color: "var(--muted-foreground)", fontSize: 12 }}>{p.accountLabel ?? p.planLabel ?? "—"} · {p.status}</div>
-              </div>
-              <Button variant="ghost" disabled={refreshingId === p.id} onClick={() => {
-                setRefreshingId(p.id);
-                void rpc(client, "POST", `/api/profiles/${encodeURIComponent(p.id)}/discover`).then(() => load()).catch((e) => setError(errorText(e))).finally(() => setRefreshingId(null));
-              }}>
-                {refreshingId === p.id ? "Refreshing…" : "Refresh quota"}
-              </Button>
-            </div>
-          ))}
-        </div>
+        {(profiles ?? []).length > 0 ? (
+          <Card style={{ marginTop: 10, padding: "4px 14px" }}>
+            {(profiles ?? []).map((p) => (
+              <ListRow
+                key={p.id}
+                title={p.name}
+                subtitle={`${p.accountLabel ?? p.planLabel ?? "—"} · ${p.status}`}
+                leading={<Cpu size={17} aria-hidden style={{ color: "var(--subtle-foreground)" }} />}
+                trailing={
+                  <Button
+                    variant="ghost" disabled={refreshingId === p.id}
+                    style={{ minHeight: 40, padding: "8px 10px", fontSize: 13.5 }}
+                    onClick={() => {
+                      setRefreshingId(p.id);
+                      void rpc(client, "POST", `/api/profiles/${encodeURIComponent(p.id)}/discover`).then(() => load()).catch((e) => setError(errorText(e))).finally(() => setRefreshingId(null));
+                    }}
+                  >
+                    {refreshingId === p.id ? "Refreshing…" : "Refresh quota"}
+                  </Button>
+                }
+              />
+            ))}
+          </Card>
+        ) : null}
       </section>
 
       <section aria-label="Running agents">
-        <h3 style={{ fontSize: 15, margin: "4px 0 8px" }}>Running agents</h3>
+        <SectionLabel right={<span className="tnum" style={{ fontSize: 11, color: "var(--subtle-foreground)" }}>{agentCount}</span>}>Running agents</SectionLabel>
         {running.length === 0 && forest.length === 0 ? (
           <Card><EmptyState title="Nothing running" body="No agents are currently running on your host." /></Card>
         ) : (
-          <Card>
+          <Card style={{ padding: "4px 14px" }}>
             {running.map((t) => (
-              <div key={t.id} style={{ padding: "8px 0", borderTop: "1px solid var(--border)" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
-                  <button type="button" onClick={() => onOpenThread(t.id)} style={{ background: "none", border: "none", color: "var(--foreground)", fontSize: 15, fontWeight: 600, textAlign: "left", padding: 0, cursor: "pointer" }}>{t.title}</button>
-                  <Badge tone="success">running</Badge>
-                </div>
-                <div style={{ fontSize: 12, color: "var(--muted-foreground)" }}>
-                  {t.harnessSessionId ? "" : ""}{t.model ?? "—"} · updated {formatElapsedSince(t.updatedAt, now)} ago
-                </div>
-                <Button variant="destructive" style={{ marginTop: 6 }} onClick={() => setStopTarget(t.id)}>Stop agent</Button>
-              </div>
+              <ListRow
+                key={t.id}
+                title={t.title}
+                subtitle={agentMeta(t)}
+                leading={<StatusDot tone="success" pulse />}
+                onClick={() => onOpenThread(t.id)}
+                trailing={
+                  <Button
+                    variant="destructive" style={{ minHeight: 40, padding: "8px 10px", fontSize: 13.5 }}
+                    onClick={() => setStopTarget(t.id)}
+                  >
+                    <Square size={13} aria-hidden /> Stop
+                  </Button>
+                }
+              />
             ))}
-            {forest.map((n) => renderNode(n as never, 0))}
+            {forest.map((n) => renderNode(n, 0))}
           </Card>
         )}
       </section>

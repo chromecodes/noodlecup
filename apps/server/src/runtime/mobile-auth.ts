@@ -364,6 +364,11 @@ export class PairFailureGuard {
     this.entries.delete(key);
   }
 
+  /** Clear every lockout entry (e.g. when a fresh relay QR pairing is issued). */
+  clearAll(): void {
+    this.entries.clear();
+  }
+
   private pruneIfNeeded(nowMs: number): void {
     if (this.entries.size <= MAX_GUARD_ENTRIES) return;
     const cutoff = nowMs - this.windowMs;

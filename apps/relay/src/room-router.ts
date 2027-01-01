@@ -89,6 +89,8 @@ interface ConnState {
   /** Epoch this socket joined with (null until joined). */
   epoch: number | null;
   joined: boolean;
+  /** Monotonic join order so duplicate deviceId sockets prefer the latest. */
+  joinSeq: number;
 }
 
 export interface RelayRoomSnapshot {
@@ -113,6 +115,7 @@ export class RelayRoomRouter {
   private epoch: number | null = null;
   private forwardedFrames = 0;
   private rejectedFrames = 0;
+  private joinSeq = 0;
 
   constructor(options: RelayRoomRouterOptions) {
     if (!RoomIdSchema.safeParse(options.roomId).success) {
@@ -148,6 +151,7 @@ export class RelayRoomRouter {
       role: null,
       epoch: null,
       joined: false,
+      joinSeq: 0,
     });
     this.log({ event: "conn_registered", connId });
   }
@@ -252,6 +256,7 @@ export class RelayRoomRouter {
       ...(conn.deviceId !== undefined ? { deviceId: conn.deviceId } : {}),
       epoch: conn.epoch,
       joined: true,
+      joinSeq: ++this.joinSeq,
     });
     if (conn.role === "host") this.hostConnId = conn.connId;
     this.log({ event: "session_restored", connId: conn.connId, role: conn.role });
@@ -304,14 +309,21 @@ export class RelayRoomRouter {
         connected: false,
       });
     } else if (conn.joined && conn.role === "client") {
-      const host = this.hostConnId !== null ? this.conns.get(this.hostConnId) : undefined;
-      host?.sink.send({
-        type: "peer-status",
-        room: this.roomId,
-        role: "client",
-        ...(conn.deviceId !== undefined ? { deviceId: conn.deviceId } : {}),
-        connected: false,
-      });
+      // A stale duplicate socket closing must not mark a still-joined
+      // replacement socket for the same device as offline.
+      const sameDeviceStillJoined =
+        conn.deviceId !== undefined &&
+        this.joinedClients().some((c) => c.deviceId === conn.deviceId);
+      if (!sameDeviceStillJoined) {
+        const host = this.hostConnId !== null ? this.conns.get(this.hostConnId) : undefined;
+        host?.sink.send({
+          type: "peer-status",
+          room: this.roomId,
+          role: "client",
+          ...(conn.deviceId !== undefined ? { deviceId: conn.deviceId } : {}),
+          connected: false,
+        });
+      }
     }
     this.log({ event: "left", connId, role: conn.role ?? undefined });
   }
@@ -434,6 +446,7 @@ export class RelayRoomRouter {
     conn.role = "host";
     conn.epoch = epoch;
     conn.joined = true;
+    conn.joinSeq = ++this.joinSeq;
     conn.sink.send({
       type: "joined",
       room: this.roomId,
@@ -481,6 +494,7 @@ export class RelayRoomRouter {
     conn.role = "client";
     conn.epoch = epoch;
     conn.joined = true;
+    conn.joinSeq = ++this.joinSeq;
     if (deviceId !== undefined) conn.deviceId = deviceId;
 
     conn.sink.send({
@@ -600,7 +614,11 @@ export class RelayRoomRouter {
         return;
       }
     } else {
-      const target = this.joinedClients().find((c) => c.deviceId === msg.to);
+      let target: ConnState | undefined;
+      for (const candidate of this.joinedClients()) {
+        if (candidate.deviceId !== msg.to) continue;
+        if (target === undefined || candidate.joinSeq > target.joinSeq) target = candidate;
+      }
       if (target === undefined) {
         this.reject(
           conn,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_RELAY_URL,
   RELAY_CRYPTO_SUITE,
   RELAY_PROTOCOL_VERSION,
   EncryptedFrameSchema,
@@ -10,6 +11,7 @@ import {
   encodeOuterPayload,
   formatPairingLink,
   parsePairingLink,
+  resolveRelayRoomUrl,
   type EncryptedFrame,
 } from "./schemas.js";
 import { bytesToBase64Url, utf8ToBytes } from "./encoding.js";
@@ -145,13 +147,33 @@ describe("pairing link", () => {
     hostPub: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE" + "A".repeat(24),
     pairCode: "0123456789abcdefghijklmnopqrstuvwxyz01",
     sas: "482913",
+    epoch: 3,
   };
 
   it("formats and parses round-trip", () => {
     const link = formatPairingLink(payload);
     expect(link.startsWith("noodlecup-mobile://pair?")).toBe(true);
+    const query = new URL(link).searchParams;
+    expect(query.get("epoch")).toBe("3");
     const parsed = parsePairingLink(link);
     expect(parsed).toEqual(payload);
+  });
+
+  it("defaults legacy links without epoch to 0", () => {
+    const legacy =
+      `noodlecup-mobile://pair?relay=${encodeURIComponent(payload.relay)}&room=${payload.room}` +
+      `#hostPub=${payload.hostPub}&pairCode=${payload.pairCode}&sas=${payload.sas}`;
+    expect(parsePairingLink(legacy).epoch).toBe(0);
+  });
+
+  it("rejects malformed or out-of-range epoch values", () => {
+    const base = `noodlecup-mobile://pair?relay=${encodeURIComponent(payload.relay)}&room=${payload.room}`;
+    const fragment = `#hostPub=${payload.hostPub}&pairCode=${payload.pairCode}&sas=${payload.sas}`;
+    for (const bad of ["", "abc", "-1", "1.5", "4294967296"]) {
+      expect(() => parsePairingLink(`${base}&epoch=${encodeURIComponent(bad)}${fragment}`)).toThrow();
+    }
+    expect(() => formatPairingLink({ ...payload, epoch: -1 })).toThrow();
+    expect(() => formatPairingLink({ ...payload, epoch: 1.5 })).toThrow();
   });
 
   it("keeps secret material out of the query string", () => {
@@ -161,6 +183,7 @@ describe("pairing link", () => {
     expect(queryPart).not.toContain("pairCode");
     expect(queryPart).not.toContain("482913");
     expect(queryPart?.includes(encodeURIComponent(payload.pairCode))).toBe(false);
+    expect(new URL(link).searchParams.get("epoch")).toBe("3");
   });
 
   it("rejects pairing secrets smuggled into the query string", () => {
@@ -252,8 +275,31 @@ describe("outer payload codec", () => {
 });
 
 describe("protocol constants", () => {
-  it("pins the suite id and version", () => {
+  it("pins the suite id, version, and secure default relay URL", () => {
     expect(RELAY_PROTOCOL_VERSION).toBe(1);
     expect(RELAY_CRYPTO_SUITE).toBe("p256-hkdf-sha256-aes256gcm");
+    expect(assertSecureRelayUrl(DEFAULT_RELAY_URL).protocol).toBe("wss:");
+  });
+});
+
+describe("resolveRelayRoomUrl", () => {
+  it("appends roomId to bare /room URLs idempotently", () => {
+    const resolved = resolveRelayRoomUrl(DEFAULT_RELAY_URL, "room_1234567890abcdef");
+    expect(resolved).toBe(
+      "wss://noodlecup-relay.noodlecup-relay.workers.dev/room/room_1234567890abcdef",
+    );
+    expect(resolveRelayRoomUrl(resolved, "room_1234567890abcdef")).toBe(resolved);
+    expect(
+      resolveRelayRoomUrl("wss://relay.example.com/room/?foo=1", "room_1234567890abcdef"),
+    ).toBe("wss://relay.example.com/room/room_1234567890abcdef?foo=1");
+  });
+
+  it("leaves custom scoped paths untouched", () => {
+    expect(resolveRelayRoomUrl("ws://127.0.0.1:4319/relay", "room_1234567890abcdef")).toBe(
+      "ws://127.0.0.1:4319/relay",
+    );
+    expect(
+      resolveRelayRoomUrl("wss://relay.example.com/room/custom_room_1234", "other_room_12345678"),
+    ).toBe("wss://relay.example.com/room/custom_room_1234");
   });
 });

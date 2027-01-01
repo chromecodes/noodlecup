@@ -2,17 +2,19 @@
  * Secure-storage seam for private identity material.
  *
  * SECURITY CONTRACT: private identity keys (JWK) and the one-time `pairCode`
- * must NEVER be written to plain `localStorage`. This interface is the seam
- * where the Android Keystore-backed Capacitor plugin plugs in.
+ * must NEVER be written to plain `localStorage`.
  *
- * Honest Phase 3 status: no Keystore plugin is bundled yet (plugin selection
- * + license is a physical-device spike — see README). The default adapter
- * below is IN-MEMORY only: keys survive neither app kill nor reboot, so
- * production Android builds MUST inject a Keystore-backed adapter before
- * claiming "pair once forever" persistence. Non-secret metadata (deviceId,
- * relay/room, pinned public host key, paired flag) uses the separate
- * `MetaStorage` and may live in `localStorage`.
+ * On native Android the default is the bundled first-party `KeystoreStorage`
+ * Capacitor plugin (`android/app/src/main/java/app/noodlecup/companion/
+ * KeystoreStoragePlugin.java`): values are wrapped with an AndroidKeyStore
+ * AES-256-GCM key and stored as `v1:<iv>:<ciphertext+tag>` envelopes in
+ * app-private SharedPreferences — see docs/mobile-android-keystore-blueprint.md.
+ * Everywhere else the default adapter is IN-MEMORY only (dev/tests/web).
+ *
+ * Non-secret metadata (deviceId, relay/room, pinned public host key, paired
+ * flag) uses the separate `MetaStorage` and may live in `localStorage`.
  */
+import { Capacitor, registerPlugin } from "@capacitor/core";
 
 export interface SecureStorageAdapter {
   get(key: string): Promise<string | null>;
@@ -34,6 +36,67 @@ export class InMemorySecureStorage implements SecureStorageAdapter {
   async delete(key: string): Promise<void> { this.map.delete(key); }
   async keys(): Promise<string[]> { return [...this.map.keys()]; }
   async clear(): Promise<void> { this.map.clear(); }
+}
+
+/**
+ * Shape of the native `KeystoreStorage` Capacitor plugin (Android:
+ * `KeystoreStoragePlugin.java`). Rejections from the native side carry a
+ * Capacitor error code (`invalid_argument`, `keystore_error`,
+ * `decryption_failed`, `storage_write_failed`) and MUST propagate unswallowed.
+ */
+export interface KeystoreStoragePlugin {
+  get(options: { key: string }): Promise<{ value: string | null }>;
+  set(options: { key: string; value: string }): Promise<void>;
+  delete(options: { key: string }): Promise<void>;
+  /** Key names only — never values. */
+  keys(): Promise<{ keys: string[] }>;
+  clear(): Promise<void>;
+}
+
+/**
+ * `SecureStorageAdapter` backed by the native Android Keystore plugin.
+ * The plugin instance is injectable for unit tests; production resolves it
+ * through `registerPlugin("KeystoreStorage")` (registered in MainActivity).
+ * Normalizes absent native fields; never catches native rejections.
+ */
+export class CapacitorKeystoreSecureStorage implements SecureStorageAdapter {
+  private readonly plugin: KeystoreStoragePlugin;
+
+  constructor(plugin?: KeystoreStoragePlugin) {
+    this.plugin = plugin ?? registerPlugin<KeystoreStoragePlugin>("KeystoreStorage");
+  }
+
+  async get(key: string): Promise<string | null> {
+    const { value } = await this.plugin.get({ key });
+    return value ?? null;
+  }
+
+  async set(key: string, value: string): Promise<void> {
+    await this.plugin.set({ key, value });
+  }
+
+  async delete(key: string): Promise<void> {
+    await this.plugin.delete({ key });
+  }
+
+  async keys(): Promise<string[]> {
+    const { keys } = await this.plugin.keys();
+    return keys ?? [];
+  }
+
+  async clear(): Promise<void> {
+    await this.plugin.clear();
+  }
+}
+
+/**
+ * Default adapter for `RelayClient`: Keystore-backed inside the native Android
+ * shell, in-memory elsewhere (web preview, tests, non-Android platforms).
+ */
+export function createDefaultSecureStorage(): SecureStorageAdapter {
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android"
+    ? new CapacitorKeystoreSecureStorage()
+    : new InMemorySecureStorage();
 }
 
 /** Keys that must never be persisted through MetaStorage. */
