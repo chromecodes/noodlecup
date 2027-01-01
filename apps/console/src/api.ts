@@ -215,6 +215,67 @@ export interface TailscaleServeOutcome {
   error: string | null;
 }
 
+/** Noodlecup Mobile v2 E2EE relay admin views (desktop loopback only). */
+export type RelayConnectionState =
+  | "disabled"
+  | "disconnected"
+  | "connecting"
+  | "connected"
+  | "error";
+
+export interface RelayStatusView {
+  enabled: boolean;
+  relayUrl: string | null;
+  roomId: string;
+  epoch: number;
+  state: RelayConnectionState;
+  pairedDeviceCount: number;
+  activeSessionCount: number;
+  sas: string | null;
+  lastError: string | null;
+}
+
+export interface RelayConfigView {
+  enabled: boolean;
+  relayUrl: string | null;
+  roomId: string;
+  epoch: number;
+  updatedAt: number;
+}
+
+export interface RelayPairingView {
+  pairingId: string;
+  /** Full noodlecup-mobile://pair link; secrets ride in the #fragment. */
+  link: string;
+  expiresAt: number;
+  sas: string;
+  roomId: string;
+  epoch: number;
+}
+
+export interface RelayDeviceView {
+  id: string;
+  label: string;
+  epoch: number;
+  scopes: string[];
+  createdAt: number;
+  lastSeenAt: number | null;
+  revokedAt: number | null;
+}
+
+export interface RelayConfigPatchInput {
+  enabled?: boolean;
+  relayUrl?: string | null;
+  rotateRoom?: boolean;
+}
+
+export interface RelayRevokeOutcome {
+  ok: boolean;
+  id: string;
+  revoked: boolean;
+  epoch: number;
+}
+
 async function optional<T>(promise: Promise<T>): Promise<Optional<T>> {
   try {
     return { ok: true, data: await promise };
@@ -934,6 +995,16 @@ export const api = {
     req<TailscaleServeOutcome>("POST", "/api/connections/tailscale/serve/off", {
       ...(httpsPort !== undefined ? { httpsPort } : {}),
     }),
+
+  // ---- Noodlecup Mobile v2 E2EE relay admin (desktop loopback) ----
+  relayStatus: () => req<RelayStatusView>("GET", "/api/relay/status"),
+  patchRelayConfig: (patch: RelayConfigPatchInput) =>
+    req<RelayConfigView>("PATCH", "/api/relay/config", patch),
+  createRelayPairing: (label?: string) =>
+    req<RelayPairingView>("POST", "/api/relay/pair", label ? { label } : {}),
+  relayDevices: () => req<RelayDeviceView[]>("GET", "/api/relay/devices"),
+  revokeRelayDevice: (id: string) =>
+    req<RelayRevokeOutcome>("DELETE", `/api/relay/devices/${encodeURIComponent(id)}`),
 
   // ---- Phase T4–T7: Read-only database registry ----
   listDbConnections: () => optionalReq<DbConnectionRecord[]>("GET", "/api/connections/databases"),

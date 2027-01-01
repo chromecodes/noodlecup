@@ -376,6 +376,9 @@ importers:
       '@noodlecup/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
+      '@noodlecup/relay-protocol':
+        specifier: workspace:*
+        version: link:../../packages/relay-protocol
       fastify:
         specifier: ^5.12.10
         version: 5.12.10

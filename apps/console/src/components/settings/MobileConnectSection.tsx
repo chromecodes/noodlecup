@@ -53,6 +53,7 @@ import {
 } from "../../lib/notifications.js";
 import { CopyButton } from "../CopyButton.js";
 import { TailscaleHttpsCard } from "./TailscaleHttpsCard.js";
+import { RelayConnectCard } from "./RelayConnectCard.js";
 import { Alert } from "../ui/alert.js";
 import { Badge } from "../ui/badge.js";
 import { Button } from "../ui/button.js";
@@ -116,7 +117,7 @@ function buildQrSvgPath(value: string, margin = 2): { size: number; path: string
  * zero dangerouslySetInnerHTML). Dark-on-white quiet zone keeps camera scanners
  * reliable across both dark and light themes.
  */
-function PairingQrSvg({ value, size = 204 }: { value: string; size?: number }) {
+export function PairingQrSvg({ value, size = 204 }: { value: string; size?: number }) {
   const matrix = useMemo(() => buildQrSvgPath(value, 2), [value]);
   return (
     <div className="inline-flex rounded-lg border border-[var(--border)] bg-white p-2 text-black">
@@ -915,6 +916,14 @@ export function MobileConnectSection() {
             );
           })
         )}
+      </SettingsGroup>
+
+      {/* 3b. E2EE Relay (Noodlecup Mobile v2) */}
+      <SettingsGroup
+        title="E2EE Relay"
+        description="Permanent outbound encrypted relay for Noodlecup Mobile — pair once, no Tailscale or open ports required."
+      >
+        <RelayConnectCard />
       </SettingsGroup>
         </>
       )}

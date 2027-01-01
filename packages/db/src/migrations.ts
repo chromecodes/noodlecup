@@ -825,3 +825,43 @@ CREATE INDEX IF NOT EXISTS idx_brainstorm_boards_project ON brainstorm_boards(pr
 CREATE INDEX IF NOT EXISTS idx_brainstorm_decisions_board ON brainstorm_decisions(board_id);
 CREATE INDEX IF NOT EXISTS idx_brainstorm_tasks_board ON brainstorm_tasks(board_id);
 `;
+
+/**
+ * Noodlecup Mobile v2 E2EE relay (noodlecup-mobile-v2-e2ee-blueprint §4.3):
+ * single-row host relay config, pinned relay devices (public key only, never
+ * a bearer token hash), and single-use hashed relay pairing tokens.
+ * Append-only: MIGRATION_001_SQL..020_SQL are never rewritten.
+ */
+export const MIGRATION_021_SQL = `
+CREATE TABLE IF NOT EXISTS relay_config (
+  id TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  relay_url TEXT,
+  room_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS relay_devices (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL DEFAULT '',
+  device_pub_jwk TEXT NOT NULL,
+  epoch INTEGER NOT NULL DEFAULT 0,
+  scopes_json TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER,
+  revoked_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS relay_pairing_tokens (
+  id TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL DEFAULT '',
+  expires_at INTEGER NOT NULL,
+  consumed_at INTEGER,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_relay_pairing_tokens_expires ON relay_pairing_tokens(expires_at);
+CREATE INDEX IF NOT EXISTS idx_relay_devices_revoked ON relay_devices(revoked_at);
+`;

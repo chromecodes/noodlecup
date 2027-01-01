@@ -141,6 +141,8 @@ import {
   createMobileAuthHook,
   registerMobileRoutes,
 } from "./runtime/mobile-routes.js";
+import { RelayBridge } from "./runtime/relay-bridge.js";
+import { registerRelayRoutes } from "./runtime/relay-routes.js";
 import { safeErrorResponse } from "./security/redact.js";
 import { auditLog, resolveAuditActor } from "./security/audit.js";
 import { importSessions, previewLocalSession, scanLocalSessionsAsync } from "./runtime/session-import/importer.js";
@@ -730,7 +732,11 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   const threadSubs = new Map<string, Set<WebSocket>>();
   const errorNotifiedThreads = new Set<string>();
   let notificationRouterRef: NotificationRouter | null = null;
+  // Noodlecup Mobile v2 E2EE relay bridge (constructed after mobile routes;
+  // the event seam below forwards persisted thread events to it).
+  let relayBridge: RelayBridge | null = null;
   const broadcastThread = (record: ThreadEventRecord) => {
+    relayBridge?.publishThreadEvent(record);
     const subs = threadSubs.get(record.threadId);
     if (subs) {
       const payload = JSON.stringify({ type: "event", record });
@@ -834,6 +840,16 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
         : Number(process.env.PORT ?? process.env.NOODLECUP_PORT ?? "4317");
     },
   });
+  // Noodlecup Mobile v2 E2EE relay: outbound-only bridge + desktop-loopback
+  // admin routes (disabled by default; identity key lives in SecretStore).
+  relayBridge = new RelayBridge({
+    db: repos.db,
+    secretStore,
+    app,
+    threadEvents: repos.threadEvents,
+  });
+  registerRelayRoutes(app, { bridge: relayBridge, mobileAuth, repos });
+  void relayBridge.start().catch(() => undefined);
   const gitDiffTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const oauthStateStore = new McpOauthStateStore();
 
@@ -5273,6 +5289,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     await app.close().catch(() => {});
   };
   app.addHook("onClose", async () => {
+    relayBridge?.stop();
     stopOrchestration();
     scheduler.close();
     terminals.closeAll();

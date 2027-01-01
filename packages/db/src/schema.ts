@@ -823,3 +823,43 @@ export const brainstormTasks = sqliteTable(
   },
   (t) => [index("idx_brainstorm_tasks_board").on(t.boardId)],
 );
+
+// ---- Noodlecup Mobile v2 E2EE relay (noodlecup-mobile-v2-e2ee-blueprint §4.3, MIGRATION_021_SQL) ----
+
+export const relayConfig = sqliteTable("relay_config", {
+  id: text("id").primaryKey(),
+  enabled: integer("enabled").notNull().default(0),
+  relayUrl: text("relay_url"),
+  roomId: text("room_id").notNull(),
+  epoch: integer("epoch").notNull().default(0),
+  updatedAt: integer("updated_at").notNull(),
+});
+
+export const relayDevices = sqliteTable(
+  "relay_devices",
+  {
+    id: text("id").primaryKey(),
+    label: text("label").notNull().default(""),
+    /** Public identity key only (JWK JSON) — never private material. */
+    devicePubJwk: text("device_pub_jwk").notNull(),
+    epoch: integer("epoch").notNull().default(0),
+    scopesJson: text("scopes_json").notNull().default("[]"),
+    createdAt: integer("created_at").notNull(),
+    lastSeenAt: integer("last_seen_at"),
+    revokedAt: integer("revoked_at"),
+  },
+  (t) => [index("idx_relay_devices_revoked").on(t.revokedAt)],
+);
+
+export const relayPairingTokens = sqliteTable(
+  "relay_pairing_tokens",
+  {
+    id: text("id").primaryKey(),
+    codeHash: text("code_hash").notNull().unique(),
+    label: text("label").notNull().default(""),
+    expiresAt: integer("expires_at").notNull(),
+    consumedAt: integer("consumed_at"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [index("idx_relay_pairing_tokens_expires").on(t.expiresAt)],
+);
