@@ -1149,3 +1149,238 @@ window; mid-day is retry/fallback-provider territory (fallback chain per §6).
 - **11 finished T3 worktrees** on disk, all merged (tips verified ancestors
   of `main`) — ready to prune on user confirmation; `thr_gtm3474ty8-1`
   (HELD) stays.
+
+---
+
+# Part VI — Window `7f1c4b5..48bc9b4` (2026-12-31 → 2027-01-01)
+
+Snapshot 2027-01-01: `main` === `origin/main` === `48bc9b4` (341 commits).
+18 commits in range (5 merges + 13 non-merge). Full workstream table in
+[README.md](README.md); blueprint rows in [blueprints-index.md](blueprints-index.md).
+
+## 43. Local Kokoro TTS daemon proxy, dual-engine playback & the Linux speech-dispatcher fix (`c00559e`, `48af45d`, merged `31c34e7`; abort fix `a7fb462`, merged `9b38ebd`)
+
+Blueprint: `docs/local-kokoro-tts-blueprint.md` (Shipped).
+
+- **Linux Electron Web Speech is silent by default:** Chromium disables the
+  `speech-dispatcher` bridge unless `--enable-speech-dispatcher` is passed
+  **before `app.whenReady()`**. Fix: `apps/desktop/src/main.ts` calls
+  `app.commandLine.appendSwitch("enable-speech-dispatcher")` on
+  `process.platform === "linux"`.
+- **Server proxy (`tts-service.ts` + `tts-routes.ts`):** loopback
+  Kokoro-82M daemon proxy. `NOODLECUP_KOKORO_URL` (default
+  `http://127.0.0.1:8756`) is **loopback-only unless
+  `NOODLECUP_KOKORO_ALLOW_REMOTE=1`**; daemon binary
+  `NOODLECUP_KOKORO_BIN` defaults to `~/.local/bin/kokoro-daemon`, spawned
+  with zero shell interpolation; 25 MB response cap; the service **never
+  throws on boot** for invalid/missing config — it reports honest status
+  via `GET /api/tts/status` instead.
+- **Console dual-engine playback:** `useSpeechSynthesis.ts` engine selector
+  `auto` / `kokoro` / `browser` (`auto` falls back to browser Web Speech
+  when Kokoro goes offline); dynamic voice list in `TtsSettingsSection.tsx`.
+- **⚠️ Node `req.raw` `"close"` trap (`a7fb462`):** in Node.js 16+, the
+  request stream emits `"close"` **as soon as the POST JSON body finishes
+  reading** — long before the response is sent. The first implementation
+  bound the synthesis `AbortController` to `req.raw.on("close")`, aborting
+  **every** real `POST /api/tts/synthesize` before upstream Kokoro
+  responded. Fix: listen on **`reply.raw`** instead. Rule of thumb for this
+  codebase: request-lifetime aborts belong on the response stream.
+
+## 44. Kokoro TTS lookahead prefetch, Blob cache & gapless Web Audio playback (`7d48625`, `805d2b8` — both linear on `main`)
+
+Blueprint + addendum: `docs/kokoro-tts-prefetch-and-cache-blueprint.md`.
+
+- **Prefetch depth is deliberately 1** (`KOKORO_PREFETCH_DEPTH = 1`,
+  `lib/ttsPrefetch.ts`): single-worker daemons queue anyway, and deeper
+  lookahead wastes synthesis on early Stop. Prefetch triggers only after
+  chunk `N` **begins playing**; in-flight promises are reused across chunk
+  transitions.
+- **Bounded LRU `Blob` cache** (`TtsAudioCache`): stores raw `Blob` +
+  `synthSpeed` + `bytes` (never long-lived `URL.createObjectURL` strings),
+  capped at `MAX_CACHE_CHUNKS = 12` / `MAX_CACHE_BYTES = 12 MB`, reused
+  across playback rates `[0.5, 2.0]`.
+- **Fast opening chunk:** `KOKORO_FIRST_CHUNK_WORDS = 16` drops
+  time-to-first-audio while chunk `1` synthesizes.
+- **Gapless root causes (live-benchmarked on `127.0.0.1:8756`, sr 24 kHz,
+  `805d2b8`):** (1) chunk-size cliff — a 16-word opener plays ~1.4–6.2 s
+  while a 42-word chunk takes ~7.9 s to synthesize (RTF ≈ 0.43), leaving
+  1.6–6.5 s of dead silence; (2) each Kokoro WAV carries 27–57 ms leading +
+  264–273 ms trailing baked-in silence (~300–330 ms per boundary); (3)
+  `HTMLAudioElement` src-swapping inside `onended` adds 50–200 ms per
+  transition.
+- **Fixes:** progressive `KOKORO_CHUNK_RAMP = [16, 20, 30, 42]` greedy
+  packing (short openers merge with following sentences up to 16 w);
+  pure `lib/ttsAudio.ts` PCM trimming (`findTrimBounds` ~−40 dBFS +
+  20/60 ms pads; `findMultiChannelTrimBounds`; `computeNextScheduledStart`)
+  + sample-accurate `AudioBufferSourceNode.start(when, offset, duration)`
+  scheduling on one lazy `AudioContext` (0 ms seams; `HTMLAudioElement`
+  fallback when `AudioContext`/`decodeAudioData` unavailable). Rate changes
+  update `playbackRate.value` on the playing node and reschedule pending
+  nodes; teardown stops/disconnects all scheduled nodes and best-effort
+  `api.cancelTts(jobId)`.
+
+## 45. Testing-session 10 fixes — esp. the ACP/McpGateway MCP registration root cause (`27bbee0`, committed directly on `main`)
+
+Blueprint: `docs/testing-session-10-fixes-blueprint.md` (Implemented; gate
+217 files / 2,355 tests). Verified **empirically against live
+`opencode v2.6.7 acp`** — not theoretical:
+
+- **ACP stdio `env` schema:** `loadMcpServers()` forwarded `env` as a plain
+  object; the ACP spec requires **`EnvVariable[]` (`[{ name, value }]`)**.
+  Live probe: object shape → server silently **NOT spawned, zero errors**;
+  array shape → spawned. Silent omission is the worst failure mode here —
+  `McpGateway.buildSessionConfig()` now returns honest non-secret
+  `warnings: string[]` that `SessionManager` logs.
+- **ACP HTTP schema:** HTTP servers need the **`type: "http"` discriminator**
+  and **`HttpHeader[]` (`[{ name, value }]`)**, not object headers.
+  Live probe: old shape → **0 HTTP requests sent**; new shape → connects
+  with the exact `Authorization` header.
+- **`${VAR}` placeholders:** resolved secrets were never forwarded, so
+  servers received literal `"${OBSIDIAN_API_KEY}"` / `"Bearer
+  ${Authorization}"`. Fix: `expandEnvPlaceholders()` in
+  `packages/bridges/src/util.ts` expands **strictly in memory** (never
+  logged/written to disk); built-in stdio servers also receive
+  `NOODLECUP_SERVER_URL` / `NOODLECUP_INTERNAL_MCP_TOKEN` so they reach the
+  internal bridge even when an ACP worker sanitizes its ambient env.
+- **Double `Bearer Bearer <token>`:** `buildSessionConfig()` emitted
+  `"Bearer ${Authorization}"` while `resolveHeaderSecrets()` already
+  returned `"Bearer <token>"`. Removed the extra prefix.
+- **Header collision:** two HTTP servers using `Authorization` (e.g. GitHub
+  + Notion) overwrote each other via `Object.assign`; now disambiguated
+  with deterministic per-server keys.
+- **Playwright MCP ↔ side-panel browser:** `@playwright/mcp` without
+  `--cdp-endpoint` always spawns a standalone window. `McpGateway` now
+  injects `--cdp-endpoint <loopback url>` (or `--headless` when no desktop
+  CDP) via pure `resolvePlaywrightMcpArgs()`; `ManagedCdpDriver.ensureContext()`
+  always validates `NOODLECUP_CDP_URL` through `resolveDesktopCdpUrl()`
+  (loopback only, never `0.0.0.0`).
+- Other shipped items: Brainstorm tab inherits thread name/project
+  (`lib/brainstormUi.ts`); action sequence `Copy → Rating → Text-to-Speech
+  → Fork → Loop Analyse` + portal `ui/tooltip.tsx` (no native `title`);
+  inline archive icon removed from `Sidebar.tsx` (ThreadMenu keeps it);
+  `InlineNoteEditor.tsx` replaces the popup note dialog; `isNoteEmpty`
+  guard (zero HTTP 400 on empty saves); taller New Note input; copyable
+  `threadId` chip in `WorkspaceTopBar.tsx`; grouped searchable Right Panel
+  `+` tab picker (`lib/rightPanelPrefs.ts`).
+
+## 46. In-app QR scanner + the camera-startup mount race (`686c298`, merged `708a2ea`; `959f52a`)
+
+Blueprint: `docs/mobile-qr-scanner-blueprint.md` (Implemented; 90/90
+console files, 1,121/1,121 tests incl. 18 new scanner tests with real
+synthetic QR round-trips; debug APK 10.5 MiB with CAMERA merged,
+aapt2-verified).
+
+- `lib/qrScanner.ts` reuses the existing pairing policy verbatim
+  (`parsePairingInput` / `normalizePairPath` / `isInsecureRemoteContext` —
+  https any host, http loopback only, `/pair` path policy, `?code=`
+  fallback, code-only mode for web/PWA). Decoder: **lazy-imported
+  `jsqr`** (Apache-2.0, own Vite chunk) with a native `BarcodeDetector`
+  seam and **permanent jsqr downgrade** on failure — no half-native state.
+- **⚠️ Camera mount race (`959f52a`):** unmounting/remounting the `<video>`
+  element while `getUserMedia` is starting breaks playback on some Android
+  WebViews. Fix: keep the video element **mounted for the whole dialog
+  lifetime**; only the stream/timer are torn down (guaranteed on
+  success/close/Escape/unmount).
+- Android: `AndroidManifest.xml` CAMERA permission + optional camera
+  feature; **`MainActivity.java` needed no change** — Capacitor 6
+  `BridgeWebChromeClient` already forwards runtime CAMERA for
+  `VIDEO_CAPTURE` (verified in `node_modules`).
+- Physical-camera verification on the OnePlus Nord N10 5G is **pending the
+  user installing the rebuilt APK** (honest open item, recorded in the
+  blueprint §7).
+
+## 47. In-app Mobile Connect — native CORS origins & 1-click Tailscale HTTPS (`ef83946`, linear on `main`)
+
+Blueprint: `docs/in-app-mobile-connect-tailscale-blueprint.md`
+(Implemented; gate recorded in-commit: 218 files / 2,378 tests).
+
+- **⚠️ `capacitor://localhost` has `URL.origin === "null"` in Node.** The
+  exact-allowlist matcher now honors **any scheme** for the two
+  `NATIVE_MOBILE_ORIGINS` (`https://localhost`, `capacitor://localhost`)
+  across preflight, non-OPTIONS CORS reflection, the mutating CSRF guard,
+  and `/ws` upgrades. Wildcards stay http(s)-only; `*` is never used.
+  Origins are appended automatically when `mobileAuth.enabled` — zero
+  `NOODLECUP_ALLOWED_ORIGINS` env vars for users.
+- **Tailscale `httpsPort`:** optional field on
+  `TailscaleServeInputSchema` / `TailscaleServeOffInputSchema`; spawned as
+  `--https=<port>` argv (never shell). Scoped `--https=<port> off`
+  preserves unrelated `:443` routes (e.g. `/pvvault`). Console card defaults
+  to **8443** so existing `:443` routes stay untouched; status target-matches
+  `serveUrl` to the real listener port; the loopback-target matcher is
+  exported and shared with `network-info.ts` (dedupe).
+
+## 48. Noodlecup Mobile v2 — E2EE relay blueprint (**DRAFT**, `d01c377`, merged `18c7c14`)
+
+`docs/noodlecup-mobile-v2-e2ee-blueprint.md` — **status: Draft, awaiting
+user review before implementation. Zero code shipped from it.** Key locked
+facts for when (if) it is approved:
+
+- New dedicated workspace **`apps/noodlecup-mobile`**
+  (`@noodlecup/noodlecup-mobile`), Capacitor appId **`app.noodlecup.companion`**
+  (distinct installable companion app; Android `applicationId` is
+  effectively immutable after release signing — locked in Open Decision #1).
+- Crypto: **ECDH P-256 + HKDF-SHA256 + AES-256-GCM via WebCrypto** as the
+  primary suite (suite id `p256-hkdf-sha256-aes256gcm`); X25519 via
+  `@noble/curves` is a fallback suite decided by a **Phase 0 Android WebView
+  device-matrix spike** (no such package exists in the repo today — any
+  addition needs a license audit). ECDSA P-256 transcript signing; host
+  identity key in the existing `SecretStore`; directional subkeys +
+  key-confirmation MAC; `pairCode` mixed into first-pairing confirmation.
+- **`MIGRATION_021_SQL`** noted as next unused (re-verified on disk: `main`
+  ends at `MIGRATION_020_SQL`); blueprint says re-verify again before Phase
+  2 coding.
+
+## 49. 7 mobile responsive UI fixes for 360–412px (`1aa4025`, merged `48bc9b4`)
+
+Blueprint: `docs/mobile-responsive-ui-fixes-blueprint.md` (Implemented;
+in-commit gate: console 90 files / 1,128 tests; full-suite gate re-verified
+at `48bc9b4`: 218/2,378).
+
+- Single-width mobile nav drawer (`max-w-full overflow-x-hidden`; `Sidebar`
+  renders fluid `w-full` when no width prop is passed — App passes width
+  only on desktop).
+- Viewport-clamped TTS bar: `w/max-w calc(100vw-2rem)` below `sm:`,
+  `min-w-0` title truncation, elapsed-only timer on narrow screens.
+- **Touch-visible action icons:** hover-reveal controls
+  (`sm:opacity-0 sm:group-hover/focus-within`) need
+  `[@media(hover:none)]:opacity-100` or they are invisible on phones —
+  applied to `MessageActionBar`, Timeline user-message row + raw-events
+  toggle, and Sidebar section actions (cascade verified in built CSS).
+- `ThreadNotificationSelect` removed from `WorkspaceTopBar` (component file
+  kept; `ThreadMenu` still uses `onPatch`; Settings notifications
+  untouched).
+- Calendar month grid drops the rigid 560px scroll strip (7 fractional
+  columns fit 360px); Git header/toolbar wrap instead of clipping; Settings
+  fixed widths (`ConnectionsSection`, `SecretsSection`,
+  `MobileConnectSection` `break-all`).
+
+## 50. Migration, gate & pack state at `48bc9b4`
+
+- **`main` still ends at `MIGRATION_020_SQL` (20 total, append-only); zero
+  new migrations in `7f1c4b5..48bc9b4`; next unused number is
+  `MIGRATION_021_SQL`** (claimed by the draft E2EE blueprint — re-verify
+  before its Phase 2).
+- **Gate at `48bc9b4` (re-run in this docs worktree):** `pnpm -r build` ✓,
+  `pnpm -r typecheck` ✓ across all **12 workspaces**, `pnpm test` —
+  **218 test files / 2,378 tests passed, zero flakes** (exit 0).
+  Baseline progression: 213/2,282 (`7f1c4b5`) → 215/2,302 (`48af45d`) →
+  217/2,355 (`27bbee0`) → **218/2,378 (`48bc9b4`, re-verified)**.
+- **MCP tool counts unchanged:** built-in wired **93** = browser **27** +
+  devtools **56** (51 literal + 5 `...OPS_MCP_TOOLS` spread;
+  test-enforced `toHaveLength(56)`) + orchestration **10**; opt-in HTTP
+  `/mcp` **4**. No new tools in this window.
+- **Desktop pack FRESH:** `@noodlecupdesktop` mtime 2027-01-01 05:05:52
+  +0400, 235,674,952 bytes (main checkout, stat-verified); debug APK
+  11,276,700 bytes, mtime 2027-01-01 05:05:57 +0400 (CAMERA merged).
+- **Held branches untouched:** `mobile` (`c2cf985`) &
+  `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8`
+  (`e4d1c47`) remain the only unmerged refs
+  (`git branch --no-merged main` at `48bc9b4`).
+- **10 worktrees** on disk at this snapshot (see README inventory): main
+  checkout, `thr_gtm3474ty8-1` (HELD), 6 finished feature worktrees (all
+  tips verified ancestors of `main`; two responsive-fix worktrees carry no
+  unique commits), and 2 archive worktrees for this docs pass.
+- **Out-of-scope doc drift observed (NOT fixed here):** root `README.md`
+  (line 107) and `docs/project-overview.md` (line 5) still describe a
+  "9-workspace" monorepo; `docs/roadmap.md` has no pointer to the draft
+  Mobile v2 E2EE blueprint yet.
