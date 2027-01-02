@@ -1,7 +1,8 @@
-# Noodlecup Mobile (`@noodlecup/noodlecup-mobile`)
+# Noodlecup Lite (`@noodlecup/noodlecup-mobile`)
 
 Standalone Capacitor 6 companion app (`appId: app.noodlecup.companion`,
-display name **Noodlecup Mobile**) — distinct from `apps/mobile`, which is
+display name **Noodlecup Lite** / `noodlecup-lite`) — distinct from the main
+mobile app **Noodlecup** (`apps/mobile`, `app.noodlecup.mobile`), which is
 untouched. Pure logic lives in `@noodlecup/mobile-core`; the E2EE wire
 protocol lives in `@noodlecup/relay-protocol`.
 

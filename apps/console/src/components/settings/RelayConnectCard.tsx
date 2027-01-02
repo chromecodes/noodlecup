@@ -214,7 +214,7 @@ export function RelayConnectCard() {
 
       <SettingsSwitchRow
         label="E2EE relay"
-        description="Outbound-only encrypted relay for Noodlecup Mobile. The relay sees ciphertext only — keys never leave this host."
+        description="Outbound-only encrypted relay for Noodlecup Lite. The relay sees ciphertext only — keys never leave this host."
         checked={enabled}
         disabled={!status || busy !== null}
         onChange={(next) => void handleToggle(next)}
@@ -318,7 +318,7 @@ export function RelayConnectCard() {
       <Alert variant="info">
         <Shield className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span>
-          Pair once with the QR code below — Noodlecup Mobile then reconnects automatically with its
+          Pair once with the QR code below — Noodlecup Lite then reconnects automatically with its
           pinned device key until you revoke it here. The pairing secret rides only in the QR
           fragment and expires in 5 minutes.
         </span>
@@ -395,7 +395,7 @@ export function RelayConnectCard() {
           <SettingsEmptyState
             icon={<Smartphone />}
             title="No paired relay devices yet"
-            description="Generate a pairing QR code and scan it with Noodlecup Mobile."
+            description="Generate a pairing QR code and scan it with Noodlecup Lite."
           />
         ) : (
           devices.map((device) => {
@@ -447,7 +447,7 @@ export function RelayConnectCard() {
           onClose={() => setDisableDialogOpen(false)}
         >
           <DialogDescription>
-            Noodlecup Mobile will lose its encrypted connection to this host until you enable the
+            Noodlecup Lite will lose its encrypted connection to this host until you enable the
             relay again. Paired devices stay pinned — no re-pairing is needed afterwards.
           </DialogDescription>
           <div className="mt-4 flex justify-end gap-2">

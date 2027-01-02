@@ -30,7 +30,7 @@ Priority order when sources disagree: **1. Live code/tests > 2. Active `docs/*.m
 ## Workspaces (16) & Commands
 
 - `packages/` (7): `domain`, `db`, `bridges`, `browser`, `plugin-sdk`, `mobile-core` (shared companion-app core), `relay-protocol` (pure E2EE relay wire protocol)
-- `apps/` (9): `server` (Fastify + `ws`, `:4317`), `console` (React + Vite, `:5173`), `desktop` (Electron + `WebContentsView`), `extension` (optional MV3 bridge), `web` (static landing page), `cli` (loopback CLI), `mobile` (legacy LAN/Tailscale Capacitor shell wrapping `apps/console/dist`), `noodlecup-mobile` (standalone E2EE companion app `app.noodlecup.companion`), `relay` (zero-knowledge WebSocket relay — Cloudflare Workers + Node adapters)
+- `apps/` (9): `server` (Fastify + `ws`, `:4317`), `console` (React + Vite, `:5173`), `desktop` (Electron + `WebContentsView`), `extension` (optional MV3 bridge), `web` (static landing page), `cli` (loopback CLI), `mobile` (**Noodlecup** main mobile app, `app.noodlecup.mobile`, bundling `apps/console/dist`), `noodlecup-mobile` (**Noodlecup Lite** / `noodlecup-lite`, E2EE relay companion app `app.noodlecup.companion`), `relay` (zero-knowledge WebSocket relay — Cloudflare Workers + Node adapters)
 
 ```sh
 pnpm -r build          # required in fresh worktrees before vitest

@@ -2,7 +2,7 @@ import type { CapacitorConfig } from "@capacitor/cli";
 
 const config: CapacitorConfig = {
   appId: "app.noodlecup.companion",
-  appName: "Noodlecup Mobile",
+  appName: "Noodlecup Lite",
   webDir: "dist",
   server: {
     androidScheme: "https",

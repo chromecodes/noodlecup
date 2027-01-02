@@ -921,7 +921,7 @@ export function MobileConnectSection() {
       {/* 3b. E2EE Relay (Noodlecup Mobile v2) */}
       <SettingsGroup
         title="E2EE Relay"
-        description="Permanent outbound encrypted relay for Noodlecup Mobile — pair once, no Tailscale or open ports required."
+        description="Permanent outbound encrypted relay for Noodlecup Lite — pair once, no Tailscale or open ports required."
       >
         <RelayConnectCard />
       </SettingsGroup>

@@ -19,8 +19,8 @@ noodlecup/
 │   ├── extension/        # Optional MV3 Chrome/Edge bridge (loopback JSON-RPC)
 │   ├── web/              # Static Vite landing page (mounted at /site/)
 │   ├── cli/              # Loopback CLI (layout / pane / agent)
-│   ├── mobile/           # Capacitor Android shell (app.noodlecup.mobile) bundling ../console/dist
-│   ├── noodlecup-mobile/ # Standalone E2EE companion app (app.noodlecup.companion)
+│   ├── mobile/           # Noodlecup — main mobile app (app.noodlecup.mobile), bundling ../console/dist
+│   ├── noodlecup-mobile/ # Noodlecup Lite (noodlecup-lite) — E2EE relay companion (app.noodlecup.companion)
 │   └── relay/            # Zero-knowledge WebSocket relay (Cloudflare Workers + Node)
 ├── packages/
 │   ├── domain/           # Shared TS/Zod types, HarnessBridge contract, normalized events

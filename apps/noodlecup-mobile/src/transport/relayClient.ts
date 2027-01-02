@@ -1025,7 +1025,7 @@ export class RelayClient {
   async unpairAndRevoke(): Promise<void> {
     try {
       if (this.session && this.deviceId) {
-        await this.sealPayload("event", { type: "revoke", deviceId: this.deviceId, reason: "user unpaired from Noodlecup Mobile" }, "revoke");
+        await this.sealPayload("event", { type: "revoke", deviceId: this.deviceId, reason: "user unpaired from Noodlecup Lite" }, "revoke");
       }
     } catch { /* socket may be down; local wipe proceeds regardless */ }
     this.manualClose = true;

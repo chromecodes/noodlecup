@@ -53,8 +53,8 @@ apps/desktop          <- Thin Electron shell (WebContentsView browser)
 apps/extension        <- Optional MV3 Chrome/Edge bridge (loopback JSON-RPC)
 apps/web              <- Static landing page (mounted at /site/ by the server)
 apps/cli              <- Loopback CLI (layout / pane / agent)
-apps/mobile           <- Capacitor Android shell (app.noodlecup.mobile) bundling ../console/dist
-apps/noodlecup-mobile <- Standalone E2EE companion app (app.noodlecup.companion)
+apps/mobile           <- Noodlecup — main mobile app (app.noodlecup.mobile), bundling ../console/dist
+apps/noodlecup-mobile <- Noodlecup Lite (noodlecup-lite) — E2EE relay companion (app.noodlecup.companion)
 apps/relay            <- Zero-knowledge WebSocket relay (Cloudflare Workers + Node adapters)
 packages/domain       <- Shared TS/Zod types, HarnessBridge contract, normalized events
 packages/db           <- Drizzle SQLite (WAL) schema, migrations, repositories
@@ -103,8 +103,8 @@ packages/relay-protocol <- Pure E2EE relay wire protocol (Zod-strict frames)
 | `apps/extension` | Optional MV3 Chrome/Edge bridge (loopback, pairing token, kill-switch) |
 | `apps/web` | Static Vite landing page, mounted at `/site/` |
 | `apps/cli` | Loopback CLI (`layout` / `pane` / `agent`) talking to the running server over HTTP only |
-| `apps/mobile` | Capacitor Android shell (`app.noodlecup.mobile`) bundling the pre-built `apps/console/dist` — direct LAN/Tailscale transport |
-| `apps/noodlecup-mobile` | Standalone E2EE companion app (`app.noodlecup.companion`) with a dedicated 4-tab UI over the zero-knowledge relay |
+| `apps/mobile` | **Noodlecup** — main mobile app (`app.noodlecup.mobile`), Capacitor Android shell bundling the pre-built `apps/console/dist` (direct LAN/Tailscale transport) |
+| `apps/noodlecup-mobile` | **Noodlecup Lite** (`noodlecup-lite`) — E2EE relay companion app (`app.noodlecup.companion`) with a dedicated 4-tab UI over the zero-knowledge relay |
 | `apps/relay` | Zero-knowledge WebSocket relay: room membership + opaque frame forwarding only; Cloudflare Workers (SQLite DO, hibernation) + Node `ws` adapters |
 | `packages/plugin-sdk` | Plugin contract package consumed by the icon-theme registry and plugin marketplace |
 | `packages/mobile-core` | Shared core for the companion mobile app |

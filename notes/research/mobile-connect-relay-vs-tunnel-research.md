@@ -13,7 +13,7 @@ Noodlecup currently ships **two** separate Android mobile apps:
 | App | Workspace | Capacitor `appId` | UI Source | Transport |
 |---|---|---|---|---|
 | **Noodlecup** (main mobile app) | `apps/mobile` | `app.noodlecup.mobile` | **Pre-built `../console/dist` bundled inside APK** (`apps/mobile/capacitor.config.ts:6`) | Direct HTTP(S)/WS (LAN / Tailscale Serve) |
-| **Noodlecup Mobile** (companion) | `apps/noodlecup-mobile` | `app.noodlecup.companion` | Dedicated 4-tab UI (`apps/noodlecup-mobile/dist`, `~3.9 MB`) | Zero-knowledge E2EE WebSocket relay (`apps/relay`) |
+| **Noodlecup Lite** (`noodlecup-lite`, E2EE relay) | `apps/noodlecup-mobile` | `app.noodlecup.companion` | Dedicated 4-tab UI (`apps/noodlecup-mobile/dist`, `~3.9 MB`) | Zero-knowledge E2EE WebSocket relay (`apps/relay`) |
 
 During live testing (`946c812..4a9cabe`), the companion app's scope grew from a lightweight supervision pager into full Thread-module parity (projects, model discovery, compact/handoff, composer extras, right-panel Info / Subagents / Browser / Terminal / Files), exposing real architectural friction between the **256 KiB / 30 msg/s Cloudflare Durable Object relay** and heavy desktop-style workflows.
 
@@ -112,7 +112,7 @@ From Cloudflare official documentation (verified 2027-01-02):
 ## 8. Product Realization & Agreed Direction (Hold Point)
 
 ### Clear finding
-- **What `noodlecup-mobile` actually wants to solve:** *"Quick work on poor connections — keep things running: approve/deny, restart failed threads on another model/provider, context refresh (compact/handoff), quick quota checks, and save ideas in Notes."*
+- **What `noodlecup-lite` (`apps/noodlecup-mobile`) actually wants to solve:** *"Quick work on poor connections — keep things running: approve/deny, restart failed threads on another model/provider, context refresh (compact/handoff), quick quota checks, and save ideas in Notes."*
 - **Trade-off reality:** Since `apps/mobile` (`app.noodlecup.mobile`) **already bundles pre-built `apps/console/dist`** and has identical per-message latency over a tunnel, rebuilding desktop IDE surfaces (Browser, Terminal, Files) inside `noodlecup-mobile` over a `256 KiB / 30 msg/s` relay **costs more than it gains**.
 
 ### Recommended 3-Tier Launch Architecture (Zero Vendor Server Lock-In)

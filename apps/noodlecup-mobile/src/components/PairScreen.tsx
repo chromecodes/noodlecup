@@ -41,7 +41,7 @@ export function PairScreen({ onPair, busy, revoked, error }: { onPair: (link: st
         >
           <ShieldCheck size={32} aria-hidden />
         </div>
-        <h1 style={{ fontSize: 24, margin: "16px 0 0", letterSpacing: "-0.01em" }}>Noodlecup Mobile</h1>
+        <h1 style={{ fontSize: 24, margin: "16px 0 0", letterSpacing: "-0.01em" }}>Noodlecup Lite</h1>
         <p style={{ color: "var(--muted-foreground)", fontSize: 15, lineHeight: 1.5, margin: "10px auto 0", maxWidth: 360 }}>
           Pair once with your host, then reconnect automatically over an encrypted relay — no VPN, no re-scan until revoked.
         </p>

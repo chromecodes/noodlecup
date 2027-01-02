@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Noodlecup Mobile — standalone E2EE relay companion app (Capacitor, app.noodlecup.companion).",
+  "description": "Noodlecup Lite (noodlecup-lite) — standalone E2EE relay companion app (Capacitor, app.noodlecup.companion).",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
