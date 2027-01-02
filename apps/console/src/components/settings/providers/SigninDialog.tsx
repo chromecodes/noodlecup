@@ -100,7 +100,7 @@ export function SigninDialog({
               onSave={async (secret) => {
                 setKeyBusy(true);
                 try {
-                  await api.setSecret(profile.id, secret);
+                  await api.setSecret(profile.id, secret.trim());
                   await api.discover(profile.id);
                 } finally {
                   setKeyBusy(false);

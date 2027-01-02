@@ -2213,10 +2213,12 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     if (!profile) return reply.code(404).send(bad(404, "profile not found"));
     const p = parse(SecretInputSchema, req.body);
     if (!p.success) return reply.code(400).send(bad(400, "invalid secret payload"));
+    const trimmedSecret = p.data!.secret.trim();
+    if (!trimmedSecret) return reply.code(400).send(bad(400, "secret cannot be empty"));
     const ref = profile.secretRef ?? `profile:${id}:secret`;
     if (!profile.secretRef) repos.profiles.patch(id, { secretRef: ref });
-    await secretStore.set(ref, p.data!.secret);
-    secretCache.set(id, { [profile.envVarName ?? "API_KEY"]: p.data!.secret });
+    await secretStore.set(ref, trimmedSecret);
+    secretCache.set(id, { [profile.envVarName ?? "API_KEY"]: trimmedSecret });
     if (profile.status !== "ready") repos.profiles.patch(id, { status: "needs_auth" });
     return { ok: true as const };
   });

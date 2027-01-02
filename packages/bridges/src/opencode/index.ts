@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginFlowHandle, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
 import { AcpClient, openAcpSession } from "../acp/client.js";
-import { childEnv, ensureDir, runCommand, spawnLogin } from "../util.js";
+import { childEnv, ensureDir, PROVIDER_PROBES, probeProviderApiKey, probeProviderModelsEndpoint, runCommand, spawnLogin, type ProbeResult, type ProviderProbeDetail } from "../util.js";
+export { probeProviderModelsEndpoint, type ProbeResult };
 
 /** Per-profile XDG homes under <credentialDir>/xdg/*. Verified live: distinct
  * data/config/state/cache trees and separate opencode.db/auth state per profile. */
@@ -75,78 +76,6 @@ export function seedOpencodeWebSearchIfUnset(dbPath: string, defaultValue = "ran
   }
 }
 
-/** Probe outcome for a provider key: works / definitely rejected / inconclusive. */
-export type ProbeResult = boolean | null;
-
-interface ProviderProbeSpec {
-  /** Models-list endpoint used to verify the key. */
-  url: string;
-  /** Request headers carrying the key (never logged or echoed). */
-  headers?: (apiKey: string) => Record<string, string>;
-  /** True when the key travels in the query string instead of a header (Google AI style). */
-  keyInQuery?: boolean;
-  /** opencode model-id prefixes owned by this provider (id.split("/")[0]). */
-  modelPrefixes: string[];
-}
-
-/** Data table: known provider API-key env vars → how to probe them. */
-const PROVIDER_PROBES: Record<string, ProviderProbeSpec> = {
-  ANTHROPIC_API_KEY: {
-    url: "https://api.anthropic.com/v1/models",
-    headers: (apiKey) => ({ "x-api-key": apiKey, "anthropic-version": "2023-06-01" }),
-    modelPrefixes: ["anthropic"],
-  },
-  OPENAI_API_KEY: {
-    url: "https://api.openai.com/v1/models",
-    headers: (apiKey) => ({ authorization: `Bearer ${apiKey}` }),
-    modelPrefixes: ["openai"],
-  },
-  NVIDIA_API_KEY: {
-    url: "https://integrate.api.nvidia.com/v1/models",
-    headers: (apiKey) => ({ authorization: `Bearer ${apiKey}` }),
-    modelPrefixes: ["nvidia"],
-  },
-  GEMINI_API_KEY: {
-    url: "https://generativelanguage.googleapis.com/v1beta/models",
-    keyInQuery: true,
-    modelPrefixes: ["google", "gemini"],
-  },
-  GOOGLE_API_KEY: {
-    url: "https://generativelanguage.googleapis.com/v1beta/models",
-    keyInQuery: true,
-    modelPrefixes: ["google", "gemini"],
-  },
-};
-
-/**
- * Verifies a provider API key against its models endpoint (4s timeout).
- * - `true`  — HTTP 2xx: the key authenticates.
- * - `false` — HTTP 401/403: definite auth failure, safe to hide the provider's models.
- * - `null`  — network error, timeout, unknown env var, or any other status:
- *             inconclusive. Callers MUST fail open so transient blips never
- *             hide working models.
- * The key itself is never logged, returned, or included in errors.
- */
-export async function probeProviderModelsEndpoint(
-  envVarName: string,
-  apiKey: string,
-  fetchImpl: typeof fetch = fetch,
-): Promise<ProbeResult> {
-  const spec = PROVIDER_PROBES[envVarName];
-  if (!spec || !apiKey) return null;
-  let url = spec.url;
-  const headers: Record<string, string> = spec.headers ? spec.headers(apiKey) : {};
-  if (spec.keyInQuery) url += `${url.includes("?") ? "&" : "?"}key=${encodeURIComponent(apiKey)}`;
-  try {
-    const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(4000) });
-    if (res.ok) return true;
-    if (res.status === 401 || res.status === 403) return false;
-    return null; // 429/5xx etc. — inconclusive, keep the provider
-  } catch {
-    return null; // network error / timeout — fail open
-  }
-}
-
 export class OpencodeBridge implements HarnessBridge {
   readonly harnessId = "opencode" as const;
   readonly displayName = "OpenCode";
@@ -184,19 +113,48 @@ export class OpencodeBridge implements HarnessBridge {
     const authRes = await runCommand("opencode", ["--standalone", "auth", "list", "--format", "json"], { env, timeoutMs: 30_000 });
     try { seedOpencodeWebSearchIfUnset(opencodeDbPath(profile)); } catch { /* best-effort seeding */ }
 
+    const candidatesFor = (envVar: string): string[] => {
+      const prefixes = PROVIDER_PROBES[envVar]?.modelPrefixes ?? [];
+      const out: string[] = [];
+      if (profile.defaultModel && prefixes.some((p) => profile.defaultModel!.toLowerCase().startsWith(`${p}/`))) {
+        out.push(profile.defaultModel);
+      }
+      for (const m of allModels) {
+        if (prefixes.some((p) => m.id.toLowerCase().startsWith(`${p}/`))) out.push(m.id);
+        if (out.length >= 6) break;
+      }
+      return out;
+    };
+
     // Verify every resolvable provider key in parallel; keys are never logged.
     const probeEntries = Object.entries(resolvedSecrets).filter(([k, v]) => v.length > 0 && PROVIDER_PROBES[k]);
+    const useDetailedProbe = this.probeImpl === probeProviderModelsEndpoint;
     const probeResults = await Promise.all(
-      probeEntries.map(async ([k, v]) => [k, await this.probeImpl(k, v)] as const),
+      probeEntries.map(async ([k, v]) => {
+        const modelCandidates = candidatesFor(k);
+        if (useDetailedProbe) {
+          const detail = await probeProviderApiKey(k, v, { modelCandidates });
+          return [k, detail.ok, detail] as const;
+        }
+        const ok = await this.probeImpl(k, v, fetch, modelCandidates);
+        const detail: ProviderProbeDetail = { ok };
+        return [k, ok, detail] as const;
+      }),
     );
-    const probes = new Map<string, ProbeResult>(probeResults);
+    const probes = new Map<string, ProbeResult>(probeResults.map(([k, ok]) => [k, ok]));
+    const rejectedMessages: string[] = [];
 
     const rejectedPrefixes = new Set<string>();
     const workingPrefixes = new Set<string>();
-    for (const [envVar, result] of probes) {
+    for (const [envVar, result, detail] of probeResults) {
       const prefixes = PROVIDER_PROBES[envVar]!.modelPrefixes;
-      if (result === false) for (const p of prefixes) rejectedPrefixes.add(p);
-      else for (const p of prefixes) workingPrefixes.add(p); // true or null → fail open
+      if (result === false) {
+        for (const p of prefixes) rejectedPrefixes.add(p);
+        const statusPart = detail.status ? ` (HTTP ${detail.status})` : "";
+        rejectedMessages.push(`${envVar} rejected${statusPart}${detail.detail ? `: ${detail.detail}` : ""}`);
+      } else {
+        for (const p of prefixes) workingPrefixes.add(p); // true or null → fail open
+      }
     }
 
     // opencode auth list: provider entries with live connections.
@@ -236,7 +194,9 @@ export class OpencodeBridge implements HarnessBridge {
     const error =
       modelsRes.code !== 0 && allModels.length === 0
         ? (modelsRes.stderr.trim() || `opencode models failed (exit ${modelsRes.code})`)
-        : undefined;
+        : !authenticated && rejectedMessages.length > 0
+          ? rejectedMessages.join("; ")
+          : undefined;
     return { authenticated, ...(accountLabel ? { accountLabel } : {}), models, quota: null, ...(error ? { error } : {}) };
   }
   async openSession(opts: SessionLaunchOptions): Promise<HarnessSession> {

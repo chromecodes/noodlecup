@@ -4,7 +4,7 @@ import { chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from
 import { homedir } from "node:os";
 import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginFlowHandle, NormalizedEvent, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
 import { CANONICAL_USAGE_FIELDS, normalizeUsagePayload, redactSecrets, type CanonicalUsage, type CanonicalUsageField } from "@noodlecup/domain";
-import { childEnv, createLineEmitter, createStderrTail, ensureDir, runCommand, spawnLogin } from "../util.js";
+import { childEnv, createLineEmitter, createStderrTail, ensureDir, PROVIDER_PROBES, probeProviderApiKey, probeProviderModelsEndpoint, runCommand, spawnLogin, type ProviderProbeDetail } from "../util.js";
 
 export function piDirs(profile: ProfileRecord) {
   return { agentDir: profile.credentialDir, sessionDir: join(profile.credentialDir, "sessions") };
@@ -612,6 +612,15 @@ class PiSession implements HarnessSession {
 export class PiBridge implements HarnessBridge {
   readonly harnessId = "pi" as const;
   readonly displayName = "Pi";
+  /** Injectable key probe (tests/offline runs); defaults to the shared provider probe. */
+  constructor(
+    private readonly probeImpl: (
+      envVarName: string,
+      apiKey: string,
+      opts?: { modelCandidates?: readonly string[] },
+    ) => Promise<ProviderProbeDetail> = (envVarName, apiKey, opts) =>
+      probeProviderApiKey(envVarName, apiKey, opts),
+  ) {}
   capabilities(): HarnessCapabilities {
     return {
       manualCompaction: true, // pi RPC exposes a native `compact` command (verified live, pi 1.10.0)
@@ -639,18 +648,46 @@ export class PiBridge implements HarnessBridge {
     const env = childEnv(profile, resolvedSecrets);
     const res = await runCommand("pi", ["--agent-dir", agentDir, "--session-dir", sessionDir, "--list-models"], { env, timeoutMs: 60_000 });
     const models: Array<{ id: string; label: string; contextWindow?: number }> = [];
+    const nvidiaCandidates: string[] = [];
     for (const line of res.stdout.split(/\r?\n/)) {
       const t = line.trim();
       if (!t || t.startsWith("provider") || t.startsWith("-")) continue;
       const parts = t.split(/\s+/);
+      const providerCol = parts[0]?.toLowerCase() ?? "";
       const model = parts[1];
       if (!model) continue;
       // Optional context column (parts[2], e.g. "1.0M"); { id, label } stays backward compatible.
       const contextWindow = parseContextWindow(parts[2]);
       models.push({ id: model, label: model, ...(contextWindow !== null ? { contextWindow } : {}) });
+      if ((providerCol === "nvidia" || model.toLowerCase().startsWith("nvidia/")) && nvidiaCandidates.length < 5) {
+        nvidiaCandidates.push(model);
+      }
     }
-    let authenticated = Object.values(resolvedSecrets).some((v) => v.length > 0);
-    if (!authenticated && profile.envVarName && process.env[profile.envVarName]) authenticated = true;
+    const candidateModels = (envVar: string): string[] => {
+      if (envVar !== "NVIDIA_API_KEY") return [];
+      const out: string[] = [];
+      if (profile.defaultModel) out.push(profile.defaultModel);
+      for (const m of nvidiaCandidates) if (!out.includes(m)) out.push(m);
+      return out;
+    };
+
+    const nonEmptySecrets = Object.entries(resolvedSecrets).filter(([, v]) => v.length > 0);
+    const probeResults = await Promise.all(
+      nonEmptySecrets
+        .filter(([k]) => Boolean(PROVIDER_PROBES[k]))
+        .map(async ([k, v]) => [k, await this.probeImpl(k, v, { modelCandidates: candidateModels(k) })] as const),
+    );
+    const probeMap = new Map<string, ProviderProbeDetail>(probeResults);
+    const rejectedMessages: string[] = [];
+    for (const [k, detail] of probeResults) {
+      if (detail.ok === false) {
+        const statusPart = detail.status ? ` (HTTP ${detail.status})` : "";
+        rejectedMessages.push(`${k} rejected${statusPart}${detail.detail ? `: ${detail.detail}` : ""}`);
+      }
+    }
+
+    let authenticated = nonEmptySecrets.some(([k]) => probeMap.get(k)?.ok !== false);
+    if (!authenticated && rejectedMessages.length === 0 && profile.envVarName && process.env[profile.envVarName]) authenticated = true;
     const authFile = join(agentDir, "auth.json");
     if (!authenticated && existsSync(authFile)) {
       try { const raw = readFileSync(authFile, "utf8").trim(); if (raw && raw !== "{}") authenticated = true; } catch { /* ignore */ }
@@ -660,7 +697,9 @@ export class PiBridge implements HarnessBridge {
     const error =
       res.code !== 0 && models.length === 0
         ? (res.stderr.trim() || `pi --list-models failed (exit ${res.code})`)
-        : undefined;
+        : !authenticated && rejectedMessages.length > 0
+          ? rejectedMessages.join("; ")
+          : undefined;
     return { authenticated, ...(accountLabel ? { accountLabel } : {}), models, quota: null, ...(error ? { error } : {}) };
   }
   async openSession(opts: SessionLaunchOptions): Promise<HarnessSession> {

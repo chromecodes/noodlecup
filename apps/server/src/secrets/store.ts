@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
-import { mkdir, readFile, writeFile, chmod, stat } from "node:fs/promises";
+import { mkdir, readFile, writeFile, chmod, stat, rename, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 
@@ -145,8 +145,16 @@ interface VaultEntry { iv: string; tag: string; ciphertext: string }
 
 class EncryptedFileStore implements SecretStore {
   private keyPromise: Promise<Buffer> | null = null;
+  /** Serializes read-modify-write mutations so concurrent set()/delete() never drop keys. */
+  private writeChain: Promise<void> = Promise.resolve();
   constructor(private keyFile: string, private vaultFile: string) {}
   backend(): SecretBackendName { return "encrypted-file"; }
+
+  private withWriteLock(fn: () => Promise<void>): Promise<void> {
+    const next = this.writeChain.then(fn, fn);
+    this.writeChain = next.catch(() => {});
+    return next;
+  }
 
   private async key(): Promise<Buffer> {
     if (!this.keyPromise) {
@@ -175,8 +183,16 @@ class EncryptedFileStore implements SecretStore {
   private async writeVault(entries: Record<string, VaultEntry>): Promise<void> {
     await mkdir(dirname(this.vaultFile), { recursive: true, mode: 0o700 });
     const payload = JSON.stringify({ version: 1, entries });
-    await writeFile(this.vaultFile, payload, { mode: 0o600 });
-    await chmod(this.vaultFile, 0o600).catch(() => {});
+    const tmpFile = `${this.vaultFile}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    try {
+      await writeFile(tmpFile, payload, { mode: 0o600 });
+      await chmod(tmpFile, 0o600).catch(() => {});
+      await rename(tmpFile, this.vaultFile);
+      await chmod(this.vaultFile, 0o600).catch(() => {});
+    } catch (err) {
+      await unlink(tmpFile).catch(() => {});
+      throw err;
+    }
   }
   async get(ref: string): Promise<string | null> {
     const entry = (await this.readVault())[ref];
@@ -192,14 +208,19 @@ class EncryptedFileStore implements SecretStore {
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", key, iv);
     const ciphertext = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
-    const entries = await this.readVault();
-    entries[ref] = { iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), ciphertext: ciphertext.toString("base64") };
-    await this.writeVault(entries);
+    const entry: VaultEntry = { iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), ciphertext: ciphertext.toString("base64") };
+    return this.withWriteLock(async () => {
+      const entries = await this.readVault();
+      entries[ref] = entry;
+      await this.writeVault(entries);
+    });
   }
   async delete(ref: string): Promise<void> {
-    const entries = await this.readVault();
-    delete entries[ref];
-    await this.writeVault(entries);
+    return this.withWriteLock(async () => {
+      const entries = await this.readVault();
+      delete entries[ref];
+      await this.writeVault(entries);
+    });
   }
 }
 

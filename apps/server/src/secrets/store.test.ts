@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createSecretStore, defaultExec, vaultFileMode } from "./store.js";
@@ -40,6 +40,20 @@ describe("SecretStore (encrypted-file fallback)", () => {
     await store.set(ref, "v1");
     expect(await store.get(ref)).toBe("v1");
     await store.delete(ref);
+  });
+
+  it("serializes concurrent set/delete calls without losing entries or leaving temp files", async () => {
+    const store = await createSecretStore({ backend: "encrypted-file", homeDir: dir });
+    await Promise.all(
+      Array.from({ length: 12 }, (_, i) => store.set(`profile:p${i}:secret`, `val-${i}`)),
+    );
+    await Promise.all([store.delete("profile:p2:secret"), store.set("profile:p12:secret", "val-12")]);
+    for (let i = 0; i < 13; i++) {
+      const expected = i === 2 ? null : `val-${i}`;
+      expect(await store.get(`profile:p${i}:secret`)).toBe(expected);
+    }
+    expect(await vaultFileMode(join(dir, "secrets.enc"))).toBe(0o600);
+    expect(readdirSync(dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
   });
 
   it("defaultExec pipes stdin input and propagates non-zero exit codes", async () => {

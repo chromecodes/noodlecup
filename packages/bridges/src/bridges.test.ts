@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { mkdtempSync } from "node:fs";
-import { chmodSync, existsSync, lstatSync, writeFileSync, readFileSync, mkdirSync, realpathSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, writeFileSync, readFileSync, mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
@@ -1330,7 +1330,7 @@ describe("seedPiCatalogIfEmpty (non-secret model catalog seeding)", () => {
 
 describe("probeProviderModelsEndpoint (provider key verification)", () => {
   const fakeFetch = (status: number): typeof fetch =>
-    (async () => ({ ok: status >= 200 && status < 300, status }) as unknown as Response);
+    (async () => ({ ok: status >= 200 && status < 300, status, text: async () => "" }) as unknown as Response);
   const throwingFetch = (() => { throw new Error("ECONNREFUSED"); }) as unknown as typeof fetch;
 
   it("returns true on 2xx", async () => {
@@ -1339,7 +1339,55 @@ describe("probeProviderModelsEndpoint (provider key verification)", () => {
 
   it("returns false on 401 and 403 (definite auth failure)", async () => {
     expect(await probeProviderModelsEndpoint("OPENAI_API_KEY", "sk-test", fakeFetch(401))).toBe(false);
-    expect(await probeProviderModelsEndpoint("NVIDIA_API_KEY", "nv-test", fakeFetch(403))).toBe(false);
+    expect(await probeProviderModelsEndpoint("NVIDIA_API_KEY", "nv-test", fakeFetch(403), ["nvidia/nemotron-3.5-lightning-30b-a3b"])).toBe(false);
+  });
+
+  it("verifies NVIDIA_API_KEY via POST /chat/completions with dynamic candidates (never /models)", async () => {
+    const calls: Array<{ url: string; body: any; method?: string }> = [];
+    const nvidiaFetch = (statuses: number[], bodies: string[] = []): typeof fetch =>
+      (async (url: string | URL | Request, init?: RequestInit) => {
+        const i = calls.length;
+        calls.push({ url: String(url), method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : null });
+        const status = statuses[i] ?? statuses[statuses.length - 1] ?? 500;
+        const text = bodies[i] ?? "";
+        return { ok: status >= 200 && status < 300, status, text: async () => text } as unknown as Response;
+      }) as unknown as typeof fetch;
+
+    // 404 on first candidate falls through to second candidate; 400 (after auth) returns true.
+    expect(await probeProviderModelsEndpoint("NVIDIA_API_KEY", "nvapi-valid", nvidiaFetch([404, 400], ["", "invalid value: -1"]), ["bigcode/starcoder2-15b", "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b"])).toBe(true);
+    expect(calls[0]?.url).toBe("https://integrate.api.nvidia.com/v1/chat/completions");
+    expect(calls[0]?.method).toBe("POST");
+    expect(calls[1]?.body.model).toBe("nvidia/nemotron-3.5-lightning-30b-a3b");
+    expect(calls[1]?.body.max_tokens).toBe(-1);
+
+    // No candidates → inconclusive (fail open).
+    expect(await probeProviderModelsEndpoint("NVIDIA_API_KEY", "nvapi-x", fakeFetch(401), [])).toBeNull();
+  });
+
+  it("PiBridge.discover rejects definitely invalid keys and fails open on inconclusive probes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-pi-probe-"));
+    const binDir = join(dir, "bin");
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "pi"), "#!/bin/sh\nprintf 'provider model context\\nnvidia nvidia/nemotron-3.5-lightning-30b-a3b 128K\\n'\n");
+    chmodSync(join(binDir, "pi"), 0o755);
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const prof = { ...profile(join(dir, "p1"), "pi"), envVarName: "NVIDIA_API_KEY" };
+      const rejectBridge = new PiBridge(async () => ({ ok: false, status: 401, detail: "Invalid JWT serialization" }));
+      const bad = await rejectBridge.discover(prof, { NVIDIA_API_KEY: "bad" });
+      expect(bad.authenticated).toBe(false);
+      expect(bad.error).toContain("401");
+      expect(bad.error).toContain("Invalid JWT serialization");
+
+      const inconclusiveBridge = new PiBridge(async () => ({ ok: null }));
+      const open = await inconclusiveBridge.discover(prof, { NVIDIA_API_KEY: "offline-key" });
+      expect(open.authenticated).toBe(true);
+      expect(open.error).toBeUndefined();
+    } finally {
+      process.env.PATH = prevPath;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("returns null when the network throws (fail open)", async () => {

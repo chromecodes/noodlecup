@@ -7,6 +7,180 @@ import { randomUUID } from "node:crypto";
 import type { LoginEvent, LoginFlowHandle, ProfileRecord } from "@noodlecup/domain";
 import { redactSecrets } from "@noodlecup/domain";
 
+export type ProbeResult = boolean | null;
+
+export interface ProviderProbeDetail {
+  ok: ProbeResult;
+  status?: number;
+  detail?: string;
+}
+
+export interface ProviderProbeOptions {
+  fetchImpl?: typeof fetch;
+  /** Real model IDs (e.g. `profile.defaultModel`, discovered models) for providers whose `/models` endpoint is unauthenticated (NVIDIA). */
+  modelCandidates?: readonly string[];
+}
+
+interface ProviderProbeSpec {
+  /** Models-list endpoint used to verify the key (when auth is enforced on `/models`). */
+  url: string;
+  /** Request headers carrying the key (never logged or echoed). */
+  headers?: (apiKey: string) => Record<string, string>;
+  /** True when the key travels in the query string instead of a header (Google AI style). */
+  keyInQuery?: boolean;
+  /** Model-id prefixes owned by this provider (`id.split("/")[0]`). */
+  modelPrefixes: string[];
+  /** When `/models` is unauthenticated, POST a zero-token auth-only request against a real candidate model. */
+  chatAuthUrl?: string;
+}
+
+/** Shared data table: known provider API-key env vars → how to verify them. */
+export const PROVIDER_PROBES: Record<string, ProviderProbeSpec> = {
+  ANTHROPIC_API_KEY: {
+    url: "https://api.anthropic.com/v1/models",
+    headers: (apiKey) => ({ "x-api-key": apiKey, "anthropic-version": "2023-06-01" }),
+    modelPrefixes: ["anthropic"],
+  },
+  OPENAI_API_KEY: {
+    url: "https://api.openai.com/v1/models",
+    headers: (apiKey) => ({ authorization: `Bearer ${apiKey}` }),
+    modelPrefixes: ["openai"],
+  },
+  NVIDIA_API_KEY: {
+    url: "https://integrate.api.nvidia.com/v1/models",
+    chatAuthUrl: "https://integrate.api.nvidia.com/v1/chat/completions",
+    headers: (apiKey) => ({ authorization: `Bearer ${apiKey}` }),
+    modelPrefixes: ["nvidia"],
+  },
+  GEMINI_API_KEY: {
+    url: "https://generativelanguage.googleapis.com/v1beta/models",
+    keyInQuery: true,
+    modelPrefixes: ["google", "gemini"],
+  },
+  GOOGLE_API_KEY: {
+    url: "https://generativelanguage.googleapis.com/v1beta/models",
+    keyInQuery: true,
+    modelPrefixes: ["google", "gemini"],
+  },
+};
+
+function stripDoubleProviderPrefix(modelId: string, prefix: string): string {
+  const re = new RegExp(`^${prefix}\\/([^/]+\\/.+)$`, "i");
+  const m = re.exec(modelId);
+  return m?.[1] ?? modelId;
+}
+
+function extractSafeHttpDetail(rawBody: string, apiKey: string): string | undefined {
+  const trimmed = rawBody.trim();
+  if (!trimmed) return undefined;
+  let detail = trimmed;
+  try {
+    const parsed = JSON.parse(trimmed) as { detail?: unknown; message?: unknown; error?: { message?: unknown } | string };
+    if (typeof parsed.detail === "string" && parsed.detail.trim()) detail = parsed.detail.trim();
+    else if (typeof parsed.message === "string" && parsed.message.trim()) detail = parsed.message.trim();
+    else if (typeof parsed.error === "string" && parsed.error.trim()) detail = parsed.error.trim();
+    else if (parsed.error && typeof parsed.error === "object" && typeof parsed.error.message === "string" && parsed.error.message.trim()) {
+      detail = parsed.error.message.trim();
+    }
+  } catch { /* plain text body */ }
+  const withoutKey = apiKey ? detail.split(apiKey).join("[REDACTED]") : detail;
+  const redacted = redactSecrets(withoutKey).slice(0, 200).trim();
+  return redacted || undefined;
+}
+
+/**
+ * Verifies a provider API key with structured failure detail (never leaks the key).
+ * - `ok: true`  — provider accepted auth.
+ * - `ok: false` — HTTP 401/403 (definite auth failure).
+ * - `ok: null`  — inconclusive (network error, timeout, 429/5xx, unknown env var, or no candidate chat model). Callers MUST fail open.
+ */
+export async function probeProviderApiKey(
+  envVarName: string,
+  apiKey: string,
+  opts: ProviderProbeOptions = {},
+): Promise<ProviderProbeDetail> {
+  const spec = PROVIDER_PROBES[envVarName];
+  if (!spec || !apiKey) return { ok: null };
+  const fetchImpl = opts.fetchImpl ?? fetch;
+
+  // NVIDIA's GET /v1/models returns 200 even for garbage keys, so verify auth via
+  // a zero-token POST (max_tokens: -1 triggers schema 400 after gateway auth).
+  if (spec.chatAuthUrl) {
+    const seen = new Set<string>();
+    const candidates: string[] = [];
+    for (const raw of opts.modelCandidates ?? []) {
+      const cleaned = stripDoubleProviderPrefix(String(raw ?? "").trim(), "nvidia");
+      if (!cleaned || seen.has(cleaned)) continue;
+      seen.add(cleaned);
+      candidates.push(cleaned);
+      if (candidates.length >= 3) break;
+    }
+    if (candidates.length === 0) return { ok: null };
+    const headers: Record<string, string> = {
+      ...(spec.headers ? spec.headers(apiKey) : {}),
+      "content-type": "application/json",
+    };
+    for (const model of candidates) {
+      try {
+        const res = await fetchImpl(spec.chatAuthUrl, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ model, messages: [{ role: "user", content: "." }], max_tokens: -1, stream: false }),
+          signal: AbortSignal.timeout(4000),
+        });
+        if (res.status === 401 || res.status === 403) {
+          const detail = extractSafeHttpDetail(await res.text().catch(() => ""), apiKey);
+          return { ok: false, status: res.status, ...(detail ? { detail } : {}) };
+        }
+        if (res.status === 404) continue; // model may not be a chat endpoint; try next candidate
+        if (res.ok || res.status === 400 || res.status === 422) {
+          const bodyText = res.ok ? "" : await res.text().catch(() => "");
+          if (/\b(invalid api key|unauthorized|forbidden|invalid jwt)\b/i.test(bodyText)) {
+            const detail = extractSafeHttpDetail(bodyText, apiKey);
+            return { ok: false, status: res.status, ...(detail ? { detail } : {}) };
+          }
+          return { ok: true, status: res.status };
+        }
+        return { ok: null, status: res.status };
+      } catch {
+        return { ok: null };
+      }
+    }
+    return { ok: null };
+  }
+
+  let url = spec.url;
+  const headers: Record<string, string> = spec.headers ? spec.headers(apiKey) : {};
+  if (spec.keyInQuery) url += `${url.includes("?") ? "&" : "?"}key=${encodeURIComponent(apiKey)}`;
+  try {
+    const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(4000) });
+    if (res.ok) return { ok: true, status: res.status };
+    if (res.status === 401 || res.status === 403) {
+      const detail = extractSafeHttpDetail(await res.text().catch(() => ""), apiKey);
+      return { ok: false, status: res.status, ...(detail ? { detail } : {}) };
+    }
+    return { ok: null, status: res.status };
+  } catch {
+    return { ok: null };
+  }
+}
+
+/**
+ * Boolean wrapper over `probeProviderApiKey` preserved for callers/tests.
+ */
+export async function probeProviderModelsEndpoint(
+  envVarName: string,
+  apiKey: string,
+  fetchImpl: typeof fetch = fetch,
+  modelCandidates?: readonly string[],
+): Promise<ProbeResult> {
+  const res = await probeProviderApiKey(envVarName, apiKey, {
+    fetchImpl,
+    ...(modelCandidates ? { modelCandidates } : {}),
+  });
+  return res.ok;
+}
+
 export interface RunResult { stdout: string; stderr: string; code: number }
 
 /**
