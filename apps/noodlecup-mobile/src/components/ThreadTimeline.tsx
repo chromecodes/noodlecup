@@ -36,6 +36,7 @@ import {
   type ToolCategory,
 } from "../lib/timeline.js";
 import { copyText } from "../lib/rpc.js";
+import { normalizeSafeUrl, parseCalloutHeader, type CalloutKind } from "../lib/threadHelpers.js";
 import { Button, IconButton } from "./ui/primitives.js";
 
 function CategoryIcon({ category }: { category: ToolCategory }) {
@@ -495,6 +496,74 @@ function MessageActionBar({
   );
 }
 
+function extractNodeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractNodeText).join("");
+  if (node && typeof node === "object" && "props" in node) {
+    const props = (node as { props?: { children?: ReactNode } }).props;
+    return extractNodeText(props?.children);
+  }
+  return "";
+}
+
+const CALLOUT_TONE: Record<CalloutKind, { label: string; border: string; bg: string; color: string }> = {
+  NOTE: {
+    label: "Note",
+    border: "var(--primary)",
+    bg: "var(--surface-selected)",
+    color: "var(--primary)",
+  },
+  TIP: {
+    label: "Tip",
+    border: "var(--success)",
+    bg: "var(--surface-selected)",
+    color: "var(--success-text)",
+  },
+  IMPORTANT: {
+    label: "Important",
+    border: "var(--primary)",
+    bg: "var(--surface-selected)",
+    color: "var(--primary)",
+  },
+  WARNING: {
+    label: "Warning",
+    border: "var(--warning)",
+    bg: "var(--surface-warning)",
+    color: "var(--warning-text)",
+  },
+  CAUTION: {
+    label: "Caution",
+    border: "var(--destructive)",
+    bg: "var(--surface-destructive)",
+    color: "var(--destructive-text)",
+  },
+};
+
+function highlightSearchText(text: string, query: string): ReactNode {
+  const q = query.trim();
+  if (!q) return text;
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = text.split(new RegExp(`(${escaped})`, "gi"));
+  if (parts.length <= 1) return text;
+  return parts.map((part, i) =>
+    part.toLowerCase() === q.toLowerCase() ? (
+      <mark
+        key={i}
+        style={{
+          background: "var(--surface-warning)",
+          color: "var(--warning-text)",
+          borderRadius: 3,
+          padding: "0 2px",
+        }}
+      >
+        {part}
+      </mark>
+    ) : (
+      part
+    ),
+  );
+}
+
 const markdownComponents = {
   pre({ children }: { children?: ReactNode }) {
     return <>{children}</>;
@@ -506,6 +575,51 @@ const markdownComponents = {
     }
     return <code className={className} {...props}>{children}</code>;
   },
+  table({ children }: { children?: ReactNode }) {
+    return (
+      <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", margin: "8px 0" }}>
+        <table>{children}</table>
+      </div>
+    );
+  },
+  a({ href, children }: { href?: string; children?: ReactNode }) {
+    const safe = href ? normalizeSafeUrl(href) : null;
+    if (!safe) return <span>{children}</span>;
+    return (
+      <a href={safe} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    );
+  },
+  blockquote({ children }: { children?: ReactNode }) {
+    const raw = extractNodeText(children);
+    const parsed = parseCalloutHeader(raw);
+    if (!parsed) {
+      return <blockquote>{children}</blockquote>;
+    }
+    const tone = CALLOUT_TONE[parsed.kind];
+    return (
+      <div
+        role="note"
+        style={{
+          margin: "8px 0",
+          borderLeft: `3px solid ${tone.border}`,
+          background: tone.bg,
+          borderRadius: "0 10px 10px 0",
+          padding: "8px 12px",
+          fontSize: 13.5,
+          lineHeight: 1.5,
+        }}
+      >
+        <div style={{ fontSize: 11.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", color: tone.color, marginBottom: 3 }}>
+          {tone.label}
+        </div>
+        <div style={{ color: "var(--foreground)", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+          {parsed.body.trim()}
+        </div>
+      </div>
+    );
+  },
 };
 
 export interface ThreadTimelineProps {
@@ -513,6 +627,8 @@ export interface ThreadTimelineProps {
   pendingCount: number;
   speakingKey: string | null;
   ttsBusy: boolean;
+  searchQuery?: string;
+  activeMatchKey?: string | null;
   onCopy: (text: string) => void;
   onRate: (rating: number) => void;
   onSpeakToggle: (key: string, text: string) => void;
@@ -526,6 +642,8 @@ export function ThreadTimeline({
   pendingCount,
   speakingKey,
   ttsBusy,
+  searchQuery = "",
+  activeMatchKey = null,
   onCopy,
   onRate,
   onSpeakToggle,
@@ -534,14 +652,40 @@ export function ThreadTimeline({
   onPermissionAll,
 }: ThreadTimelineProps) {
   const displayItems = useMemo(() => groupTimelineForDisplay(items), [items]);
+  const q = searchQuery.trim().toLowerCase();
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
       {displayItems.map((item) => {
+        const isActiveMatch = activeMatchKey !== null && item.key === activeMatchKey;
+        const isSearchMatch =
+          q.length > 0 &&
+          ((item.kind === "user" || item.kind === "assistant") && item.text.toLowerCase().includes(q));
+        const matchHighlightStyle: React.CSSProperties | undefined = isActiveMatch
+          ? {
+              borderRadius: 10,
+              outline: "1px solid var(--warning)",
+              background: "var(--surface-warning)",
+              padding: "4px 6px",
+              margin: "0 -6px",
+            }
+          : isSearchMatch
+            ? {
+                borderRadius: 10,
+                background: "var(--surface-selected)",
+                padding: "4px 6px",
+                margin: "0 -6px",
+              }
+            : undefined;
+
         switch (item.kind) {
           case "user":
             return (
-              <div key={item.key} style={{ display: "flex", justifyContent: "flex-end", margin: "4px 0 12px" }}>
+              <div
+                key={item.key}
+                data-timeline-key={item.key}
+                style={{ display: "flex", justifyContent: "flex-end", margin: "4px 0 12px", ...matchHighlightStyle }}
+              >
                 <div
                   style={{
                     maxWidth: "85%",
@@ -555,7 +699,7 @@ export function ThreadTimeline({
                     wordBreak: "break-word",
                   }}
                 >
-                  {item.text}
+                  {q ? highlightSearchText(item.text, q) : item.text}
                 </div>
               </div>
             );
@@ -565,7 +709,11 @@ export function ThreadTimeline({
 
           case "assistant":
             return (
-              <div key={item.key} style={{ margin: "2px 0 12px", maxWidth: "100%" }}>
+              <div
+                key={item.key}
+                data-timeline-key={item.key}
+                style={{ margin: "2px 0 12px", maxWidth: "100%", ...matchHighlightStyle }}
+              >
                 <div className="nc-markdown" style={{ fontSize: 14, lineHeight: 1.55 }}>
                   <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                     {item.text || (item.streaming ? "…" : "")}

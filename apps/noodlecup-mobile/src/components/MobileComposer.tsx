@@ -1,24 +1,50 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ArrowLeftRight,
   ArrowUp,
+  BookOpen,
   Check,
   ChevronDown,
-  Code2,
+  FileText,
   Folder,
-  Info,
-  ListChecks,
+  ImagePlus,
   ListPlus,
+  Minimize2,
   Plus,
   Shield,
   Square,
+  Terminal,
+  X,
 } from "lucide-react";
-import type { ProfileRecord, ProjectRecord } from "@noodlecup/domain";
-import { BottomSheet, EmptyState, IconButton, ListRow, Textarea } from "./ui/primitives.js";
+import type { PermissionMode, ProfileRecord, ProjectRecord } from "@noodlecup/domain";
+import {
+  contextToneVar,
+  formatBytes,
+  formatContextPillLabel,
+  formatPermissionMode,
+  type PendingAttachmentDraft,
+  type ThreadContextInfo,
+} from "../lib/threadHelpers.js";
+import type { RelayClient } from "../transport/relayClient.js";
+import {
+  ContextActionsSheet,
+  PermissionModeSheet,
+  SavedPromptsSheet,
+  SkillsSheet,
+} from "./ComposerExtrasSheets.js";
+import { ModelPickerSheet, type ModelSelection } from "./ModelPickerSheet.js";
+import { BottomSheet, IconButton, ListRow, Textarea } from "./ui/primitives.js";
 
 const MIN_TEXTAREA_PX = 40;
 const MAX_TEXTAREA_PX = 160;
 
+export interface ComposerQueueItem {
+  id: string;
+  text: string;
+}
+
 export interface MobileComposerProps {
+  client: RelayClient;
   value: string;
   onChange: (next: string) => void;
   onSend: () => void;
@@ -31,16 +57,28 @@ export interface MobileComposerProps {
   profiles: ProfileRecord[];
   activeProfileId: string | null;
   activeModel: string | null;
-  onSelectProfile?: (profileId: string) => void;
+  activeEffort: string | null;
+  onSelectModel: (selection: ModelSelection) => void;
   projects: ProjectRecord[];
   activeProjectId: string | null;
   onSelectProject?: (projectId: string | null) => void;
-  permissionMode: string | null;
-  onOpenInfo?: () => void;
+  permissionMode: PermissionMode;
+  onSelectPermissionMode?: (mode: PermissionMode) => void;
+  contextInfo: ThreadContextInfo | null;
+  contextBusy?: boolean;
+  onCompact?: () => void;
+  onResetWithHandoff?: () => void;
+  onResetClean?: () => void;
+  queueItems?: ComposerQueueItem[];
+  onRemoveQueueItem?: (itemId: string) => void;
+  attachments?: PendingAttachmentDraft[];
+  onAddFiles?: (files: FileList) => void;
+  onRemoveAttachment?: (localId: string) => void;
   sendDisabled?: boolean;
 }
 
 export function MobileComposer({
+  client,
   value,
   onChange,
   onSend,
@@ -53,24 +91,41 @@ export function MobileComposer({
   profiles,
   activeProfileId,
   activeModel,
-  onSelectProfile,
+  activeEffort,
+  onSelectModel,
   projects,
   activeProjectId,
   onSelectProject,
   permissionMode,
-  onOpenInfo,
+  onSelectPermissionMode,
+  contextInfo,
+  contextBusy = false,
+  onCompact,
+  onResetWithHandoff,
+  onResetClean,
+  queueItems = [],
+  onRemoveQueueItem,
+  attachments = [],
+  onAddFiles,
+  onRemoveAttachment,
   sendDisabled = false,
 }: MobileComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
   const [projectOpen, setProjectOpen] = useState(false);
+  const [permOpen, setPermOpen] = useState(false);
+  const [contextOpen, setContextOpen] = useState(false);
+  const [promptsOpen, setPromptsOpen] = useState(false);
+  const [skillsOpen, setSkillsOpen] = useState(false);
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? null;
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
-  const hasDraft = value.trim().length > 0;
-  const canPickProfile = draftMode && typeof onSelectProfile === "function";
+  const hasDraft = value.trim().length > 0 || attachments.length > 0;
   const canPickProject = draftMode && typeof onSelectProject === "function";
+  const canPickPermission = typeof onSelectPermissionMode === "function";
+  const canOpenContext = !draftMode && (typeof onCompact === "function" || typeof onResetWithHandoff === "function");
 
   // Auto-grow textarea between 40px and 160px on input and viewport changes.
   useEffect(() => {
@@ -89,25 +144,96 @@ export function MobileComposer({
   const insertSnippet = (snippet: string) => {
     const next = value ? `${value}${value.endsWith("\n") ? "" : "\n"}${snippet}` : snippet;
     onChange(next);
-    setPlusOpen(false);
     queueMicrotask(() => textareaRef.current?.focus());
   };
 
   const modelLabel = activeProfile
     ? activeModel || activeProfile.defaultModel || activeProfile.name
-    : activeModel || (draftMode ? "Select profile" : "—");
+    : activeModel || (draftMode ? "Select model" : "—");
   const profileSub = activeProfile && modelLabel !== activeProfile.name ? activeProfile.name : null;
+  const effortSuffix = activeEffort ? ` · ${activeEffort}` : "";
+
+  const ctxLabel = formatContextPillLabel(contextInfo);
+  const ctxTone = contextToneVar(contextInfo?.usedPct);
 
   return (
     <div
       style={{
         width: "100%",
-        paddingTop: 8,
+        paddingTop: 6,
         paddingBottom: "calc(10px + env(safe-area-inset-bottom))",
         background: "var(--canvas)",
       }}
     >
+      {/* Hidden file input for attachments */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0 && onAddFiles) {
+            onAddFiles(e.target.files);
+          }
+          e.target.value = "";
+        }}
+      />
+
       <div style={{ width: "100%", maxWidth: 768, margin: "0 auto" }}>
+        {/* Queue bar above composer card */}
+        {queueItems.length > 0 ? (
+          <div
+            style={{
+              marginBottom: 6,
+              borderRadius: 12,
+              border: "1px solid var(--border-hairline)",
+              background: "var(--surface-recessed)",
+              padding: "6px 8px",
+              display: "flex",
+              flexDirection: "column",
+              gap: 4,
+            }}
+          >
+            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--subtle-foreground)", padding: "0 2px" }}>
+              Queued ({queueItems.length})
+            </div>
+            {queueItems.map((item) => (
+              <div
+                key={item.id}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 12.5,
+                  color: "var(--muted-foreground)",
+                  padding: "2px 2px",
+                }}
+              >
+                <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {item.text}
+                </span>
+                {onRemoveQueueItem ? (
+                  <button
+                    type="button"
+                    aria-label="Remove queued message"
+                    onClick={() => onRemoveQueueItem(item.id)}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "var(--subtle-foreground)",
+                      cursor: "pointer",
+                      padding: 2,
+                      display: "inline-flex",
+                    }}
+                  >
+                    <X size={13} aria-hidden />
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
+
         {/* Raised rounded-2xl composer card mirroring desktop Composer.tsx */}
         <div
           style={{
@@ -122,13 +248,72 @@ export function MobileComposer({
             boxShadow: "var(--shadow-card)",
           }}
         >
+          {/* Attachment chips above textarea */}
+          {attachments.length > 0 ? (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", padding: "2px 2px 4px" }}>
+              {attachments.map((att) => {
+                const isImage = att.mimeType.startsWith("image/") && att.previewUrl;
+                return (
+                  <div
+                    key={att.localId}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      maxWidth: 210,
+                      borderRadius: 10,
+                      border: "1px solid var(--border-hairline)",
+                      background: "var(--surface-recessed)",
+                      padding: isImage ? "3px 6px 3px 3px" : "4px 6px 4px 8px",
+                      fontSize: 12,
+                      color: "var(--foreground)",
+                    }}
+                  >
+                    {isImage ? (
+                      <img
+                        src={att.previewUrl}
+                        alt={att.name}
+                        style={{ width: 28, height: 28, objectFit: "cover", borderRadius: 6, flexShrink: 0 }}
+                      />
+                    ) : (
+                      <FileText size={14} aria-hidden style={{ color: "var(--subtle-foreground)", flexShrink: 0 }} />
+                    )}
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500 }}>
+                        {att.name}
+                      </div>
+                      <div className="tnum" style={{ fontSize: 10.5, color: "var(--subtle-foreground)" }}>
+                        {formatBytes(att.sizeBytes)}
+                      </div>
+                    </div>
+                    {onRemoveAttachment ? (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${att.name}`}
+                        onClick={() => onRemoveAttachment(att.localId)}
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: "var(--subtle-foreground)",
+                          cursor: "pointer",
+                          padding: 2,
+                          display: "inline-flex",
+                        }}
+                      >
+                        <X size={13} aria-hidden />
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
           <Textarea
             ref={textareaRef}
             value={value}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={(e) => {
-              // On hardware keyboards, Enter sends (Shift+Enter inserts newline).
-              // Touch soft keyboards are left free for multi-line composition.
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 const isCoarse = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
                 if (!isCoarse) {
@@ -174,7 +359,7 @@ export function MobileComposer({
               minWidth: 0,
             }}
           >
-            {/* Left controls: + menu & model/profile pill */}
+            {/* Left controls: + menu & model/profile/effort trigger */}
             <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: "1 1 auto" }}>
               <IconButton
                 label="Composer actions"
@@ -194,12 +379,8 @@ export function MobileComposer({
               <button
                 type="button"
                 className="nc-press"
-                disabled={!canPickProfile && !onOpenInfo}
-                aria-label={canPickProfile ? `Model: ${modelLabel} — tap to change` : `Model: ${modelLabel}`}
-                onClick={() => {
-                  if (canPickProfile) setProfileOpen(true);
-                  else onOpenInfo?.();
-                }}
+                aria-label={`Model: ${modelLabel} — tap to change`}
+                onClick={() => setModelOpen(true)}
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
@@ -214,15 +395,13 @@ export function MobileComposer({
                   color: "var(--muted-foreground)",
                   fontSize: 12,
                   fontWeight: 500,
-                  cursor: canPickProfile || onOpenInfo ? "pointer" : "default",
+                  cursor: "pointer",
                 }}
               >
                 <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {profileSub ? `${profileSub} · ${modelLabel}` : modelLabel}
+                  {profileSub ? `${profileSub} · ${modelLabel}${effortSuffix}` : `${modelLabel}${effortSuffix}`}
                 </span>
-                {canPickProfile ? (
-                  <ChevronDown size={13} aria-hidden style={{ color: "var(--muted-foreground)", flexShrink: 0 }} />
-                ) : null}
+                <ChevronDown size={13} aria-hidden style={{ color: "var(--muted-foreground)", flexShrink: 0 }} />
               </button>
             </div>
 
@@ -241,19 +420,19 @@ export function MobileComposer({
                         display: "inline-flex",
                         alignItems: "center",
                         gap: 5,
-                        height: 38,
-                        padding: "0 12px",
-                        borderRadius: 999,
+                        height: 32,
+                        padding: "0 10px",
+                        borderRadius: 10,
                         border: "1px solid var(--border-strong)",
                         background: "var(--surface-recessed)",
                         color: "var(--foreground)",
-                        fontSize: 13,
+                        fontSize: 12.5,
                         fontWeight: 600,
                         cursor: sending ? "default" : "pointer",
                         opacity: sending ? 0.5 : 1,
                       }}
                     >
-                      <ListPlus size={15} aria-hidden />
+                      <ListPlus size={14} aria-hidden />
                       Queue
                     </button>
                   ) : null}
@@ -289,7 +468,7 @@ export function MobileComposer({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: 10,
+            gap: 8,
             padding: "6px 4px 0",
             fontSize: 11.5,
             color: "var(--muted-foreground)",
@@ -342,24 +521,68 @@ export function MobileComposer({
             )}
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-            <span
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            {/* Permission mode selector */}
+            <button
+              type="button"
+              className="nc-press"
+              disabled={!canPickPermission}
+              onClick={() => { if (canPickPermission) setPermOpen(true); }}
+              aria-label={`Permission mode: ${formatPermissionMode(permissionMode)}`}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
                 gap: 4,
-                padding: "1px 7px",
+                padding: "2px 7px",
                 borderRadius: 999,
                 border: "1px solid var(--border-hairline)",
                 background: "var(--surface-recessed)",
                 color: "var(--readback-foreground)",
                 fontSize: 11,
                 fontWeight: 500,
+                cursor: canPickPermission ? "pointer" : "default",
               }}
             >
               <Shield size={11} aria-hidden style={{ opacity: 0.7 }} />
-              {permissionMode ?? "prompt"}
-            </span>
+              {formatPermissionMode(permissionMode)}
+            </button>
+
+            {/* Context meter pill */}
+            {!draftMode ? (
+              <button
+                type="button"
+                className="nc-press tnum"
+                disabled={!canOpenContext}
+                onClick={() => { if (canOpenContext) setContextOpen(true); }}
+                aria-label={`Context usage: ${ctxLabel} — tap for compact or handoff`}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 4,
+                  padding: "2px 7px",
+                  borderRadius: 999,
+                  border: "1px solid var(--border-hairline)",
+                  background: "var(--surface-recessed)",
+                  color: ctxTone,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: canOpenContext ? "pointer" : "default",
+                }}
+              >
+                <span
+                  aria-hidden
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: 999,
+                    background: ctxTone,
+                    display: "inline-block",
+                  }}
+                />
+                {ctxLabel}
+              </button>
+            ) : null}
+
             {!connected ? (
               <span
                 aria-label="Relay disconnected"
@@ -377,55 +600,107 @@ export function MobileComposer({
         </div>
       </div>
 
-      {/* + actions sheet (honest, real actions only) */}
+      {/* + actions sheet mirroring desktop Composer.tsx */}
       {plusOpen ? (
         <BottomSheet title="Insert & actions" onClose={() => setPlusOpen(false)}>
           <div>
-            <ListRow
-              borderTop={false}
-              title="Insert code block"
-              subtitle="Add a fenced markdown code block at the cursor."
-              leading={<Code2 size={17} aria-hidden style={{ color: "var(--foreground)" }} />}
-              onClick={() => insertSnippet("```\n\n```")}
-            />
-            <ListRow
-              title="Insert checklist"
-              subtitle="Start a markdown task list item."
-              leading={<ListChecks size={17} aria-hidden style={{ color: "var(--foreground)" }} />}
-              onClick={() => insertSnippet("- [ ] ")}
-            />
-            {onOpenInfo ? (
+            {onAddFiles ? (
               <ListRow
-                title="Thread info"
-                subtitle="View thread title, status, model, and event count."
-                leading={<Info size={17} aria-hidden style={{ color: "var(--foreground)" }} />}
-                onClick={() => { setPlusOpen(false); onOpenInfo(); }}
+                borderTop={false}
+                title="Add image or file"
+                subtitle="Attach up to 120 KiB base64 over the E2EE relay."
+                leading={<ImagePlus size={17} aria-hidden style={{ color: "var(--foreground)" }} />}
+                onClick={() => { setPlusOpen(false); fileInputRef.current?.click(); }}
+              />
+            ) : null}
+            <ListRow
+              borderTop={Boolean(onAddFiles)}
+              title="Saved prompts"
+              subtitle="Insert or create a reusable prompt."
+              leading={<BookOpen size={17} aria-hidden style={{ color: "var(--foreground)" }} />}
+              onClick={() => { setPlusOpen(false); setPromptsOpen(true); }}
+            />
+            <ListRow
+              title="Skills & workflows"
+              subtitle="Browse host and project skills."
+              leading={<Terminal size={17} aria-hidden style={{ color: "var(--foreground)" }} />}
+              onClick={() => { setPlusOpen(false); setSkillsOpen(true); }}
+            />
+            {!draftMode && onCompact ? (
+              <ListRow
+                title="Compact context"
+                subtitle="Summarize history in place (/compact)."
+                leading={<Minimize2 size={17} aria-hidden style={{ color: "var(--foreground)" }} />}
+                onClick={contextBusy ? undefined : () => { setPlusOpen(false); onCompact(); }}
+              />
+            ) : null}
+            {!draftMode && (onResetWithHandoff || onResetClean) ? (
+              <ListRow
+                title="Reset / Handoff context"
+                subtitle="Manage context window or switch providers with a handoff."
+                leading={<ArrowLeftRight size={17} aria-hidden style={{ color: "var(--primary)" }} />}
+                onClick={() => { setPlusOpen(false); setContextOpen(true); }}
               />
             ) : null}
           </div>
         </BottomSheet>
       ) : null}
 
-      {/* Profile / model picker sheet (live /api/profiles) */}
-      {profileOpen && canPickProfile ? (
-        <BottomSheet title="Choose profile" onClose={() => setProfileOpen(false)}>
-          {profiles.length === 0 ? (
-            <EmptyState title="No profiles available" body="Connect a profile on the host first — nothing is invented here." />
-          ) : (
-            <div>
-              {profiles.map((p, i) => (
-                <ListRow
-                  key={p.id}
-                  borderTop={i > 0}
-                  title={<span style={p.id === activeProfileId ? { color: "var(--primary)" } : undefined}>{p.name}</span>}
-                  subtitle={[p.harnessId, p.defaultModel].filter(Boolean).join(" · ") || undefined}
-                  onClick={() => { onSelectProfile?.(p.id); setProfileOpen(false); }}
-                  trailing={p.id === activeProfileId ? <Check size={18} aria-hidden style={{ color: "var(--primary)" }} /> : null}
-                />
-              ))}
-            </div>
-          )}
-        </BottomSheet>
+      {/* Full provider, model & effort picker */}
+      {modelOpen ? (
+        <ModelPickerSheet
+          client={client}
+          connected={connected}
+          profiles={profiles}
+          activeProfileId={activeProfileId}
+          activeModel={activeModel}
+          activeEffort={activeEffort}
+          onSelect={onSelectModel}
+          onClose={() => setModelOpen(false)}
+        />
+      ) : null}
+
+      {/* Saved prompts sheet */}
+      {promptsOpen ? (
+        <SavedPromptsSheet
+          client={client}
+          connected={connected}
+          onInsert={insertSnippet}
+          onClose={() => setPromptsOpen(false)}
+        />
+      ) : null}
+
+      {/* Skills sheet */}
+      {skillsOpen ? (
+        <SkillsSheet
+          client={client}
+          connected={connected}
+          projectId={activeProjectId}
+          onInsert={insertSnippet}
+          onClose={() => setSkillsOpen(false)}
+        />
+      ) : null}
+
+      {/* Permission mode sheet */}
+      {permOpen && canPickPermission ? (
+        <PermissionModeSheet
+          value={permissionMode}
+          onSelect={(mode) => onSelectPermissionMode?.(mode)}
+          onClose={() => setPermOpen(false)}
+        />
+      ) : null}
+
+      {/* Context actions sheet */}
+      {contextOpen && canOpenContext ? (
+        <ContextActionsSheet
+          contextInfo={contextInfo}
+          busy={contextBusy}
+          onCompact={() => onCompact?.()}
+          onResetWithHandoff={() => onResetWithHandoff?.()}
+          onResetClean={() => onResetClean?.()}
+          onSwitchModel={() => setModelOpen(true)}
+          onClose={() => setContextOpen(false)}
+        />
       ) : null}
 
       {/* Project picker sheet (draft threads, live /api/projects) */}

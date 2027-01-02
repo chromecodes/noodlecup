@@ -274,6 +274,7 @@ export function App() {
               prefs={prefs} onPrefs={applyPrefs}
               onBack={() => { setNewChat(false); setOpenThreadId(null); }}
               onThreadCreated={(id) => setOpenThreadId(id)}
+              onOpenThread={(id) => setOpenThreadId(id)}
               onEvent={handleThreadEvent}
             />
           ) : tab === "overview" ? (

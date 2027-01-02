@@ -425,17 +425,62 @@ describe("relay bridge E2EE flow", () => {
     harness = null;
   });
 
-  it("allowlist is exactly the blueprint §3 surface", () => {
+  it("allowlist is exactly the blueprint §3 + full thread module surface", () => {
+    // Existing routes
     expect(isRelayRpcAllowed("GET", "/api/profiles")).toBe(true);
     expect(isRelayRpcAllowed("POST", "/api/profiles/p1/discover")).toBe(true);
     expect(isRelayRpcAllowed("GET", "/api/threads/t1/subagents")).toBe(true);
     expect(isRelayRpcAllowed("POST", "/api/threads/t1/permissions/all")).toBe(true);
     expect(isRelayRpcAllowed("PUT", "/api/threads/t1/ratings")).toBe(true);
     expect(isRelayRpcAllowed("DELETE", "/api/tts/synthesize?job_id=x")).toBe(true);
+    // New thread metadata, context, checkpoints
+    expect(isRelayRpcAllowed("GET", "/api/threads/t1")).toBe(true);
+    expect(isRelayRpcAllowed("PATCH", "/api/threads/t1")).toBe(true);
+    expect(isRelayRpcAllowed("POST", "/api/threads/t1/regenerate-title")).toBe(true);
+    expect(isRelayRpcAllowed("GET", "/api/threads/t1/stats")).toBe(true);
+    expect(isRelayRpcAllowed("GET", "/api/threads/t1/context")).toBe(true);
+    expect(isRelayRpcAllowed("POST", "/api/threads/t1/compact")).toBe(true);
+    expect(isRelayRpcAllowed("POST", "/api/threads/t1/reset-context")).toBe(true);
+    expect(isRelayRpcAllowed("GET", "/api/threads/t1/checkpoints")).toBe(true);
+    // Attachments
+    expect(isRelayRpcAllowed("GET", "/api/threads/t1/attachments")).toBe(true);
+    expect(isRelayRpcAllowed("POST", "/api/threads/t1/attachments")).toBe(true);
+    expect(isRelayRpcAllowed("GET", "/api/threads/t1/attachments/att1")).toBe(true);
+    // Prompts, skills, queue
+    expect(isRelayRpcAllowed("GET", "/api/prompts")).toBe(true);
+    expect(isRelayRpcAllowed("POST", "/api/prompts")).toBe(true);
+    expect(isRelayRpcAllowed("GET", "/api/skills?projectId=proj1")).toBe(true);
+    expect(isRelayRpcAllowed("GET", "/api/threads/t1/queue")).toBe(true);
+    expect(isRelayRpcAllowed("DELETE", "/api/threads/t1/queue/q1")).toBe(true);
+    // Browser right panel
+    expect(isRelayRpcAllowed("GET", "/api/browser/tabs?session=t1")).toBe(true);
+    expect(isRelayRpcAllowed("POST", "/api/browser/open")).toBe(true);
+    expect(isRelayRpcAllowed("POST", "/api/browser/navigate")).toBe(true);
+    expect(isRelayRpcAllowed("POST", "/api/browser/close")).toBe(true);
+    expect(isRelayRpcAllowed("GET", "/api/browser/console-logs?session=t1")).toBe(true);
+    expect(isRelayRpcAllowed("GET", "/api/browser/network-errors?session=t1")).toBe(true);
+    // Terminal right panel
+    expect(isRelayRpcAllowed("GET", "/api/terminals")).toBe(true);
+    expect(isRelayRpcAllowed("POST", "/api/terminals")).toBe(true);
+    expect(isRelayRpcAllowed("GET", "/api/terminals/term1")).toBe(true);
+    expect(isRelayRpcAllowed("POST", "/api/terminals/term1/input")).toBe(true);
+    expect(isRelayRpcAllowed("POST", "/api/terminals/term1/resize")).toBe(true);
+    expect(isRelayRpcAllowed("DELETE", "/api/terminals/term1")).toBe(true);
+    // Files right panel
+    expect(isRelayRpcAllowed("GET", "/api/projects/proj1/files?q=foo")).toBe(true);
+    expect(isRelayRpcAllowed("GET", "/api/projects/proj1/file?path=README.md")).toBe(true);
+    // Admin / secret / profile-write / destructive routes remain blocked
     expect(isRelayRpcAllowed("POST", "/api/secrets/expose")).toBe(false);
     expect(isRelayRpcAllowed("GET", "/api/relay/status")).toBe(false);
     expect(isRelayRpcAllowed("DELETE", "/api/threads/t1")).toBe(false);
     expect(isRelayRpcAllowed("GET", "/api/profiles/p1")).toBe(false);
+    expect(isRelayRpcAllowed("POST", "/api/profiles")).toBe(false);
+    expect(isRelayRpcAllowed("PATCH", "/api/profiles/p1")).toBe(false);
+    expect(isRelayRpcAllowed("DELETE", "/api/profiles/p1")).toBe(false);
+    expect(isRelayRpcAllowed("POST", "/api/profiles/p1/secret")).toBe(false);
+    expect(isRelayRpcAllowed("DELETE", "/api/prompts/pr1")).toBe(false);
+    expect(isRelayRpcAllowed("PATCH", "/api/prompts/pr1")).toBe(false);
+    expect(isRelayRpcAllowed("POST", "/api/projects/proj1/git/push")).toBe(false);
   });
 
   it("pairs via QR fragment, dispatches allowlisted RPC, blocks others, replays sync, revokes", async () => {
