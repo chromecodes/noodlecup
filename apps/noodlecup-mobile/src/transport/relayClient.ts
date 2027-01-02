@@ -797,6 +797,39 @@ export class RelayClient {
       this.emitEvent({ kind: "resync-required", streamId, threadId, payload: decision, raw: parsed });
       return;
     }
+    if (p.type === "event-batch" && Array.isArray(p.events)) {
+      for (const entry of p.events) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        const rec = entry as Record<string, unknown>;
+        const threadId = typeof rec.threadId === "string" ? rec.threadId : undefined;
+        const seq = typeof rec.seq === "number" ? rec.seq : undefined;
+        const evKind = typeof rec.type === "string" ? rec.type : "event";
+        this.emitEvent({
+          kind: evKind,
+          streamId,
+          ...(threadId ? { threadId } : {}),
+          ...(seq !== undefined ? { seq } : {}),
+          payload: rec,
+          raw: rec,
+        });
+      }
+      return;
+    }
+    if (p.type === "event" && p.record && typeof p.record === "object" && !Array.isArray(p.record)) {
+      const rec = p.record as Record<string, unknown>;
+      const threadId = typeof rec.threadId === "string" ? rec.threadId : undefined;
+      const seq = typeof rec.seq === "number" ? rec.seq : undefined;
+      const evKind = typeof rec.type === "string" ? rec.type : "event";
+      this.emitEvent({
+        kind: evKind,
+        streamId,
+        ...(threadId ? { threadId } : {}),
+        ...(seq !== undefined ? { seq } : {}),
+        payload: rec,
+        raw: rec,
+      });
+      return;
+    }
     const threadId = typeof p.threadId === "string" ? p.threadId : undefined;
     const seq = typeof p.seq === "number" ? p.seq : undefined;
     this.emitEvent({ kind: typeof p.type === "string" ? p.type : kind, streamId, ...(threadId ? { threadId } : {}), ...(seq !== undefined ? { seq } : {}), payload: parsed, raw: parsed });

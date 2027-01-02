@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import jsQR from "jsqr";
 import { Image as ImageIcon, X } from "lucide-react";
 import { Button, EmptyState, IconButton } from "./ui/primitives.js";
+import { registerBackHandler } from "../lib/backNavigation.js";
 
 interface BarcodeDetectorLike { detect(source: CanvasImageSource): Promise<Array<{ rawValue?: string }>> }
 
@@ -24,8 +25,18 @@ export function QrScannerSheet({ open, onClose, onText }: { open: boolean; onClo
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number>(0);
   const doneRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [error, setError] = useState<string | null>(null);
   const [usingJsqr, setUsingJsqr] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    return registerBackHandler(() => {
+      onCloseRef.current();
+      return true;
+    });
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type Ref, type TextareaHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Check, ChevronDown, Plus, Search, X } from "lucide-react";
+import { registerBackHandler } from "../../lib/backNavigation.js";
 
 /* Cohesive mobile primitives for Noodlecup Mobile. One visual language:
    3-tone OKLCH zinc, hairline alpha borders, 44px+ tap targets, GPU-composited
@@ -114,8 +115,8 @@ export function Input({ ref, ...props }: InputHTMLAttributes<HTMLInputElement> &
   return <input ref={ref} {...props} className={`nc-input${props.className ? ` ${props.className}` : ""}`} style={{ ...fieldStyle, ...props.style }} />;
 }
 
-export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea {...props} className={`nc-input${props.className ? ` ${props.className}` : ""}`} style={{ ...fieldStyle, minHeight: 88, ...props.style }} />;
+export function Textarea({ ref, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement> & { ref?: Ref<HTMLTextAreaElement> }) {
+  return <textarea ref={ref} {...props} className={`nc-input${props.className ? ` ${props.className}` : ""}`} style={{ ...fieldStyle, minHeight: 88, ...props.style }} />;
 }
 
 export function SegmentedControl<T extends string>({ options, value, onChange, ariaLabel }: { options: ReadonlyArray<{ value: T; label: string }>; value: T; onChange: (v: T) => void; ariaLabel?: string }) {
@@ -380,11 +381,17 @@ export function SheetHeader({ title, onClose }: { title: string; onClose: () => 
 
 /** Shared bottom-sheet shell: grab handle, safe-area padding, slide-up motion, Escape to close. */
 export function BottomSheet({ title, onClose, children, maxHeight = "86dvh", footer }: { title: string; onClose: () => void; children: ReactNode; maxHeight?: string; footer?: ReactNode }) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onCloseRef.current(); };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    const offBack = registerBackHandler(() => { onCloseRef.current(); return true; });
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      offBack();
+    };
+  }, []);
   const sheet = (
     <div
       className="nc-scrim-in"

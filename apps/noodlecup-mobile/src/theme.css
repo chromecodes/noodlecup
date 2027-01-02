@@ -152,6 +152,21 @@ textarea:focus, textarea:focus-visible,
 /* live status pulse (opacity only) */
 .nc-pulse-dot { animation: nc-pulse 2.4s ease-in-out infinite; }
 
+/* shimmering text for active process loops / thinking indicators */
+.nc-shimmer-text {
+  background: linear-gradient(
+    90deg,
+    var(--subtle-foreground) 0%,
+    var(--foreground) 45%,
+    var(--subtle-foreground) 90%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: nc-text-shimmer 1.8s ease-in-out infinite;
+}
+
 /* in-flight spinner (RefreshCw while discovering) */
 .nc-spin { animation: nc-spin 0.9s linear infinite; }
 
@@ -193,6 +208,7 @@ textarea:focus, textarea:focus-visible,
 }
 
 @keyframes nc-shimmer { 100% { transform: translateX(100%); } }
+@keyframes nc-text-shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
 @keyframes nc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 @keyframes nc-spin { to { transform: rotate(360deg); } }
 @keyframes nc-search-in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
@@ -210,6 +226,7 @@ textarea:focus, textarea:focus-visible,
     scroll-behavior: auto !important;
   }
   .nc-scanline, .nc-pulse-dot, .nc-spin { animation: none !important; }
+  .nc-shimmer-text { animation: none !important; background: none !important; color: var(--muted-foreground) !important; }
 }
 
 /* --- markdown (assistant blocks, permission text) ----------------------- */

@@ -990,4 +990,53 @@ describe("RelayClient (mock WS host)", () => {
 
     client.disconnect();
   });
+
+  it("unwraps event-batch and event replay frames and advances lastSeqForThread", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    const { client, sockets } = createTestClient(fixture.host);
+    await client.pair(pairingLinkFor(fixture, 0));
+    expect(client.state).toBe("connected");
+    const sock = sockets[0]!;
+    const hostSession = fixture.host.session!;
+
+    const received: Array<{ kind: string; threadId?: string; seq?: number; payload: unknown }> = [];
+    client.onEvent((e) => {
+      received.push({ kind: e.kind, threadId: e.threadId, seq: e.seq, payload: e.payload });
+    });
+
+    const rec1 = { id: "e1", threadId: "t-batch", seq: 2, type: "user_message", payloadJson: JSON.stringify({ type: "user_message", text: "hi" }), createdAt: 100 };
+    const rec2 = { id: "e2", threadId: "t-batch", seq: 3, type: "assistant_delta", payloadJson: JSON.stringify({ type: "assistant_delta", text: "hello" }), createdAt: 101 };
+    const batchFrame = await hostSession.sealFrame({
+      streamId: "t-batch",
+      kind: "event",
+      plaintext: utf8ToBytes(JSON.stringify({ type: "event-batch", events: [rec1, rec2, "ignore-non-object"] })),
+    });
+    sock.deliver(JSON.stringify({
+      type: "relay", room: fixture.room, from: "host", to: "client", frameSeq: 901,
+      payload: encodeOuterPayload(batchFrame),
+    }));
+
+    const rec3 = { id: "e3", threadId: "t-batch", seq: 4, type: "status", payloadJson: JSON.stringify({ type: "status", status: "idle" }), createdAt: 102 };
+    const replayFrame = await hostSession.sealFrame({
+      streamId: "dev1",
+      kind: "event",
+      plaintext: utf8ToBytes(JSON.stringify({ type: "event", record: rec3 })),
+    });
+    sock.deliver(JSON.stringify({
+      type: "relay", room: fixture.room, from: "host", to: "client", frameSeq: 902,
+      payload: encodeOuterPayload(replayFrame),
+    }));
+
+    await waitFor(() => received.length === 3);
+    expect(received.map((r) => [r.kind, r.threadId, r.seq])).toEqual([
+      ["user_message", "t-batch", 2],
+      ["assistant_delta", "t-batch", 3],
+      ["status", "t-batch", 4],
+    ]);
+    expect(received[0]!.payload).toEqual(rec1);
+    expect(received[2]!.payload).toEqual(rec3);
+    expect(client.lastSeqForThread("t-batch")).toBe(4);
+
+    client.disconnect();
+  });
 });

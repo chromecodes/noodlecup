@@ -12,6 +12,7 @@ import { SettingsView } from "./modules/SettingsView.js";
 import { loadPrefs, savePrefs, type MobilePrefs } from "./lib/prefs.js";
 import { copyText, errorText, rpc } from "./lib/rpc.js";
 import { relayHostLabel } from "./lib/format.js";
+import { attachGlobalBackBridge, dispatchBack, registerBackHandler } from "./lib/backNavigation.js";
 
 type Tab = "overview" | "threads" | "notes" | "settings";
 
@@ -57,15 +58,71 @@ export function App() {
     const offStatus = client.onStatus(setState);
     const offEvent = client.onEvent((e) => {
       if (/permission/i.test(e.kind) && e.threadId) {
-        setPendingApprovals((prev) => new Set(prev).add(e.threadId as string));
+        const id = e.threadId;
+        setPendingApprovals((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
       } else if (/question/i.test(e.kind) && e.threadId) {
-        setPendingQuestions((prev) => new Set(prev).add(e.threadId as string));
+        const id = e.threadId;
+        setPendingQuestions((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
       }
     });
     // Pair-once-forever: restore + reconnect without any re-scan.
     if (client.isPaired) void client.connect().catch(() => undefined);
     return () => { offStatus(); offEvent(); };
   }, [client]);
+
+  // Attach global back bridge once and keep a fallback root handler for Android
+  // edge-swipe / 3-button back (sheets/scanners register on top in LIFO order).
+  const backStateRef = useRef({ connOpen, openThreadId, newChat, tab });
+  backStateRef.current = { connOpen, openThreadId, newChat, tab };
+
+  useEffect(() => {
+    const detachBridge = attachGlobalBackBridge();
+    const offRoot = registerBackHandler(() => {
+      const s = backStateRef.current;
+      if (s.connOpen) {
+        setConnOpen(false);
+        return true;
+      }
+      if (s.openThreadId !== null || s.newChat) {
+        setNewChat(false);
+        setOpenThreadId(null);
+        return true;
+      }
+      if (s.tab !== "overview") {
+        setTab("overview");
+        return true;
+      }
+      return false;
+    });
+    const onPopState = () => {
+      if (dispatchBack()) {
+        window.history.pushState({ ncGuard: true }, "");
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      offRoot();
+      detachBridge();
+    };
+  }, []);
+
+  const handleThreadEvent = useCallback((e: { kind: string; threadId?: string; seq?: number }) => {
+    const id = e.threadId;
+    if (!id) return;
+    setPendingApprovals((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    setPendingQuestions((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+  }, []);
 
   // Decision 5: the Priority surface also folds in failed threads, straight from live data.
   const refreshPriorityThreads = useCallback(async () => {
@@ -217,7 +274,7 @@ export function App() {
               prefs={prefs} onPrefs={applyPrefs}
               onBack={() => { setNewChat(false); setOpenThreadId(null); }}
               onThreadCreated={(id) => setOpenThreadId(id)}
-              onEvent={(e) => { if (e.threadId) setPendingApprovals((prev) => { const n = new Set(prev); n.delete(e.threadId as string); return n; }); }}
+              onEvent={handleThreadEvent}
             />
           ) : tab === "overview" ? (
             <OverviewView
