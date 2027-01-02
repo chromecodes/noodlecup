@@ -493,17 +493,34 @@ describe("relay bridge E2EE flow", () => {
       { timeout: 3000, interval: 10 },
     );
 
-    // sinceSeq replay: phone holds seq 1, receives 2 and 3 + sync-complete.
+    // sinceSeq replay: phone holds seq 1, receives 2 and 3 (batched in event-batch) + sync-complete.
+    const beforeSync = phone.events.length;
     await phone.sync("t1", 1);
     await vi.waitFor(
       () =>
-        expect(phone.events.some((e) => e.type === "sync-complete")).toBe(true),
+        expect(phone.events.slice(beforeSync).some((e) => e.type === "sync-complete")).toBe(true),
       { timeout: 3000, interval: 10 },
     );
-    const replayed = phone.events
-      .filter((e) => e.type === "event")
-      .map((e) => (e.record as { seq: number }).seq);
+    const replayed = phone.events.slice(beforeSync).flatMap((e) => {
+      if (e.type === "event" && e.record && typeof e.record === "object") {
+        return [(e.record as { seq: number }).seq];
+      }
+      if (e.type === "event-batch" && Array.isArray(e.events)) {
+        return (e.events as Array<{ seq: number }>).map((r) => r.seq);
+      }
+      return [];
+    });
     expect(replayed).toEqual([2, 3]);
+
+    // Initial open (sinceSeq: 0) emits only sync-complete (never bursts old history).
+    const beforeZeroSync = phone.events.length;
+    await phone.sync("t1", 0);
+    await vi.waitFor(
+      () => expect(phone.events.length).toBeGreaterThan(beforeZeroSync),
+      { timeout: 3000, interval: 10 },
+    );
+    const zeroSyncFrames = phone.events.slice(beforeZeroSync);
+    expect(zeroSyncFrames.map((e) => e.type)).toEqual(["sync-complete"]);
 
     // Zero-knowledge: relay transcript never contains plaintext canaries,
     // the stored private key, or the pairCode.

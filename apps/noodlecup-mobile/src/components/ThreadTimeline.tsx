@@ -451,15 +451,16 @@ function MessageActionBar({
 }) {
   const [copied, setCopied] = useState(false);
   const btnStyle: React.CSSProperties = {
-    background: "var(--surface-recessed)",
+    background: "transparent",
     border: "1px solid var(--border-hairline)",
-    borderRadius: 10,
+    borderRadius: 7,
+    color: "var(--muted-foreground)",
   };
   return (
-    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginTop: 8 }}>
+    <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center", marginTop: 6 }}>
       <IconButton
         label={copied ? "Copied" : "Copy message"}
-        size={36}
+        size={28}
         style={btnStyle}
         onClick={() => {
           onCopy(text);
@@ -467,27 +468,27 @@ function MessageActionBar({
           setTimeout(() => setCopied(false), 1400);
         }}
       >
-        {copied ? <Check size={14} aria-hidden style={{ color: "var(--success-text)" }} /> : <Copy size={14} aria-hidden />}
+        {copied ? <Check size={13} aria-hidden style={{ color: "var(--success-text)" }} /> : <Copy size={13} aria-hidden />}
       </IconButton>
-      <span role="group" aria-label="Rate this reply" style={{ display: "inline-flex", gap: 2, padding: "0 2px" }}>
+      <span role="group" aria-label="Rate this reply" style={{ display: "inline-flex", gap: 0, padding: "0 2px" }}>
         {[1, 2, 3, 4, 5].map((n) => (
-          <IconButton key={n} size={32} label={`Rate ${n} of 5`} onClick={() => onRate(n)}>
-            <Star size={14} aria-hidden style={{ color: "var(--subtle-foreground)" }} />
+          <IconButton key={n} size={26} label={`Rate ${n} of 5`} onClick={() => onRate(n)}>
+            <Star size={12} aria-hidden style={{ color: "var(--subtle-foreground)" }} />
           </IconButton>
         ))}
       </span>
       <IconButton
         label={isSpeaking ? "Stop reading" : ttsBusy ? "Speaking…" : "Listen"}
-        size={36}
+        size={28}
         disabled={ttsBusy && !isSpeaking}
         style={btnStyle}
         onClick={() => onSpeakToggle(text)}
       >
-        {isSpeaking ? <Square size={13} aria-hidden /> : <Volume2 size={15} aria-hidden />}
+        {isSpeaking ? <Square size={12} aria-hidden /> : <Volume2 size={13} aria-hidden />}
       </IconButton>
       {onFork ? (
-        <IconButton label="Fork from here" size={36} style={btnStyle} onClick={onFork}>
-          <GitFork size={14} aria-hidden />
+        <IconButton label="Fork from here" size={28} style={btnStyle} onClick={onFork}>
+          <GitFork size={13} aria-hidden />
         </IconButton>
       ) : null}
     </div>
@@ -546,9 +547,9 @@ export function ThreadTimeline({
                     maxWidth: "85%",
                     background: "var(--surface-selected)",
                     border: "1px solid var(--surface-selected-border)",
-                    borderRadius: "16px 16px 4px 16px",
-                    padding: "9px 13px",
-                    fontSize: 15,
+                    borderRadius: 14,
+                    padding: "8px 12px",
+                    fontSize: 14,
                     lineHeight: 1.5,
                     whiteSpace: "pre-wrap",
                     wordBreak: "break-word",
@@ -564,8 +565,8 @@ export function ThreadTimeline({
 
           case "assistant":
             return (
-              <div key={item.key} style={{ margin: "2px 0 14px", maxWidth: "100%" }}>
-                <div className="nc-markdown">
+              <div key={item.key} style={{ margin: "2px 0 12px", maxWidth: "100%" }}>
+                <div className="nc-markdown" style={{ fontSize: 14, lineHeight: 1.55 }}>
                   <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                     {item.text || (item.streaming ? "…" : "")}
                   </ReactMarkdown>

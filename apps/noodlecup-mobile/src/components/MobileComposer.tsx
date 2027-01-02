@@ -157,7 +157,7 @@ export function MobileComposer({
               height: MIN_TEXTAREA_PX,
               resize: "none",
               lineHeight: 1.45,
-              fontSize: 15,
+              fontSize: 14,
               outline: "none",
               boxShadow: "none",
               overflowY: "auto",
@@ -178,16 +178,17 @@ export function MobileComposer({
             <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: "1 1 auto" }}>
               <IconButton
                 label="Composer actions"
-                size={38}
+                size={32}
                 variant="ghost"
                 onClick={() => setPlusOpen(true)}
                 style={{
-                  borderRadius: 999,
-                  background: "var(--surface-recessed)",
+                  borderRadius: 10,
+                  background: "transparent",
                   border: "1px solid var(--border-hairline)",
+                  color: "var(--muted-foreground)",
                 }}
               >
-                <Plus size={18} aria-hidden />
+                <Plus size={16} aria-hidden />
               </IconButton>
 
               <button
@@ -202,17 +203,17 @@ export function MobileComposer({
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
-                  gap: 5,
-                  minHeight: 36,
+                  gap: 4,
+                  minHeight: 30,
                   maxWidth: "100%",
                   minWidth: 0,
-                  padding: "0 10px",
-                  borderRadius: 999,
-                  border: "1px solid var(--border-hairline)",
-                  background: "var(--surface-recessed)",
-                  color: "var(--foreground)",
-                  fontSize: 12.5,
-                  fontWeight: 600,
+                  padding: "0 8px",
+                  borderRadius: 8,
+                  border: "none",
+                  background: "transparent",
+                  color: "var(--muted-foreground)",
+                  fontSize: 12,
+                  fontWeight: 500,
                   cursor: canPickProfile || onOpenInfo ? "pointer" : "default",
                 }}
               >
@@ -259,23 +260,23 @@ export function MobileComposer({
                   <IconButton
                     label="Stop turn"
                     variant="destructive"
-                    size={38}
+                    size={32}
                     onClick={() => onStop?.()}
-                    style={{ borderRadius: 999 }}
+                    style={{ borderRadius: 10 }}
                   >
-                    <Square size={14} aria-hidden />
+                    <Square size={13} aria-hidden />
                   </IconButton>
                 </>
               ) : (
                 <IconButton
                   label={sending ? "Sending…" : "Send"}
                   variant="primary"
-                  size={38}
+                  size={32}
                   disabled={sendDisabled || !hasDraft || sending}
                   onClick={onSend}
-                  style={{ borderRadius: 999 }}
+                  style={{ borderRadius: 10 }}
                 >
-                  <ArrowUp size={18} aria-hidden />
+                  <ArrowUp size={16} aria-hidden />
                 </IconButton>
               )}
             </div>

@@ -72,6 +72,12 @@ export const RELAY_HOST_IDENTITY_SECRET_REF = "relay:host-identity-jwk";
 export const RELAY_HANDSHAKE_RATE_LIMIT = { limit: 5, windowMs: 60_000 } as const;
 const DEFAULT_KEEPALIVE_INTERVAL_MS = 45_000;
 const DEFAULT_KEEPALIVE_TIMEOUT_MS = 15_000;
+/** Max raw JSON bytes for a single encrypted rpc-res payload (base64url + envelope stay < 256 KiB). */
+const MAX_RPC_RESPONSE_BYTES = 180_000;
+/** Cap on events replayed over WS during sync; larger gaps emit resync-required (client uses ?lazy=1). */
+const MAX_SYNC_REPLAY_EVENTS = 100;
+/** Max raw JSON bytes per coalesced sync event-batch frame. */
+const MAX_SYNC_BATCH_BYTES = 64_000;
 
 /** Static host-facing text for outer relay errors (never reflects server text). */
 const HOST_RELAY_ERROR_TEXT: Record<string, string> = {
@@ -1253,13 +1259,27 @@ export class RelayBridge {
       status = 502;
       body = { statusCode: 502, error: "relay dispatch failed" };
     }
+    let payloadBytes = utf8ToBytes(
+      JSON.stringify({ type: "rpc-res", correlationId: req.correlationId, status, body }),
+    );
+    if (payloadBytes.byteLength > MAX_RPC_RESPONSE_BYTES) {
+      payloadBytes = utf8ToBytes(
+        JSON.stringify({
+          type: "rpc-res",
+          correlationId: req.correlationId,
+          status: 413,
+          body: {
+            statusCode: 413,
+            error: "response too large for relay frame; request a smaller page (e.g. ?lazy=1)",
+          },
+        }),
+      );
+    }
     await this.sealAndSend(
       entry,
       deviceId,
       "rpc-res",
-      utf8ToBytes(
-        JSON.stringify({ type: "rpc-res", correlationId: req.correlationId, status, body }),
-      ),
+      payloadBytes,
       deviceId,
     ).catch(() => undefined);
   }
@@ -1316,17 +1336,70 @@ export class RelayBridge {
       ).catch(() => undefined);
       return;
     }
+    // Initial open (sinceSeq <= 0): client loads the tail via ?lazy=1. Never
+    // burst-replay hundreds/thousands of frames over the relay on first open.
+    if (sinceSeq <= 0) {
+      await this.sealAndSend(
+        entry,
+        deviceId,
+        "event",
+        utf8ToBytes(
+          JSON.stringify({ type: "sync-complete", threadId, latestSeq: latest }),
+        ),
+        deviceId,
+      ).catch(() => undefined);
+      return;
+    }
+
+    if (latest - sinceSeq > MAX_SYNC_REPLAY_EVENTS) {
+      await this.sealAndSend(
+        entry,
+        deviceId,
+        "event",
+        utf8ToBytes(
+          JSON.stringify({
+            type: "resync-required",
+            threadId,
+            hostOldestSeq: oldest,
+            hostLatestSeq: latest,
+          }),
+        ),
+        deviceId,
+      ).catch(() => undefined);
+      return;
+    }
+
     if (decision.verdict === "replay") {
-      const events = this.deps.threadEvents.listAfterSeq(threadId, sinceSeq, 1000);
-      for (const record of events) {
+      const events = this.deps.threadEvents.listAfterSeq(
+        threadId,
+        sinceSeq,
+        MAX_SYNC_REPLAY_EVENTS,
+      );
+      // Coalesce replay into bounded event-batch frames so reconnects never trip relay rate limits.
+      let batch: Array<{ seq: number } & Record<string, unknown>> = [];
+      let batchBytes = 0;
+      const flushBatch = async () => {
+        if (batch.length === 0) return;
+        const toSend = batch;
+        batch = [];
+        batchBytes = 0;
         await this.sealAndSend(
           entry,
           deviceId,
           "event",
-          utf8ToBytes(JSON.stringify({ type: "event", record })),
+          utf8ToBytes(JSON.stringify({ type: "event-batch", events: toSend })),
           deviceId,
         ).catch(() => undefined);
+      };
+      for (const record of events) {
+        const recSize = utf8ToBytes(JSON.stringify(record)).byteLength;
+        if (batch.length > 0 && batchBytes + recSize > MAX_SYNC_BATCH_BYTES) {
+          await flushBatch();
+        }
+        batch.push(record);
+        batchBytes += recSize;
       }
+      await flushBatch();
     }
     await this.sealAndSend(
       entry,

@@ -17,9 +17,29 @@ import type { RelayClient } from "../transport/relayClient.js";
 
 function asArray<T>(v: unknown): T[] { return Array.isArray(v) ? (v as T[]) : []; }
 
-function extractEventPage(page: unknown): ThreadEventRecord[] {
-  if (Array.isArray(page)) return page as ThreadEventRecord[];
-  return asArray<ThreadEventRecord>((page as { events?: unknown } | null)?.events);
+const LAZY_PAGE_QUERY = "lazy=1&maxResponses=5&maxBytes=65536&maxEvents=100";
+
+interface EventPageMeta {
+  events: ThreadEventRecord[];
+  hasMore: boolean;
+  oldestSeq: number | null;
+}
+
+function extractEventPage(page: unknown): EventPageMeta {
+  if (Array.isArray(page)) {
+    const events = page as ThreadEventRecord[];
+    const oldestSeq = events.length > 0 ? Math.min(...events.map((e) => e.seq)) : null;
+    return { events, hasMore: false, oldestSeq };
+  }
+  const obj = page as { events?: unknown; hasMore?: unknown; oldestSeq?: unknown } | null;
+  const events = asArray<ThreadEventRecord>(obj?.events);
+  const oldestSeq =
+    typeof obj?.oldestSeq === "number" && Number.isFinite(obj.oldestSeq)
+      ? obj.oldestSeq
+      : events.length > 0
+        ? Math.min(...events.map((e) => e.seq))
+        : null;
+  return { events, hasMore: obj?.hasMore === true, oldestSeq };
 }
 
 /**
@@ -37,6 +57,10 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onPrefs, 
 }) {
   const [thread, setThread] = useState<ThreadRecord | null>(null);
   const [events, setEvents] = useState<ThreadEventRecord[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [oldestSeq, setOldestSeq] = useState<number | null>(null);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [initialLoadedFor, setInitialLoadedFor] = useState<string | null>(null);
   const [optimisticUser, setOptimisticUser] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<ProfileRecord[] | null>(null);
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
@@ -82,24 +106,26 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onPrefs, 
       }
       const [tList, page, proj] = await Promise.all([
         rpc<ThreadRecord[]>(client, "GET", "/api/threads").catch(() => [] as ThreadRecord[]),
-        rpc<unknown>(client, "GET", `/api/threads/${encodeURIComponent(threadId)}/events?afterSeq=0&limit=200`),
+        rpc<unknown>(client, "GET", `/api/threads/${encodeURIComponent(threadId)}/events?${LAZY_PAGE_QUERY}`),
         rpc<ProjectRecord[]>(client, "GET", "/api/projects").catch(() => [] as ProjectRecord[]),
       ]);
       const found = asArray<ThreadRecord>(tList).find((x) => x.id === threadId) ?? null;
       setThread(found);
       prevStatusRef.current = found?.status ?? null;
       setProjects(asArray<ProjectRecord>(proj));
-      const evs = extractEventPage(page);
+      const parsedPage = extractEventPage(page);
+      setHasMore(parsedPage.hasMore);
+      setOldestSeq(parsedPage.oldestSeq);
       setEvents((prev) => {
         // When transitioning straight from draft send, preserve seeded events until
         // the server confirms them, merging deterministically by seq.
         const shouldKeep = createdThreadIdRef.current === threadId && prev.length > 0;
-        const next = shouldKeep ? mergeThreadEvents(prev, evs) : evs;
-        return next;
+        return shouldKeep ? mergeThreadEvents(prev, parsedPage.events) : parsedPage.events;
       });
-      if (evs.length > 0) setOptimisticUser(null);
-      const maxSeq = evs.reduce((m, e) => Math.max(m, e.seq), 0);
+      if (parsedPage.events.length > 0) setOptimisticUser(null);
+      const maxSeq = parsedPage.events.reduce((m, e) => Math.max(m, e.seq), 0);
       if (maxSeq) client.noteSeq(threadId, maxSeq);
+      setInitialLoadedFor(threadId);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -120,12 +146,12 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onPrefs, 
       void rpc<unknown>(
         client,
         "GET",
-        `/api/threads/${encodeURIComponent(tid)}/events?afterSeq=${lastSeq}&limit=200`,
+        `/api/threads/${encodeURIComponent(tid)}/events?${LAZY_PAGE_QUERY}`,
       ).then((page) => {
         const incoming = extractEventPage(page);
-        if (incoming.length === 0) return;
-        setEvents((prev) => mergeThreadEvents(prev, incoming));
-        const maxSeq = incoming.reduce((m, e) => Math.max(m, e.seq), lastSeq);
+        if (incoming.events.length === 0) return;
+        setEvents((prev) => mergeThreadEvents(prev, incoming.events));
+        const maxSeq = incoming.events.reduce((m, e) => Math.max(m, e.seq), lastSeq);
         if (maxSeq > 0) client.noteSeq(tid, maxSeq);
       }).catch(() => undefined);
     }, 350);
@@ -144,11 +170,41 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onPrefs, 
     }, 600);
   }, [client]);
 
-  // Subscribe ONCE per (client, threadId, connected) and merge incoming live
-  // ThreadEventRecord payloads directly in memory — zero RPC per streaming delta.
+  const loadEarlier = useCallback(async () => {
+    if (!connected || threadId === null || !hasMore || oldestSeq === null || loadingEarlier) return;
+    setLoadingEarlier(true);
+    const el = scrollRef.current;
+    const prevHeight = el?.scrollHeight ?? 0;
+    const prevTop = el?.scrollTop ?? 0;
+    try {
+      const page = await rpc<unknown>(
+        client,
+        "GET",
+        `/api/threads/${encodeURIComponent(threadId)}/events?${LAZY_PAGE_QUERY}&beforeSeq=${oldestSeq}`,
+      );
+      const parsedPage = extractEventPage(page);
+      setHasMore(parsedPage.hasMore);
+      setOldestSeq(parsedPage.oldestSeq);
+      if (parsedPage.events.length > 0) {
+        setEvents((prev) => mergeThreadEvents(prev, parsedPage.events));
+        requestAnimationFrame(() => {
+          if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
+        });
+      }
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }, [client, connected, threadId, hasMore, oldestSeq, loadingEarlier]);
+
+  // Subscribe ONLY AFTER the initial tail load finishes (and client.noteSeq has
+  // recorded the real latest seq) so subscribeThread never fires with sinceSeq=0.
   useEffect(() => {
     if (threadId === null || !connected) return;
-    void client.subscribeThread(threadId).catch(() => undefined);
+    if (initialLoadedFor === threadId) {
+      void client.subscribeThread(threadId).catch(() => undefined);
+    }
     const off = client.onEvent((e) => {
       if (e.threadId !== threadId) return;
       onEventRef.current?.(e);
@@ -174,7 +230,7 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onPrefs, 
       if (resyncTimerRef.current) { clearTimeout(resyncTimerRef.current); resyncTimerRef.current = null; }
       if (titleRefreshTimerRef.current) { clearTimeout(titleRefreshTimerRef.current); titleRefreshTimerRef.current = null; }
     };
-  }, [client, threadId, connected, scheduleIncrementalResync, scheduleThreadRefresh]);
+  }, [client, threadId, connected, initialLoadedFor, scheduleIncrementalResync, scheduleThreadRefresh]);
 
   // Cleanup audio on unmount.
   useEffect(() => () => {
@@ -392,8 +448,8 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onPrefs, 
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "hidden" }}>
-      {/* Compact thread header */}
-      <div style={{ display: "flex", alignItems: "center", gap: 6, paddingBottom: 8 }}>
+      {/* Compact thread header with hairline separator matching desktop */}
+      <div style={{ display: "flex", alignItems: "center", gap: 6, paddingBottom: 8, marginBottom: 6, borderBottom: "1px solid var(--border-hairline)" }}>
         <IconButton label="Back" onClick={onBack}><ArrowLeft size={19} aria-hidden /></IconButton>
         {draftMode ? (
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -483,6 +539,18 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onPrefs, 
             }}
           >
             <div style={{ width: "100%", maxWidth: 768, margin: "0 auto" }}>
+              {hasMore && oldestSeq !== null ? (
+                <div style={{ display: "flex", justifyContent: "center", marginBottom: 10 }}>
+                  <Button
+                    variant="secondary"
+                    disabled={loadingEarlier}
+                    style={{ minHeight: 32, padding: "4px 12px", fontSize: 12, borderRadius: 999 }}
+                    onClick={() => void loadEarlier()}
+                  >
+                    {loadingEarlier ? "Loading earlier…" : "Load earlier messages"}
+                  </Button>
+                </div>
+              ) : null}
               {timelineItems.length === 0 ? (
                 <EmptyState title="No messages yet" body="Send the first message below." />
               ) : (
