@@ -40,6 +40,7 @@ import { TaskRatingControl } from "./TaskRatingControl.js";
 import { TimelineSearchBar } from "./TimelineSearchBar.js";
 import { TtsPlayer } from "./TtsPlayer.js";
 import { LoopAnalysisDialog } from "./LoopAnalysisDialog.js";
+import { WorkspaceOverviewPopover } from "./WorkspaceOverviewPopover.js";
 import { HtmlArtifactCard } from "./markdown/HtmlArtifactCard.js";
 import { MarkdownRenderer } from "./markdown/MarkdownRenderer.js";
 import { Alert } from "./ui/alert.js";
@@ -648,6 +649,14 @@ export function Timeline({
 
   // Retry appears when the visible turn ended in error and nothing is running.
   const showRetry = !isRunning && lastItem?.kind === "error" && onRetry !== undefined;
+  const loadedTurnCount = useMemo(
+    () => items.reduce((n, item) => n + (item.kind === "user" ? 1 : 0), 0),
+    [items],
+  );
+  const loadedMessageCount = useMemo(
+    () => items.reduce((n, item) => n + (item.kind === "user" || item.kind === "assistant" ? 1 : 0), 0),
+    [items],
+  );
 
   return (
     <>
@@ -663,8 +672,16 @@ export function Timeline({
         />
       ) : null}
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {rawEvents ? (
-          <div className="pointer-events-none absolute top-2.5 right-4 z-10 flex items-center gap-1.5">
+        <div className="pointer-events-none absolute top-2.5 right-4 z-10 flex items-center gap-1.5">
+          <WorkspaceOverviewPopover
+            threadId={threadId ?? null}
+            isRunning={Boolean(isRunning)}
+            threadError={threadError ?? null}
+            loadedTurnCount={threadId ? loadedTurnCount : null}
+            loadedMessageCount={threadId ? loadedMessageCount : null}
+            {...(onOpenThread ? { onOpenThread } : {})}
+          />
+          {rawEvents ? (
             <button
               type="button"
               aria-pressed={rawMode}
@@ -684,8 +701,8 @@ export function Timeline({
               <Code2 className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{rawMode ? "UI: Pi View" : "Pi View"}</span>
             </button>
-          </div>
-        ) : null}
+          ) : null}
+        </div>
         <div ref={scrollRef} onScroll={handleScroll} onWheel={handleWheel} className="flex-1 overflow-y-auto px-4 py-6">
           <div className={cn("mx-auto space-y-3.5 nc-workbench-font", rawMode && rawEvents ? "max-w-5xl" : "max-w-3xl")}>
             {rawMode && rawEvents ? (
