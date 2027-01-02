@@ -457,7 +457,28 @@ export class ProfilesRepository {
       .run(next.name, next.defaultModel ?? null, next.defaultEffort ?? null, next.envVarName ?? null, next.secretRef ?? null, next.credentialDir, next.accountLabel ?? null, next.planLabel ?? null, next.quotaSnapshotJson ?? null, next.status, next.updatedAt, id);
     return this.get(id);
   }
-  delete(id: string, opts?: { cascade?: boolean }): boolean {
+  delete(id: string, opts?: { cascade?: boolean; reassignToProfileId?: string }): boolean {
+    const targetId = opts?.reassignToProfileId;
+    if (targetId) {
+      if (targetId === id) throw new Error("cannot reassign threads to the profile being deleted");
+      const targetExists = this.db.prepare(`SELECT 1 AS ok FROM profiles WHERE id=?`).get(targetId);
+      if (!targetExists) return false;
+      const now = Date.now();
+      const delSessions = this.db.prepare(`DELETE FROM thread_sessions WHERE profile_id=?`);
+      const moveThreads = this.db.prepare(`UPDATE threads SET profile_id=?, harness_session_id=NULL, updated_at=? WHERE profile_id=?`);
+      const delProfile = this.db.prepare(`DELETE FROM profiles WHERE id=?`);
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        delSessions.run(id);
+        moveThreads.run(targetId, now, id);
+        const res = delProfile.run(id);
+        this.db.exec("COMMIT");
+        return Number(res.changes) > 0;
+      } catch (e) {
+        this.db.exec("ROLLBACK");
+        throw e;
+      }
+    }
     if (!opts?.cascade) {
       const r = this.db.prepare(`DELETE FROM profiles WHERE id=?`).run(id);
       return Number(r.changes) > 0;

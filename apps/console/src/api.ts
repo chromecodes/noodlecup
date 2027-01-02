@@ -650,8 +650,16 @@ export const api = {
   profiles: () => req<ProfileRecord[]>("GET", "/api/profiles"),
   createProfile: (b: CreateProfileInput) => req<ProfileRecord>("POST", "/api/profiles", b),
   patchProfile: (id: string, b: PatchProfileInput) => req<ProfileRecord>("PATCH", `/api/profiles/${id}`, b),
-  deleteProfile: (id: string, cascade = false) =>
-    req<void>("DELETE", cascade ? `/api/profiles/${id}?cascade=true` : `/api/profiles/${id}`),
+  deleteProfile: (id: string, opts: boolean | { cascade?: boolean; reassignTo?: string } = false) => {
+    const cascade = typeof opts === "boolean" ? opts : Boolean(opts.cascade);
+    const reassignTo = typeof opts === "object" && opts.reassignTo ? opts.reassignTo : undefined;
+    const qs = reassignTo
+      ? `?reassignTo=${encodeURIComponent(reassignTo)}`
+      : cascade
+        ? "?cascade=true"
+        : "";
+    return req<void>("DELETE", `/api/profiles/${id}${qs}`);
+  },
   setSecret: (id: string, secret: string) => req<{ ok: true }>("POST", `/api/profiles/${id}/secret`, { secret }),
   startLogin: (id: string, noBrowser?: boolean, opts?: { target?: string; method?: string }) =>
     req<{ loginId: string }>("POST", `/api/profiles/${id}/login`, {

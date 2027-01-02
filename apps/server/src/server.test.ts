@@ -766,6 +766,37 @@ describe("server API + WS (mock bridge)", () => {
     expect((await j("GET", `/api/threads/${thr.id}`)).status).toBe(404);
   });
 
+  it("DELETE /api/profiles/:id?reassignTo=<target> preserves threads & history while removing old profile/secret", async () => {
+    const proj = (await j("POST", "/api/projects", { name: "ReassignProj", rootPath: join(dir, "reassignproj") })).json;
+    const oldProf = (await j("POST", "/api/profiles", { harnessId: "mock", name: "old-acct", authMethod: "api_key", envVarName: "MOCK_API_KEY" })).json;
+    const newProf = (await j("POST", "/api/profiles", { harnessId: "mock", name: "new-acct", authMethod: "api_key", envVarName: "MOCK_API_KEY" })).json;
+    await j("POST", `/api/profiles/${oldProf.id}/secret`, { secret: "old-secret" });
+    await j("POST", `/api/profiles/${oldProf.id}/discover`, {});
+    const thr = (await j("POST", "/api/threads", { projectId: proj.id, profileId: oldProf.id, title: "Keep Me" })).json;
+    const sent = await j("POST", `/api/threads/${thr.id}/messages`, { text: "preserve history" });
+    expect(sent.status).toBe(202);
+    await waitFor(async () => {
+      const evs = (await j("GET", `/api/threads/${thr.id}/events`)).json;
+      return Array.isArray(evs) && evs.some((e: { type: string }) => e.type === "assistant_message" || e.type === "assistant_delta" || e.type === "error");
+    }, 3000);
+
+    expect((await j("DELETE", `/api/profiles/${oldProf.id}?reassignTo=${oldProf.id}`)).status).toBe(400);
+    expect((await j("DELETE", `/api/profiles/${oldProf.id}?cascade=true&reassignTo=${newProf.id}`)).status).toBe(400);
+    expect((await j("DELETE", `/api/profiles/${oldProf.id}?reassignTo=missing-id`)).status).toBe(404);
+
+    const moved = await j("DELETE", `/api/profiles/${oldProf.id}?reassignTo=${newProf.id}`);
+    expect(moved.status).toBe(204);
+    expect(await built.secretStore.get(oldProf.secretRef)).toBeNull();
+    const allProfs = (await j("GET", "/api/profiles")).json;
+    expect(allProfs.some((p: { id: string }) => p.id === oldProf.id)).toBe(false);
+
+    const keptThread = (await j("GET", `/api/threads/${thr.id}`)).json;
+    expect(keptThread.profileId).toBe(newProf.id);
+    expect(keptThread.harnessSessionId).toBeNull();
+    const evs = (await j("GET", `/api/threads/${thr.id}/events`)).json;
+    expect(evs.some((e: { payloadJson: string }) => e.payloadJson.includes("preserve history"))).toBe(true);
+  });
+
   it("GET /api/threads/:id/context, compact, reset-context with the mock bridge", async () => {
     const t = await j("POST", "/api/threads", { projectId, profileId, title: "Ctx" });
     expect(t.status).toBe(201);

@@ -374,6 +374,7 @@ export function ProvidersSection({
 
       <DeleteProfileDialog
         profile={deleteProfile}
+        profiles={profiles}
         onClose={() => setDeleteProfile(null)}
         onDeleted={async () => {
           // Selection auto-repairs to the next ready/first profile (§2.9).

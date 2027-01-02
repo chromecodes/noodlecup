@@ -2185,26 +2185,44 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
   });
   app.delete("/api/profiles/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
-    const q = req.query as { cascade?: string };
+    const q = req.query as { cascade?: string; reassignTo?: string };
     const cascade = q.cascade === "1" || q.cascade === "true";
+    const reassignTo = typeof q.reassignTo === "string" && q.reassignTo.trim() ? q.reassignTo.trim() : undefined;
+    if (cascade && reassignTo) {
+      return reply.code(400).send(bad(400, "cannot combine cascade and reassignTo"));
+    }
+    if (reassignTo && reassignTo === id) {
+      return reply.code(400).send(bad(400, "cannot reassign threads to the profile being deleted"));
+    }
     const profile = repos.profiles.get(id);
     if (!profile) return reply.code(404).send(bad(404, "profile not found"));
+    if (reassignTo && !repos.profiles.get(reassignTo)) {
+      return reply.code(404).send(bad(404, "target profile not found"));
+    }
     const dependentThreads = repos.threads.listByProfile(id);
-    if (dependentThreads.length > 0 && !cascade) {
+    if (dependentThreads.length > 0 && !cascade && !reassignTo) {
       return reply.code(409).send({
         statusCode: 409,
-        error: `Profile is used by ${dependentThreads.length} thread(s). Confirm cascade delete to remove the profile and its thread history.`,
+        error: `Profile is used by ${dependentThreads.length} thread(s). Choose a target account to reassign them or confirm cascade delete.`,
         threadCount: dependentThreads.length,
       });
     }
     for (const t of dependentThreads) {
       await sessionManager.close(t.id).catch(() => {});
-      try { attachmentStore.deleteThreadAttachments(t.id); } catch { /* best-effort */ }
+      if (cascade) {
+        try { attachmentStore.deleteThreadAttachments(t.id); } catch { /* best-effort */ }
+      }
     }
-    const deleted = repos.profiles.delete(id, { cascade });
+    const deleted = repos.profiles.delete(id, reassignTo ? { reassignToProfileId: reassignTo } : { cascade });
     if (!deleted) return reply.code(404).send(bad(404, "profile not found"));
     if (profile.secretRef) await secretStore.delete(profile.secretRef).catch(() => {});
     secretCache.delete(id);
+    if (reassignTo) {
+      for (const t of dependentThreads) {
+        const updated = repos.threads.get(t.id);
+        if (updated) broadcastAll({ type: "thread_updated", thread: updated });
+      }
+    }
     return reply.code(204).send();
   });
   app.post("/api/profiles/:id/secret", async (req, reply) => {
