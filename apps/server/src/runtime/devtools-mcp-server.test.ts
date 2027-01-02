@@ -1023,7 +1023,7 @@ describe("devtools-mcp priority dev tools", () => {
 });
 
 describe("devtools-mcp Code Symbol Index tools", () => {
-  it("lists 58 tools and runs symbol_search, symbol_read, symbol_refs, repo_map, and index_status end-to-end", async () => {
+  it("lists 60 tools and runs symbol_search, symbol_read, symbol_refs, repo_map, and index_status end-to-end", async () => {
     const d = tempDir("nc-symidx-mcp-");
     const home = tempDir("nc-symidx-home-");
     mkdirSync(join(d, "src"), { recursive: true });
@@ -1055,7 +1055,7 @@ describe("devtools-mcp Code Symbol Index tools", () => {
         method: "tools/list",
       })) as any;
       const names = listRes.result.tools.map((t: any) => t.name);
-      expect(names).toHaveLength(58);
+      expect(names).toHaveLength(60);
       for (const expected of ["symbol_search", "symbol_read", "symbol_refs", "repo_map", "index_status"]) {
         expect(names).toContain(expected);
       }
@@ -1129,8 +1129,8 @@ describe("devtools-mcp Code Symbol Index tools", () => {
 describe("devtools-mcp ops tools (observability & deploy wiring)", () => {
   const OPS_NAMES = OPS_MCP_TOOLS.map((t) => t.name);
 
-  it("exposes 58 definitions including all 5 ops tools (in sync with OPS_MCP_TOOLS)", () => {
-    expect(DEVTOOLS_TOOL_DEFINITIONS).toHaveLength(58);
+  it("exposes 60 definitions including all 5 ops tools (in sync with OPS_MCP_TOOLS)", () => {
+    expect(DEVTOOLS_TOOL_DEFINITIONS).toHaveLength(60);
     expect(OPS_MCP_TOOLS).toHaveLength(5);
     for (const ops of OPS_MCP_TOOLS) {
       const def = DEVTOOLS_TOOL_DEFINITIONS.find((t) => t.name === ops.name);
@@ -1246,7 +1246,7 @@ describe("devtools-mcp brainstorm tools", () => {
         method: "tools/list",
       })) as any;
       const names = listRes.result.tools.map((t: any) => t.name);
-      expect(names).toHaveLength(58);
+      expect(names).toHaveLength(60);
       for (const expected of BRAINSTORM_TOOL_NAMES) {
         expect(names).toContain(expected);
       }
@@ -1462,6 +1462,76 @@ describe("devtools-mcp brainstorm tools", () => {
       const linkedMissing = await callRaw(noLinkedBoard);
       expect(linkedMissing.isError).toBe(true);
       expect(linkedMissing.error).toMatch(/No brainstorm board linked/i);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("devtools-mcp harness token-efficiency tools", () => {
+  it("dispatches http_request pick/maxBodyChars, apps_list, and app_launch_detached", async () => {
+    const srv = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          tag_name: "v9.9.9",
+          body: "verbose release notes ".repeat(50),
+          assets: [{ name: "app.AppImage", size: 4096, digest: "drop" }],
+        }),
+      );
+    });
+    servers.push(srv);
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const port = (srv.address() as { port: number }).port;
+
+    const d = tempDir("nc-tokeneff-mcp-");
+    const dbPath = join(d, "app.db");
+    const db = openDb(dbPath);
+    try {
+      const handler = new DevtoolsMcpHandler({ repos: createRepositories(db), defaultDbPath: dbPath });
+      const listRes = (await handler.handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" })) as any;
+      const names = listRes.result.tools.map((t: any) => t.name);
+      expect(names).toContain("apps_list");
+      expect(names).toContain("app_launch_detached");
+
+      const httpDef = listRes.result.tools.find((t: any) => t.name === "http_request");
+      expect(httpDef.inputSchema.properties.pick).toBeTruthy();
+      expect(httpDef.inputSchema.properties.maxBodyChars).toMatchObject({ minimum: 200, maximum: 8000 });
+
+      const call = async (name: string, args: Record<string, unknown>) => {
+        const res = (await handler.handleMessage({
+          jsonrpc: "2.0",
+          id: Math.floor(Math.random() * 1e6),
+          method: "tools/call",
+          params: { name, arguments: args },
+        })) as any;
+        return { isError: res.result?.isError === true, data: JSON.parse(res.result.content[0].text) };
+      };
+
+      const picked = await call("http_request", {
+        url: `http://127.0.0.1:${port}/latest`,
+        pick: ["tag_name", "assets[].name", "assets[].size"],
+        maxBodyChars: 400,
+      });
+      expect(picked.isError).toBe(false);
+      expect(picked.data.picked).toBe(true);
+      expect(JSON.parse(picked.data.body)).toEqual({
+        tag_name: "v9.9.9",
+        assets: [{ name: "app.AppImage", size: 4096 }],
+      });
+
+      const apps = await call("apps_list", { query: "nonexistent-app-xyz-12345", limit: 5 });
+      expect(apps.isError).toBe(false);
+      expect(apps.data).toMatchObject({ apps: [], total: 0, truncated: false });
+
+      const launchMissing = await call("app_launch_detached", {
+        executable: join(d, "missing-bin"),
+        waitMs: 250,
+      });
+      expect(launchMissing.isError).toBe(false);
+      expect(launchMissing.data.ok).toBe(false);
+      expect(launchMissing.data.pid).toBeNull();
+      expect(launchMissing.data.error).toMatch(/not found/i);
     } finally {
       db.close();
     }

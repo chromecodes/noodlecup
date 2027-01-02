@@ -91,6 +91,7 @@ import { TerminalManager } from "./terminal-manager.js";
 import { runPerfSmoke, measureBundleSizes } from "./perf-smoke.js";
 import { HealthMonitorService } from "./health-monitor.js";
 import { OPS_MCP_TOOLS, type OpsMcpHandler } from "./ops-mcp-tools.js";
+import { launchAppDetached, listSystemApps } from "./system-apps.js";
 
 export { parseCheckErrors, isAllowedHttpTarget, isAllowedHttpTargetWithOrigins, redactValues };
 
@@ -106,9 +107,10 @@ const DEFAULT_CHECK_TIMEOUT_MS = 120_000;
 const OPS_TOOL_NAMES = OPS_MCP_TOOLS.map((t) => t.name);
 
 /**
- * The 58 devtools tool definitions (51 core + 5 ops tools from
+ * The 60 devtools tool definitions (51 core + 5 ops tools from
  * `ops-mcp-tools.ts`, 0-1-integration-wiring-blueprint §2.A; +6 brainstorm
- * tools, brainstorm-dual-surface-blueprint §5 & mcp-brainstorm-thread-bridge-blueprint §4).
+ * tools, brainstorm-dual-surface-blueprint §5 & mcp-brainstorm-thread-bridge-blueprint §4;
+ * +2 host app tools, harness-token-efficiency-blueprint §2.3).
  * Exported so the live `/api/mcp/tool-profiles` summary is computed from the
  * real definitions (zero hardcoded counts).
  */
@@ -195,6 +197,18 @@ export const DEVTOOLS_TOOL_DEFINITIONS = [
         headerSecretRefs: { type: "object" },
         body: { type: "string" },
         timeoutMs: { type: "integer", minimum: 500, maximum: 30_000 },
+        pick: {
+          type: "array",
+          items: { type: "string" },
+          maxItems: 20,
+          description: "Optional JSON field paths to project (dot paths and [] array mapping, e.g. tag_name, assets[].name).",
+        },
+        maxBodyChars: {
+          type: "integer",
+          minimum: 200,
+          maximum: 8_000,
+          description: "Optional max response body characters (200..8000, default 8000).",
+        },
       },
       required: ["url"],
       additionalProperties: false,
@@ -966,6 +980,36 @@ export const DEVTOOLS_TOOL_DEFINITIONS = [
     },
   },
 
+  // --- Host app discovery & detached launch (harness-token-efficiency-blueprint §2.3) ---
+  {
+    name: "apps_list",
+    description: "List installed/local host apps from .desktop entries, ~/Applications/*.AppImage, and optional flatpak/snap (safe spawn, no shell). Supports case-insensitive query and limit (1..100, default 30).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "app_launch_detached",
+    description: "Launch a host executable detached (no shell interpolation, stdio ignored, unref'd), stripping ELECTRON_RUN_AS_NODE by default, and check liveness after waitMs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        executable: { type: "string" },
+        args: { type: "array", items: { type: "string" }, maxItems: 64 },
+        cwd: { type: "string" },
+        waitMs: { type: "integer", minimum: 250, maximum: 10_000 },
+        stripEnvKeys: { type: "array", items: { type: "string" } },
+      },
+      required: ["executable"],
+      additionalProperties: false,
+    },
+  },
+
   // --- Ops (observability & deploy) tools — schema-derived in ops-mcp-tools.ts ---
   ...OPS_MCP_TOOLS,
 ] as const;
@@ -1515,6 +1559,12 @@ export class DevtoolsMcpHandler {
             if (typeof v === "string") headerSecretRefs[k] = v;
           }
         }
+        const pick = Array.isArray(args.pick)
+          ? args.pick.filter((p): p is string => typeof p === "string")
+          : undefined;
+        const maxOutputChars = typeof args.maxBodyChars === "number" && Number.isFinite(args.maxBodyChars)
+          ? Math.min(MAX_HTTP_OUTPUT_CHARS, Math.max(200, Math.floor(args.maxBodyChars)))
+          : undefined;
         return executeSafeHttpRequest({
           url: rawUrl,
           method,
@@ -1524,6 +1574,8 @@ export class DevtoolsMcpHandler {
           ...(typeof args.body === "string" ? { body: args.body } : {}),
           ...(this.ctx.secretStore ? { secretStore: this.ctx.secretStore } : {}),
           ...(allowedOrigins !== undefined ? { allowedOrigins } : {}),
+          ...(pick !== undefined && pick.length > 0 ? { pick } : {}),
+          ...(maxOutputChars !== undefined ? { maxOutputChars } : {}),
         });
       }
       case "env_check": {
@@ -2568,6 +2620,28 @@ export class DevtoolsMcpHandler {
           return codeIndex.repo_map(project.id, project.rootPath, parsed.data);
         }
         return codeIndex.index_status(project.id, project.rootPath);
+      }
+      case "apps_list": {
+        return listSystemApps({
+          ...(typeof args.query === "string" ? { query: args.query } : {}),
+          ...(typeof args.limit === "number" && Number.isFinite(args.limit) ? { limit: args.limit } : {}),
+        });
+      }
+      case "app_launch_detached": {
+        const executable = typeof args.executable === "string" ? args.executable : "";
+        const launchArgs = Array.isArray(args.args)
+          ? args.args.filter((a): a is string => typeof a === "string")
+          : undefined;
+        const stripEnvKeys = Array.isArray(args.stripEnvKeys)
+          ? args.stripEnvKeys.filter((k): k is string => typeof k === "string")
+          : undefined;
+        return launchAppDetached({
+          executable,
+          ...(launchArgs !== undefined ? { args: launchArgs } : {}),
+          ...(typeof args.cwd === "string" ? { cwd: args.cwd } : {}),
+          ...(typeof args.waitMs === "number" && Number.isFinite(args.waitMs) ? { waitMs: args.waitMs } : {}),
+          ...(stripEnvKeys !== undefined ? { stripEnvKeys } : {}),
+        });
       }
       default:
         throw new Error(`unknown tool: ${name}`);

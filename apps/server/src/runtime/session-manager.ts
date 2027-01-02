@@ -79,6 +79,7 @@ export function buildNoodlecupEnvironmentContext(params: {
   rootPath?: string | null;
   attachedMcpServers: readonly string[];
 }): string {
+  const hasProject = Boolean(params.projectName || params.projectId || params.rootPath);
   const parts: string[] = ["You are running inside Noodlecup."];
   if (params.projectName || params.projectId) {
     const label = params.projectName
@@ -89,9 +90,15 @@ export function buildNoodlecupEnvironmentContext(params: {
   if (params.attachedMcpServers.length > 0) {
     parts.push(`Attached MCP servers: ${params.attachedMcpServers.join(", ")}.`);
     if (params.attachedMcpServers.includes("noodlecup-devtools")) {
-      parts.push(
-        "Use noodlecup-devtools MCP tools for project GraphRAG (graph_overview, graph_context), memory (memory_search/get/save), time/calendar (time_now, calendar_*), read-only DB (db_schema, db_query_readonly), services, docker, k8s, http_request, git_pr, and html_preview/html_render.",
-      );
+      if (hasProject) {
+        parts.push(
+          "Use noodlecup-devtools MCP tools for project GraphRAG (graph_overview, graph_context), memory (memory_search/get/save), time/calendar (time_now, calendar_*), read-only DB (db_schema, db_query_readonly), services, docker, k8s, http_request (with pick), apps_list, app_launch_detached, git_pr, and html_preview/html_render.",
+        );
+      } else {
+        parts.push(
+          "Optional noodlecup-devtools helpers: http_request (with pick), apps_list, app_launch_detached, time_now, calendar_*, html_preview/html_render. Prefer direct shell tools when simpler.",
+        );
+      }
     }
     if (params.attachedMcpServers.includes("noodlecup-browser")) {
       parts.push("Use noodlecup-browser MCP tools for live browser inspection and automation.");

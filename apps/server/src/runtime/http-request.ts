@@ -1,7 +1,151 @@
 import type { SecretStore } from "../secrets/store.js";
 
 export const MAX_HTTP_OUTPUT_CHARS = 8_000;
+export const MIN_HTTP_OUTPUT_CHARS = 200;
+export const MAX_PICK_PATHS = 20;
+export const MAX_PICK_PATH_LENGTH = 200;
 export const DEFAULT_MAX_REDIRECTS = 5;
+
+const FORBIDDEN_PICK_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
+type PickSegment = { key: string; isArray: boolean };
+
+function parsePickPath(rawPath: string): PickSegment[] | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.length > MAX_PICK_PATH_LENGTH) return null;
+  const parts = trimmed.split(".");
+  const segments: PickSegment[] = [];
+  for (const part of parts) {
+    if (!part) return null;
+    if (part === "[]") {
+      segments.push({ key: "", isArray: true });
+      continue;
+    }
+    if (part.endsWith("[]")) {
+      const key = part.slice(0, -2);
+      if (!key || FORBIDDEN_PICK_KEYS.has(key)) return null;
+      segments.push({ key, isArray: true });
+      continue;
+    }
+    if (FORBIDDEN_PICK_KEYS.has(part)) return null;
+    segments.push({ key: part, isArray: false });
+  }
+  return segments.length > 0 ? segments : null;
+}
+
+function getOwn(obj: unknown, key: string): { found: boolean; value: unknown } {
+  if (FORBIDDEN_PICK_KEYS.has(key) || obj === null || typeof obj !== "object") {
+    return { found: false, value: undefined };
+  }
+  if (Array.isArray(obj)) {
+    if (!/^\d+$/.test(key)) return { found: false, value: undefined };
+    const idx = Number(key);
+    if (idx < 0 || idx >= obj.length) return { found: false, value: undefined };
+    return { found: true, value: obj[idx] };
+  }
+  if (!Object.prototype.hasOwnProperty.call(obj, key)) return { found: false, value: undefined };
+  return { found: true, value: (obj as Record<string, unknown>)[key] };
+}
+
+function assignPickedSegment(
+  target: Record<string, unknown> | unknown[],
+  source: unknown,
+  segments: readonly PickSegment[],
+  index: number,
+): void {
+  const seg = segments[index]!;
+  const isLast = index === segments.length - 1;
+
+  if (seg.isArray && seg.key === "") {
+    if (!Array.isArray(source) || !Array.isArray(target)) return;
+    for (let i = 0; i < source.length; i++) {
+      if (isLast) {
+        target[i] = source[i];
+      } else {
+        const nextSeg = segments[index + 1]!;
+        const existing = target[i];
+        const container: Record<string, unknown> | unknown[] =
+          nextSeg.isArray && nextSeg.key === ""
+            ? (Array.isArray(existing) ? existing : [])
+            : (existing !== null && typeof existing === "object" && !Array.isArray(existing) ? (existing as Record<string, unknown>) : {});
+        target[i] = container;
+        assignPickedSegment(container, source[i], segments, index + 1);
+      }
+    }
+    return;
+  }
+
+  if (Array.isArray(target)) return;
+  const looked = getOwn(source, seg.key);
+  if (!looked.found) return;
+
+  if (seg.isArray) {
+    if (!Array.isArray(looked.value)) return;
+    const existingArr = target[seg.key];
+    const destArr: unknown[] = Array.isArray(existingArr) ? existingArr : [];
+    for (let i = 0; i < looked.value.length; i++) {
+      const elem = looked.value[i];
+      if (isLast) {
+        destArr[i] = elem;
+      } else if (elem !== null && typeof elem === "object") {
+        const nextSeg = segments[index + 1]!;
+        const existingElem = destArr[i];
+        const container: Record<string, unknown> | unknown[] =
+          nextSeg.isArray && nextSeg.key === ""
+            ? (Array.isArray(existingElem) ? existingElem : [])
+            : (existingElem !== null && typeof existingElem === "object" && !Array.isArray(existingElem)
+                ? (existingElem as Record<string, unknown>)
+                : {});
+        assignPickedSegment(container, elem, segments, index + 1);
+        destArr[i] = container;
+      }
+    }
+    target[seg.key] = destArr;
+    return;
+  }
+
+  if (isLast) {
+    target[seg.key] = looked.value;
+    return;
+  }
+
+  if (looked.value === null || typeof looked.value !== "object") return;
+  const nextSeg = segments[index + 1]!;
+  const existing = target[seg.key];
+  const container: Record<string, unknown> | unknown[] =
+    nextSeg.isArray && nextSeg.key === ""
+      ? (Array.isArray(existing) ? existing : [])
+      : (existing !== null && typeof existing === "object" && !Array.isArray(existing)
+          ? (existing as Record<string, unknown>)
+          : {});
+  assignPickedSegment(container, looked.value, segments, index + 1);
+  if (Array.isArray(container) ? container.length > 0 : Object.keys(container).length > 0) {
+    target[seg.key] = container;
+  }
+}
+
+/**
+ * Pure JSON field projection supporting dot paths (`tag_name`, `author.login`,
+ * `nested.0.id`) and `[]` array mapping (`assets[].name`). Guards against
+ * prototype-pollution keys and omits missing keys honestly.
+ */
+export function pickJsonFields(value: unknown, paths: readonly string[]): unknown {
+  const parsedPaths: PickSegment[][] = [];
+  for (const raw of paths) {
+    if (typeof raw !== "string") continue;
+    if (parsedPaths.length >= MAX_PICK_PATHS) break;
+    const parsed = parsePickPath(raw);
+    if (parsed) parsedPaths.push(parsed);
+  }
+  if (parsedPaths.length === 0) return value;
+
+  const rootIsArrayPick = parsedPaths[0]![0]!.isArray && parsedPaths[0]![0]!.key === "";
+  const root: Record<string, unknown> | unknown[] = rootIsArrayPick && Array.isArray(value) ? [] : {};
+  for (const segments of parsedPaths) {
+    assignPickedSegment(root, value, segments, 0);
+  }
+  return root;
+}
 
 export const REDACTED_HEADERS: ReadonlySet<string> = new Set([
   "authorization",
@@ -97,6 +241,8 @@ export interface SafeHttpRequestInput {
   allowRemote?: boolean;
   maxOutputChars?: number;
   maxRedirects?: number;
+  /** Optional JSON field paths to project (dot paths and `[]` array mapping). */
+  pick?: readonly string[];
 }
 
 export interface SafeHttpRequestResult {
@@ -107,6 +253,8 @@ export interface SafeHttpRequestResult {
   body: string;
   truncated: boolean;
   url: string;
+  picked?: boolean;
+  pickError?: string;
 }
 
 function validateTarget(
@@ -132,7 +280,9 @@ export async function executeSafeHttpRequest(input: SafeHttpRequestInput): Promi
   }
   let method = methodRaw;
   const timeoutMs = Math.min(60_000, Math.max(100, Math.floor(input.timeoutMs ?? 10_000)));
-  const maxOutputChars = Math.max(500, Math.floor(input.maxOutputChars ?? MAX_HTTP_OUTPUT_CHARS));
+  const maxOutputChars = input.maxOutputChars !== undefined && Number.isFinite(input.maxOutputChars)
+    ? Math.min(MAX_HTTP_OUTPUT_CHARS, Math.max(MIN_HTTP_OUTPUT_CHARS, Math.floor(input.maxOutputChars)))
+    : MAX_HTTP_OUTPUT_CHARS;
   const maxRedirects = Math.min(10, Math.max(0, Math.floor(input.maxRedirects ?? DEFAULT_MAX_REDIRECTS)));
 
   const baseHeaders: Record<string, string> = {};
@@ -212,6 +362,42 @@ export async function executeSafeHttpRequest(input: SafeHttpRequestInput): Promi
     safeHeaders[k] = isSensitiveHeaderName(k) ? "[redacted]" : redactValues(v, secretValues);
   });
   const rawText = await response.text();
+  const pickPaths = Array.isArray(input.pick)
+    ? input.pick.filter((p): p is string => typeof p === "string" && p.trim().length > 0).slice(0, MAX_PICK_PATHS)
+    : [];
+  if (pickPaths.length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(rawText);
+      const projected = pickJsonFields(parsed, pickPaths);
+      const compact = JSON.stringify(projected) ?? "null";
+      const redactedText = redactValues(compact, secretValues);
+      const truncated = redactedText.length > maxOutputChars;
+      return {
+        status: response.status,
+        ok: response.ok,
+        latencyMs: Date.now() - start,
+        headers: safeHeaders,
+        body: truncated ? redactedText.slice(0, maxOutputChars) : redactedText,
+        truncated,
+        url: currentUrl.toString(),
+        picked: true,
+      };
+    } catch {
+      const redactedText = redactValues(rawText, secretValues);
+      const truncated = redactedText.length > maxOutputChars;
+      return {
+        status: response.status,
+        ok: response.ok,
+        latencyMs: Date.now() - start,
+        headers: safeHeaders,
+        body: truncated ? redactedText.slice(0, maxOutputChars) : redactedText,
+        truncated,
+        url: currentUrl.toString(),
+        picked: false,
+        pickError: "response body is not valid JSON",
+      };
+    }
+  }
   const redactedText = redactValues(rawText, secretValues);
   const truncated = redactedText.length > maxOutputChars;
   return {

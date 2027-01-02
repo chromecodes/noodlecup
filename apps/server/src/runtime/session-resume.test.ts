@@ -225,18 +225,44 @@ describe("SessionManager.resumeRunningThreads", () => {
     db.close();
   });
 
-  it("buildNoodlecupEnvironmentContext reports only actually attached MCP servers", () => {
-    const withDevtools = buildNoodlecupEnvironmentContext({
+  it("buildNoodlecupEnvironmentContext reports only actually attached MCP servers and gates project hints", () => {
+    const withProject = buildNoodlecupEnvironmentContext({
       projectName: "MyApp",
       projectId: "proj_1",
       rootPath: "/repo/myapp",
       attachedMcpServers: ["noodlecup-devtools", "noodlecup-browser"],
     });
-    expect(withDevtools).toContain("Noodlecup");
-    expect(withDevtools).toContain("MyApp (proj_1)");
-    expect(withDevtools).toContain("graph_overview");
-    expect(withDevtools).toContain("graph_context");
-    expect(withDevtools).toContain("noodlecup-browser");
+    expect(withProject).toContain("Noodlecup");
+    expect(withProject).toContain("MyApp (proj_1)");
+    expect(withProject).toContain("graph_overview");
+    expect(withProject).toContain("graph_context");
+    expect(withProject).toContain("memory_search/get/save");
+    expect(withProject).toContain("db_schema");
+    expect(withProject).toContain("git_pr");
+    expect(withProject).toContain("apps_list");
+    expect(withProject).toContain("app_launch_detached");
+    expect(withProject).toContain("noodlecup-browser");
+
+    const withoutProject = buildNoodlecupEnvironmentContext({
+      projectName: null,
+      projectId: null,
+      rootPath: null,
+      attachedMcpServers: ["noodlecup-devtools"],
+    });
+    expect(withoutProject).toContain("Noodlecup");
+    expect(withoutProject).toContain("Attached MCP servers: noodlecup-devtools.");
+    expect(withoutProject).toContain("http_request (with pick)");
+    expect(withoutProject).toContain("apps_list");
+    expect(withoutProject).toContain("app_launch_detached");
+    expect(withoutProject).toContain("time_now");
+    expect(withoutProject).toContain("html_preview/html_render");
+    expect(withoutProject).not.toContain("graph_overview");
+    expect(withoutProject).not.toContain("graph_context");
+    expect(withoutProject).not.toContain("memory_search");
+    expect(withoutProject).not.toContain("db_schema");
+    expect(withoutProject).not.toContain("db_query_readonly");
+    expect(withoutProject).not.toContain("git_pr");
+    expect(withoutProject).not.toContain("noodlecup-browser");
 
     const withoutMcp = buildNoodlecupEnvironmentContext({
       projectName: null,
