@@ -5,9 +5,9 @@ import {
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { ThreadEventRecord, ThreadRecord } from "@noodlecup/domain";
+import type { ProfileRecord, ThreadEventRecord, ThreadRecord } from "@noodlecup/domain";
 import { splitSpeechChunks } from "@noodlecup/mobile-core";
-import { Badge, Banner, BottomSheet, Button, Card, ConfirmDialog, EmptyState, IconButton, ListRow, Textarea } from "../components/ui/primitives.js";
+import { Badge, Banner, BottomSheet, Button, ConfirmDialog, EmptyState, IconButton, ListRow, Textarea } from "../components/ui/primitives.js";
 import { parseThreadEvent, pendingPermissionIds, type ParsedThreadEvent } from "../lib/threadEvents.js";
 import { copyText, rpc, errorText } from "../lib/rpc.js";
 import { isSlowOrMeteredConnection, type MobilePrefs } from "../lib/prefs.js";
@@ -15,12 +15,23 @@ import type { RelayClient } from "../transport/relayClient.js";
 
 function asArray<T>(v: unknown): T[] { return Array.isArray(v) ? (v as T[]) : []; }
 
-export function ThreadDetailView({ client, connected, threadId, prefs, onBack, onEvent }: {
-  client: RelayClient; connected: boolean; threadId: string; prefs: MobilePrefs;
-  onBack: () => void; onEvent?: (e: { kind: string; threadId?: string; seq?: number }) => void;
+/**
+ * Thread view; `threadId === null` renders the Wireframe v3 #9 ChatGPT-style
+ * draft chat: calm greeting, compact profile pill (defaults to last-used or
+ * first profile — zero setup wall), bottom composer. The first send lazily
+ * creates the thread (POST /api/threads → onThreadCreated(id)) and dispatches
+ * the message to it, transitioning seamlessly into the live thread.
+ */
+export function ThreadDetailView({ client, connected, threadId, prefs, onPrefs, onBack, onThreadCreated, onEvent }: {
+  client: RelayClient; connected: boolean; threadId: string | null; prefs: MobilePrefs;
+  onPrefs: (p: MobilePrefs) => void; onBack: () => void;
+  onThreadCreated?: (id: string) => void;
+  onEvent?: (e: { kind: string; threadId?: string; seq?: number }) => void;
 }) {
   const [thread, setThread] = useState<ThreadRecord | null>(null);
   const [events, setEvents] = useState<ThreadEventRecord[]>([]);
+  const [profiles, setProfiles] = useState<ProfileRecord[] | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -41,6 +52,12 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
     if (!connected) { setLoading(false); return; }
     setLoading(true); setError(null);
     try {
+      if (threadId === null) {
+        // Draft chat: only profiles are needed to enable the first send.
+        const p = await rpc<ProfileRecord[]>(client, "GET", "/api/profiles");
+        setProfiles(Array.isArray(p) ? p : []);
+        return;
+      }
       const [tList, page] = await Promise.all([
         rpc<ThreadRecord[]>(client, "GET", "/api/threads").catch(() => [] as ThreadRecord[]),
         rpc<unknown>(client, "GET", `/api/threads/${encodeURIComponent(threadId)}/events?afterSeq=0&limit=200`),
@@ -57,6 +74,7 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
+    if (threadId === null) return;
     void client.subscribeThread(threadId).catch(() => undefined);
     return client.onEvent((e) => {
       onEvent?.(e);
@@ -77,6 +95,17 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
     setShowJump(!atBottom);
   }, []);
 
+  // Draft default: last-used profile when it still exists, else the first available.
+  const activeProfileId = useMemo(() => {
+    if (threadId !== null) return null;
+    const list = profiles ?? [];
+    return list.find((p) => p.id === prefs.lastProfileId)?.id ?? list[0]?.id ?? null;
+  }, [threadId, profiles, prefs.lastProfileId]);
+  const activeProfile = useMemo(
+    () => (profiles ?? []).find((p) => p.id === activeProfileId) ?? null,
+    [profiles, activeProfileId],
+  );
+
   const parsed = useMemo(() => events.map(parseThreadEvent), [events]);
   const pending = useMemo(() => pendingPermissionIds(parsed), [parsed]);
   const lastAssistant = useMemo(
@@ -89,15 +118,28 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
     if (!text || sending) return;
     setSending(true); setNotice(null);
     try {
-      await rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId)}/messages`, { text });
+      if (threadId === null) {
+        if (!activeProfileId) throw new Error("No profile available — connect one on the host first.");
+        // Lazy create, then dispatch the very first message to the new thread.
+        const created = await rpc<ThreadRecord>(client, "POST", "/api/threads", { profileId: activeProfileId });
+        onThreadCreated?.(created.id);
+        await rpc(client, "POST", `/api/threads/${encodeURIComponent(created.id)}/messages`, { text });
+      } else {
+        await rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId)}/messages`, { text });
+        await load();
+      }
       setDraft("");
-      await load();
     } catch (e) { setError(errorText(e)); }
     finally { setSending(false); }
   };
 
+  const chooseProfile = (id: string) => {
+    onPrefs({ ...prefs, lastProfileId: id });
+    setPickerOpen(false);
+  };
+
   const decide = async (reqId: string | null, decision: "allow" | "deny") => {
-    if (!reqId) return;
+    if (!reqId || threadId === null) return;
     try {
       await rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId)}/permissions/${encodeURIComponent(reqId)}`, { decision });
       setNotice(`Permission ${decision === "allow" ? "approved" : "denied"}.`);
@@ -131,8 +173,8 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
   };
 
   if (!connected) return <EmptyState title="Host offline" body="Reconnect to view this thread." action={<Button onClick={onBack}><ArrowLeft size={16} aria-hidden /> Back</Button>} />;
-  if (loading && events.length === 0) return <EmptyState title="Loading thread…" />;
-  if (error && !thread) return <EmptyState title="Thread unavailable" body={error} action={<Button onClick={() => void load()}>Retry</Button>} />;
+  if (loading && events.length === 0 && (threadId !== null || profiles === null)) return <EmptyState title={threadId === null ? "Preparing chat…" : "Loading thread…"} />;
+  if (error && threadId !== null && !thread) return <EmptyState title="Thread unavailable" body={error} action={<Button onClick={() => void load()}>Retry</Button>} />;
 
   const toggle = (seq: number) => setExpanded((prev) => { const n = new Set(prev); if (n.has(seq)) n.delete(seq); else n.add(seq); return n; });
 
@@ -210,7 +252,7 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
             {[1, 2, 3, 4, 5].map((n) => (
               <IconButton
                 key={n} size={34} label={`Rate ${n} of 5`}
-                onClick={() => void rpc(client, "PUT", `/api/threads/${encodeURIComponent(threadId)}/ratings`, { rating: n }).then(() => setNotice(`Rated ${n}/5.`)).catch((err) => setNotice(errorText(err)))}
+                onClick={() => void rpc(client, "PUT", `/api/threads/${encodeURIComponent(threadId ?? "")}/ratings`, { rating: n }).then(() => setNotice(`Rated ${n}/5.`)).catch((err) => setNotice(errorText(err)))}
               >
                 <Star size={14} aria-hidden style={{ color: "var(--subtle-foreground)" }} />
               </IconButton>
@@ -218,72 +260,113 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
           </span>
           {quietAction(ttsBusy ? "Speaking…" : "Listen", <Volume2 size={15} aria-hidden />, () => void speak(e.text ?? ""), ttsBusy)}
           {quietAction("Fork from here", <GitFork size={15} aria-hidden />, () =>
-            void rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId)}/fork`, { upToSeq: e.seq }).then(() => setNotice("Fork created.")).catch((err) => setNotice(errorText(err))))}
+            void rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId ?? "")}/fork`, { upToSeq: e.seq }).then(() => setNotice("Fork created.")).catch((err) => setNotice(errorText(err))))}
         </div>
       </div>
     );
   };
 
-  const running = thread?.status === "running";
+  const running = threadId !== null && thread?.status === "running";
+  const draftMode = threadId === null;
+  const sendDisabled = !draft.trim() || sending || (draftMode && !activeProfileId);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 6, paddingBottom: 10 }}>
-        <IconButton label="Back to threads" onClick={onBack}><ArrowLeft size={19} aria-hidden /></IconButton>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontWeight: 700, fontSize: 16.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", letterSpacing: "-0.01em" }}>{thread?.title ?? "Thread"}</div>
-          <div className="tnum" style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--muted-foreground)" }}>
-            {running ? <span aria-hidden style={{ width: 7, height: 7, borderRadius: 999, background: "var(--success)", display: "inline-block" }} className="nc-pulse-dot" /> : null}
-            {thread?.status ?? "—"}
-            {pending.length > 0 ? <span> · {pending.length} approval{pending.length > 1 ? "s" : ""} needed</span> : null}
-          </div>
-        </div>
-        {running ? (
-          <Button variant="destructive" style={{ minHeight: 40, padding: "8px 12px", fontSize: 13.5 }} onClick={() => setCancelOpen(true)}>
-            <Square size={13} aria-hidden /> Stop
-          </Button>
-        ) : null}
-        <IconButton label="Thread actions" onClick={() => setMenuOpen(true)}><MoreVertical size={19} aria-hidden /></IconButton>
+        <IconButton label="Back" onClick={onBack}><ArrowLeft size={19} aria-hidden /></IconButton>
+        {draftMode ? (
+          <>
+            {/* Compact optional profile pill — zero setup wall; tap to switch. */}
+            <button
+              type="button" onClick={() => setPickerOpen(true)} className="nc-press"
+              aria-label={`Profile: ${activeProfile?.name ?? "none"} — tap to change`}
+              style={{
+                display: "inline-flex", alignItems: "center", gap: 6, maxWidth: "70%",
+                background: "var(--surface-recessed)", border: "1px solid var(--border-hairline)",
+                borderRadius: 999, padding: "6px 12px", fontSize: 13, fontWeight: 600,
+                color: "var(--foreground)", cursor: "pointer",
+              }}
+            >
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {activeProfile ? activeProfile.name : profiles === null ? "Loading profile…" : "No profile"}
+              </span>
+              <ChevronDown size={14} aria-hidden style={{ color: "var(--muted-foreground)", flexShrink: 0 }} />
+            </button>
+            <div style={{ flex: 1 }} />
+          </>
+        ) : (
+          <>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontWeight: 700, fontSize: 16.5, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", letterSpacing: "-0.01em" }}>{thread?.title ?? "Thread"}</div>
+              <div className="tnum" style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--muted-foreground)" }}>
+                {running ? <span aria-hidden style={{ width: 7, height: 7, borderRadius: 999, background: "var(--success)", display: "inline-block" }} className="nc-pulse-dot" /> : null}
+                {thread?.status ?? "—"}
+                {pending.length > 0 ? <span> · {pending.length} approval{pending.length > 1 ? "s" : ""} needed</span> : null}
+              </div>
+            </div>
+            {running ? (
+              <Button variant="destructive" style={{ minHeight: 40, padding: "8px 12px", fontSize: 13.5 }} onClick={() => setCancelOpen(true)}>
+                <Square size={13} aria-hidden /> Stop
+              </Button>
+            ) : null}
+            <IconButton label="Thread actions" onClick={() => setMenuOpen(true)}><MoreVertical size={19} aria-hidden /></IconButton>
+          </>
+        )}
       </div>
 
       {notice ? <div style={{ marginBottom: 8 }}><Banner tone="muted" role="status">{notice}</Banner></div> : null}
       {error ? <div style={{ marginBottom: 8 }}><Banner tone="destructive" role="alert">{error}</Banner></div> : null}
 
-      <div style={{ position: "relative", flex: 1, minHeight: 200, display: "flex", flexDirection: "column" }}>
-        <div ref={scrollRef} onScroll={onScroll} style={{ flex: 1, overflowY: "auto", paddingTop: 2 }}>
-          {parsed.length === 0 ? <EmptyState title="No messages yet" body="Send the first message below." /> : parsed.map(renderEvent)}
-          <div ref={bottomRef} />
+      {draftMode ? (
+        /* Calm ChatGPT-style empty state — no forms, no walls. */
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 8, textAlign: "center", padding: 24 }}>
+          <div style={{ fontSize: 22, fontWeight: 700, letterSpacing: "-0.01em" }}>What can I help with?</div>
+          <div style={{ fontSize: 13.5, color: "var(--muted-foreground)", maxWidth: 300, lineHeight: 1.5 }}>
+            Send your first message and the thread starts on your host through the E2EE relay.
+          </div>
+          {profiles !== null && (profiles ?? []).length === 0 ? (
+            <div style={{ marginTop: 6, maxWidth: 300 }}>
+              <Banner tone="warning">No profiles are connected yet — connect one on the host to start chatting.</Banner>
+            </div>
+          ) : null}
         </div>
-        {showJump ? (
-          <button
-            type="button"
-            className="nc-press nc-blur"
-            onClick={() => { atBottomRef.current = true; setShowJump(false); bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }}
-            style={{
-              position: "absolute", bottom: 10, right: 10, display: "inline-flex", alignItems: "center", gap: 6,
-              borderRadius: 999, border: "1px solid var(--border-strong)", padding: "8px 13px",
-              color: "var(--foreground)", fontSize: 13, fontWeight: 600, cursor: "pointer", boxShadow: "var(--shadow-float)",
-            }}
-          >
-            <ArrowDown size={14} aria-hidden /> Jump to latest
-          </button>
-        ) : null}
-      </div>
+      ) : (
+        <div style={{ position: "relative", flex: 1, minHeight: 200, display: "flex", flexDirection: "column" }}>
+          <div ref={scrollRef} onScroll={onScroll} style={{ flex: 1, overflowY: "auto", paddingTop: 2 }}>
+            {parsed.length === 0 ? <EmptyState title="No messages yet" body="Send the first message below." /> : parsed.map(renderEvent)}
+            <div ref={bottomRef} />
+          </div>
+          {showJump ? (
+            <button
+              type="button"
+              className="nc-press nc-blur"
+              onClick={() => { atBottomRef.current = true; setShowJump(false); bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }}
+              style={{
+                position: "absolute", bottom: 10, right: 10, display: "inline-flex", alignItems: "center", gap: 6,
+                borderRadius: 999, border: "1px solid var(--border-strong)", padding: "8px 13px",
+                color: "var(--foreground)", fontSize: 13, fontWeight: 600, cursor: "pointer", boxShadow: "var(--shadow-float)",
+              }}
+            >
+              <ArrowDown size={14} aria-hidden /> Jump to latest
+            </button>
+          ) : null}
+        </div>
+      )}
 
       <div style={{ paddingTop: 10, paddingBottom: "calc(10px + env(safe-area-inset-bottom))" }}>
         <div style={{ display: "flex", alignItems: "flex-end", gap: 8, background: "var(--surface-recessed)", border: "1px solid var(--input)", borderRadius: 22, padding: "6px 6px 6px 14px" }}>
           <Textarea
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder={running ? "Steer the running agent…" : "Message…"}
+            placeholder={draftMode ? "Message…" : running ? "Steer the running agent…" : "Message…"}
             aria-label="Message"
             rows={1}
             style={{ background: "transparent", border: "none", padding: "8px 0", minHeight: 40, maxHeight: 120, resize: "none", flex: 1 }}
           />
           <IconButton
-            label={sending ? "Sending…" : running ? "Steer" : "Send"}
+            label={sending ? "Sending…" : "Send"}
             variant="primary" size={40}
-            disabled={!draft.trim() || sending}
+            disabled={sendDisabled}
             onClick={() => void send()}
             style={{ borderRadius: 999, flexShrink: 0 }}
           >
@@ -292,7 +375,28 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
         </div>
       </div>
 
-      {menuOpen ? (
+      {draftMode && pickerOpen ? (
+        <BottomSheet title="Choose profile" onClose={() => setPickerOpen(false)}>
+          {(profiles ?? []).length === 0 ? (
+            <EmptyState title="No profiles available" body="Connect a profile on the host first — nothing is invented here." />
+          ) : (
+            <div>
+              {(profiles ?? []).map((p, i) => (
+                <ListRow
+                  key={p.id}
+                  borderTop={i > 0}
+                  title={<span style={p.id === activeProfileId ? { color: "var(--primary)" } : undefined}>{p.name}</span>}
+                  subtitle={[p.harnessId, p.defaultModel].filter(Boolean).join(" · ") || undefined}
+                  onClick={() => chooseProfile(p.id)}
+                  trailing={p.id === activeProfileId ? <Check size={18} aria-hidden style={{ color: "var(--primary)" }} /> : null}
+                />
+              ))}
+            </div>
+          )}
+        </BottomSheet>
+      ) : null}
+
+      {!draftMode && menuOpen ? (
         <BottomSheet title="Thread actions" onClose={() => setMenuOpen(false)}>
           <div>
             {running ? (
@@ -309,7 +413,7 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
                   leading={<GitFork size={17} aria-hidden style={{ color: "var(--foreground)" }} />}
                   onClick={() => {
                     setMenuOpen(false);
-                    void rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId)}/fork`, { upToSeq: lastAssistant.seq }).then(() => setNotice("Fork created.")).catch((err) => setNotice(errorText(err)));
+                    void rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId ?? "")}/fork`, { upToSeq: lastAssistant.seq }).then(() => setNotice("Fork created.")).catch((err) => setNotice(errorText(err)));
                   }}
                 />
                 <ListRow
@@ -328,7 +432,7 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
         </BottomSheet>
       ) : null}
 
-      {infoOpen ? (
+      {!draftMode && infoOpen ? (
         <BottomSheet title="Thread info" onClose={() => setInfoOpen(false)}>
           <div className="tnum" style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 14 }}>
             <div><strong style={{ fontSize: 15 }}>{thread?.title ?? "Thread"}</strong></div>
@@ -340,9 +444,11 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onBack, o
         </BottomSheet>
       ) : null}
 
-      <ConfirmDialog open={cancelOpen} title="Stop this turn?" body="Cancels the running turn. Never queued offline." confirmLabel="Stop turn" destructive
-        onConfirm={() => { setCancelOpen(false); void rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId)}/cancel`).then(() => load()).catch((e) => setError(errorText(e))); }}
-        onCancel={() => setCancelOpen(false)} />
+      {!draftMode ? (
+        <ConfirmDialog open={cancelOpen} title="Stop this turn?" body="Cancels the running turn. Never queued offline." confirmLabel="Stop turn" destructive
+          onConfirm={() => { setCancelOpen(false); void rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId ?? "")}/cancel`).then(() => load()).catch((e) => setError(errorText(e))); }}
+          onCancel={() => setCancelOpen(false)} />
+      ) : null}
     </div>
   );
 }

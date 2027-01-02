@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type Ref, type TextareaHTMLAttributes } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle, Check, ChevronDown, Plus, Search, X } from "lucide-react";
 
 /* Cohesive mobile primitives for Noodlecup Mobile. One visual language:
@@ -240,32 +241,82 @@ export function ExpandableSearchHeader({ title, search, onSearch, placeholder, a
   );
 }
 
-/** Round floating action button (the only create entry on Threads/Notes), above the frosted dock. */
+/**
+ * Round floating action button (the only create entry on Threads/Notes).
+ * Rendered through a portal onto `document.body` so ancestor transforms
+ * (`.nc-view-in` entrance animation) can never become its containing block and
+ * trap `position: fixed` — it stays rock-solid pinned above the frosted dock.
+ */
 export function Fab({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
+  const fab = (
     <button
       type="button"
       aria-label={label}
       onClick={onClick}
       className="nc-press"
       style={{
-        position: "fixed", right: 18, bottom: "calc(88px + env(safe-area-inset-bottom))", zIndex: 40,
-        width: 56, height: 56, borderRadius: 999, border: "none", cursor: "pointer",
+        position: "fixed", right: 18, bottom: "calc(84px + env(safe-area-inset-bottom))", zIndex: 40,
+        width: 48, height: 48, borderRadius: 999, border: "none", cursor: "pointer", padding: 0,
         background: "var(--primary)", color: "var(--primary-foreground)",
         display: "inline-flex", alignItems: "center", justifyContent: "center", boxShadow: "var(--shadow-float)",
       }}
     >
-      <Plus size={24} aria-hidden />
+      <Plus size={20} aria-hidden />
     </button>
+  );
+  if (typeof document === "undefined") return fab;
+  return createPortal(fab, document.body);
+}
+
+/**
+ * Crisp SVG quota ring for a single window's REMAINING percentage. Honest by
+ * construction: `null` renders an em dash (never a guessed arc). Filled track
+ * + arc use OKLCH CSS tokens only; the arc animates via GPU-safe dashoffset
+ * transition (collapsed to 0.01ms under `prefers-reduced-motion` in theme.css).
+ */
+export function QuotaRing({ leftPct, toneVar = "var(--primary)", size = 92, label }: {
+  leftPct: number | null; toneVar?: string; size?: number; label: string;
+}) {
+  const stroke = 8;
+  const r = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * r;
+  const pct = leftPct !== null && Number.isFinite(leftPct) ? Math.min(100, Math.max(0, leftPct)) : null;
+  const dash = pct === null ? 0 : (pct / 100) * circumference;
+  return (
+    <div
+      role="img"
+      aria-label={`${label}: ${pct === null ? "not reported" : `${Math.round(pct)}% remaining`}`}
+      style={{ width: size, height: size, position: "relative", flexShrink: 0 }}
+    >
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden style={{ display: "block", transform: "rotate(-90deg)" }}>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--surface-recessed)" strokeWidth={stroke} />
+        {pct !== null ? (
+          <circle
+            cx={size / 2} cy={size / 2} r={r} fill="none" stroke={toneVar} strokeWidth={stroke} strokeLinecap="round"
+            strokeDasharray={`${dash} ${circumference - dash}`}
+            style={{ transition: "stroke-dasharray var(--dur-view) ease-out, stroke var(--dur-view) ease-out" }}
+          />
+        ) : null}
+      </svg>
+      <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <span
+          className="tnum"
+          style={{ fontSize: size >= 80 ? 18 : 14, fontWeight: 700, color: pct === null ? "var(--subtle-foreground)" : "var(--foreground)" }}
+        >
+          {pct === null ? "—" : `${Math.round(pct)}%`}
+        </span>
+      </div>
+    </div>
   );
 }
 
-export interface QuotaBarSegment { label: string; usedPct: number | null; toneVar: string }
+export interface QuotaBarSegment { label: string; leftPct: number | null; toneVar: string }
 
 /**
- * Slim pooled quota bar: each reporting account contributes `usedPct` of the
- * shared capacity (`N × 100%`). Unreported accounts stay honest (`—` in the
- * legend, hairline slot in the bar) — nothing is estimated.
+ * Slim pooled quota bar showing REMAINING share: each reporting account
+ * contributes `leftPct` of the shared capacity (`N × 100%`). Unreported
+ * accounts stay honest (`—` in the legend, hairline slot in the bar) —
+ * nothing is estimated and nothing is ever labeled "used".
  */
 export function StackedQuotaBar({ segments, legend = true }: { segments: readonly QuotaBarSegment[]; legend?: boolean }) {
   const capacity = segments.length;
@@ -273,16 +324,16 @@ export function StackedQuotaBar({ segments, legend = true }: { segments: readonl
     <div>
       <div
         role="img"
-        aria-label={capacity > 0 ? `Quota usage across ${capacity} account${capacity > 1 ? "s" : ""}` : "No quota accounts"}
+        aria-label={capacity > 0 ? `Remaining quota across ${capacity} account${capacity > 1 ? "s" : ""}` : "No quota accounts"}
         style={{ display: "flex", height: 8, borderRadius: 999, overflow: "hidden", background: "var(--surface-recessed)", border: "1px solid var(--border-hairline)" }}
       >
         {segments.map((s) => (
           <span
             key={s.label}
-            title={`${s.label}${s.usedPct === null ? " — not reported" : ` — ${Math.round(s.usedPct)}% used`}`}
+            title={`${s.label}${s.leftPct === null ? " — not reported" : ` — ${Math.round(s.leftPct)}% left`}`}
             style={{
-              width: s.usedPct === null ? `${100 / Math.max(capacity, 1)}%` : `${s.usedPct / Math.max(capacity, 1)}%`,
-              background: s.usedPct === null ? "transparent" : s.toneVar,
+              width: s.leftPct === null ? `${100 / Math.max(capacity, 1)}%` : `${s.leftPct / Math.max(capacity, 1)}%`,
+              background: s.leftPct === null ? "transparent" : s.toneVar,
               borderRight: "1px solid var(--border-hairline)",
             }}
           />
@@ -292,10 +343,10 @@ export function StackedQuotaBar({ segments, legend = true }: { segments: readonl
         <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 9 }}>
           {segments.map((s) => (
             <div key={s.label} style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, color: "var(--muted-foreground)" }}>
-              <span aria-hidden style={{ width: 7, height: 7, borderRadius: 999, background: s.usedPct === null ? "var(--border-strong)" : s.toneVar, flexShrink: 0 }} />
+              <span aria-hidden style={{ width: 7, height: 7, borderRadius: 999, background: s.leftPct === null ? "var(--border-strong)" : s.toneVar, flexShrink: 0 }} />
               <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.label}</span>
-              <span className="tnum" style={{ flexShrink: 0, color: s.usedPct === null ? "var(--subtle-foreground)" : "var(--foreground)" }}>
-                {s.usedPct === null ? "—" : `${Math.round(s.usedPct)}% used`}
+              <span className="tnum" style={{ flexShrink: 0, color: s.leftPct === null ? "var(--subtle-foreground)" : "var(--foreground)" }}>
+                {s.leftPct === null ? "—" : `${Math.round(s.leftPct)}% left`}
               </span>
             </div>
           ))}

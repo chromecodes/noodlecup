@@ -36,9 +36,10 @@ export interface MobilePrefs {
   blockTtsOnCellular: boolean;
   foregroundSounds: boolean;
   foregroundHaptics: boolean;
-  approvalBannerPersist: boolean;
   /** Display/reminder timeframe for quota refresh estimates; `null` = real reset timestamps only. */
   quotaRefreshHours: QuotaRefreshHours | null;
+  /** Last profile used to start a chat — draft chats default to it (null = first available). */
+  lastProfileId: string | null;
 }
 
 export const DEFAULT_PREFS: MobilePrefs = {
@@ -51,8 +52,8 @@ export const DEFAULT_PREFS: MobilePrefs = {
   blockTtsOnCellular: true,
   foregroundSounds: true,
   foregroundHaptics: true,
-  approvalBannerPersist: true,
   quotaRefreshHours: null,
+  lastProfileId: null,
 };
 
 export const PREFS_KEY = "noodlecup-mobile:prefs";
@@ -69,6 +70,7 @@ export function parsePrefs(raw: string | null): MobilePrefs {
       quotaRefreshHours: QUOTA_REFRESH_HOURS.includes(v.quotaRefreshHours as QuotaRefreshHours)
         ? (v.quotaRefreshHours as QuotaRefreshHours)
         : null,
+      lastProfileId: typeof v.lastProfileId === "string" && v.lastProfileId.length > 0 ? v.lastProfileId : null,
     };
   } catch { return { ...DEFAULT_PREFS }; }
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, BellRing, ChevronRight, Copy, Gauge, MessagesSquare, NotebookPen, Radio, Settings, Wifi } from "lucide-react";
+import { Activity, Copy, Gauge, MessagesSquare, NotebookPen, Radio, Settings, Wifi } from "lucide-react";
 import type { ThreadRecord } from "@noodlecup/domain";
 import { RelayClient, type RelayConnectionState } from "./transport/relayClient.js";
 import { PairScreen } from "./components/PairScreen.js";
@@ -41,6 +41,9 @@ export function App() {
   const [state, setState] = useState<RelayConnectionState>(client.state);
   const [tab, setTab] = useState<Tab>("overview");
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
+  // Wireframe v3 #9: ChatGPT-style draft chat — FAB opens an empty chat that
+  // lazily creates the thread on first send (threadId stays null until then).
+  const [newChat, setNewChat] = useState(false);
   const [pendingApprovals, setPendingApprovals] = useState<ReadonlySet<string>>(new Set());
   const [pendingQuestions, setPendingQuestions] = useState<ReadonlySet<string>>(new Set());
   const [errorThreadIds, setErrorThreadIds] = useState<ReadonlySet<string>>(new Set());
@@ -134,12 +137,16 @@ export function App() {
             {relayHostLabel(client.relayUrl)}
           </div>
         </div>
-        <ConnectionDot
-          tone={stateTone(state)}
-          pulse={statePulse(state)}
-          label={`Connection: ${STATE_LABEL[state]} — open details`}
-          onClick={() => setConnOpen(true)}
-        />
+        {/* Wireframe v3 #1: the live status dot (and its details sheet) belongs to the
+            Overview header only — Threads/Notes/Settings and open chats stay clean. */}
+        {tab === "overview" && openThreadId === null && !newChat ? (
+          <ConnectionDot
+            tone={stateTone(state)}
+            pulse={statePulse(state)}
+            label={`Connection: ${STATE_LABEL[state]} — open details`}
+            onClick={() => setConnOpen(true)}
+          />
+        ) : null}
       </header>
 
       {connOpen ? (
@@ -196,37 +203,35 @@ export function App() {
         </BottomSheet>
       ) : null}
 
-      {connected && priorityCount > 0 && prefs.approvalBannerPersist ? (
-        <button
-          type="button"
-          className="nc-press"
-          onClick={() => { setTab("threads"); setOpenThreadId(null); }}
-          style={{
-            display: "flex", alignItems: "center", gap: 10, margin: "10px 16px 0", padding: "11px 12px",
-            borderRadius: 14, background: "var(--surface-warning)", border: "1px solid var(--surface-warning-border)",
-            color: "var(--warning-text)", fontWeight: 600, fontSize: 14, textAlign: "left", cursor: "pointer",
-          }}
-        >
-          <BellRing size={18} aria-hidden style={{ flexShrink: 0 }} />
-          <span className="tnum" style={{ flex: 1 }}>
-            {priorityCount} thread{priorityCount > 1 ? "s" : ""} need{priorityCount > 1 ? "" : "s"} action — tap to review
-          </span>
-          <ChevronRight size={16} aria-hidden style={{ flexShrink: 0, opacity: 0.7 }} />
-        </button>
-      ) : null}
-
+      {/* Wireframe v3 #2/#6: no global reroute banner — Priority renders inline on
+          Overview only; Threads/Notes/Settings stay clean. */}
       <main style={{ flex: 1, overflowY: "auto", padding: 16, paddingBottom: prefs.density === "compact" ? 8 : 16 }}>
-        <div key={openThreadId ?? tab} className="nc-view-in" style={{ height: "100%" }}>
-          {openThreadId ? (
+        {/* While a draft-chat session is open the key stays "__new__" through the
+            null → id transition, so the first send never remounts mid-flight. */}
+        <div key={newChat ? "__new__" : (openThreadId ?? tab)} className="nc-view-in" style={{ height: "100%" }}>
+          {openThreadId !== null || newChat ? (
             <ThreadDetailView
-              client={client} connected={connected} threadId={openThreadId} prefs={prefs}
-              onBack={() => setOpenThreadId(null)}
+              client={client} connected={connected}
+              threadId={newChat && openThreadId === null ? null : openThreadId}
+              prefs={prefs} onPrefs={applyPrefs}
+              onBack={() => { setNewChat(false); setOpenThreadId(null); }}
+              onThreadCreated={(id) => setOpenThreadId(id)}
               onEvent={(e) => { if (e.threadId) setPendingApprovals((prev) => { const n = new Set(prev); n.delete(e.threadId as string); return n; }); }}
             />
           ) : tab === "overview" ? (
-            <OverviewView client={client} connected={connected} prefs={prefs} onPrefs={applyPrefs} onOpenThread={(id) => setOpenThreadId(id)} />
+            <OverviewView
+              client={client} connected={connected} prefs={prefs} onPrefs={applyPrefs}
+              pendingApprovalThreadIds={pendingApprovals} pendingQuestionThreadIds={pendingQuestions}
+              errorThreadIds={errorThreadIds}
+              onOpenThread={(id) => setOpenThreadId(id)}
+              onRefreshPriority={refreshPriorityThreads}
+            />
           ) : tab === "threads" ? (
-            <ThreadsView client={client} connected={connected} pendingApprovalThreadIds={pendingApprovals} pendingQuestionThreadIds={pendingQuestions} onOpenThread={(id) => setOpenThreadId(id)} />
+            <ThreadsView
+              client={client} connected={connected} pendingApprovalThreadIds={pendingApprovals}
+              onOpenThread={(id) => setOpenThreadId(id)}
+              onNewChat={() => setNewChat(true)}
+            />
           ) : tab === "notes" ? (
             <NotesView client={client} connected={connected} />
           ) : (
@@ -235,7 +240,7 @@ export function App() {
         </div>
       </main>
 
-      {!openThreadId ? (
+      {!openThreadId && !newChat ? (
         <nav
           aria-label="Primary"
           style={{ padding: "6px 12px calc(8px + env(safe-area-inset-bottom))" }}

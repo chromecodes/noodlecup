@@ -1,30 +1,37 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Activity, Cpu, RefreshCw, Square, WifiOff } from "lucide-react";
+import { ChevronRight, RefreshCw, Square, WifiOff } from "lucide-react";
 import type { ProfileRecord, ThreadRecord } from "@noodlecup/domain";
 import {
   buildSubagentForest, computeAccumulatedLimits, formatElapsedSince, formatRemainingPct,
-  formatResetCountdown, quotaRemainingTone, type SubagentThreadSummaryLike, type SubagentTreeNode,
+  type SubagentThreadSummaryLike, type SubagentTreeNode,
 } from "@noodlecup/mobile-core";
-import { Badge, Button, Card, ConfirmDialog, EmptyState, IconButton, ListRow, ProgressBar, SectionLabel, SheetSelect, Skeleton, StackedQuotaBar, StatusDot } from "../components/ui/primitives.js";
+import { Badge, Button, Card, ConfirmDialog, EmptyState, IconButton, ListRow, QuotaRing, SectionLabel, SheetSelect, Skeleton, StackedQuotaBar, StatusDot } from "../components/ui/primitives.js";
 import { rpc, errorText } from "../lib/rpc.js";
 import { parseQuotaRefreshHours, quotaRefreshLabel, quotaRefreshOptions, type MobilePrefs } from "../lib/prefs.js";
+import { collectPriorityThreads, PRIORITY_REASON_BADGE } from "../lib/priority.js";
+import { quotaToneVar, weeklyRemainingSegments } from "../lib/quotaDisplay.js";
 import type { RelayClient } from "../transport/relayClient.js";
-
-const TONE_VAR: Record<string, string> = { blue: "var(--chart-primary)", yellow: "var(--chart-warning)", red: "var(--chart-destructive)", muted: "var(--chart-muted)" };
 
 interface SubagentsResponse { parent: unknown; subagents: Array<SubagentThreadSummaryLike & { title: string }> }
 
 type AgentNode = SubagentTreeNode<SubagentThreadSummaryLike & { title: string }>;
 
-export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread }: {
-  client: RelayClient; connected: boolean; prefs: MobilePrefs; onPrefs: (p: MobilePrefs) => void; onOpenThread: (id: string) => void;
+/**
+ * Wireframe v3 Overview — zero-friction order: Priority (inline, direct 1-tap)
+ * → Weekly Quota Ring → Stacked Weekly Remaining bar (one refresh) → Running
+ * agents. No session windows, no per-profile list, no global reroute banner.
+ */
+export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread, pendingApprovalThreadIds, pendingQuestionThreadIds, errorThreadIds, onRefreshPriority }: {
+  client: RelayClient; connected: boolean; prefs: MobilePrefs; onPrefs: (p: MobilePrefs) => void;
+  onOpenThread: (id: string) => void;
+  pendingApprovalThreadIds: ReadonlySet<string>; pendingQuestionThreadIds: ReadonlySet<string>;
+  errorThreadIds: ReadonlySet<string>; onRefreshPriority: () => void;
 }) {
   const [profiles, setProfiles] = useState<ProfileRecord[] | null>(null);
   const [threads, setThreads] = useState<ThreadRecord[] | null>(null);
   const [subagents, setSubagents] = useState<Array<SubagentThreadSummaryLike & { title: string }>>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [stopTarget, setStopTarget] = useState<string | null>(null);
   // Live clock: countdowns stay honest as time passes (30s tick, minute granularity).
@@ -53,9 +60,11 @@ export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread }
         } catch { /* per-parent subagents optional */ }
       }
       setSubagents(kids);
+      // Keep App's failed-thread Priority set in sync with what we just fetched.
+      onRefreshPriority();
     } catch (e) { setError(errorText(e)); }
     finally { setLoading(false); }
-  }, [client, connected]);
+  }, [client, connected, onRefreshPriority]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -63,16 +72,16 @@ export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread }
     () => computeAccumulatedLimits(profiles ?? [], now),
     [profiles, now],
   );
-  // Decision 7: live countdown from the soonest real window reset timestamp — never a fixed literal.
-  const soonestResetMs = useMemo(() => {
-    let soonest: number | null = null;
-    for (const w of limits.windows) {
-      if (w.reportingCount === 0 || !w.nextResetAt) continue;
-      const ms = Date.parse(w.nextResetAt);
-      if (Number.isFinite(ms) && (soonest === null || ms < soonest)) soonest = ms;
-    }
-    return soonest;
-  }, [limits]);
+
+  // Wireframe v3 #2: Priority renders INLINE here — approvals, pending questions,
+  // failed threads — each row opens ThreadDetailView directly (zero extra hop).
+  const priorityItems = useMemo(
+    () => collectPriorityThreads(threads ?? [], pendingApprovalThreadIds, pendingQuestionThreadIds, errorThreadIds),
+    [threads, pendingApprovalThreadIds, pendingQuestionThreadIds, errorThreadIds],
+  );
+
+  // Wireframe v3 #5: stacked segments show REMAINING % for weekly-reporting accounts only.
+  const weeklySegments = useMemo(() => weeklyRemainingSegments(limits.weekly.entries), [limits]);
 
   if (!connected) return <EmptyState icon={<WifiOff size={30} aria-hidden />} title="Host offline" body="Connect to your host over the E2EE relay to see quota and running agents." />;
   if (loading && !profiles) {
@@ -90,12 +99,9 @@ export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread }
   const forest = buildSubagentForest(subagents);
   const agentCount = running.length + forest.length;
 
-  const resetCountdown = soonestResetMs !== null
-    ? formatResetCountdown(new Date(soonestResetMs).toISOString(), now)
-    : null;
-  const refreshing = refreshingAll || refreshingId !== null;
-  const countdownText = resetCountdown !== null
-    ? `resets in ${resetCountdown}`
+  const weekly = limits.weekly;
+  const countdownText = weekly.resetCountdown
+    ? `resets in ${weekly.resetCountdown}`
     : prefs.quotaRefreshHours !== null
       ? `~${quotaRefreshLabel(prefs.quotaRefreshHours)} window (estimate)`
       : "reset —";
@@ -136,107 +142,81 @@ export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread }
         </IconButton>
       </div>
 
-      {/* host status hero strip — derived counts only, never fabricated */}
-      <Card style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 14px" }}>
-        <StatusDot tone="success" pulse />
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 15, fontWeight: 600 }}>Host online — E2EE relay</div>
-          <div className="tnum" style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 1 }}>
-            {agentCount === 0 ? "All quiet — nothing running" : `${agentCount} agent${agentCount > 1 ? "s" : ""} running · ${limits.reportingProfileCount} profile${limits.reportingProfileCount === 1 ? "" : "s"} reporting quota`}
-          </div>
-        </div>
-        <Activity size={18} aria-hidden style={{ color: "var(--subtle-foreground)", flexShrink: 0 }} />
-      </Card>
+      {priorityItems.length > 0 ? (
+        <section aria-label="Priority">
+          <SectionLabel right={<span className="tnum" style={{ fontSize: 11, color: "var(--subtle-foreground)" }}>{priorityItems.length}</span>}>Priority</SectionLabel>
+          {priorityItems.map(({ thread, reason }) => (
+            <button
+              key={thread.id} type="button" onClick={() => onOpenThread(thread.id)}
+              className="nc-press"
+              style={{
+                display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left",
+                background: reason === "error" ? "var(--surface-destructive)" : "var(--surface-warning)",
+                border: `1px solid ${reason === "error" ? "var(--surface-destructive-border)" : "var(--surface-warning-border)"}`,
+                borderRadius: 14, padding: "12px 12px 12px 14px", color: "var(--foreground)", cursor: "pointer", marginBottom: 8,
+              }}
+            >
+              <StatusDot tone={reason === "error" ? "destructive" : "warning"} pulse={false} />
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                  <span style={{ fontWeight: 600, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>{thread.title}</span>
+                  <Badge tone={PRIORITY_REASON_BADGE[reason]}>{reason}</Badge>
+                </span>
+                <span className="tnum" style={{ display: "block", fontSize: 12, color: "var(--muted-foreground)", marginTop: 3 }}>
+                  {formatElapsedSince(thread.updatedAt, now)} ago · {thread.status}
+                </span>
+              </span>
+              <ChevronRight size={16} aria-hidden style={{ color: "var(--subtle-foreground)", alignSelf: "center", flexShrink: 0 }} />
+            </button>
+          ))}
+        </section>
+      ) : null}
 
-      <section aria-label="Quota limits">
-        <SectionLabel>Quota limits</SectionLabel>
-        {/* Decision 7: refresh tile — live countdown, spinner while discovering, honest timeframe pref */}
-        <Card style={{ marginBottom: 10, padding: "12px 14px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+      {/* Wireframe v3 #4/#5: ONE weekly card — QuotaRing (weekly only, honest —) +
+          live reset countdown + timeframe picker + stacked REMAINING bar with a
+          single refresh that discovers/refreshes every profile. */}
+      <section aria-label="Weekly quota">
+        <Card>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+            <div style={{ flex: 1, fontSize: 14, fontWeight: 600 }}>Weekly quota</div>
             <IconButton
-              label="Refresh quota now"
+              label="Refresh all profiles now"
               size={40}
-              disabled={refreshing}
+              disabled={refreshingAll}
               style={{ background: "var(--surface-recessed)", border: "1px solid var(--border-hairline)", borderRadius: 10 }}
               onClick={() => void refreshAllQuota()}
             >
-              <RefreshCw size={15} aria-hidden className={refreshing ? "nc-spin" : undefined} />
+              <RefreshCw size={15} aria-hidden className={refreshingAll ? "nc-spin" : undefined} />
             </IconButton>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            <QuotaRing leftPct={weekly.leftPct} toneVar={quotaToneVar(weekly.leftPct)} label="Weekly quota remaining" />
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14, fontWeight: 600 }}>Quota refresh</div>
-              <div className="tnum" style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 1 }}>{countdownText}</div>
-            </div>
-            <div style={{ width: 148, flexShrink: 0 }}>
-              <SheetSelect
-                label="Timeframe"
-                value={prefs.quotaRefreshHours === null ? "" : String(prefs.quotaRefreshHours)}
-                options={quotaRefreshOptions()}
-                onChange={(v) => onPrefs({ ...prefs, quotaRefreshHours: parseQuotaRefreshHours(v) })}
-              />
+              <div className="tnum" style={{ fontSize: 20, fontWeight: 700, letterSpacing: "-0.01em" }}>
+                {weekly.leftPct === null ? "—" : `${formatRemainingPct(weekly.leftPct)} left`}
+              </div>
+              <div className="tnum" style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 2 }}>
+                {weekly.reportingCount === 0
+                  ? "No weekly quota reported yet — nothing is estimated here."
+                  : `${weekly.reportingCount} reporting · ${countdownText}`}
+              </div>
             </div>
           </div>
-        </Card>
-        {limits.reportingProfileCount === 0 ? (
-          <Card><EmptyState title="No quota reported" body="Profiles have not reported quota yet. Values stay honest — nothing is estimated here." /></Card>
-        ) : (
-          limits.windows.filter((w) => w.reportingCount > 0).map((w) => {
-            const tone = quotaRemainingTone(w.leftPct);
-            return (
-              <Card key={w.windowKey} style={{ marginBottom: 10 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
-                  <strong style={{ fontSize: 15 }}>{w.title}</strong>
-                  <span className="tnum" style={{ fontSize: 15, fontWeight: 700, color: tone === "muted" ? "var(--muted-foreground)" : "var(--foreground)" }}>
-                    {w.leftPct === null ? "—" : formatRemainingPct(w.leftPct)} left
-                  </span>
-                </div>
-                <div style={{ marginTop: 8 }}>
-                  <ProgressBar valuePct={w.leftPct} toneVar={TONE_VAR[tone] ?? "var(--chart-muted)"} label={`${w.title} remaining`} />
-                </div>
-                <div className="tnum" style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 7 }}>
-                  {w.reportingCount} reporting · {w.resetCountdown ? `resets in ${w.resetCountdown}` : "reset —"}
-                  {w.refreshLine ? ` · ${w.refreshLine}` : ""}
-                </div>
-              </Card>
-            );
-          })
-        )}
-        {/* Decision 7: stacked Profiles quota overview above the per-profile rows */}
-        {limits.accounts.length > 0 ? (
-          <Card style={{ marginTop: 10 }}>
-            <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 9 }}>Profiles · pooled quota</div>
-            <StackedQuotaBar
-              segments={limits.accounts.map((a) => ({
-                label: `${a.profileName} · ${a.windowLabel ?? a.windowId}`,
-                usedPct: a.usedPct,
-                toneVar: TONE_VAR[quotaRemainingTone(a.leftPct)] ?? "var(--chart-muted)",
-              }))}
+          <div style={{ marginTop: 10 }}>
+            <SheetSelect
+              label="Timeframe"
+              value={prefs.quotaRefreshHours === null ? "" : String(prefs.quotaRefreshHours)}
+              options={quotaRefreshOptions()}
+              onChange={(v) => onPrefs({ ...prefs, quotaRefreshHours: parseQuotaRefreshHours(v) })}
             />
-          </Card>
-        ) : null}
-        {(profiles ?? []).length > 0 ? (
-          <Card style={{ marginTop: 10, padding: "4px 14px" }}>
-            {(profiles ?? []).map((p) => (
-              <ListRow
-                key={p.id}
-                title={p.name}
-                subtitle={`${p.accountLabel ?? p.planLabel ?? "—"} · ${p.status}`}
-                leading={<Cpu size={17} aria-hidden style={{ color: "var(--subtle-foreground)" }} />}
-                trailing={
-                  <Button
-                    variant="ghost" disabled={refreshingId === p.id}
-                    style={{ minHeight: 40, padding: "8px 10px", fontSize: 13.5 }}
-                    onClick={() => {
-                      setRefreshingId(p.id);
-                      void rpc(client, "POST", `/api/profiles/${encodeURIComponent(p.id)}/discover`).then(() => load()).catch((e) => setError(errorText(e))).finally(() => setRefreshingId(null));
-                    }}
-                  >
-                    <RefreshCw size={13} aria-hidden className={refreshingId === p.id ? "nc-spin" : undefined} /> {refreshingId === p.id ? "Refreshing…" : "Refresh"}
-                  </Button>
-                }
-              />
-            ))}
-          </Card>
-        ) : null}
+          </div>
+          {weeklySegments.length > 0 ? (
+            <div style={{ marginTop: 12 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Profiles · weekly remaining</div>
+              <StackedQuotaBar segments={weeklySegments} />
+            </div>
+          ) : null}
+        </Card>
       </section>
 
       <section aria-label="Running agents">

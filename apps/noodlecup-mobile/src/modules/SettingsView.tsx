@@ -170,8 +170,7 @@ export function SettingsView({ client, prefs, onPrefs, onUnpaired }: {
         <Card style={{ padding: "2px 14px" }}>
           <ToggleRow borderTop={false} label="Foreground sounds" checked={prefs.foregroundSounds} onChange={(v) => set({ foregroundSounds: v })} />
           <ToggleRow label="Foreground haptics" checked={prefs.foregroundHaptics} onChange={(v) => set({ foregroundHaptics: v })} />
-          <ToggleRow label="Keep approval banner until acted on" checked={prefs.approvalBannerPersist} onChange={(v) => set({ approvalBannerPersist: v })} />
-          {/* Decision 7: refresh timeframe pref, in sync with the Overview tile (same quotaRefreshOptions) */}
+          {/* Decision 7: refresh timeframe pref, in sync with the Overview weekly card (same quotaRefreshOptions) */}
           <div style={{ padding: "12px 2px", borderTop: "1px solid var(--border-hairline)" }}>
             <div style={{ fontSize: 15, fontWeight: 600 }}>Quota refresh timeframe</div>
             <div style={{ fontSize: 12, color: "var(--muted-foreground)", marginTop: 2, lineHeight: 1.4, marginBottom: 8 }}>
