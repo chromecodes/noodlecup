@@ -299,6 +299,8 @@ interface PendingHandshake {
 interface ActiveSession {
   session: E2eeSession;
   sas: string;
+  /** Serializes sealFrame + wire send so concurrent RPC/event/sync frames stay strictly ordered. */
+  sendChain: Promise<void>;
 }
 
 export class RelayBridge {
@@ -754,24 +756,29 @@ export class RelayBridge {
     });
   }
 
-  private async sealAndSend(
+  private sealAndSend(
     entry: ActiveSession,
     streamId: string,
     kind: "rpc-res" | "event" | "chunk" | "ping" | "pong" | "bye",
     plaintext: Uint8Array,
     deviceId?: string,
   ): Promise<void> {
-    const frame: EncryptedFrame = await entry.session.sealFrame({
-      streamId,
-      kind,
-      plaintext,
-      ts: Math.trunc(this.now()),
+    const task = entry.sendChain.then(async () => {
+      const frame: EncryptedFrame = await entry.session.sealFrame({
+        streamId,
+        kind,
+        plaintext,
+        ts: Math.trunc(this.now()),
+      });
+      const target =
+        deviceId ??
+        [...this.sessions.entries()].find(([, e]) => e === entry)?.[0] ??
+        "client";
+      this.sendRelayPayload(encodeOuterPayload(frame), target);
     });
-    const target =
-      deviceId ??
-      [...this.sessions.entries()].find(([, e]) => e === entry)?.[0] ??
-      "client";
-    this.sendRelayPayload(encodeOuterPayload(frame), target);
+    // Keep the chain moving even if one send fails (e.g. session disposed).
+    entry.sendChain = task.catch(() => undefined);
+    return task;
   }
 
   private clearKeepaliveTimeout(): void {
@@ -1201,7 +1208,7 @@ export class RelayBridge {
     } catch {
       /* noop */
     }
-    this.sessions.set(pending.deviceId, { session, sas });
+    this.sessions.set(pending.deviceId, { session, sas, sendChain: Promise.resolve() });
     this.lastSas = sas;
     this.failureGuard.reset(pending.deviceId);
     this.pendingHandshake = null;

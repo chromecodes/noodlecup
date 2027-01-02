@@ -5,7 +5,7 @@ import {
   buildSubagentForest, computeAccumulatedLimits, formatElapsedSince, formatRemainingPct,
   type SubagentThreadSummaryLike, type SubagentTreeNode,
 } from "@noodlecup/mobile-core";
-import { Badge, Button, Card, ConfirmDialog, EmptyState, IconButton, ListRow, QuotaRing, SectionLabel, SheetSelect, Skeleton, StackedQuotaBar, StatusDot } from "../components/ui/primitives.js";
+import { Badge, Button, Card, ConfirmDialog, ConnectionDot, EmptyState, IconButton, ListRow, QuotaRing, SectionLabel, SheetSelect, Skeleton, StackedQuotaBar, StatusDot, type BadgeTone } from "../components/ui/primitives.js";
 import { rpc, errorText } from "../lib/rpc.js";
 import { parseQuotaRefreshHours, quotaRefreshLabel, quotaRefreshOptions, type MobilePrefs } from "../lib/prefs.js";
 import { collectPriorityThreads, PRIORITY_REASON_BADGE } from "../lib/priority.js";
@@ -21,11 +21,12 @@ type AgentNode = SubagentTreeNode<SubagentThreadSummaryLike & { title: string }>
  * → Weekly Quota Ring → Stacked Weekly Remaining bar (one refresh) → Running
  * agents. No session windows, no per-profile list, no global reroute banner.
  */
-export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread, pendingApprovalThreadIds, pendingQuestionThreadIds, errorThreadIds, onRefreshPriority }: {
+export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread, pendingApprovalThreadIds, pendingQuestionThreadIds, errorThreadIds, onRefreshPriority, connectionDot }: {
   client: RelayClient; connected: boolean; prefs: MobilePrefs; onPrefs: (p: MobilePrefs) => void;
   onOpenThread: (id: string) => void;
   pendingApprovalThreadIds: ReadonlySet<string>; pendingQuestionThreadIds: ReadonlySet<string>;
   errorThreadIds: ReadonlySet<string>; onRefreshPriority: () => void;
+  connectionDot?: { tone: BadgeTone; pulse: boolean; label: string; onClick: () => void };
 }) {
   const [profiles, setProfiles] = useState<ProfileRecord[] | null>(null);
   const [threads, setThreads] = useState<ThreadRecord[] | null>(null);
@@ -134,12 +135,20 @@ export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread, 
   );
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <h2 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.01em" }}>Overview</h2>
+    <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0, overflowX: "hidden" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+        <h2 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.01em", flex: 1, minWidth: 0 }}>Overview</h2>
         <IconButton label="Refresh overview" onClick={() => void load()} disabled={loading}>
           <RefreshCw size={17} aria-hidden style={loading ? { opacity: 0.5 } : undefined} />
         </IconButton>
+        {connectionDot ? (
+          <ConnectionDot
+            tone={connectionDot.tone}
+            pulse={connectionDot.pulse}
+            label={connectionDot.label}
+            onClick={connectionDot.onClick}
+          />
+        ) : null}
       </div>
 
       {priorityItems.length > 0 ? (

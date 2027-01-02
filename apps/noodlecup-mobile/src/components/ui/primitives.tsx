@@ -87,7 +87,7 @@ export function StatusDot({ tone = "muted", pulse = false }: { tone?: BadgeTone;
 
 export function Card({ children, style }: { children: ReactNode; style?: React.CSSProperties }) {
   return (
-    <div style={{ background: "var(--card)", border: "1px solid var(--border-hairline)", borderRadius: 16, padding: 14, boxShadow: "var(--shadow-card)", ...style }}>
+    <div style={{ background: "var(--card)", border: "1px solid var(--border-hairline)", borderRadius: 16, padding: 14, boxShadow: "var(--shadow-card)", minWidth: 0, overflowX: "hidden", ...style }}>
       {children}
     </div>
   );
@@ -106,6 +106,7 @@ export function SectionLabel({ children, right }: { children: ReactNode; right?:
 const fieldStyle: React.CSSProperties = {
   width: "100%", background: "var(--surface-recessed)", color: "var(--foreground)",
   border: "1px solid var(--input)", borderRadius: 12, padding: "10px 12px",
+  outline: "none", boxShadow: "none",
   transition: "border-color var(--dur-press) ease-out",
 };
 
@@ -247,7 +248,7 @@ export function ExpandableSearchHeader({ title, search, onSearch, placeholder, a
  * (`.nc-view-in` entrance animation) can never become its containing block and
  * trap `position: fixed` — it stays rock-solid pinned above the frosted dock.
  */
-export function Fab({ label, onClick }: { label: string; onClick: () => void }) {
+export function Fab({ label, onClick, icon }: { label: string; onClick: () => void; icon?: ReactNode }) {
   const fab = (
     <button
       type="button"
@@ -261,7 +262,7 @@ export function Fab({ label, onClick }: { label: string; onClick: () => void }) 
         display: "inline-flex", alignItems: "center", justifyContent: "center", boxShadow: "var(--shadow-float)",
       }}
     >
-      <Plus size={20} aria-hidden />
+      {icon ?? <Plus size={20} aria-hidden />}
     </button>
   );
   if (typeof document === "undefined") return fab;
@@ -403,7 +404,7 @@ export function BottomSheet({ title, onClose, children, maxHeight = "86dvh", foo
         }}
       >
         <SheetHeader title={title} onClose={onClose} />
-        <div style={{ overflowY: "auto", padding: "14px 16px 18px" }}>{children}</div>
+        <div style={{ overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "14px 16px 18px" }}>{children}</div>
         {footer ? <div style={{ padding: "10px 16px calc(14px)", borderTop: "1px solid var(--border-hairline)" }}>{footer}</div> : null}
       </div>
     </div>

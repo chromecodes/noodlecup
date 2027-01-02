@@ -55,6 +55,7 @@ class FakeHost {
   readonly sentHandshakePayloads: string[] = [];
   hostPubB64: string | null = null;
   private pairCodeForHandshake: string | null;
+  private hostSendChain: Promise<void> = Promise.resolve();
 
   constructor(pairCode: string, room: string) {
     this.pairCode = pairCode;
@@ -137,13 +138,19 @@ class FakeHost {
       if (p.type === "revoke") { this.revoked = true; return; }
       if (p.type === "rpc-req") {
         const correlationId = String(p.correlationId);
-        const res = await this.session.sealFrame({ streamId: `rpc:${correlationId}`, kind: "rpc-res", plaintext: utf8ToBytes(JSON.stringify({ type: "rpc-res", correlationId, status: 200, body: { ok: true, path: p.path } })) });
-        sock.deliver(JSON.stringify({ type: "relay", room: this.room, from: "host", to: "client", frameSeq: 2, payload: encodeOuterPayload(res) }));
-        // Push one event so sinceSeq tracking is exercised.
-        if (String(p.path).startsWith("/api/threads")) {
-          const ev = await this.session.sealFrame({ streamId: "thread:t1", kind: "event", plaintext: utf8ToBytes(JSON.stringify({ type: "event", threadId: "t1", seq: 7, text: "hello" })) });
-          sock.deliver(JSON.stringify({ type: "relay", room: this.room, from: "host", to: "client", frameSeq: 3, payload: encodeOuterPayload(ev) }));
-        }
+        const path = String(p.path);
+        const sendTask = this.hostSendChain.then(async () => {
+          if (!this.session) return;
+          const res = await this.session.sealFrame({ streamId: `rpc:${correlationId}`, kind: "rpc-res", plaintext: utf8ToBytes(JSON.stringify({ type: "rpc-res", correlationId, status: 200, body: { ok: true, path } })) });
+          sock.deliver(JSON.stringify({ type: "relay", room: this.room, from: "host", to: "client", frameSeq: 2, payload: encodeOuterPayload(res) }));
+          // Push one event so sinceSeq tracking is exercised.
+          if (path.startsWith("/api/threads")) {
+            const ev = await this.session.sealFrame({ streamId: "thread:t1", kind: "event", plaintext: utf8ToBytes(JSON.stringify({ type: "event", threadId: "t1", seq: 7, text: "hello" })) });
+            sock.deliver(JSON.stringify({ type: "relay", room: this.room, from: "host", to: "client", frameSeq: 3, payload: encodeOuterPayload(ev) }));
+          }
+        });
+        this.hostSendChain = sendTask.catch(() => undefined);
+        await sendTask;
       }
     } catch { /* drop tampered frames */ }
   }
@@ -908,5 +915,79 @@ describe("RelayClient (mock WS host)", () => {
     expect(timers.find(4000)).toHaveLength(0);
     expect(timers.find(1200)).toHaveLength(0);
     expect(client.state).toBe("unpaired");
+  });
+
+  it("serializes concurrent sealPayload calls so E2EE seq arrives strictly ascending", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    const { client, sockets } = createTestClient(fixture.host);
+    await client.pair(pairingLinkFor(fixture, 0));
+    expect(client.state).toBe("connected");
+    const sock = sockets[0]!;
+    const hostSession = fixture.host.session!;
+    expect(hostSession).not.toBeNull();
+
+    // Capture every encrypted frame seq sent after handshake in wire order.
+    const wireSeqs: number[] = [];
+    const origSend = sock.send.bind(sock);
+    sock.send = (data: string) => {
+      try {
+        const outer = JSON.parse(data) as { type?: string; payload?: string };
+        if (outer.type === "relay" && typeof outer.payload === "string") {
+          const frame = decodeOuterPayload(outer.payload);
+          wireSeqs.push(frame.seq);
+        }
+      } catch { /* ignore cleartext */ }
+      origSend(data);
+    };
+
+    // Simulate ThreadDetailView send + subscribeThread + load() overlapping.
+    const p1 = client.request("POST", "/api/threads/t1/messages", { text: "a".repeat(4000) });
+    const p2 = client.subscribeThread("t1");
+    const p3 = client.request("GET", "/api/threads");
+    const p4 = client.request("GET", "/api/threads/t1/events?afterSeq=0&limit=200");
+
+    await Promise.all([p1, p2, p3, p4]);
+    expect(wireSeqs.length).toBe(4);
+    for (let i = 1; i < wireSeqs.length; i += 1) {
+      expect(wireSeqs[i]!).toBe(wireSeqs[i - 1]! + 1);
+    }
+
+    client.disconnect();
+  });
+
+  it("isolates throwing event listeners and keeps pairing on transient rate_limited/frame_too_large errors", async () => {
+    const fixture = await makePinnedHost({ epoch: 0 });
+    const { client, sockets } = createTestClient(fixture.host);
+    await client.pair(pairingLinkFor(fixture, 0));
+    expect(client.state).toBe("connected");
+    const sock = sockets[0]!;
+
+    client.onEvent(() => { throw new Error("boom in UI listener"); });
+
+    // Deliver a valid encrypted event — throwing listener must not fail the connection.
+    const hostSession = fixture.host.session!;
+    const frame = await hostSession.sealFrame({
+      streamId: "t1",
+      kind: "event",
+      plaintext: utf8ToBytes(JSON.stringify({ type: "thread_event", threadId: "t1", seq: 1 })),
+    });
+    sock.deliver(JSON.stringify({
+      type: "relay", room: fixture.room, from: "host", to: "client", frameSeq: 900,
+      payload: encodeOuterPayload(frame),
+    }));
+    await waitFor(() => true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(client.state).toBe("connected");
+    expect(client.paired).toBe(true);
+
+    // Transient outer-relay limits preserve pairing and stay connected.
+    sock.deliver(JSON.stringify({ type: "error", code: "rate_limited", message: "slow down" }));
+    sock.deliver(JSON.stringify({ type: "error", code: "frame_too_large", message: "too big" }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(client.state).toBe("connected");
+    expect(client.paired).toBe(true);
+    expect(client.lastError).toMatch(/too large/i);
+
+    client.disconnect();
   });
 });

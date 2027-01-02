@@ -82,7 +82,7 @@
   --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
-html, body, #root { height: 100%; }
+html, body, #root { height: 100%; width: 100%; overflow: hidden; margin: 0; }
 html { color-scheme: dark; }
 body {
   margin: 0;
@@ -92,7 +92,7 @@ body {
   -webkit-tap-highlight-color: transparent;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  overscroll-behavior-y: contain;
+  overscroll-behavior: none;
 }
 * { box-sizing: border-box; }
 
@@ -104,10 +104,15 @@ body {
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
 
 button, [role="switch"] { font-family: inherit; }
-button:focus-visible, [role="switch"]:focus-visible,
-input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
+button:focus-visible, [role="switch"]:focus-visible, [tabindex]:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
+}
+input:focus, input:focus-visible,
+textarea:focus, textarea:focus-visible,
+[contenteditable]:focus, [contenteditable]:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 /* --- utilities --------------------------------------------------------- */
@@ -155,7 +160,7 @@ input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
 
 /* Google Keep-style note grid: 2 columns, single column on very narrow screens */
 .nc-notes-grid { columns: 2; column-gap: 10px; }
-.nc-notes-grid > * { break-inside: avoid; margin: 0 0 10px; }
+.nc-notes-grid > * { break-inside: avoid; margin: 0 0 10px; min-width: 0; }
 @media (max-width: 359.98px) {
   .nc-notes-grid { columns: 1; }
 }
@@ -209,7 +214,7 @@ input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
 
 /* --- markdown (assistant blocks, permission text) ----------------------- */
 
-.nc-markdown { font-size: 15px; line-height: 1.55; word-break: break-word; }
+.nc-markdown { font-size: 15px; line-height: 1.55; word-break: break-word; overflow-wrap: anywhere; max-width: 100%; }
 .nc-markdown > :first-child { margin-top: 0; }
 .nc-markdown > :last-child { margin-bottom: 0; }
 .nc-markdown p { margin: 0 0 8px; }
@@ -219,7 +224,7 @@ input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
   margin: 14px 0 6px; line-height: 1.25; font-size: 16px; font-weight: 700;
 }
 .nc-markdown pre {
-  overflow-x: auto; background: var(--surface-recessed);
+  overflow-x: auto; max-width: 100%; background: var(--surface-recessed);
   border: 1px solid var(--border-hairline);
   padding: 10px 12px; border-radius: 10px; margin: 0 0 8px;
 }
@@ -229,7 +234,7 @@ input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
   background: var(--surface-recessed); padding: 1px 5px; border-radius: 5px;
 }
 .nc-markdown a { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
-.nc-markdown table { border-collapse: collapse; margin: 0 0 8px; font-size: 13px; display: block; overflow-x: auto; }
+.nc-markdown table { border-collapse: collapse; margin: 0 0 8px; font-size: 13px; display: block; overflow-x: auto; max-width: 100%; }
 .nc-markdown th, .nc-markdown td { border: 1px solid var(--border); padding: 5px 8px; text-align: left; }
 .nc-markdown th { background: var(--surface-recessed); }
 .nc-markdown blockquote {

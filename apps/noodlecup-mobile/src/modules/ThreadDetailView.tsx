@@ -120,10 +120,11 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onPrefs, 
     try {
       if (threadId === null) {
         if (!activeProfileId) throw new Error("No profile available — connect one on the host first.");
-        // Lazy create, then dispatch the very first message to the new thread.
+        // Lazy create, send the first message, and only then transition to the
+        // live thread so subscribeThread/load() never race ahead of POST /messages.
         const created = await rpc<ThreadRecord>(client, "POST", "/api/threads", { profileId: activeProfileId });
-        onThreadCreated?.(created.id);
         await rpc(client, "POST", `/api/threads/${encodeURIComponent(created.id)}/messages`, { text });
+        onThreadCreated?.(created.id);
       } else {
         await rpc(client, "POST", `/api/threads/${encodeURIComponent(threadId)}/messages`, { text });
         await load();
@@ -271,7 +272,7 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onPrefs, 
   const sendDisabled = !draft.trim() || sending || (draftMode && !activeProfileId);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "hidden" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 6, paddingBottom: 10 }}>
         <IconButton label="Back" onClick={onBack}><ArrowLeft size={19} aria-hidden /></IconButton>
         {draftMode ? (
@@ -331,8 +332,8 @@ export function ThreadDetailView({ client, connected, threadId, prefs, onPrefs, 
           ) : null}
         </div>
       ) : (
-        <div style={{ position: "relative", flex: 1, minHeight: 200, display: "flex", flexDirection: "column" }}>
-          <div ref={scrollRef} onScroll={onScroll} style={{ flex: 1, overflowY: "auto", paddingTop: 2 }}>
+        <div style={{ position: "relative", flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+          <div ref={scrollRef} onScroll={onScroll} style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", paddingTop: 2 }}>
             {parsed.length === 0 ? <EmptyState title="No messages yet" body="Send the first message below." /> : parsed.map(renderEvent)}
             <div ref={bottomRef} />
           </div>

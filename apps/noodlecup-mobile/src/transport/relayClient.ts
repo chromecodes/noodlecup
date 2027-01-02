@@ -116,6 +116,7 @@ const RELAY_ERROR_MESSAGES: Record<string, string> = {
   handshake_rejected:
     "Handshake rejected by host — scan a fresh pairing QR and try again.",
   rate_limited: "Too many pairing attempts — wait a moment and try again.",
+  frame_too_large: "Message was too large for the relay — try sending a shorter message.",
   pairing_locked:
     "Pairing temporarily locked after repeated failures — wait and try again.",
 };
@@ -209,6 +210,9 @@ export class RelayClient {
   private readonly statusListeners = new Set<(s: RelayConnectionState) => void>();
   private readonly eventListeners = new Set<(e: RelayEvent) => void>();
   private readonly threadSeq = new Map<string, number>();
+  private rpcSeq = 0;
+  /** Serializes sealFrame + wire send so concurrent RPCs/syncs never reorder seq. */
+  private sendChain: Promise<void> = Promise.resolve();
   readonly outboundQueue = new OutboundQueue();
   private readonly coalescer: StreamCoalescer;
   private pingInFlight: { startedAt: number; resolve: (ms: number | null) => void } | null = null;
@@ -276,7 +280,13 @@ export class RelayClient {
       const prev = this.threadSeq.get(e.threadId) ?? 0;
       if (e.seq > prev) this.threadSeq.set(e.threadId, e.seq);
     }
-    for (const cb of this.eventListeners) cb(e);
+    for (const cb of this.eventListeners) {
+      try {
+        cb(e);
+      } catch {
+        // Isolate listener errors so a UI bug never tears down the E2EE socket.
+      }
+    }
   }
 
   // ---- timers / socket / pending-call cleanup --------------------------------
@@ -390,6 +400,7 @@ export class RelayClient {
   private clearSessionAndHandshake(reason: string): void {
     this.session?.dispose();
     this.session = null;
+    this.sendChain = Promise.resolve();
     this.handshake = null;
     this.handshakeInitInFlight = false;
     this.handshakeRespInFlight = false;
@@ -681,7 +692,17 @@ export class RelayClient {
         if (ws !== this.ws) return;
         const code = String(msg.code ?? "");
         if (/revok/i.test(code)) this.markRevoked();
-        else this.failConnection(relayErrorMessage(code));
+        else if (code === "peer_offline") {
+          this.hostPresent = false;
+          this.clearSessionAndHandshake("host offline");
+          if (this.state !== "host_offline" && !isTerminalState(this.state)) {
+            this.setState("host_offline");
+          }
+          this.scheduleKeepalivePing();
+        } else if (code === "rate_limited" || code === "frame_too_large") {
+          // Transient outer-relay limit: record error without wiping pairing.
+          this.lastError = relayErrorMessage(code);
+        } else this.failConnection(relayErrorMessage(code));
         return;
       }
       case "pong": {
@@ -998,19 +1019,27 @@ export class RelayClient {
     this.setState("unpaired");
   }
 
-  private async sealPayload(kind: "rpc-req" | "event" | "ping" | "pong" | "bye", payload: unknown, streamId = "client"): Promise<void> {
+  private sealPayload(kind: "rpc-req" | "event" | "ping" | "pong" | "bye", payload: unknown, streamId = "client"): Promise<void> {
     const session = this.session;
     const ws = this.ws;
-    if (!session || !ws) throw new Error("not connected (no E2EE session)");
-    const frame = await session.sealFrame({ streamId, kind, plaintext: utf8ToBytes(JSON.stringify(payload)) });
-    if (this.session !== session || this.ws !== ws) throw new Error("connection changed before send");
-    this.sendRelayPayload(encodeOuterPayload(frame));
+    if (!session || !ws) return Promise.reject(new Error("not connected (no E2EE session)"));
+    const plaintext = utf8ToBytes(JSON.stringify(payload));
+    const task = this.sendChain.then(async () => {
+      if (this.session !== session || this.ws !== ws) throw new Error("connection changed before send");
+      const frame = await session.sealFrame({ streamId, kind, plaintext });
+      if (this.session !== session || this.ws !== ws) throw new Error("connection changed before send");
+      this.sendRelayPayload(encodeOuterPayload(frame));
+    });
+    // Keep the chain alive even if one queued send rejects.
+    this.sendChain = task.catch(() => undefined);
+    return task;
   }
 
   /** Multiplexed RPC over the tunnel: request(method, path, body). */
   async request(method: string, path: string, body?: unknown): Promise<RelayRpcResponse> {
     if (!this.session) throw new Error("not connected (no E2EE session)");
-    const correlationId = `rpc-${Date.now().toString(36)}-${Math.floor(this.random() * 1e9).toString(36)}`;
+    this.rpcSeq += 1;
+    const correlationId = `rpc-${this.rpcSeq.toString(36)}-${Date.now().toString(36)}-${Math.floor(this.random() * 1e9).toString(36)}`;
     const result = new Promise<RelayRpcResponse>((resolve, reject) => {
       const timer = this.setTimer(() => { this.pendingRpc.delete(correlationId); reject(new Error(`RPC timeout: ${method} ${path}`)); }, this.requestTimeoutMs);
       this.pendingRpc.set(correlationId, { resolve, reject, timer });

@@ -1001,3 +1001,69 @@ describe("relay bridge keepalive watchdog", () => {
     }
   });
 });
+
+describe("RelayBridge send serialization", () => {
+  it("serializes concurrent sealAndSend calls so outbound seq is strictly ascending", async () => {
+    const db = openDb(":memory:");
+    const secretStore = memorySecretStore();
+    const fastify = Fastify();
+    fastify.post("/api/threads/:id/messages", async () => ({ ok: true }));
+    fastify.get("/api/threads", async () => []);
+    await fastify.ready();
+
+    const relay = new FakeRelay();
+    const bridge = new RelayBridge({
+      db,
+      secretStore,
+      app: fastify as unknown as RelayInjectApp,
+      threadEvents: { listAfterSeq: () => [], maxSeq: () => 0 },
+      createTransport: () => relay.bridgeSide,
+    });
+
+    try {
+      await bridge.patchConfig({ enabled: true, relayUrl: "ws://127.0.0.1:4319/relay" });
+      await bridge.start();
+      relay.bridgeSide.emitOpen();
+      const pairing = await bridge.createPairing("Nord");
+      const link = parsePairingLink(pairing.link);
+      const phone = new FakePhone(relay, {
+        pinnedHostPubB64: link.hostPub,
+        pairCode: link.pairCode,
+      });
+      await phone.connect(link.room, link.epoch);
+      await vi.waitFor(() => expect(bridge.getStatus().activeSessionCount).toBe(1));
+
+      const bridgeSendSeqs: number[] = [];
+      const origRoute = relay.route.bind(relay);
+      relay.route = (from, data) => {
+        if (from === relay.bridgeSide) {
+          try {
+            const outer = JSON.parse(data) as { type?: string; payload?: string };
+            if (outer.type === "relay" && typeof outer.payload === "string") {
+              const frame = decodeOuterPayload(outer.payload);
+              bridgeSendSeqs.push(frame.seq);
+            }
+          } catch { /* ignore cleartext */ }
+        }
+        origRoute(from, data);
+      };
+
+      // Fire overlapping RPC + live thread events from the host side.
+      const rpc1 = phone.rpc("POST", "/api/threads/t1/messages", { text: "x".repeat(3000) });
+      bridge.publishThreadEvent({ threadId: "t1", type: "assistant_delta", seq: 1, text: "hi" });
+      bridge.publishThreadEvent({ threadId: "t1", type: "assistant_delta", seq: 2, text: "there" });
+      const r1 = await rpc1;
+      const r2 = await phone.rpc("GET", "/api/threads");
+
+      expect(r1.status).toBe(200);
+      expect(r2.status).toBe(200);
+      await vi.waitFor(() => expect(bridgeSendSeqs.length).toBeGreaterThanOrEqual(2));
+      for (let i = 1; i < bridgeSendSeqs.length; i += 1) {
+        expect(bridgeSendSeqs[i]!).toBeGreaterThan(bridgeSendSeqs[i - 1]!);
+      }
+    } finally {
+      bridge.stop();
+      await fastify.close();
+    }
+  });
+});

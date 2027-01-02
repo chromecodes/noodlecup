@@ -3,7 +3,7 @@ import { Activity, Copy, Gauge, MessagesSquare, NotebookPen, Radio, Settings, Wi
 import type { ThreadRecord } from "@noodlecup/domain";
 import { RelayClient, type RelayConnectionState } from "./transport/relayClient.js";
 import { PairScreen } from "./components/PairScreen.js";
-import { Badge, BottomSheet, Button, ConnectionDot, IconButton, ListRow, StatusDot, type BadgeTone } from "./components/ui/primitives.js";
+import { Badge, BottomSheet, Button, IconButton, ListRow, StatusDot, type BadgeTone } from "./components/ui/primitives.js";
 import { OverviewView } from "./modules/OverviewView.js";
 import { ThreadsView } from "./modules/ThreadsView.js";
 import { ThreadDetailView } from "./modules/ThreadDetailView.js";
@@ -122,33 +122,10 @@ export function App() {
     );
   }
 
-  return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100dvh", fontSize, background: "var(--canvas)" }}>
-      <header
-        style={{
-          display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
-          padding: "calc(12px + env(safe-area-inset-top)) 16px 10px",
-          borderBottom: "1px solid var(--border-hairline)",
-        }}
-      >
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontWeight: 700, fontSize: 17, letterSpacing: "-0.01em" }}>Noodlecup Mobile</div>
-          <div className="tnum" style={{ fontSize: 12, color: "var(--subtle-foreground)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-            {relayHostLabel(client.relayUrl)}
-          </div>
-        </div>
-        {/* Wireframe v3 #1: the live status dot (and its details sheet) belongs to the
-            Overview header only — Threads/Notes/Settings and open chats stay clean. */}
-        {tab === "overview" && openThreadId === null && !newChat ? (
-          <ConnectionDot
-            tone={stateTone(state)}
-            pulse={statePulse(state)}
-            label={`Connection: ${STATE_LABEL[state]} — open details`}
-            onClick={() => setConnOpen(true)}
-          />
-        ) : null}
-      </header>
+  const inThread = openThreadId !== null || newChat;
 
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100dvh", overflow: "hidden", fontSize, background: "var(--canvas)" }}>
       {connOpen ? (
         <BottomSheet title="Connection details" onClose={() => setConnOpen(false)}>
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -203,12 +180,36 @@ export function App() {
         </BottomSheet>
       ) : null}
 
-      {/* Wireframe v3 #2/#6: no global reroute banner — Priority renders inline on
-          Overview only; Threads/Notes/Settings stay clean. */}
-      <main style={{ flex: 1, overflowY: "auto", padding: 16, paddingBottom: prefs.density === "compact" ? 8 : 16 }}>
+      {/* Wireframe v4 #1/#5/#7: no global header; <main> is the single scroll
+          container for list views (bottom padding clears the fixed FAB), while
+          ThreadDetailView owns its own pinned-header/composer scroll column. */}
+      <main
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: inThread ? "hidden" : "auto",
+          overflowX: "hidden",
+          overscrollBehavior: "contain",
+          WebkitOverflowScrolling: "touch",
+          padding: inThread
+            ? "calc(8px + env(safe-area-inset-top)) 16px 0"
+            : "calc(12px + env(safe-area-inset-top)) 16px",
+          paddingBottom: inThread
+            ? 0
+            : tab === "threads" || tab === "notes"
+              ? 88
+              : prefs.density === "compact"
+                ? 16
+                : 24,
+        }}
+      >
         {/* While a draft-chat session is open the key stays "__new__" through the
             null → id transition, so the first send never remounts mid-flight. */}
-        <div key={newChat ? "__new__" : (openThreadId ?? tab)} className="nc-view-in" style={{ height: "100%" }}>
+        <div
+          key={newChat ? "__new__" : (openThreadId ?? tab)}
+          className="nc-view-in"
+          style={{ height: inThread ? "100%" : undefined, minHeight: 0, minWidth: 0 }}
+        >
           {openThreadId !== null || newChat ? (
             <ThreadDetailView
               client={client} connected={connected}
@@ -225,6 +226,12 @@ export function App() {
               errorThreadIds={errorThreadIds}
               onOpenThread={(id) => setOpenThreadId(id)}
               onRefreshPriority={refreshPriorityThreads}
+              connectionDot={{
+                tone: stateTone(state),
+                pulse: statePulse(state),
+                label: `Connection: ${STATE_LABEL[state]} — open details`,
+                onClick: () => setConnOpen(true),
+              }}
             />
           ) : tab === "threads" ? (
             <ThreadsView

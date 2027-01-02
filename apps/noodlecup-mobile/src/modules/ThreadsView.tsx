@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronRight, WifiOff } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, SquarePen, WifiOff } from "lucide-react";
 import type { ProfileRecord, ProjectRecord, ThreadRecord } from "@noodlecup/domain";
 import {
   filterThreads, formatElapsedSince, groupThreadsForMobileInbox, isThreadUnread, threadStatusTone,
 } from "@noodlecup/mobile-core";
-import { Badge, Button, Card, EmptyState, ExpandableSearchHeader, Fab, SectionLabel, SegmentedControl, SheetSelect, Skeleton, StatusDot } from "../components/ui/primitives.js";
+import { Badge, BottomSheet, Button, Card, EmptyState, ExpandableSearchHeader, Fab, ListRow, SectionLabel, Skeleton, StatusDot } from "../components/ui/primitives.js";
 import { rpc, errorText } from "../lib/rpc.js";
 import type { RelayClient } from "../transport/relayClient.js";
 import type { ThreadFilter } from "@noodlecup/mobile-core";
@@ -31,6 +31,7 @@ export function ThreadsView({ client, connected, pendingApprovalThreadIds, onOpe
   const [filter, setFilter] = useState<ThreadFilter>("working");
   const [search, setSearch] = useState("");
   const [projectFilterId, setProjectFilterId] = useState<string | null>(null);
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const [now] = useState(() => Date.now());
 
   const load = useCallback(async () => {
@@ -125,22 +126,66 @@ export function ThreadsView({ client, connected, pendingApprovalThreadIds, onOpe
     ) : null
   );
 
+  const selectedProject = projectFilterId ? projects.find((p) => p.id === projectFilterId) ?? null : null;
+  const plainTabStyle = (active: boolean): React.CSSProperties => ({
+    background: "none",
+    border: "none",
+    borderBottom: active ? "2px solid var(--primary)" : "2px solid transparent",
+    padding: "6px 2px 5px",
+    fontSize: 15,
+    fontWeight: active ? 700 : 500,
+    color: active ? "var(--foreground)" : "var(--muted-foreground)",
+    cursor: "pointer",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 4,
+    minHeight: 36,
+    maxWidth: "46%",
+    minWidth: 0,
+  });
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-      {/* Decision 2+6: expanding search icon, no "+ New" in the header — the FAB is the only create entry */}
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0, overflowX: "hidden" }}>
+      {/* Expanding search icon, no "+ New" in the header — the FAB is the only create entry */}
       <ExpandableSearchHeader title="Threads" search={search} onSearch={setSearch} placeholder="Search threads…" ariaLabel="Search threads" />
 
-      <SegmentedControl
-        ariaLabel="Thread filter" value={filter} onChange={setFilter}
-        options={[{ value: "working", label: "Working" }, { value: "all", label: "General" }, { value: "project", label: "Project" }]}
-      />
-      {filter === "project" ? (
-        <SheetSelect label="Project" value={projectFilterId} placeholder="Select project…" options={projects.map((p) => ({ value: p.id, label: p.name }))} onChange={setProjectFilterId} />
-      ) : null}
+      {/* Wireframe v4 #2: plain-text filter words with Project picker in the middle (no boxes/pills). */}
+      <nav aria-label="Thread filter" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 12, padding: "2px 0", minWidth: 0 }}>
+        <button
+          type="button"
+          aria-pressed={filter === "working"}
+          onClick={() => setFilter("working")}
+          style={plainTabStyle(filter === "working")}
+        >
+          Working
+        </button>
+        <span aria-hidden style={{ color: "var(--subtle-foreground)", fontSize: 13 }}>·</span>
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          aria-pressed={filter === "project"}
+          onClick={() => { setFilter("project"); setProjectPickerOpen(true); }}
+          style={plainTabStyle(filter === "project")}
+        >
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {selectedProject ? selectedProject.name : "Project"}
+          </span>
+          <ChevronDown size={14} aria-hidden style={{ flexShrink: 0, color: filter === "project" ? "var(--primary)" : "var(--subtle-foreground)" }} />
+        </button>
+        <span aria-hidden style={{ color: "var(--subtle-foreground)", fontSize: 13 }}>·</span>
+        <button
+          type="button"
+          aria-pressed={filter === "all"}
+          onClick={() => setFilter("all")}
+          style={plainTabStyle(filter === "all")}
+        >
+          General
+        </button>
+      </nav>
       {error ? <p role="alert" style={{ color: "var(--destructive-text)", fontSize: 14, margin: 0 }}>{error}</p> : null}
 
       {visible.length === 0 ? (
-        <Card><EmptyState title="No threads" body="Nothing matches this filter yet." action={<Button variant="primary" onClick={onNewChat}>Start a chat</Button>} /></Card>
+        <Card><EmptyState title="No threads" body="Nothing matches this filter yet. Tap the compose button to start a chat." /></Card>
       ) : (
         <>
           {section("Needs approval", groups.needsApproval, "warning")}
@@ -151,8 +196,31 @@ export function ThreadsView({ client, connected, pendingApprovalThreadIds, onOpe
         </>
       )}
 
-      {/* Decision 6 + Wireframe v3 #7/#9: single bottom-right FAB — opens the ChatGPT-style draft chat */}
-      <Fab label="New chat" onClick={onNewChat} />
+      {projectPickerOpen ? (
+        <BottomSheet title="Project" onClose={() => setProjectPickerOpen(false)}>
+          <div>
+            <ListRow
+              borderTop={false}
+              title={<span style={projectFilterId === null ? { color: "var(--primary)" } : undefined}>All projects</span>}
+              onClick={() => { setProjectFilterId(null); setFilter("project"); setProjectPickerOpen(false); }}
+              trailing={projectFilterId === null ? <Check size={18} aria-hidden style={{ color: "var(--primary)" }} /> : null}
+            />
+            {projects.length === 0 ? (
+              <EmptyState title="No projects" body="No projects were returned by the host." />
+            ) : projects.map((p) => (
+              <ListRow
+                key={p.id}
+                title={<span style={p.id === projectFilterId ? { color: "var(--primary)" } : undefined}>{p.name}</span>}
+                onClick={() => { setProjectFilterId(p.id); setFilter("project"); setProjectPickerOpen(false); }}
+                trailing={p.id === projectFilterId ? <Check size={18} aria-hidden style={{ color: "var(--primary)" }} /> : null}
+              />
+            ))}
+          </div>
+        </BottomSheet>
+      ) : null}
+
+      {/* Wireframe v4 #4: single bottom-right compose FAB with monochrome pen icon */}
+      <Fab label="New chat" onClick={onNewChat} icon={<SquarePen size={19} aria-hidden />} />
     </div>
   );
 }
