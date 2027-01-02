@@ -5,6 +5,7 @@ import {
   Bot,
   Clock,
   Cpu,
+  Network,
   Play,
   Radio,
   RefreshCw,
@@ -28,6 +29,7 @@ import {
   type OverviewTabId,
   type WorkspaceOverviewSnapshot,
 } from "../lib/workspaceOverview.js";
+import { ListeningPortsList } from "./ListeningPortsList.js";
 import { StatusDot } from "./StatusDot.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 
@@ -41,6 +43,7 @@ interface SectionErrors {
   subagents?: string;
   threadStats?: string;
   relay?: string;
+  ports?: string;
 }
 
 function errorMessage(err: unknown): string {
@@ -77,6 +80,7 @@ export function WorkspaceOverviewPopover({
   loadedTurnCount,
   loadedMessageCount,
   onOpenThread,
+  onOpenUrl,
 }: {
   threadId: string | null;
   isRunning: boolean;
@@ -84,6 +88,8 @@ export function WorkspaceOverviewPopover({
   loadedTurnCount?: number | null;
   loadedMessageCount?: number | null;
   onOpenThread?: (threadId: string) => void;
+  /** Opens a listening port's http URL (e.g. in the right-panel Browser tab). */
+  onOpenUrl?: (url: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<OverviewTabId>("overview");
@@ -110,14 +116,16 @@ export function WorkspaceOverviewPopover({
     const seq = ++fetchSeqRef.current;
     if (showSpinner) setLoading(true);
 
-    const [servicesRes, processesRes, schedulesRes, subagentsRes, statsRes, relayRes] = await Promise.allSettled([
-      api.listServices(),
-      api.listProcesses(),
-      api.listSchedules(),
-      threadId ? api.threadSubagents(threadId) : Promise.resolve(null),
-      threadId ? api.threadStats(threadId) : Promise.resolve(null),
-      api.relayStatus(),
-    ]);
+    const [servicesRes, processesRes, schedulesRes, subagentsRes, statsRes, relayRes, portsRes] =
+      await Promise.allSettled([
+        api.listServices(),
+        api.listProcesses(),
+        api.listSchedules(),
+        threadId ? api.threadSubagents(threadId) : Promise.resolve(null),
+        threadId ? api.threadStats(threadId) : Promise.resolve(null),
+        api.relayStatus(),
+        api.listPorts(),
+      ]);
 
     if (seq !== fetchSeqRef.current) return;
 
@@ -168,6 +176,13 @@ export function WorkspaceOverviewPopover({
       nextErrors.relay = errorMessage(relayRes.reason);
     }
 
+    let nextPorts: WorkspaceOverviewSnapshot["ports"] = null;
+    if (portsRes.status === "fulfilled") {
+      nextPorts = portsRes.value.ok ? portsRes.value.data.ports : null;
+    } else {
+      nextErrors.ports = errorMessage(portsRes.reason);
+    }
+
     setSnapshot((prev) => ({
       services: servicesRes.status === "fulfilled" ? nextServices : prev.services,
       processes: processesRes.status === "fulfilled" ? nextProcesses : prev.processes,
@@ -175,6 +190,7 @@ export function WorkspaceOverviewPopover({
       subagents: !threadId ? null : subagentsRes.status === "fulfilled" ? nextSubagents : prev.subagents,
       threadStats: !threadId ? null : statsRes.status === "fulfilled" ? nextStats : prev.threadStats,
       relay: relayRes.status === "fulfilled" ? nextRelay : prev.relay,
+      ports: portsRes.status === "fulfilled" ? nextPorts : prev.ports,
     }));
     setErrors(nextErrors);
     setLastUpdatedAt(Date.now());
@@ -253,6 +269,11 @@ export function WorkspaceOverviewPopover({
       }
     },
     [fetchSnapshot],
+  );
+
+  const handleKillPort = useCallback(
+    (port: number) => runAction(`port:${port}`, () => api.killPort(port)),
+    [runAction],
   );
 
   const handleKillClick = useCallback(
@@ -566,6 +587,27 @@ export function WorkspaceOverviewPopover({
                 )}
               </div>
 
+              {/* Listening ports row (click → Services tab) */}
+              <button
+                type="button"
+                onClick={() => setTab("services")}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-2.5 py-2 text-left text-[11px] transition outline-none hover:border-[var(--border)] hover:bg-[var(--state-hover)] focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                title="View listening ports in the Services tab"
+              >
+                <div className="flex min-w-0 items-center gap-1.5 text-[var(--muted-foreground)]">
+                  <Network className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Ports</span>
+                </div>
+                {errors.ports ? (
+                  <span className="text-[var(--destructive-text)]">Unavailable</span>
+                ) : (
+                  <span className="shrink-0 font-mono tabular-nums text-[var(--foreground)]">
+                    {summary.portsCount !== null ? summary.portsCount : "—"}
+                    <span className="ml-1 text-[10.5px] text-[var(--subtle-foreground)]">listening</span>
+                  </span>
+                )}
+              </button>
+
               {/* Relay status row */}
               <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-raised)] px-2.5 py-2 text-[11px]">
                 <div className="flex min-w-0 items-center gap-1.5 text-[var(--muted-foreground)]">
@@ -746,6 +788,21 @@ export function WorkspaceOverviewPopover({
                     })}
                   </div>
                 )}
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-medium uppercase tracking-wide text-[var(--subtle-foreground)]">
+                  <span>Listening Ports</span>
+                  <span className="font-mono tabular-nums">{summary.portsCount ?? "—"}</span>
+                </div>
+                <ListeningPortsList
+                  compact
+                  ports={snapshot.ports}
+                  loading={loading}
+                  error={errors.ports ?? null}
+                  onKillPort={handleKillPort}
+                  {...(onOpenUrl ? { onOpenUrl } : {})}
+                />
               </div>
             </div>
           ) : null}

@@ -4410,6 +4410,26 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     }
   });
 
+  // ---- Listening ports discovery (listening-ports blueprint §2.2): read-only ----
+  app.get("/api/ports", async () => {
+    const ports = await portKiller.listListeningPorts();
+    // Enrich with managed-service identity by pid first, then declared port
+    // (running services only — honest matching, no port/pid guesswork).
+    const byPid = new Map<number, { id: string; name: string }>();
+    const byPort = new Map<number, { id: string; name: string }>();
+    for (const svc of serviceManager.list()) {
+      if (svc.status !== "running") continue;
+      if (svc.pid !== null) byPid.set(svc.pid, { id: svc.id, name: svc.name });
+      if (svc.port !== null && !byPort.has(svc.port)) byPort.set(svc.port, { id: svc.id, name: svc.name });
+    }
+    return {
+      ports: ports.map((p) => {
+        const match = (p.pid !== null ? byPid.get(p.pid) : undefined) ?? byPort.get(p.port);
+        return { ...p, serviceId: match?.id ?? null, serviceName: match?.name ?? null };
+      }),
+    };
+  });
+
   // ---- Phase T9 D3: API Request Collections (Postman-lite) ----
   app.get("/api/api-collections", async (req) => {
     const q = req.query as { projectId?: string };

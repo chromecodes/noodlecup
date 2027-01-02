@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Activity, Eye, Loader2, RefreshCw, SquareTerminal, Trash2 } from "lucide-react";
 import { api } from "../../api.js";
+import type { ListeningPortRecord } from "../../api.js";
 import type { ProcessListResult, ProcessRecord } from "../../lib/phaseT9Types.js";
 import {
   formatCpuPct,
@@ -14,6 +15,7 @@ import { Button } from "../ui/button.js";
 import { Card } from "../ui/card.js";
 import { Dialog, DialogContent, DialogDescription } from "../ui/dialog.js";
 import { CopyButton } from "../CopyButton.js";
+import { ListeningPortsList } from "../ListeningPortsList.js";
 import { SettingsEmptyState, SettingsGroup } from "./SettingsPrimitives.js";
 
 /**
@@ -26,8 +28,10 @@ import { SettingsEmptyState, SettingsGroup } from "./SettingsPrimitives.js";
  */
 export function ProcessesCard() {
   const [payload, setPayload] = useState<ProcessListResult | null>(null);
+  const [ports, setPorts] = useState<readonly ListeningPortRecord[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [portsError, setPortsError] = useState<string | null>(null);
   const [outputView, setOutputView] = useState<{ process: ProcessRecord; lines: string[] | null; loading: boolean; error: string | null } | null>(null);
   const [killTarget, setKillTarget] = useState<ProcessRecord | null>(null);
   const [killing, setKilling] = useState(false);
@@ -35,16 +39,35 @@ export function ProcessesCard() {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    try {
-      const res = await api.listProcesses();
-      setPayload(res.ok ? res.data : null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+    const [processesRes, portsRes] = await Promise.allSettled([api.listProcesses(), api.listPorts()]);
+    if (processesRes.status === "fulfilled") {
+      setPayload(processesRes.value.ok ? processesRes.value.data : null);
+    } else {
+      setError(processesRes.reason instanceof Error ? processesRes.reason.message : String(processesRes.reason));
       setPayload(null);
-    } finally {
-      setLoading(false);
     }
+    if (portsRes.status === "fulfilled") {
+      setPorts(portsRes.value.ok ? portsRes.value.data.ports : null);
+      setPortsError(null);
+    } else {
+      setPortsError(portsRes.reason instanceof Error ? portsRes.reason.message : String(portsRes.reason));
+      setPorts(null);
+    }
+    setLoading(false);
   }, []);
+
+  const handleKillPort = useCallback(
+    async (port: number) => {
+      setPortsError(null);
+      try {
+        await api.killPort(port);
+      } catch (e) {
+        setPortsError(e instanceof Error ? e.message : String(e));
+      }
+      await load();
+    },
+    [load],
+  );
 
   useEffect(() => {
     void load();
@@ -205,6 +228,17 @@ export function ProcessesCard() {
           </table>
         </Card>
       )}
+
+      {/* Listening ports (shared component, listening-ports blueprint §3.3) */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between text-[10.5px] font-medium uppercase tracking-wide text-[var(--subtle-foreground)]">
+          <span>Listening Ports</span>
+          <span className="font-mono tabular-nums">
+            {ports !== null ? new Set(ports.map((p) => p.port)).size : "—"}
+          </span>
+        </div>
+        <ListeningPortsList ports={ports} loading={loading} error={portsError} onKillPort={handleKillPort} />
+      </div>
 
       {/* View Output drawer */}
       <Dialog open={outputView !== null} onOpenChange={(open) => { if (!open) setOutputView(null); }}>

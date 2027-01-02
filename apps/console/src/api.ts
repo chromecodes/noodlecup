@@ -529,6 +529,23 @@ export interface TtsSynthesizeRequest {
   signal?: AbortSignal;
 }
 
+/** One live listening TCP port (mirrors server `ListeningPortRecord`; listening-ports blueprint). */
+export interface ListeningPortRecord {
+  port: number;
+  bind: string;
+  protocol: "tcp" | "tcp6";
+  pid: number | null;
+  processName: string | null;
+  isSelf: boolean;
+  serviceId: string | null;
+  serviceName: string | null;
+  url: string | null;
+}
+
+export interface ListeningPortsResult {
+  ports: ListeningPortRecord[];
+}
+
 export const api = {
   // ---- Local Kokoro TTS daemon proxy (docs/local-kokoro-tts-blueprint.md) ----
   ttsStatus: () => req<TtsEngineStatus>("GET", "/api/tts/status"),
@@ -1338,6 +1355,8 @@ export const api = {
   /** Explicit loopback port kill (server validates PID ownership + audits). */
   killPort: (port: number) =>
     req<{ ok: true }>("POST", "/api/services/kill-port", { port, confirm: true }),
+  /** Read-only live listening TCP ports with owning process + matched service. */
+  listPorts: () => optionalReq<ListeningPortsResult>("GET", "/api/ports"),
 
   // ---- Developers D4: Docker Compose & Kubernetes (read-mostly) ----
   listDockerCompose: () =>

@@ -1,5 +1,5 @@
 import type { ThreadStats } from "@noodlecup/domain";
-import type { RelayStatusView } from "../api.js";
+import type { ListeningPortRecord, RelayStatusView } from "../api.js";
 import type { ScheduledTaskRecord, ServiceInstanceRecord } from "./connectionsTypes.js";
 import type { ProcessListResult } from "./phaseT9Types.js";
 import { countSubagentsByStatus, type SubagentSummary } from "./subagents.js";
@@ -15,6 +15,8 @@ export interface WorkspaceOverviewSnapshot {
   subagents: readonly SubagentSummary[] | null;
   threadStats: ThreadStats | null;
   relay: RelayStatusView | null;
+  /** Live listening TCP ports; `null` when the endpoint is unavailable. */
+  ports: readonly ListeningPortRecord[] | null;
 }
 
 /** Honest summary counts derived from `WorkspaceOverviewSnapshot` (`null` = unavailable). */
@@ -30,6 +32,8 @@ export interface WorkspaceOverviewSummary {
   subagentsRunning: number | null;
   subagentsErrored: number | null;
   subagentsTotal: number | null;
+  /** Unique listening port numbers (IPv4+IPv6 dual-bind of one port counts as 1); `null` when unavailable. */
+  portsCount: number | null;
   activeBadgeCount: number;
   errorCount: number;
   hasError: boolean;
@@ -42,6 +46,7 @@ export const EMPTY_WORKSPACE_OVERVIEW_SNAPSHOT: WorkspaceOverviewSnapshot = {
   subagents: null,
   threadStats: null,
   relay: null,
+  ports: null,
 };
 
 function finiteNonNegative(value: number | null | undefined): value is number {
@@ -115,6 +120,12 @@ export function summarizeWorkspaceOverview(
     subagentsErrored = counts.error;
   }
 
+  // Unique port numbers so an IPv4+IPv6 dual-bind of the same port counts once.
+  let portsCount: number | null = null;
+  if (snapshot.ports !== null) {
+    portsCount = new Set(snapshot.ports.map((p) => p.port)).size;
+  }
+
   const relayErrored = snapshot.relay?.state === "error" ? 1 : 0;
   const activeBadgeCount = (servicesRunning ?? 0) + (subagentsRunning ?? 0);
   const errorCount = (servicesErrored ?? 0) + (tasksErrored ?? 0) + (subagentsErrored ?? 0) + relayErrored;
@@ -131,6 +142,7 @@ export function summarizeWorkspaceOverview(
     subagentsRunning,
     subagentsErrored,
     subagentsTotal,
+    portsCount,
     activeBadgeCount,
     errorCount,
     hasError: errorCount > 0,

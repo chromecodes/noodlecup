@@ -2812,6 +2812,25 @@ exit 1
     });
   });
 
+  it("GET /api/ports returns an honest listening-ports list", async () => {
+    await withBackend(async ({ j }) => {
+      const res = await j("GET", "/api/ports");
+      expect(res.status).toBe(200);
+      expect(Array.isArray(res.json.ports)).toBe(true);
+      for (const p of res.json.ports) {
+        expect(Number.isInteger(p.port)).toBe(true);
+        expect(typeof p.bind).toBe("string");
+        expect(["tcp", "tcp6"]).toContain(p.protocol);
+        expect(typeof p.isSelf).toBe("boolean");
+        expect(p.pid === null || Number.isInteger(p.pid)).toBe(true);
+        expect(p.processName === null || typeof p.processName === "string").toBe(true);
+        expect(p.serviceId === null || typeof p.serviceId === "string").toBe(true);
+        expect(p.serviceName === null || typeof p.serviceName === "string").toBe(true);
+        expect(p.url === null || typeof p.url === "string").toBe(true);
+      }
+    });
+  });
+
   it("schedule routes validate cron/runAt, run-now updates state, broadcasts WS events, and keeps disabled one-time tasks disabled", async () => {
     await withBackend(async ({ base, j }) => {
       const ws = new WebSocket(base.replace("http", "ws") + "/ws");

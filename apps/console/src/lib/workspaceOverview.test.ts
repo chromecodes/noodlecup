@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ListeningPortRecord } from "../api.js";
 import type { ScheduledTaskRecord, ServiceInstanceRecord } from "./connectionsTypes.js";
 import type { ProcessListResult, ProcessRecord } from "./phaseT9Types.js";
 import type { SubagentSummary } from "./subagents.js";
@@ -68,6 +69,21 @@ function makeSchedule(overrides: Partial<ScheduledTaskRecord> = {}): ScheduledTa
   };
 }
 
+function makePort(overrides: Partial<ListeningPortRecord> = {}): ListeningPortRecord {
+  return {
+    port: 4317,
+    bind: "127.0.0.1",
+    protocol: "tcp",
+    pid: 123,
+    processName: "node",
+    isSelf: false,
+    serviceId: null,
+    serviceName: null,
+    url: "http://127.0.0.1:4317",
+    ...overrides,
+  };
+}
+
 function makeSubagent(overrides: Partial<SubagentSummary> = {}): SubagentSummary {
   return {
     id: "sub-1",
@@ -100,6 +116,7 @@ describe("summarizeWorkspaceOverview", () => {
       subagentsRunning: null,
       subagentsErrored: null,
       subagentsTotal: null,
+      portsCount: null,
       activeBadgeCount: 0,
       errorCount: 0,
       hasError: false,
@@ -114,6 +131,7 @@ describe("summarizeWorkspaceOverview", () => {
       subagents: [],
       threadStats: null,
       relay: null,
+      ports: [],
     });
     expect(summary.servicesRunning).toBe(0);
     expect(summary.servicesTotal).toBe(0);
@@ -123,7 +141,23 @@ describe("summarizeWorkspaceOverview", () => {
     expect(summary.tasksTotal).toBe(0);
     expect(summary.subagentsRunning).toBe(0);
     expect(summary.subagentsTotal).toBe(0);
+    expect(summary.portsCount).toBe(0);
     expect(summary.hasError).toBe(false);
+  });
+
+  it("counts unique listening ports (IPv4+IPv6 dual-bind counts once) and null when unavailable", () => {
+    const dualBind = summarizeWorkspaceOverview({
+      ...EMPTY_WORKSPACE_OVERVIEW_SNAPSHOT,
+      ports: [
+        makePort({ port: 4317, bind: "127.0.0.1", protocol: "tcp" }),
+        makePort({ port: 4317, bind: "::", protocol: "tcp6" }),
+        makePort({ port: 5173, bind: "127.0.0.1", protocol: "tcp" }),
+      ],
+    });
+    expect(dualBind.portsCount).toBe(2);
+
+    const unavailable = summarizeWorkspaceOverview(EMPTY_WORKSPACE_OVERVIEW_SNAPSHOT);
+    expect(unavailable.portsCount).toBeNull();
   });
 
   it("counts running and errored services, tasks, subagents, and relay error", () => {
@@ -172,6 +206,7 @@ describe("summarizeWorkspaceOverview", () => {
         sas: null,
         lastError: "boom",
       },
+      ports: null,
     });
 
     expect(summary.servicesRunning).toBe(1);

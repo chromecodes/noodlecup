@@ -680,6 +680,7 @@ export function Timeline({
             loadedTurnCount={threadId ? loadedTurnCount : null}
             loadedMessageCount={threadId ? loadedMessageCount : null}
             {...(onOpenThread ? { onOpenThread } : {})}
+            {...(onOpenUrl ? { onOpenUrl } : {})}
           />
           {rawEvents ? (
             <button
