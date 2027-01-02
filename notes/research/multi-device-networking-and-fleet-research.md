@@ -1,6 +1,7 @@
 # Multi-Device Networking, Low-Bandwidth Streaming & Personal Fleet Research
 
 > **Status:** Research archive (December 2026) — accompanies [multi-node-fleet-blueprint.md](../../docs/multi-node-fleet-blueprint.md).  
+> **Follow-up (2027-01-02):** E2EE relay vs Cloudflare Tunnel vs Tailscale trade-off analysis grounding the Mobile Connect hold: [mobile-connect-relay-vs-tunnel-research.md](mobile-connect-relay-vs-tunnel-research.md).  
 > **Scope:** Synthesizes all networking, throughput, 2G streaming, wireless WebSocket/casting, competitive architecture, failure-probability, and fleet-topology research gathered before writing the deferred blueprint.  
 > **Honesty note:** Byte counts, RTTs, uptime percentages, and failure rates below are clearly marked **illustrative estimates (`~`)** based on standard protocol behavior and typical industry ranges — not guaranteed benchmarks or provider SLAs.
 

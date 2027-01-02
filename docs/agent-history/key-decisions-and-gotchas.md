@@ -1383,4 +1383,133 @@ at `48bc9b4`: 218/2,378).
 - **Out-of-scope doc drift observed (NOT fixed here):** root `README.md`
   (line 107) and `docs/project-overview.md` (line 5) still describe a
   "9-workspace" monorepo; `docs/roadmap.md` has no pointer to the draft
-  Mobile v2 E2EE blueprint yet.
+  Mobile v2 E2EE blueprint yet. *(Since fixed in the `4a9cabe` docs pass —
+  both now say 16 workspaces; see §56.)*
+
+## 51. Mobile v2 E2EE Relay — Phases 0–4 shipped; Mobile Connect on hold (`32523d9..4a9cabe`)
+
+The draft `docs/noodlecup-mobile-v2-e2ee-blueprint.md` (§48) is now
+**implemented**: Phase 0 `packages/relay-protocol` (`7c38872`), Phase 4
+opt-in hardening modules (`78d4eab`), Phase 2 host relay bridge +
+`MIGRATION_021_SQL` + desktop Relay card (`b5173c4`, merged `08a3b9a`),
+Phase 3 `packages/mobile-core` + `apps/noodlecup-mobile` companion app
+(`7bf8520`, merged `d3ed2cc`), Phase 1 zero-knowledge relay service
+`apps/relay` (`6078e2d`, merged `ed8ca4c`), migration test sync (`946c812`),
+then Keystore/default-URL/UI-rework/pairing fixes (`b4ef4b2`), wireframes
+v2–v4 (`1f87c78`, `59ecdca`, `64f8dfa`), keepalive watchdog (`147d51b`),
+overflow fix (`69eaf68`), event-batch storm + back gesture (`d03d05b`),
+sync-storm/`?lazy=1`/413 (`0fa747a`), full Thread-module parity (`4a9cabe`).
+
+**Hold decision:** at `4a9cabe` the Mobile Connect transport strategy is
+**held for reflection & product alignment** — the companion app grew from a
+quick-triage pager into full desktop-style parity, which collides with the
+CF Free DO relay limits (§54). Grounded in
+`notes/research/mobile-connect-relay-vs-tunnel-research.md` (E2EE relay vs
+Cloudflare Tunnel vs Tailscale vs alternatives; recommended 3-tier launch
+architecture). Do not resume Mobile Connect work without the user's
+explicit decision.
+
+## 52. `relay-bridge.ts` gotchas — allowlist, sync, 413, serialization (`b5173c4`…`0fa747a`)
+
+- **Strict path-template RPC allowlist:** phone RPCs are dispatched only
+  through a fixed `(method, path)` allowlist via `app.inject()` — no
+  passthrough, no arbitrary routes (`relay-bridge.ts` §3 surface).
+- **Sync replay storm:** unbounded WS event replay on join/reconnect
+  trips the relay's `30 msg/s` limiter. Fix (`0fa747a`): replay capped at
+  `MAX_SYNC_REPLAY_EVENTS = 100` and coalesced batches at
+  `MAX_SYNC_BATCH_BYTES = 64_000`; larger gaps emit `resync-required` and
+  the client switches to `?lazy=1` tail paging.
+- **413 frame guard:** one encrypted `rpc-res` payload is capped at
+  `MAX_RPC_RESPONSE_BYTES = 180_000` raw JSON bytes so base64url (~1.34×)
+  + JSON envelope stay under the relay's `256 KiB` frame limit
+  (`MAX_FRAME_BYTES = 262_144` in `packages/relay-protocol`); oversized
+  responses surface as honest `413`, never a silently truncated frame.
+- **Serialized E2EE sends:** `sendChain`/`sendSeq` are serialized per
+  session (head-of-line blocking by design); concurrent unsent writes used
+  to trigger disconnects — `64f8dfa` serializes them.
+- **Keepalive watchdog:** static pings every 45 s
+  (`DEFAULT_KEEPALIVE_INTERVAL_MS`), 15 s inbound watchdog
+  (`DEFAULT_KEEPALIVE_TIMEOUT_MS`); Cloudflare idle hibernation is kept
+  awake via a `WebSocketRequestResponsePair` static edge auto-response
+  (zero-wake, `147d51b`); mobile wake-reconnect in `relayClient.ts`.
+- **Epoch:** relay config carries an `epoch` that invalidates previously
+  paired devices; epoch mismatch → `epoch_mismatch` → re-pair required
+  (pairing/epoch fixes in `b4ef4b2`). Pairing codes are single-use with a
+  5-min TTL; only `code_hash` is stored.
+
+## 53. Android Keystore plugin — `minSdkVersion 23` + `allowBackup="false"` (`b4ef4b2`)
+
+- First-party Capacitor plugin `KeystoreStoragePlugin` (+
+  `KeystoreStorageEnvelope`) in
+  `apps/noodlecup-mobile/android/app/src/main/java/app/noodlecup/companion/`
+  backs companion-app secret storage with Android Keystore AES-GCM
+  (`KeyGenParameterSpec`); registered in `MainActivity.java`.
+- **`minSdkVersion = 23`** (Marshmallow) in `apps/noodlecup-mobile/android/variables.gradle`:
+  AndroidKeyStore `KeyGenParameterSpec` + AES-GCM key generation require
+  API 23 (see `docs/mobile-android-keystore-blueprint.md` §4).
+- **`allowBackup="false"`** on the companion `AndroidManifest.xml` —
+  Keystore-wrapped secrets must not ride an auto-backup transfer to
+  another device. Note the deliberate split: `apps/mobile`
+  (`app.noodlecup.mobile`) keeps `allowBackup="true"` — it stores no
+  Keystore secrets.
+
+## 54. Cloudflare relay limits & the Tailscale/VPN conflict (`apps/relay`)
+
+Verified in `apps/relay/src/protocol.ts` + the research doc
+(`notes/research/mobile-connect-relay-vs-tunnel-research.md`):
+
+- **CF Free DO relay limits:** `MAX_FRAME_BYTES = 262,144` (256 KiB total
+  JSON frame → ~180 KiB raw plaintext after padding + AES-256-GCM +
+  base64url), `MAX_MESSAGES_PER_SECOND = 30` per 1,000 ms sliding window
+  per socket, `MAX_CLIENTS_PER_ROOM = 8`, `MAX_JOIN_ATTEMPTS_PER_WINDOW =
+  10`/10 s, Workers Free `100k` req/day shared across all rooms.
+- **Tailscale blocks a user's personal/corporate VPN** — stock Android &
+  iOS allow only **one active system VPN slot**. The E2EE WS relay and
+  Cloudflare Tunnel both ride normal outbound HTTPS/WSS and **coexist with
+  personal VPNs**; direct Tailscale does not. This constraint is a primary
+  input to the Mobile Connect hold decision (§51).
+- The relay is **zero-knowledge by construction:** it validates outer
+  routing fields, tracks room membership, enforces size/rate limits, and
+  forwards opaque `payload` strings verbatim — it holds no keys.
+
+## 55. Kokoro TTS auto-start (`60aba63`)
+
+The local Kokoro daemon now **auto-starts on launch**; the manual
+Start/Stop controls were removed from the console
+(`TtsSettingsSection`, `GeneralSection`, `TtsPlayer`,
+`useSpeechSynthesis`) and from `tts-routes.ts` (`app.ts` wires the
+auto-start). Blueprint: `docs/kokoro-default-autostart-blueprint.md`.
+Loopback-only policy unchanged (`NOODLECUP_KOKORO_URL` loopback unless
+`NOODLECUP_KOKORO_ALLOW_REMOTE=1`).
+
+## 56. Migration, gate & pack state at `4a9cabe`
+
+- **`main` ends at `MIGRATION_021_SQL` (21 total, append-only); next
+  unused number is `MIGRATION_022_SQL`.** `MIGRATION_021` adds
+  `relay_config`, `relay_devices`, `relay_pairing_tokens` (+2 indexes).
+  Schema now has **51 `sqliteTable` definitions**.
+- **16 workspaces** (7 packages + 9 apps, verified via `ls packages apps`);
+  AGENTS.md / README.md / project-overview.md synced in this docs pass.
+- **MCP tool counts:** built-in wired **95** = browser **27** + devtools
+  **58** (test-enforced `toHaveLength(58)`; `brainstorm_list` +
+  `brainstorm_create` added by `dd72a6e`) + orchestration **10**; opt-in
+  HTTP `/mcp` **5** (`wait_thread` added; `read_thread` gains
+  `compact`/`includeThinking`). UI Guide catalog comment still says "56"
+  (code-side drift, out of scope for a docs-only pass).
+- **Gate:** no full-suite `pnpm test` re-run for this docs pass (honest
+  note). In-commit gates in `32523d9..4a9cabe`: 92 tests (`7c38872`),
+  77 conformance tests (`6078e2d`). Last full-suite gate on record:
+  218 files / 2,378 tests at `48bc9b4`.
+- **Desktop pack FRESH:** `@noodlecupdesktop` mtime 2027-01-02 14:19:35
+  +0400, 235,674,952 bytes (repacked immediately post-`4a9cabe`,
+  main checkout, stat-verified). Companion debug APK 4,253,920 bytes
+  (mtime 2027-01-02 14:18:13 +0400); `apps/mobile` APK unchanged
+  (11,276,700 bytes, 2027-01-01).
+- **Held branches untouched:** `mobile` (`c2cf985`) &
+  `bb/build-noodlecup-v3-mobile-connect-phases-0-4-thr_gtm3474ty8`
+  (`e4d1c47`) remain the only unmerged refs
+  (`git branch --no-merged main` at `4a9cabe`). **3 worktrees** on disk
+  (main, `thr_gtm3474ty8-1` HELD, `t3-27d20292-…` @ `805d2b8` merged).
+- **Mobile Connect transport strategy on hold** pending the research-doc
+  review (§51) — `notes/research/mobile-connect-relay-vs-tunnel-research.md`
+  was untracked (new) at snapshot time.

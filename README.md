@@ -13,16 +13,23 @@ Noodlecup connects multiple coding-agent harnesses (Pi, Antigravity `agy`, OpenC
 ```
 noodlecup/
 ├── apps/
-│   ├── console/     # BB-style React + Vite chat console
-│   ├── server/      # Fastify + WebSocket API, process lifecycle, auth runner
-│   ├── desktop/     # Thin Electron shell with native WebContentsView browser
-│   ├── extension/   # Optional MV3 Chrome/Edge bridge (loopback JSON-RPC)
-│   └── web/         # Static Vite landing page (mounted at /site/)
+│   ├── console/          # BB-style React + Vite chat console
+│   ├── server/           # Fastify + WebSocket API, process lifecycle, auth runner
+│   ├── desktop/          # Thin Electron shell with native WebContentsView browser
+│   ├── extension/        # Optional MV3 Chrome/Edge bridge (loopback JSON-RPC)
+│   ├── web/              # Static Vite landing page (mounted at /site/)
+│   ├── cli/              # Loopback CLI (layout / pane / agent)
+│   ├── mobile/           # Capacitor Android shell (app.noodlecup.mobile) bundling ../console/dist
+│   ├── noodlecup-mobile/ # Standalone E2EE companion app (app.noodlecup.companion)
+│   └── relay/            # Zero-knowledge WebSocket relay (Cloudflare Workers + Node)
 ├── packages/
-│   ├── domain/      # Shared TS/Zod types, HarnessBridge contract, normalized events
-│   ├── db/          # Drizzle SQLite (WAL) schema, migrations, repositories
-│   ├── bridges/     # Shared ACP client + Pi / Antigravity / OpenCode / mock bridges
-│   └── browser/     # Clean-room browser agent core (CDP, Playwright MCP)
+│   ├── domain/           # Shared TS/Zod types, HarnessBridge contract, normalized events
+│   ├── db/               # Drizzle SQLite (WAL) schema, migrations, repositories
+│   ├── bridges/          # Shared ACP client + Pi / Antigravity / OpenCode / mock bridges
+│   ├── browser/          # Clean-room browser agent core (CDP, Playwright MCP)
+│   ├── plugin-sdk/       # Plugin contract package (icon themes, marketplace)
+│   ├── mobile-core/      # Shared companion-app core
+│   └── relay-protocol/   # Pure E2EE relay wire protocol (Zod-strict frames)
 ├── AGENTS.md        # Compact agent rules + progressive-loading doc router (CLAUDE.md symlink)
 ├── docs/            # Active blueprints, living ADRs, agent-history/, and archive/ (shipped)
 └── notes/           # Non-active reference library: concepts/, research/, pitch/ (keep separate)
@@ -82,10 +89,11 @@ pnpm --filter @noodlecup/extension build
 | **4-column keyboard-first shell** | Module Column / Nav / Workspace / Sub Actions; frameless Electron shell; tiling-WM friendly |
 | **Native WebContentsView browser** | Persistent logins; Desktop / Mobile / Fullscreen viewports; DevTools; domain allow/deny |
 | **Real PTY terminal** | xterm.js over POSIX PTY bridge; job control, ANSI output, resize, clickable links |
-| **Rich markdown + TTS** | Mermaid, Recharts, KaTeX, callouts, diffs, CSV/MD export, collapsible sections, floating TTS player |
+| **Rich markdown + TTS** | Mermaid, Recharts, KaTeX, callouts, diffs, CSV/MD export, collapsible sections, floating TTS player; local Kokoro TTS **auto-starts on launch** (`60aba63`) |
 | **Notes, Vault, UI Guide** | SQLite Notes; Obsidian-style local Markdown Vault; living in-app UI Guide |
 | **Local git safety** | Read-only branch/status/diff; plain checkout with dirty-tree `409` guard; Open-in-App launchers |
 | **Event-sourced threads** | Append-only event log in SQLite — replay, fork, audit |
+| **Mobile v2 · E2EE companion** | `apps/noodlecup-mobile` talks to the host through a zero-knowledge WebSocket relay (`apps/relay`, `packages/relay-protocol`); Android Keystore-backed identity, QR pairing. Shipped through full Thread-module parity at `4a9cabe`; **Mobile Connect (tunnel/transport strategy) is on hold** — see [`notes/research/mobile-connect-relay-vs-tunnel-research.md`](notes/research/mobile-connect-relay-vs-tunnel-research.md) |
 
 ---
 
@@ -94,6 +102,7 @@ pnpm --filter @noodlecup/extension build
 | Stage | Status | Scope |
 |---|---|---|
 | Console v1 & Desktop | Shipped | Multi-harness profiles, event-sourced threads, Electron shell, WebContentsView, PTY terminal, Notes, Vault, UI Guide, TTS, optional MV3 extension |
+| Mobile v2 · E2EE Companion | Shipped (held for reflection) | Relay Phases 0–4, companion app, Keystore plugin, wireframes v2–v4, full Thread-module parity (`32523d9..4a9cabe`); transport strategy on hold pending research review |
 | M0–M1 · Orchestration | Next | Ticket ledger, orchestrator agent, sequence plans, switch file locks, 3-way handovers, forge PR driving |
 | M3 · Org Phase | Planned | BYO Supabase board + socket channel for multi-operator teams |
 | M4 · Ecosystem | Deferred | Open org registry, RBAC, SSO, Postgres swap, remote sandboxes, teleport |
@@ -104,7 +113,8 @@ See [`docs/project-overview.md`](docs/project-overview.md) for the full project 
 
 ## Project structure & conventions
 
-- **9-workspace pnpm monorepo** — `packages/{domain,db,bridges,browser}` and `apps/{server,console,desktop,extension,web}`
+- **16-workspace pnpm monorepo** — `packages/{domain,db,bridges,browser,plugin-sdk,mobile-core,relay-protocol}` and `apps/{server,console,desktop,extension,web,cli,mobile,noodlecup-mobile,relay}`
+- **Append-only migrations** — `packages/db/src/migrations.ts` ends at `MIGRATION_021_SQL` (`relay_config`, `relay_devices`, `relay_pairing_tokens`); next unused number is `022`
 - **Zero SQL outside `packages/db`** — all data access through Drizzle + repositories
 - **Zero hardcoded hex colors** — strict 3-tone OKLCH zinc (950/900/850 + soft white)
 - **`actorId` on every durable entity** — attribution, audit, and future SSO/RBAC seam

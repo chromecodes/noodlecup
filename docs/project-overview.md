@@ -1,8 +1,8 @@
 # Noodlecup — Project Overview
 
 **Version:** 0.1.0
-**Status:** v1 console shipped; orchestration engine (M0–M1) planned for next
-**Repo:** `noodlecup` (pnpm monorepo, 9 workspaces)
+**Status:** v1 console shipped; Mobile v2 E2EE companion shipped (Mobile Connect transport strategy on hold); orchestration engine (M0–M1) planned for next
+**Repo:** `noodlecup` (pnpm monorepo, 16 workspaces)
 **Primary domain:** `noodlecup.app` (secondary: `noodlecup.dev`)
 
 ---
@@ -47,15 +47,22 @@ Instead, Noodlecup picks a narrow moat:
 ### High-level layout
 
 ```
-apps/console   <- BB-style React + Vite chat console
-apps/server    <- Fastify + WebSocket API, process lifecycle, auth login runner
-apps/desktop   <- Thin Electron shell (WebContentsView browser)
-apps/extension <- Optional MV3 Chrome/Edge bridge (loopback JSON-RPC)
-apps/web       <- Static landing page (mounted at /site/ by the server)
-packages/domain <- Shared TS/Zod types, HarnessBridge contract, normalized events
-packages/db      <- Drizzle SQLite (WAL) schema, migrations, repositories
-packages/bridges <- Shared ACP client + Pi / Antigravity / OpenCode / mock bridges
-packages/browser <- Clean-room browser agent core (CDP, Playwright MCP)
+apps/console          <- BB-style React + Vite chat console
+apps/server           <- Fastify + WebSocket API, process lifecycle, auth login runner
+apps/desktop          <- Thin Electron shell (WebContentsView browser)
+apps/extension        <- Optional MV3 Chrome/Edge bridge (loopback JSON-RPC)
+apps/web              <- Static landing page (mounted at /site/ by the server)
+apps/cli              <- Loopback CLI (layout / pane / agent)
+apps/mobile           <- Capacitor Android shell (app.noodlecup.mobile) bundling ../console/dist
+apps/noodlecup-mobile <- Standalone E2EE companion app (app.noodlecup.companion)
+apps/relay            <- Zero-knowledge WebSocket relay (Cloudflare Workers + Node adapters)
+packages/domain       <- Shared TS/Zod types, HarnessBridge contract, normalized events
+packages/db           <- Drizzle SQLite (WAL) schema, migrations, repositories
+packages/bridges      <- Shared ACP client + Pi / Antigravity / OpenCode / mock bridges
+packages/browser      <- Clean-room browser agent core (CDP, Playwright MCP)
+packages/plugin-sdk   <- Plugin contract package (icon themes, marketplace)
+packages/mobile-core  <- Shared companion-app core
+packages/relay-protocol <- Pure E2EE relay wire protocol (Zod-strict frames)
 ```
 
 ### Runtime
@@ -95,6 +102,13 @@ packages/browser <- Clean-room browser agent core (CDP, Playwright MCP)
 | `apps/desktop` | Thin Electron shell, native WebContentsView browser host |
 | `apps/extension` | Optional MV3 Chrome/Edge bridge (loopback, pairing token, kill-switch) |
 | `apps/web` | Static Vite landing page, mounted at `/site/` |
+| `apps/cli` | Loopback CLI (`layout` / `pane` / `agent`) talking to the running server over HTTP only |
+| `apps/mobile` | Capacitor Android shell (`app.noodlecup.mobile`) bundling the pre-built `apps/console/dist` — direct LAN/Tailscale transport |
+| `apps/noodlecup-mobile` | Standalone E2EE companion app (`app.noodlecup.companion`) with a dedicated 4-tab UI over the zero-knowledge relay |
+| `apps/relay` | Zero-knowledge WebSocket relay: room membership + opaque frame forwarding only; Cloudflare Workers (SQLite DO, hibernation) + Node `ws` adapters |
+| `packages/plugin-sdk` | Plugin contract package consumed by the icon-theme registry and plugin marketplace |
+| `packages/mobile-core` | Shared core for the companion mobile app |
+| `packages/relay-protocol` | Pure E2EE relay wire protocol: Zod-strict v1 frames, `DEFAULT_RELAY_URL`, suite constants |
 
 ---
 
@@ -157,6 +171,7 @@ Both Antigravity and OpenCode speak ACP over stdio, so `packages/bridges/src/acp
 | Stage | Status | Scope |
 |---|---|---|
 | **Console v1 & Desktop** | Shipped | Multi-harness profiles, event-sourced threads, 4-column Electron shell, WebContentsView, Playwright/CDP MCP, PTY terminal, Notes, Vault, UI Guide, TTS, rich markdown, optional MV3 extension |
+| **Mobile v2 · E2EE Companion** | Shipped (held for reflection) | Zero-knowledge relay (`packages/relay-protocol` + `apps/relay`), host relay bridge + QR pairing (`MIGRATION_021_SQL`), companion app (`apps/noodlecup-mobile`) with Android Keystore identity, wireframes v2–v4, full Thread-module parity |
 | **M0–M1 · Orchestration** | Next | Ticket-table ledger (`actorId` + ownership seams), 1st-order orchestrator agent, sequence plans, custom roles, switch file-level locks, 3-way merge handovers, quota/heartbeat monitor, forge PR driving, earned worktree promotion |
 | **M3 · Org Phase** | Planned | Two+ users via BYO Supabase board (replicated ticket schema) + ephemeral socket channel (chat/voice/presence); shared-ID membership; atomic claim-on-pull; lease-based relay & takeover |
 | **M4 · Ecosystem** | Deferred | Open/public org registry, delegable RBAC & audit, org credential vaults, SSO, Postgres engine swap, remote sandboxes, cross-host session teleport |
@@ -165,9 +180,11 @@ Both Antigravity and OpenCode speak ACP over stdio, so `packages/bridges/src/acp
 
 ## Project State
 
-- **Current milestone:** v1.0 console blueprint is active; implementation threads have shipped the console UI, bridges, server, desktop shell, browser agent, PTY terminal, Notes/Vault/UI Guide, and MV3 extension.
+- **Current milestone:** v1.0 console shipped; Mobile v2 E2EE companion shipped through `4a9cabe` (Mobile Connect transport strategy on hold — research review pending); implementation threads have shipped the console UI, bridges, server, desktop shell, browser agent, PTY terminal, Notes/Vault/UI Guide, and MV3 extension.
 - **Next milestone:** M0–M1 orchestration engine (ticket ledger, switch locks, handover protocol, orchestrator loop).
-- **Git:** 131 commits on `main`; two HELD unmerged branches (`mobile` for v3 Mobile Connect, and its feature branch).
+- **Git:** 363 commits on `main` @ `4a9cabe`; two HELD unmerged branches (`mobile` for v3 Mobile Connect, and its feature branch).
+- **Migrations:** append-only through `MIGRATION_021_SQL` (`relay_config`, `relay_devices`, `relay_pairing_tokens`); next unused number `022`.
+- **Mobile v2 status:** E2EE relay Phases 0–4 + companion app shipped through full Thread-module parity (`32523d9..4a9cabe`); the **Mobile Connect transport strategy is on hold** for reflection — see [`notes/research/mobile-connect-relay-vs-tunnel-research.md`](../notes/research/mobile-connect-relay-vs-tunnel-research.md).
 - **License hygiene:** Clean-room code; zero AGPL code copied from external tools.
 
 ---

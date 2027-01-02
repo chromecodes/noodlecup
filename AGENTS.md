@@ -1,6 +1,6 @@
 # Noodlecup — Agent Instructions (`AGENTS.md`)
 
-Multi-harness agentic orchestration console (12-workspace pnpm monorepo). Read this first; load other docs **only when needed** using the routing table below.
+Multi-harness agentic orchestration console (16-workspace pnpm monorepo). Read this first; load other docs **only when needed** using the routing table below.
 
 ## Mandatory Rules
 
@@ -27,14 +27,14 @@ Priority order when sources disagree: **1. Live code/tests > 2. Active `docs/*.m
 | Checking original M0–M4 / org vision ("why") | `notes/concepts/decision-brief.md` (and specific files as needed) |
 | Checking how a shipped feature was originally scoped | Specific file in `docs/archive/` |
 
-## Workspaces (12) & Commands
+## Workspaces (16) & Commands
 
-- `packages/`: `domain`, `db`, `bridges`, `browser`, `plugin-sdk`
-- `apps/`: `server` (Fastify + `ws`, `:4317`), `console` (React + Vite, `:5173`), `desktop` (Electron + `WebContentsView`), `extension` (optional MV3 bridge), `web` (static landing page), `cli` (loopback CLI), `mobile` (legacy LAN/Tailscale Capacitor shell wrapping `apps/console/dist`), `noodlecup-mobile` (standalone E2EE companion app `app.noodlecup.companion`)
+- `packages/` (7): `domain`, `db`, `bridges`, `browser`, `plugin-sdk`, `mobile-core` (shared companion-app core), `relay-protocol` (pure E2EE relay wire protocol)
+- `apps/` (9): `server` (Fastify + `ws`, `:4317`), `console` (React + Vite, `:5173`), `desktop` (Electron + `WebContentsView`), `extension` (optional MV3 bridge), `web` (static landing page), `cli` (loopback CLI), `mobile` (legacy LAN/Tailscale Capacitor shell wrapping `apps/console/dist`), `noodlecup-mobile` (standalone E2EE companion app `app.noodlecup.companion`), `relay` (zero-knowledge WebSocket relay — Cloudflare Workers + Node adapters)
 
 ```sh
 pnpm -r build          # required in fresh worktrees before vitest
-pnpm -r typecheck      # strict TS check across all 12 workspaces
+pnpm -r typecheck      # strict TS check across all 16 workspaces
 pnpm test              # full Vitest suite
 pnpm --filter @noodlecup/desktop run pack   # rebuild Linux unpacked desktop app
 ```
