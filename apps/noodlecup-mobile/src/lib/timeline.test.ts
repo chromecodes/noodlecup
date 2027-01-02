@@ -4,6 +4,7 @@ import {
   extractThreadStatus,
   foldTimeline,
   formatToolAction,
+  getFallbackThreadError,
   groupTimelineForDisplay,
   mergeThreadEvents,
   relayEventToThreadEventRecord,
@@ -129,5 +130,15 @@ describe("timeline", () => {
     expect(extractThreadStatus(r2!)).toBe("idle");
 
     expect(relayEventToThreadEventRecord({ kind: "status", payload: "bad" })).toBeNull();
+  });
+
+  it("returns fallback thread error only when missing from loaded timeline slice", () => {
+    const items = foldTimeline([ev(1, { type: "error", message: "Existing error" })], false);
+    expect(getFallbackThreadError({ status: "error", lastError: "Existing error" }, items)).toBeNull();
+    expect(getFallbackThreadError({ status: "error", lastError: "  Existing error  " }, items)).toBeNull();
+    expect(getFallbackThreadError({ status: "error", lastError: "Session open failed" }, items)).toBe("Session open failed");
+    expect(getFallbackThreadError({ status: "idle", lastError: "Session open failed" }, items)).toBeNull();
+    expect(getFallbackThreadError({ status: "error", lastError: "   " }, items)).toBeNull();
+    expect(getFallbackThreadError(null, items)).toBeNull();
   });
 });

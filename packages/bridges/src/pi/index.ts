@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { chmodSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginFlowHandle, NormalizedEvent, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
-import { CANONICAL_USAGE_FIELDS, normalizeUsagePayload, type CanonicalUsage, type CanonicalUsageField } from "@noodlecup/domain";
-import { childEnv, createLineEmitter, ensureDir, runCommand, spawnLogin } from "../util.js";
+import { CANONICAL_USAGE_FIELDS, normalizeUsagePayload, redactSecrets, type CanonicalUsage, type CanonicalUsageField } from "@noodlecup/domain";
+import { childEnv, createLineEmitter, createStderrTail, ensureDir, runCommand, spawnLogin } from "../util.js";
 
 export function piDirs(profile: ProfileRecord) {
   return { agentDir: profile.credentialDir, sessionDir: join(profile.credentialDir, "sessions") };
@@ -166,15 +166,60 @@ const ENV_TO_PROVIDER: Record<string, string> = {
 
 const num = (v: any): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 
+function nonEmptyString(v: unknown): string | null {
+  return typeof v === "string" && v.trim().length > 0 ? v.trim() : null;
+}
+
+/**
+ * Pure helper to extract an error message from a Pi RPC event or message
+ * payload. Checks top-level `error`/`errorMessage`, assistant `message_end`
+ * payloads, and trailing assistant messages in `agent_end.messages[]`.
+ * Never treats `stopReason === "aborted"` as an error.
+ */
+export function extractPiErrorMessage(obj: any): string | null {
+  if (!obj || typeof obj !== "object") return null;
+  if (obj.stopReason === "aborted") return null;
+  const direct =
+    nonEmptyString(obj.error) ??
+    nonEmptyString(obj.error?.message) ??
+    nonEmptyString(obj.errorMessage);
+  if (direct) return direct;
+  if (obj.stopReason === "error") return "Pi turn ended with an error.";
+  if (obj.message && typeof obj.message === "object") {
+    const msg = obj.message;
+    if (msg.role === "assistant" && msg.stopReason !== "aborted") {
+      const fromMsg = extractPiErrorMessage(msg);
+      if (fromMsg) return fromMsg;
+    }
+  }
+  if (Array.isArray(obj.messages)) {
+    for (let i = obj.messages.length - 1; i >= 0; i--) {
+      const m = obj.messages[i];
+      if (!m || typeof m !== "object" || m.role !== "assistant") continue;
+      if (m.stopReason === "aborted") return null;
+      const fromArr = extractPiErrorMessage(m);
+      if (fromArr) return fromArr;
+    }
+  }
+  return null;
+}
+
 class PiSession implements HarnessSession {
   private listeners = new Set<(e: NormalizedEvent) => void>();
   private idListeners = new Set<(id: string) => void>();
   private stderrLines = createLineEmitter();
+  private stderrTail = createStderrTail();
   private buffer = "";
   private accumulated = "";
   private cancelled = false;
   /** True while a pi run is in flight (agent_start → agent_end). */
   private streaming = false;
+  /** True after an `agent_end` with `willRetry: true` until retry settles. */
+  private awaitingRetry = false;
+  /** Error captured from `message_end` / `message_update` for the active run. */
+  private pendingTurnError: string | null = null;
+  /** Last error emitted for the current turn, to dedupe repeated reports. */
+  private emittedTurnError: string | null = null;
   /**
    * Resolvers for the in-flight turn. A message steered into a running turn
    * shares the run's completion, so concurrent senders all wait here and are
@@ -192,19 +237,29 @@ class PiSession implements HarnessSession {
   constructor(private proc: ChildProcess, sessionId: string | null) {
     this.sessionIdValue = sessionId;
     proc.stdout?.on("data", (d: Buffer) => this.onData(d));
-    // Line-buffered for server-side update-notice detection only; raw stderr never surfaces.
-    proc.stderr?.on("data", (d: Buffer) => { this.stderrLines.push(d); });
+    // Line-buffered for server-side update-notice detection; bounded redacted tail for abnormal exits only.
+    proc.stderr?.on("data", (d: Buffer) => {
+      this.stderrLines.push(d);
+      this.stderrTail.push(d);
+    });
     proc.on("close", (code) => {
       this.stderrLines.flush();
       this.streaming = false;
+      this.awaitingRetry = false;
+      const tail = !this.cancelled && code !== 0 && code !== null ? this.stderrTail.format() : null;
       if (this.turnResolvers.size > 0) {
         if (!this.cancelled && code !== 0 && code !== null) {
-          this.emit({ type: "error", message: `Pi process exited unexpectedly (code ${code}).` });
-          this.emit({ type: "status", status: "error" });
+          const base = `Pi process exited unexpectedly (code ${code}).`;
+          this.emitTurnError(tail ? `${base}\n${tail}` : base, true);
         }
         this.resolveTurn();
       }
-      for (const [, p] of this.rpcPending) p.reject(new Error("pi process closed"));
+      const closeErrMsg = tail
+        ? `pi process closed (code ${code}): ${tail}`
+        : code !== 0 && code !== null
+          ? `pi process closed (code ${code})`
+          : "pi process closed";
+      for (const [, p] of this.rpcPending) p.reject(new Error(closeErrMsg));
       this.rpcPending.clear();
     });
     // Capture the real session ID: pi assigns it lazily, so ask get_state right
@@ -215,6 +270,18 @@ class PiSession implements HarnessSession {
   get sessionId(): string | null { return this.sessionIdValue; }
 
   private emit(e: NormalizedEvent) { for (const l of this.listeners) { try { l(e); } catch { /* isolation */ } } }
+
+  /** Emits a redacted error (deduped within the current turn) and optional terminal error status. */
+  private emitTurnError(rawMessage: string, terminal: boolean): void {
+    const message = redactSecrets(rawMessage);
+    if (this.emittedTurnError !== message) {
+      this.emittedTurnError = message;
+      this.emit({ type: "error", message });
+    }
+    if (terminal) {
+      this.emit({ type: "status", status: "error" });
+    }
+  }
 
   /** Resolves and clears every in-flight turn waiter (steer callers share the run). */
   private resolveTurn(): void {
@@ -338,7 +405,7 @@ class PiSession implements HarnessSession {
         return;
       }
       if (msg.success === false) {
-        this.emit({ type: "error", message: String(msg.error ?? "pi rpc error") });
+        this.emit({ type: "error", message: redactSecrets(String(msg.error ?? "pi rpc error")) });
         this.emit({ type: "status", status: "error" });
         this.resolveTurn();
       }
@@ -348,8 +415,63 @@ class PiSession implements HarnessSession {
       const ev = msg.assistantMessageEvent ?? {};
       if (ev.type === "text_delta" && typeof ev.delta === "string") { this.accumulated += ev.delta; this.emit({ type: "assistant_delta", text: ev.delta }); }
       else if ((ev.type === "thinking_delta" || ev.type === "thinking") && typeof ev.delta === "string") this.emit({ type: "thinking", text: ev.delta });
+      else if (ev.type === "error" && !this.cancelled) {
+        const errText = extractPiErrorMessage(ev) ?? nonEmptyString(ev.reason);
+        if (errText) this.pendingTurnError = errText;
+      }
       // message_update carries per-message usage; the context window fill is
       // only meaningful from get_session_stats, which agent_end triggers.
+      return;
+    }
+    if (t === "message_end") {
+      if (!this.cancelled && msg.message?.role === "assistant" && msg.message.stopReason !== "aborted") {
+        const errText = extractPiErrorMessage(msg.message);
+        if (errText) this.pendingTurnError = errText;
+      }
+      return;
+    }
+    if (t === "auto_retry_start") {
+      if (this.cancelled) return;
+      this.pendingTurnError = null;
+      this.awaitingRetry = true;
+      const attempt = typeof msg.attempt === "number" ? msg.attempt : null;
+      const maxAttempts = typeof msg.maxAttempts === "number" ? msg.maxAttempts : null;
+      const errText = nonEmptyString(msg.errorMessage) ?? nonEmptyString(msg.error);
+      const label = attempt !== null && maxAttempts !== null ? `Retrying (${attempt}/${maxAttempts})` : "Retrying";
+      const detail = errText ? `${label}: ${redactSecrets(errText)}` : label;
+      this.emit({ type: "status", status: "running", detail });
+      return;
+    }
+    if (t === "auto_retry_end") {
+      if (this.cancelled) return;
+      if (msg.success === true) {
+        this.pendingTurnError = null;
+        return;
+      }
+      const errText =
+        nonEmptyString(msg.finalError) ??
+        nonEmptyString(msg.errorMessage) ??
+        this.pendingTurnError ??
+        "Pi auto-retry failed.";
+      this.pendingTurnError = null;
+      this.awaitingRetry = false;
+      this.streaming = false;
+      this.emitTurnError(errText, true);
+      this.resolveTurn();
+      return;
+    }
+    if (t === "extension_error") {
+      const extPath = nonEmptyString(msg.extensionPath);
+      const eventName = nonEmptyString(msg.event);
+      const errText = nonEmptyString(msg.error) ?? nonEmptyString(msg.error?.message) ?? "extension handler failed";
+      const prefix = extPath
+        ? eventName
+          ? `Extension error (${extPath} on ${eventName}): `
+          : `Extension error (${extPath}): `
+        : eventName
+          ? `Extension error (${eventName}): `
+          : "Extension error: ";
+      this.emit({ type: "error", message: redactSecrets(`${prefix}${errText}`) });
       return;
     }
     if (t === "tool_execution_start") {
@@ -375,31 +497,59 @@ class PiSession implements HarnessSession {
       return;
     }
     if (t === "agent_end") {
-      if (!this.cancelled && this.accumulated) this.emit({ type: "assistant_message", text: this.accumulated });
-      if (!this.cancelled) {
-        const errText =
-          typeof msg.error === "string" && msg.error.trim()
-            ? msg.error.trim()
-            : typeof msg.error?.message === "string" && msg.error.message.trim()
-              ? msg.error.message.trim()
-              : typeof msg.errorMessage === "string" && msg.errorMessage.trim()
-                ? msg.errorMessage.trim()
-                : null;
-        if (errText || msg.stopReason === "error") {
-          this.emit({ type: "error", message: errText ?? "Pi turn ended with an error." });
-          this.emit({ type: "status", status: "error" });
-        } else {
-          this.emit({ type: "status", status: "idle" });
-        }
+      if (this.cancelled) {
+        this.pendingTurnError = null;
+        this.awaitingRetry = false;
+        this.streaming = false;
+        this.resolveTurn();
+        return;
       }
+      if (msg.willRetry === true) {
+        // Low-level run ended, but Pi will continue via auto-retry / recovery.
+        // Keep turnResolvers open and wait for the retry's final agent_end or agent_settled.
+        this.awaitingRetry = true;
+        return;
+      }
+      if (this.accumulated) this.emit({ type: "assistant_message", text: this.accumulated });
+      const errText = extractPiErrorMessage(msg) ?? this.pendingTurnError;
+      this.pendingTurnError = null;
+      this.awaitingRetry = false;
       this.streaming = false;
+      if (errText) {
+        this.emitTurnError(errText, true);
+      } else {
+        this.emit({ type: "status", status: "idle" });
+      }
       this.resolveTurn();
       // Context fill and session id are cheap to refresh once per turn end.
       void this.refreshContextUsage();
       void this.refreshSessionId();
       return;
     }
-    if (t === "agent_start") { this.streaming = true; this.emit({ type: "status", status: "running" }); void this.refreshSessionId(); }
+    if (t === "agent_settled") {
+      if (this.turnResolvers.size > 0 || this.awaitingRetry) {
+        const aborted = this.cancelled || msg.aborted === true;
+        const errText = !aborted ? this.pendingTurnError : null;
+        this.pendingTurnError = null;
+        this.awaitingRetry = false;
+        this.streaming = false;
+        if (!aborted) {
+          if (errText) this.emitTurnError(errText, true);
+          else if (!this.emittedTurnError) this.emit({ type: "status", status: "idle" });
+        }
+        this.resolveTurn();
+        void this.refreshContextUsage();
+        void this.refreshSessionId();
+      }
+      return;
+    }
+    if (t === "agent_start") {
+      this.pendingTurnError = null;
+      this.awaitingRetry = false;
+      this.streaming = true;
+      this.emit({ type: "status", status: "running" });
+      void this.refreshSessionId();
+    }
   }
   private send(obj: any) { try { this.proc.stdin?.write(JSON.stringify(obj) + "\n"); } catch { /* closed */ } }
   onEvent(l: (e: NormalizedEvent) => void): () => void { this.listeners.add(l); return () => { this.listeners.delete(l); }; }
@@ -411,7 +561,11 @@ class PiSession implements HarnessSession {
     // streaming, so always send "steer": pi ignores it when idle (starts a
     // normal run) and queues it as steering when a run is in flight. The
     // follow-up mode is intentionally never used (blueprint: steer-only).
-    if (!this.streaming) this.accumulated = "";
+    if (!this.streaming && !this.awaitingRetry) {
+      this.accumulated = "";
+      this.pendingTurnError = null;
+      this.emittedTurnError = null;
+    }
     this.cancelled = false;
     const done = new Promise<void>((resolve) => { this.turnResolvers.add(resolve); });
     this.send({ id: `msg-${++this.seq}`, type: "prompt", message: text, streamingBehavior: "steer" });
@@ -439,6 +593,8 @@ class PiSession implements HarnessSession {
   async cancel(): Promise<void> {
     this.cancelled = true;
     this.streaming = false;
+    this.awaitingRetry = false;
+    this.pendingTurnError = null;
     this.send({ id: `abort-${++this.seq}`, type: "abort" });
     this.resolveTurn();
   }

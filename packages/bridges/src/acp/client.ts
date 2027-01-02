@@ -2,8 +2,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { CanonicalUsage, HarnessSession, NormalizedEvent, SessionLaunchOptions } from "@noodlecup/domain";
-import { computeContextUsedFromTurn, dedupeUsageKey, normalizeUsagePayload } from "@noodlecup/domain";
-import { createLineEmitter, expandEnvPlaceholders } from "../util.js";
+import { computeContextUsedFromTurn, dedupeUsageKey, normalizeUsagePayload, redactSecrets } from "@noodlecup/domain";
+import { createLineEmitter, createStderrTail, expandEnvPlaceholders } from "../util.js";
 
 type JsonRpcId = number;
 
@@ -16,7 +16,7 @@ export class AcpClient {
   private pending = new Map<JsonRpcId, Pending>();
   private notifListeners = new Set<(method: string, params: any) => void>();
   requestHandler: ((method: string, params: any) => Promise<any>) | null = null;
-  readonly stderrChunks: string[] = [];
+  private stderrTail = createStderrTail();
   private stderrLines = createLineEmitter();
 
   constructor(proc: ChildProcess) {
@@ -24,13 +24,17 @@ export class AcpClient {
     proc.stdout?.on("data", (d: Buffer) => this.onData(d));
     proc.stderr?.on("data", (d: Buffer) => {
       const text = d.toString();
-      this.stderrChunks.push(text);
+      this.stderrTail.push(text);
       this.stderrLines.push(text);
     });
     proc.on("error", (e) => this.failAll(e));
     proc.on("close", (code) => {
       this.stderrLines.flush();
-      if (code !== 0 && code !== null) this.failAll(new Error(`ACP process exited (${code})`));
+      if (code !== 0 && code !== null) {
+        const tail = this.stderrTail.format();
+        const message = tail ? `ACP process exited (${code}): ${tail}` : `ACP process exited (${code})`;
+        this.failAll(new Error(message));
+      }
     });
   }
   static spawn(command: string, args: string[], opts: { env?: NodeJS.ProcessEnv; cwd?: string }): AcpClient {
@@ -386,8 +390,20 @@ export class AcpSession implements HarnessSession {
   /** Mutable: session/new assigns the id; late ids arrive via onSessionIdChange. */
   sessionId: string | null;
   private idListeners = new Set<(id: string) => void>();
-  /** Non-fatal notice queued before the first listener attached (session/load fallback). Internal seam for openAcpSession. */
-  pendingNotice: NormalizedEvent | null = null;
+  /** Non-fatal notices queued before the first listener attached (e.g. session/load fallback, set_model error). */
+  readonly pendingNotices: NormalizedEvent[] = [];
+  /** Backward-compatible single-slot seam for callers/tests checking `session.pendingNotice`. */
+  get pendingNotice(): NormalizedEvent | null {
+    return this.pendingNotices[0] ?? null;
+  }
+  set pendingNotice(value: NormalizedEvent | null) {
+    this.pendingNotices.length = 0;
+    if (value) this.pendingNotices.push(value);
+  }
+  /** Queues a pre-listener notice in FIFO order without overwriting prior notices. */
+  queueNotice(event: NormalizedEvent): void {
+    this.pendingNotices.push(event);
+  }
   /** Whether interactive ask/elicitation forms may be auto-answered safely. */
   private readonly autoApproveElicitations: boolean;
   /** Last emitted real usage signature, used to dedupe repeated cumulative payloads. */
@@ -607,10 +623,11 @@ export class AcpSession implements HarnessSession {
 
   onEvent(l: (e: NormalizedEvent) => void): () => void {
     this.listeners.add(l);
-    if (this.pendingNotice) {
-      const notice = this.pendingNotice;
-      this.pendingNotice = null;
-      try { l(notice); } catch { /* isolation */ }
+    if (this.pendingNotices.length > 0) {
+      const notices = this.pendingNotices.splice(0, this.pendingNotices.length);
+      for (const notice of notices) {
+        try { l(notice); } catch { /* isolation */ }
+      }
     }
     return () => { this.listeners.delete(l); };
   }
@@ -634,9 +651,15 @@ export class AcpSession implements HarnessSession {
       if (!this.cancelled && this.accumulated) this.emit({ type: "assistant_message", text: this.accumulated });
       if (!this.cancelled) {
         const stopReason = typeof result?.stopReason === "string" ? result.stopReason.toLowerCase() : "";
-        const errMsg = errorTextOf(result?.error) ?? errorTextOf(result?.message);
-        if (stopReason === "error" || (result?.error !== undefined && result?.error !== null)) {
-          this.emit({ type: "error", message: errMsg ?? "Agent turn ended with an error." });
+        const errMsg =
+          errorTextOf(result?.error) ??
+          errorTextOf(result?._meta?.error) ??
+          errorTextOf(result?.message);
+        const hasErrorPayload =
+          (result?.error !== undefined && result?.error !== null) ||
+          (result?._meta?.error !== undefined && result?._meta?.error !== null);
+        if (stopReason === "error" || hasErrorPayload) {
+          this.emit({ type: "error", message: redactSecrets(errMsg ?? "Agent turn ended with an error.") });
           this.emit({ type: "status", status: "error" });
         } else {
           this.emit({ type: "status", status: "idle" });
@@ -877,7 +900,7 @@ export async function openAcpSession(client: AcpClient, opts: SessionLaunchOptio
   }
   const session = new AcpSession(client, sessionId, opts.permissionMode, supportsCompaction);
   if (loadFailed) {
-    session.pendingNotice = { type: "compaction", status: "cancelled", error: "Previous session could not be restored; context started fresh." };
+    session.queueNotice({ type: "compaction", status: "cancelled", error: "Previous session could not be restored; context started fresh." });
   }
   if (!sessionId) {
     const res = await client.request("session/new", { cwd: opts.cwd, mcpServers });
@@ -893,10 +916,10 @@ export async function openAcpSession(client: AcpClient, opts: SessionLaunchOptio
       } catch (secondErr) {
         // Never silently swallow a failed model switch (e.g. OpenCode staying on a free default model).
         const detail = errorTextOf(secondErr) ?? errorTextOf(firstErr) ?? "model selection rejected by harness";
-        session.pendingNotice = {
+        session.queueNotice({
           type: "error",
-          message: `Failed to select model "${opts.model}": ${detail}`,
-        };
+          message: redactSecrets(`Failed to select model "${opts.model}": ${detail}`),
+        });
       }
     }
   }

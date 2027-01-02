@@ -1918,3 +1918,282 @@ describe("ACP MCP schema compliance & placeholder expansion", () => {
     expect(warnings.join(" ")).not.toContain("tok-internal");
   });
 });
+
+async function withFakePi(
+  body: string,
+  fn: (dir: string) => Promise<void>,
+): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), "nc-pi-err-"));
+  const binDir = join(dir, "bin");
+  mkdirSync(binDir);
+  const script = join(binDir, "pi");
+  writeFileSync(script, `#!${process.execPath}\n${body}\n`);
+  chmodSync(script, 0o755);
+  const prevPath = process.env.PATH;
+  process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+  try {
+    await fn(dir);
+  } finally {
+    if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+  }
+}
+
+describe("Pi bridge error surfacing", () => {
+  it("surfaces message_end 401 error once without duplicating when agent_end.messages repeats it", async () => {
+    const errMsg = '401 {"status":401,"title":"Unauthorized","detail":"Invalid JWT serialization"}';
+    await withFakePi(`
+const rl = require("node:readline").createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "get_state") send({ id: m.id, type: "response", success: true, data: { sessionId: "pi-401" } });
+  else if (m.type === "get_session_stats") send({ id: m.id, type: "response", success: true, data: {} });
+  else if (m.type === "prompt") {
+    const assistant = { role: "assistant", stopReason: "error", errorMessage: ${JSON.stringify(errMsg)} };
+    send({ type: "agent_start" });
+    send({ type: "message_end", message: assistant });
+    send({ type: "agent_end", messages: [assistant] });
+  }
+});
+rl.on("close", () => process.exit(0));
+`, async (dir) => {
+      const session = await new PiBridge().openSession({ profile: profile(join(dir, "p"), "pi"), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+      const events = collect(session);
+      await session.sendMessage("hi");
+      const errs = events.filter((e) => e.type === "error");
+      expect(errs).toEqual([{ type: "error", message: errMsg }]);
+      expect(events[events.length - 1]).toEqual({ type: "status", status: "error" });
+      await session.close();
+    });
+  });
+
+  it("surfaces agent_end.messages[]-only assistant error", async () => {
+    const errMsg = "Request timed out.: This operation was aborted (20)";
+    await withFakePi(`
+const rl = require("node:readline").createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "get_state") send({ id: m.id, type: "response", success: true, data: { sessionId: "pi-timeout" } });
+  else if (m.type === "get_session_stats") send({ id: m.id, type: "response", success: true, data: {} });
+  else if (m.type === "prompt") {
+    send({ type: "agent_start" });
+    send({ type: "agent_end", messages: [{ role: "assistant", stopReason: "error", errorMessage: ${JSON.stringify(errMsg)} }] });
+  }
+});
+rl.on("close", () => process.exit(0));
+`, async (dir) => {
+      const session = await new PiBridge().openSession({ profile: profile(join(dir, "p"), "pi"), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+      const events = collect(session);
+      await session.sendMessage("hi");
+      expect(events.filter((e) => e.type === "error")).toEqual([{ type: "error", message: errMsg }]);
+      expect(events[events.length - 1]).toEqual({ type: "status", status: "error" });
+      await session.close();
+    });
+  });
+
+  it("waits on willRetry:true with non-terminal running retry status until agent_settled", async () => {
+    await withFakePi(`
+const rl = require("node:readline").createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "get_state") send({ id: m.id, type: "response", success: true, data: { sessionId: "pi-retry-ok" } });
+  else if (m.type === "get_session_stats") send({ id: m.id, type: "response", success: true, data: {} });
+  else if (m.type === "prompt") {
+    send({ type: "agent_start" });
+    send({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "529 overloaded" } });
+    send({ type: "agent_end", messages: [], willRetry: true });
+    send({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, delayMs: 5, errorMessage: "529 overloaded" });
+    setTimeout(() => {
+      send({ type: "auto_retry_end", success: true, attempt: 2 });
+      send({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Recovered" } });
+      send({ type: "agent_end", messages: [], willRetry: false });
+      send({ type: "agent_settled", aborted: false });
+    }, 30);
+  }
+});
+rl.on("close", () => process.exit(0));
+`, async (dir) => {
+      const session = await new PiBridge().openSession({ profile: profile(join(dir, "p"), "pi"), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+      const events = collect(session);
+      await session.sendMessage("retry me");
+      expect(events.some((e) => e.type === "error")).toBe(false);
+      expect(events.some((e) => e.type === "status" && e.status === "running" && e.detail?.includes("Retrying (1/3)"))).toBe(true);
+      expect(events.some((e) => e.type === "assistant_message" && e.text === "Recovered")).toBe(true);
+      expect(events[events.length - 1]).toEqual({ type: "status", status: "idle" });
+      await session.close();
+    });
+  });
+
+  it("surfaces auto_retry_end failure finalError and extension_error", async () => {
+    await withFakePi(`
+const rl = require("node:readline").createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "get_state") send({ id: m.id, type: "response", success: true, data: { sessionId: "pi-retry-fail" } });
+  else if (m.type === "get_session_stats") send({ id: m.id, type: "response", success: true, data: {} });
+  else if (m.type === "prompt") {
+    send({ type: "agent_start" });
+    send({ type: "extension_error", extensionPath: "/ext/foo.ts", event: "tool_call", error: "bad arg sk-ext123456" });
+    send({ type: "agent_end", messages: [], willRetry: true });
+    send({ type: "auto_retry_end", success: false, attempt: 3, finalError: "HTTP 503 exhausted" });
+  }
+});
+rl.on("close", () => process.exit(0));
+`, async (dir) => {
+      const session = await new PiBridge().openSession({ profile: profile(join(dir, "p"), "pi"), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+      const events = collect(session);
+      await session.sendMessage("fail");
+      const errs = events.filter((e) => e.type === "error") as Array<{ type: "error"; message: string }>;
+      expect(errs.some((e) => e.message.includes("/ext/foo.ts") && e.message.includes("[REDACTED]") && !e.message.includes("sk-ext123456"))).toBe(true);
+      expect(errs.some((e) => e.message === "HTTP 503 exhausted")).toBe(true);
+      expect(events[events.length - 1]).toEqual({ type: "status", status: "error" });
+      await session.close();
+    });
+  });
+
+  it("includes redacted stderr tail on unexpected non-zero exit", async () => {
+    await withFakePi(`
+const rl = require("node:readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "prompt") {
+    process.stderr.write("fatal: token sk-secret99999 Bearer abc.def postgres://u:pw@host/db\\n");
+    process.exit(2);
+  }
+});
+`, async (dir) => {
+      const session = await new PiBridge().openSession({ profile: profile(join(dir, "p"), "pi"), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+      const events = collect(session);
+      await session.sendMessage("crash");
+      const err = events.find((e) => e.type === "error") as { type: "error"; message: string } | undefined;
+      expect(err).toBeDefined();
+      expect(err!.message).toContain("code 2");
+      expect(err!.message).toContain("[REDACTED]");
+      expect(err!.message).toContain("postgres://u:***@host/db");
+      expect(err!.message).not.toContain("sk-secret99999");
+      expect(err!.message).not.toContain("abc.def");
+      expect(err!.message).not.toContain(":pw@");
+      expect(events[events.length - 1]).toEqual({ type: "status", status: "error" });
+    });
+  });
+
+  it("does not emit an error when user cancel() triggers aborted stopReason", async () => {
+    await withFakePi(`
+const rl = require("node:readline").createInterface({ input: process.stdin });
+const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+rl.on("line", (line) => {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.type === "get_state") send({ id: m.id, type: "response", success: true, data: { sessionId: "pi-abort" } });
+  else if (m.type === "prompt") {
+    send({ type: "agent_start" });
+  } else if (m.type === "abort") {
+    send({ type: "message_end", message: { role: "assistant", stopReason: "aborted", errorMessage: "aborted by user" } });
+    send({ type: "agent_end", messages: [{ role: "assistant", stopReason: "aborted" }] });
+    send({ type: "agent_settled", aborted: true });
+  }
+});
+rl.on("close", () => process.exit(0));
+`, async (dir) => {
+      const session = await new PiBridge().openSession({ profile: profile(join(dir, "p"), "pi"), resolvedSecrets: {}, cwd: dir, permissionMode: "auto" });
+      const events = collect(session);
+      const sendP = session.sendMessage("slow");
+      await waitFor(() => events.some((e) => e.type === "status" && e.status === "running"));
+      await session.cancel();
+      await sendP;
+      expect(events.some((e) => e.type === "error")).toBe(false);
+      await session.close();
+    });
+  });
+});
+
+describe("ACP bridge error & notice queue gaps", () => {
+  it("appends bounded redacted stderr tail when ACP exits non-zero", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-stderr-"));
+    const script = `
+      const rl = require("node:readline").createInterface({ input: process.stdin });
+      rl.on("line", () => {
+        process.stderr.write("boom sk-acpsecret123 Bearer tok.val postgres://a:pass@h/db\\n");
+        process.exit(3);
+      });
+    `;
+    const client = AcpClient.spawn(process.execPath, ["-e", script], { cwd: dir });
+    await expect(client.request("initialize", {})).rejects.toSatisfy((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return (
+        msg.includes("ACP process exited (3)") &&
+        msg.includes("[REDACTED]") &&
+        msg.includes("postgres://a:***@h/db") &&
+        !msg.includes("sk-acpsecret123") &&
+        !msg.includes("tok.val") &&
+        !msg.includes(":pass@")
+      );
+    });
+  });
+
+  it("queues both session/load fallback notice and session/set_model error in FIFO order", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-notices-"));
+    const script = `
+      const rl = require("node:readline").createInterface({ input: process.stdin });
+      rl.on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+        } else if (msg.method === "session/load") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "missing session" } }) + "\\n");
+        } else if (msg.method === "session/new") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-fresh" } }) + "\\n");
+        } else if (msg.method === "session/set_model" || msg.method === "session/set_config_option") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "model unavailable" } }) + "\\n");
+        }
+      });
+    `;
+    const client = AcpClient.spawn(process.execPath, ["-e", script], { cwd: dir });
+    const session = await openAcpSession(client, {
+      profile: profile(dir, "opencode"),
+      resolvedSecrets: {},
+      cwd: dir,
+      resumeSessionId: "old-id",
+      model: "acme/missing",
+      permissionMode: "auto",
+    });
+    const events = collect(session);
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({ type: "compaction", status: "cancelled" });
+    expect(events[1]).toMatchObject({ type: "error" });
+    expect((events[1] as { message: string }).message).toContain("acme/missing");
+    await session.close();
+  });
+
+  it("surfaces result._meta.error on session/prompt", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-acp-meta-err-"));
+    const script = `
+      const rl = require("node:readline").createInterface({ input: process.stdin });
+      rl.on("line", (line) => {
+        const msg = JSON.parse(line);
+        if (msg.method === "initialize") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+        } else if (msg.method === "session/new") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s-meta" } }) + "\\n");
+        } else if (msg.method === "session/prompt") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", _meta: { error: { message: "quota exceeded Bearer abc.def" } } } }) + "\\n");
+        }
+      });
+    `;
+    const client = AcpClient.spawn(process.execPath, ["-e", script], { cwd: dir });
+    const session = await openAcpSession(client, {
+      profile: profile(dir, "opencode"),
+      resolvedSecrets: {},
+      cwd: dir,
+      permissionMode: "auto",
+    });
+    const events = collect(session);
+    await session.sendMessage("hi");
+    const err = events.find((e) => e.type === "error") as { type: "error"; message: string } | undefined;
+    expect(err?.message).toBe("quota exceeded Bearer [REDACTED]");
+    expect(events[events.length - 1]).toEqual({ type: "status", status: "error" });
+    await session.close();
+  });
+});

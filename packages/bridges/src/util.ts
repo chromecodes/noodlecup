@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { LoginEvent, LoginFlowHandle, ProfileRecord } from "@noodlecup/domain";
+import { redactSecrets } from "@noodlecup/domain";
 
 export interface RunResult { stdout: string; stderr: string; code: number }
 
@@ -219,6 +220,49 @@ export function createLineEmitter(maxLineLength = 4096): LineEmitter {
     subscribe(cb) {
       listeners.add(cb);
       return () => { listeners.delete(cb); };
+    },
+  };
+}
+
+/**
+ * Bounded, secret-redacted stderr tail buffer shared across bridge child
+ * processes so abnormal exits can surface actionable diagnostics without
+ * unbounded memory growth or credential leaks.
+ */
+export interface StderrTail {
+  push(chunk: string | Buffer): void;
+  format(maxSnippetBytes?: number): string | null;
+  clear(): void;
+}
+
+export function createStderrTail(opts?: { maxBytes?: number; maxLines?: number }): StderrTail {
+  const maxBytes = opts?.maxBytes ?? 4096;
+  const maxLines = opts?.maxLines ?? 8;
+  let buffer = "";
+
+  return {
+    push(chunk) {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (!text) return;
+      buffer += text;
+      if (buffer.length > maxBytes) {
+        buffer = buffer.slice(buffer.length - maxBytes);
+      }
+    },
+    format(maxSnippetBytes = 600) {
+      const lines = buffer
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      if (lines.length === 0) return null;
+      const tail = lines.slice(-maxLines).join("\n");
+      const redacted = redactSecrets(tail).trim();
+      if (!redacted) return null;
+      if (redacted.length <= maxSnippetBytes) return redacted;
+      return `…${redacted.slice(redacted.length - Math.max(0, maxSnippetBytes - 1))}`;
+    },
+    clear() {
+      buffer = "";
     },
   };
 }

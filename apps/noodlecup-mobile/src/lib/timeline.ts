@@ -63,6 +63,22 @@ function parsePayload(record: ThreadEventRecord): NormalizedEvent | null {
 }
 
 /**
+ * Returns the thread-level fallback error banner text when the thread is in
+ * `error` status with a `lastError` that is not already shown by an `error`
+ * item in the currently loaded timeline slice (matching Console `Timeline.tsx`).
+ */
+export function getFallbackThreadError(
+  thread: { status?: string | null; lastError?: string | null } | null | undefined,
+  items: readonly TimelineItem[],
+): string | null {
+  if (!thread || thread.status !== "error") return null;
+  const msg = typeof thread.lastError === "string" ? thread.lastError.trim() : "";
+  if (!msg) return null;
+  if (items.some((it) => it.kind === "error" && it.message.trim() === msg)) return null;
+  return msg;
+}
+
+/**
  * Pure reducer that folds raw persisted `thread_events` into renderable
  * timeline items while preserving thinking/tool/assistant ordering.
  */

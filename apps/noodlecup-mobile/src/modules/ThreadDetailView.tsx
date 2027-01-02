@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ChevronDown,
@@ -43,6 +44,7 @@ import {
 import {
   extractThreadStatus,
   foldTimeline,
+  getFallbackThreadError,
   groupTimelineForDisplay,
   mergeThreadEvents,
   relayEventToThreadEventRecord,
@@ -384,6 +386,10 @@ export function ThreadDetailView({
   );
 
   const timelineItems = useMemo(() => foldTimeline(events, running), [events, running]);
+  const fallbackThreadError = useMemo(
+    () => getFallbackThreadError(thread, timelineItems),
+    [thread, timelineItems],
+  );
   const displayItems = useMemo(() => groupTimelineForDisplay(timelineItems), [timelineItems]);
 
   const searchMatchKeys = useMemo(() => {
@@ -1054,6 +1060,14 @@ export function ThreadDetailView({
                   onPermissionAll={(decision) => void decideAll(decision)}
                 />
               )}
+              {fallbackThreadError ? (
+                <div style={{ margin: "6px 0 12px" }}>
+                  <Banner tone="destructive" role="alert">
+                    <AlertTriangle size={15} aria-hidden style={{ flexShrink: 0, marginTop: 2 }} />
+                    <span style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{fallbackThreadError}</span>
+                  </Banner>
+                </div>
+              ) : null}
               <div ref={bottomRef} />
             </div>
           </div>
