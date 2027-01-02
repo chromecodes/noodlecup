@@ -279,4 +279,37 @@ describe("TerminalManager", () => {
     await sleep(300);
     expect(Buffer.byteLength(m.scrollback("t-cap"), "utf8")).toBeLessThanOrEqual(TERMINAL_SCROLLBACK_BYTES);
   });
+
+  it("command mode spawns via pty-bridge.py (never tmux), strips ELECTRON_RUN_AS_NODE, and emits real exit code", async () => {
+    const m = new TerminalManager({ backend: "tmux", tmuxAvailable: true });
+    managers.push(m);
+    const dir = mkdtempSync(join(tmpdir(), "nc-term-cmd-"));
+    const outputs: string[] = [];
+    const exits: Array<{ termId: string; code: number | null }> = [];
+    m.onOutput((id, data) => { if (id === "cmd-1") outputs.push(data); });
+    m.onExit((termId, code) => exits.push({ termId, code }));
+
+    try {
+      const opened = m.open("cmd-1", dir, {
+        command: process.execPath,
+        args: [
+          "-e",
+          "console.log('MODE=' + (process.env.ELECTRON_RUN_AS_NODE ?? 'UNSET') + ':' + (process.env.NC_TEST_MARKER ?? 'MISSING')); process.exit(3);",
+        ],
+        env: {
+          ...process.env,
+          ELECTRON_RUN_AS_NODE: "1",
+          NC_TEST_MARKER: "isolated-ok",
+        },
+      });
+      expect(opened).toBe(true);
+      expect(m.backendFor("cmd-1")).toBe("pty");
+
+      await waitFor(() => exits.some((e) => e.termId === "cmd-1"));
+      expect(exits.find((e) => e.termId === "cmd-1")?.code).toBe(3);
+      expect(outputs.join("")).toContain("MODE=UNSET:isolated-ok");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

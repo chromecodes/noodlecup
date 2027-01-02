@@ -2954,4 +2954,89 @@ exit 1
       expect((await j("POST", `/api/terminals/${termId}/resize`, { cols: 80, rows: 24 })).status).toBe(404);
     });
   });
+
+  it("POST /api/profiles/:id/login-pty enforces LoginStartSchema and bridge.loginCommandSpec", async () => {
+    const d = mkdtempSync(join(tmpdir(), "nc-login-pty-"));
+    const db = openDb(join(d, "app.db"));
+    const ss = await createSecretStore({ backend: "encrypted-file", homeDir: d });
+    const ptyBridge: any = {
+      harnessId: "opencode",
+      displayName: "OpenCode Fake",
+      capabilities: () => ({ manualCompaction: false, contextUsage: false, fork: false, editMessage: false }),
+      authMethods: () => [{ id: "oauth_cli", label: "OAuth", kind: "oauth_cli", interactivePty: true }],
+      startLogin: () => { throw new Error("unused"); },
+      loginCommandSpec: (_profile: any, opts?: { target?: string; method?: string }) => ({
+        command: process.execPath,
+        args: ["-e", `console.log("PTY_LOGIN:" + ${JSON.stringify(opts?.target ?? "default")}); process.exit(0);`],
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        cwd: d,
+      }),
+      discover: async () => ({ authenticated: true, models: [], quota: null }),
+      openSession: async () => { throw new Error("unused"); },
+    };
+    const plainBridge: any = {
+      harnessId: "mock",
+      displayName: "No PTY",
+      capabilities: () => ({ manualCompaction: false, contextUsage: false, fork: false, editMessage: false }),
+      authMethods: () => [{ id: "oauth_cli", label: "OAuth", kind: "oauth_cli" }],
+      startLogin: () => { throw new Error("unused"); },
+      discover: async () => ({ authenticated: false, models: [], quota: null }),
+      openSession: async () => { throw new Error("unused"); },
+    };
+    const ctx = await buildApp({
+      repos: createRepositories(db),
+      secretStore: ss,
+      bridges: { opencode: ptyBridge, mock: plainBridge },
+      noodlecupHome: d,
+      allowMock: true,
+    });
+    try {
+      const repos = createRepositories(db);
+      const unsupported = repos.profiles.create({ harnessId: "mock", name: "m", authMethod: "oauth_cli", credentialDir: d });
+      const supported = repos.profiles.create({ harnessId: "opencode", name: "oc", authMethod: "oauth_cli", credentialDir: d });
+
+      const rUnsupported = await ctx.app.inject({
+        method: "POST",
+        url: `/api/profiles/${unsupported.id}/login-pty`,
+        payload: {},
+      });
+      expect(rUnsupported.statusCode).toBe(400);
+
+      const rFlagInjection = await ctx.app.inject({
+        method: "POST",
+        url: `/api/profiles/${supported.id}/login-pty`,
+        payload: { target: "--help" },
+      });
+      expect(rFlagInjection.statusCode).toBe(400);
+
+      const rNullByte = await ctx.app.inject({
+        method: "POST",
+        url: `/api/profiles/${supported.id}/login-pty`,
+        payload: { method: "oauth\0bad" },
+      });
+      expect(rNullByte.statusCode).toBe(400);
+
+      const rOk = await ctx.app.inject({
+        method: "POST",
+        url: `/api/profiles/${supported.id}/login-pty`,
+        payload: { target: "anthropic" },
+      });
+      expect(rOk.statusCode).toBe(201);
+      const body = rOk.json();
+      expect(typeof body.termId).toBe("string");
+      expect(body.profileId).toBe(supported.id);
+      expect(body.env).toBeUndefined();
+      // Verify /login also rejects unsafe payloads with 400.
+      const rLoginBad = await ctx.app.inject({
+        method: "POST",
+        url: `/api/profiles/${supported.id}/login`,
+        payload: { target: "--help" },
+      });
+      expect(rLoginBad.statusCode).toBe(400);
+    } finally {
+      await ctx.close();
+      db.close();
+      rmSync(d, { recursive: true, force: true });
+    }
+  });
 });

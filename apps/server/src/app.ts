@@ -2229,9 +2229,42 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
     const bridge = bridges[profile.harnessId];
     if (!bridge) return reply.code(400).send(bad(400, "no bridge for harness"));
     const p = parse(LoginStartSchema, req.body ?? {});
-    const handle = bridge.startLogin(profile, { noBrowser: p.success ? p.data?.noBrowser : undefined });
+    if (!p.success) return reply.code(400).send(bad(400, "invalid login payload"));
+    let handle: ReturnType<typeof bridge.startLogin>;
+    try {
+      handle = bridge.startLogin(profile, p.data);
+    } catch (err: unknown) {
+      return reply.code(400).send(bad(400, err instanceof Error ? err.message : "invalid login options"));
+    }
     const loginId = loginRunner.start(handle, (lid, event) => broadcastLogin(lid, event));
     return reply.code(201).send({ loginId });
+  });
+  app.post("/api/profiles/:id/login-pty", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const profile = repos.profiles.get(id);
+    if (!profile) return reply.code(404).send(bad(404, "profile not found"));
+    const bridge = bridges[profile.harnessId];
+    if (!bridge) return reply.code(400).send(bad(400, "no bridge for harness"));
+    if (typeof bridge.loginCommandSpec !== "function") {
+      return reply.code(400).send(bad(400, "harness does not support interactive PTY login"));
+    }
+    const p = parse(LoginStartSchema, req.body ?? {});
+    if (!p.success) return reply.code(400).send(bad(400, "invalid login payload"));
+    let spec: ReturnType<NonNullable<typeof bridge.loginCommandSpec>>;
+    try {
+      spec = bridge.loginCommandSpec(profile, p.data);
+    } catch (err: unknown) {
+      return reply.code(400).send(bad(400, err instanceof Error ? err.message : "invalid login options"));
+    }
+    await mkdir(spec.cwd, { recursive: true }).catch(() => { /* terminal manager falls back to tmpdir */ });
+    const termId = randomUUID();
+    const opened = terminals.open(termId, spec.cwd, {
+      command: spec.command,
+      args: spec.args,
+      env: spec.env,
+    });
+    if (!opened) return reply.code(500).send(bad(500, "failed to start PTY login session"));
+    return reply.code(201).send({ termId, profileId: profile.id });
   });
   app.post("/api/profiles/:id/discover", async (req, reply) => {
     const { id } = req.params as { id: string };
@@ -5191,6 +5224,24 @@ export async function buildApp(opts: BuildAppOptions): Promise<BuiltApp> {
               await mkdir(scratch, { recursive: true }).catch(() => { /* fallback */ });
               if (!attachExisting()) openSession(scratch);
             })();
+          }
+        }
+      } else if (msg.type === "terminal_subscribe" && validTermId(msg.termId)) {
+        const termId: string = msg.termId;
+        const record = terminals.record(termId);
+        if (!record && !terminals.has(termId)) {
+          try { ws.send(JSON.stringify({ type: "terminal_error", termId, error: "terminal not found" })); } catch { /* dropped */ }
+        } else {
+          let owners = termOwners.get(termId);
+          if (!owners) { owners = new Set(); termOwners.set(termId, owners); }
+          owners.add(ws);
+          // Replay scrollback synchronously before any live broadcast can interleave.
+          const scrollback = terminals.scrollback(termId);
+          if (scrollback) {
+            try { ws.send(JSON.stringify({ type: "terminal_output", termId, data: scrollback, stream: "stdout" })); } catch { /* dropped */ }
+          }
+          if (record && !record.alive) {
+            try { ws.send(JSON.stringify({ type: "terminal_exit", termId, code: record.exitCode })); } catch { /* dropped */ }
           }
         }
       } else if (msg.type === "terminal_input" && validTermId(msg.termId)) {

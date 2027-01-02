@@ -674,7 +674,20 @@ export const SendMessageSchema = z.object({
 });
 export const PermissionResponseSchema = z.object({ decision: z.enum(["allow", "deny"]) });
 export const SecretInputSchema = z.object({ secret: z.string().min(1) });
-export const LoginStartSchema = z.object({ noBrowser: z.boolean().optional() });
+const SafeLoginArgSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .refine((s) => !s.includes("\0"), { message: "must not contain null bytes" })
+  .refine((s) => !s.startsWith("-"), { message: "must not start with '-'" });
+
+export const LoginStartSchema = z.object({
+  noBrowser: z.boolean().optional(),
+  target: SafeLoginArgSchema.optional(),
+  method: SafeLoginArgSchema.optional(),
+});
+export type LoginStartInput = z.infer<typeof LoginStartSchema>;
 
 // ---- Browser agent (browser-agent blueprint §4: live right-panel tab) ----
 

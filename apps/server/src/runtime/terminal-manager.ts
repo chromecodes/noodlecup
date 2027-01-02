@@ -88,6 +88,11 @@ export interface TerminalOpenOptions {
   rows?: number;
   projectId?: string | null;
   threadId?: string | null;
+  /** Optional server-only command to exec directly (forces `backend: "pty"`). */
+  command?: string;
+  args?: string[];
+  /** Explicit env override for command-mode spawns (`ELECTRON_RUN_AS_NODE` is always stripped). */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** Maximum finished sessions whose metadata + scrollback are retained. */
@@ -258,28 +263,46 @@ export class TerminalManager {
    */
   open(termId: string, cwd: string, opts: TerminalOpenOptions = {}): boolean {
     if (this.sessions.has(termId)) return false;
-    const shell = resolveShell(opts.shell);
     const workingDir = cwd && existsSync(cwd) ? cwd : tmpdir();
     const cols = clampInt(opts.cols, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS, DEFAULT_COLS);
     const rows = clampInt(opts.rows, TERMINAL_MIN_ROWS, TERMINAL_MAX_ROWS, DEFAULT_ROWS);
-    if (this.backend === "tmux") {
-      const opened = this.openTmux(termId, workingDir, shell, cols, rows, opts);
-      if (opened) return true;
-      // Honest fallback to the portable PTY bridge when tmux fails to start.
-    }
-    const child = spawn(osPlatform() === "win32" ? "python" : "python3", [
-      resolvePtyBridgePath(),
-      shell,
-      String(cols),
-      String(rows),
-    ], {
-      cwd: workingDir,
-      env: {
+    const isCommandMode = typeof opts.command === "string" && opts.command.length > 0;
+    let bridgeArgs: string[];
+    let spawnEnv: NodeJS.ProcessEnv;
+    if (isCommandMode) {
+      // Command-mode PTY sessions always run directly through pty-bridge.py (never tmux)
+      // with ELECTRON_RUN_AS_NODE stripped so child CLIs behave like standalone binaries.
+      bridgeArgs = [
+        resolvePtyBridgePath(),
+        "--exec",
+        String(cols),
+        String(rows),
+        opts.command!,
+        ...(opts.args ?? []),
+      ];
+      spawnEnv = { ...(opts.env ?? process.env) };
+      delete spawnEnv.ELECTRON_RUN_AS_NODE;
+      spawnEnv.TERM = "xterm-256color";
+      spawnEnv.COLUMNS = String(cols);
+      spawnEnv.LINES = String(rows);
+    } else {
+      const shell = resolveShell(opts.shell);
+      if (this.backend === "tmux") {
+        const opened = this.openTmux(termId, workingDir, shell, cols, rows, opts);
+        if (opened) return true;
+        // Honest fallback to the portable PTY bridge when tmux fails to start.
+      }
+      bridgeArgs = [resolvePtyBridgePath(), shell, String(cols), String(rows)];
+      spawnEnv = {
         ...process.env,
         TERM: "xterm-256color",
         COLUMNS: String(cols),
         LINES: String(rows),
-      },
+      };
+    }
+    const child = spawn(osPlatform() === "win32" ? "python" : "python3", bridgeArgs, {
+      cwd: workingDir,
+      env: spawnEnv,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });

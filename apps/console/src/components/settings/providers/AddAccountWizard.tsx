@@ -9,6 +9,7 @@ import { Dialog, DialogContent } from "../../ui/dialog.js";
 import { Input } from "../../ui/input.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, toSelectItems } from "../../ui/select.js";
 import { LoginFlowPanel } from "./LoginFlowPanel.js";
+import { PtyLoginPanel } from "./PtyLoginPanel.js";
 
 const STEP_COUNT = 5;
 
@@ -292,6 +293,24 @@ export function AddAccountWizard({
                     </Button>
                   </div>
                 </>
+              ) : authMethod.interactivePty === true ? (
+                <PtyLoginPanel
+                  key={`${createdId ?? "pending"}:${loginResetKey}`}
+                  startLoginPty={async () => {
+                    const id = await createProfile();
+                    const { termId } = await api.startLoginPty(id);
+                    return { profileId: id, termId };
+                  }}
+                  onFinished={(info) => {
+                    if (info.exitCode !== 0) return;
+                    if (info.discovery) {
+                      setResult(info.discovery);
+                      setStep(5);
+                    } else if (info.error) {
+                      setError(info.error);
+                    }
+                  }}
+                />
               ) : (
                 <LoginFlowPanel
                   key={`${createdId ?? "pending"}:${loginResetKey}`}

@@ -163,7 +163,14 @@ export interface HarnessInfo {
   harnessId: string;
   displayName: string;
   capabilities: HarnessCapabilities;
-  authMethods: Array<{ id: string; label: string; kind: string; envVarOptions?: string[]; supportsNoBrowser?: boolean }>;
+  authMethods: Array<{
+    id: string;
+    label: string;
+    kind: string;
+    envVarOptions?: string[];
+    supportsNoBrowser?: boolean;
+    interactivePty?: boolean;
+  }>;
 }
 
 export interface ThreadContext {
@@ -646,7 +653,14 @@ export const api = {
   deleteProfile: (id: string, cascade = false) =>
     req<void>("DELETE", cascade ? `/api/profiles/${id}?cascade=true` : `/api/profiles/${id}`),
   setSecret: (id: string, secret: string) => req<{ ok: true }>("POST", `/api/profiles/${id}/secret`, { secret }),
-  startLogin: (id: string, noBrowser?: boolean) => req<{ loginId: string }>("POST", `/api/profiles/${id}/login`, { noBrowser }),
+  startLogin: (id: string, noBrowser?: boolean, opts?: { target?: string; method?: string }) =>
+    req<{ loginId: string }>("POST", `/api/profiles/${id}/login`, {
+      ...(noBrowser !== undefined ? { noBrowser } : {}),
+      ...(opts?.target !== undefined ? { target: opts.target } : {}),
+      ...(opts?.method !== undefined ? { method: opts.method } : {}),
+    }),
+  startLoginPty: (id: string, opts?: { target?: string; method?: string }) =>
+    req<{ termId: string; profileId: string }>("POST", `/api/profiles/${id}/login-pty`, opts ?? {}),
   discover: (id: string) => req<ProfileDiscovery>("POST", `/api/profiles/${id}/discover`, {}),
   threads: (projectId?: string) => req<ThreadRecord[]>("GET", projectId ? `/api/threads?projectId=${encodeURIComponent(projectId)}` : "/api/threads"),
   thread: (id: string) => req<ThreadRecord>("GET", `/api/threads/${encodeURIComponent(id)}`),

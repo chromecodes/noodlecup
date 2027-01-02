@@ -8,6 +8,21 @@ export interface AuthMethodSpec {
   kind: "api_key" | "oauth_cli";
   envVarOptions?: string[];
   supportsNoBrowser?: boolean;
+  /** True when the login flow runs an interactive TUI that requires a real PTY. */
+  interactivePty?: boolean;
+}
+
+export interface LoginStartOptions {
+  noBrowser?: boolean;
+  target?: string;
+  method?: string;
+}
+
+export interface LoginCommandSpec {
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  cwd: string;
 }
 
 export const ProfileDiscoverySchema = z.object({
@@ -118,7 +133,9 @@ export interface HarnessBridge {
   /** Real, statically-declared capability flags for this harness. */
   capabilities(): HarnessCapabilities;
   authMethods(): AuthMethodSpec[];
-  startLogin(profile: ProfileRecord, opts?: { noBrowser?: boolean }): LoginFlowHandle;
+  startLogin(profile: ProfileRecord, opts?: LoginStartOptions): LoginFlowHandle;
+  /** Optional server-only command spec for interactive PTY login flows. */
+  loginCommandSpec?(profile: ProfileRecord, opts?: LoginStartOptions): LoginCommandSpec;
   discover(profile: ProfileRecord, resolvedSecrets: Record<string, string>): Promise<ProfileDiscovery>;
   openSession(opts: SessionLaunchOptions): Promise<HarnessSession>;
 }

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginFlowHandle, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
+import type { AuthMethodSpec, HarnessBridge, HarnessCapabilities, HarnessSession, LoginCommandSpec, LoginFlowHandle, LoginStartOptions, ProfileDiscovery, ProfileRecord, SessionLaunchOptions } from "@noodlecup/domain";
 import { AcpClient, openAcpSession } from "../acp/client.js";
 import { childEnv, ensureDir, PROVIDER_PROBES, probeProviderApiKey, probeProviderModelsEndpoint, runCommand, spawnLogin, type ProbeResult, type ProviderProbeDetail } from "../util.js";
 export { probeProviderModelsEndpoint, type ProbeResult };
@@ -76,6 +76,16 @@ export function seedOpencodeWebSearchIfUnset(dbPath: string, defaultValue = "ran
   }
 }
 
+/** Validate an optional CLI login argument (target/method) to prevent flag injection. */
+function validateLoginArg(raw: string, field: "target" | "method"): string {
+  if (raw.includes("\0")) throw new Error(`Invalid login ${field}: must not contain null bytes`);
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error(`Invalid login ${field}: must not be empty`);
+  if (trimmed.length > 200) throw new Error(`Invalid login ${field}: must be at most 200 characters`);
+  if (trimmed.startsWith("-")) throw new Error(`Invalid login ${field}: must not start with '-'`);
+  return trimmed;
+}
+
 export class OpencodeBridge implements HarnessBridge {
   readonly harnessId = "opencode" as const;
   readonly displayName = "OpenCode";
@@ -97,12 +107,24 @@ export class OpencodeBridge implements HarnessBridge {
   }
   authMethods(): AuthMethodSpec[] {
     return [
-      { id: "oauth_cli", label: "OAuth / Provider Login", kind: "oauth_cli" },
+      { id: "oauth_cli", label: "OAuth / Provider Login", kind: "oauth_cli", interactivePty: true },
       { id: "api_key", label: "API Key (env)", kind: "api_key", envVarOptions: ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "NVIDIA_API_KEY"] },
     ];
   }
-  startLogin(profile: ProfileRecord): LoginFlowHandle {
-    return spawnLogin("opencode", ["--standalone", "auth", "login"], { env: opencodeEnv(profile, {}), cwd: profile.credentialDir });
+  loginCommandSpec(profile: ProfileRecord, opts?: LoginStartOptions): LoginCommandSpec {
+    const args = ["--standalone", "auth", "login"];
+    if (opts?.method !== undefined) args.push("--method", validateLoginArg(opts.method, "method"));
+    if (opts?.target !== undefined) args.push(validateLoginArg(opts.target, "target"));
+    return {
+      command: "opencode",
+      args,
+      env: opencodeEnv(profile, {}),
+      cwd: profile.credentialDir,
+    };
+  }
+  startLogin(profile: ProfileRecord, opts?: LoginStartOptions): LoginFlowHandle {
+    const spec = this.loginCommandSpec(profile, opts);
+    return spawnLogin(spec.command, spec.args, { env: spec.env, cwd: spec.cwd });
   }
   async discover(profile: ProfileRecord, resolvedSecrets: Record<string, string>): Promise<ProfileDiscovery> {
     const env = opencodeEnv(profile, resolvedSecrets);

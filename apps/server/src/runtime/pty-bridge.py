@@ -45,16 +45,24 @@ def emit(ftype, payload):
 
 
 def main():
-    shell = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else (os.environ.get("SHELL") or "/bin/sh")
-    cols = clamp(sys.argv[2] if len(sys.argv) > 2 else 80, 2, 500, 80)
-    rows = clamp(sys.argv[3] if len(sys.argv) > 3 else 24, 1, 200, 24)
+    if len(sys.argv) >= 5 and sys.argv[1] == "--exec":
+        cols = clamp(sys.argv[2], 2, 500, 80)
+        rows = clamp(sys.argv[3], 1, 200, 24)
+        exec_path = sys.argv[4]
+        exec_argv = [exec_path, *sys.argv[5:]]
+    else:
+        shell = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else (os.environ.get("SHELL") or "/bin/sh")
+        cols = clamp(sys.argv[2] if len(sys.argv) > 2 else 80, 2, 500, 80)
+        rows = clamp(sys.argv[3] if len(sys.argv) > 3 else 24, 1, 200, 24)
+        exec_path = shell
+        exec_argv = [shell, "-i"]
     env = os.environ.copy()
     env["TERM"] = env.get("TERM") or "xterm-256color"
 
     pid, master = pty.fork()
     if pid == 0:
         try:
-            os.execvpe(shell, [shell, "-i"], env)
+            os.execvpe(exec_path, exec_argv, env)
         except BaseException:
             os._exit(127)
     try:

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, writeFileSync, readFileSync, mkdirSyn
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import type { NormalizedEvent, ProfileRecord } from "@noodlecup/domain";
+import { LoginStartSchema, type NormalizedEvent, type ProfileRecord } from "@noodlecup/domain";
 import { createBridge, MockBridge, PiBridge, AntigravityBridge, OpencodeBridge, binaryExists, runCommand, seedPiCatalogIfEmpty, syncPiMcpConfig, probeProviderModelsEndpoint } from "./index.js";
 import { opencodeEnv, opencodeDbPath, seedOpencodeWebSearchIfUnset } from "./opencode/index.js";
 import { agyEnv, agySlotHome, antigravityDirs } from "./antigravity/index.js";
@@ -2243,5 +2243,49 @@ describe("ACP bridge error & notice queue gaps", () => {
     expect(err?.message).toBe("quota exceeded Bearer [REDACTED]");
     expect(events[events.length - 1]).toEqual({ type: "status", status: "error" });
     await session.close();
+  });
+});
+
+describe("OpencodeBridge interactive PTY login", () => {
+  it("marks oauth_cli as interactivePty: true", () => {
+    const methods = new OpencodeBridge().authMethods();
+    const oauth = methods.find((m) => m.id === "oauth_cli");
+    expect(oauth?.interactivePty).toBe(true);
+    const apiKey = methods.find((m) => m.id === "api_key");
+    expect(apiKey?.interactivePty).toBeUndefined();
+  });
+
+  it("builds safe loginCommandSpec with and without target/method", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-oc-login-"));
+    try {
+      const prof = profile(dir, "opencode");
+      const bridge = new OpencodeBridge();
+
+      const plain = bridge.loginCommandSpec(prof);
+      expect(plain.command).toBe("opencode");
+      expect(plain.args).toEqual(["--standalone", "auth", "login"]);
+      expect(plain.cwd).toBe(dir);
+      expect(plain.env.XDG_DATA_HOME).toBe(join(dir, "xdg", "data"));
+
+      const targeted = bridge.loginCommandSpec(prof, { target: "anthropic", method: "oauth" });
+      expect(targeted.args).toEqual(["--standalone", "auth", "login", "--method", "oauth", "anthropic"]);
+
+      expect(() => bridge.loginCommandSpec(prof, { target: "--help" })).toThrow(/must not start with '-'/);
+      expect(() => bridge.loginCommandSpec(prof, { method: "-m" })).toThrow(/must not start with '-'/);
+      expect(() => bridge.loginCommandSpec(prof, { target: "foo\0bar" })).toThrow(/null bytes/);
+      expect(() => bridge.loginCommandSpec(prof, { method: "   " })).toThrow(/must not be empty/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("LoginStartSchema accepts safe target/method and rejects flags/null bytes", () => {
+    expect(LoginStartSchema.safeParse({}).success).toBe(true);
+    expect(LoginStartSchema.safeParse({ noBrowser: true, target: "opencode", method: "browser" }).success).toBe(true);
+    expect(LoginStartSchema.safeParse({ target: "--help" }).success).toBe(false);
+    expect(LoginStartSchema.safeParse({ method: "-x" }).success).toBe(false);
+    expect(LoginStartSchema.safeParse({ target: "bad\0val" }).success).toBe(false);
+    expect(LoginStartSchema.safeParse({ target: "" }).success).toBe(false);
+    expect(LoginStartSchema.safeParse({ target: "a".repeat(201) }).success).toBe(false);
   });
 });

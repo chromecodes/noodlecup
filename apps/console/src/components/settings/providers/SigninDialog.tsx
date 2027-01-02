@@ -4,6 +4,7 @@ import { api, type HarnessInfo } from "../../../api.js";
 import { Dialog, DialogContent } from "../../ui/dialog.js";
 import { Button } from "../../ui/button.js";
 import { LoginFlowPanel, type LoginFlowResult } from "./LoginFlowPanel.js";
+import { PtyLoginPanel } from "./PtyLoginPanel.js";
 import { UpdateApiKeyBlock } from "./UpdateApiKeyBlock.js";
 
 /**
@@ -107,6 +108,24 @@ export function SigninDialog({
                 }
               }}
             />
+          </div>
+        ) : effectiveMethod?.interactivePty === true ? (
+          <div className="space-y-3">
+            <PtyLoginPanel
+              key={profile.id}
+              startLoginPty={async () => {
+                const { termId } = await api.startLoginPty(profile.id);
+                return { profileId: profile.id, termId };
+              }}
+              onFinished={handleFinished}
+            />
+            {finished?.exitCode === 0 ? (
+              <div className="flex justify-end">
+                <Button variant="default" size="md" onClick={onClose}>
+                  Done
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : (
           <div className="space-y-3">
