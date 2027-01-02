@@ -1492,6 +1492,50 @@ exit 1
       if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
     }
   });
+
+  it("surfaces the OAuth connection label (email) as accountLabel and ignores secret-like labels", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-oc-oauth-label-"));
+    const authJson = JSON.stringify([
+      {
+        id: "opencode",
+        name: "OpenCode",
+        connections: [
+          { type: "credential", id: "c1", label: "sk-should-not-leak", method: "api" },
+          { type: "credential", id: "c2", label: "user@example.com", method: "oauth" },
+        ],
+      },
+    ]);
+    const binDir = fakeOpencode(dir, authJson);
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const prof = profile(join(dir, "p"), "opencode");
+      const bridge = new OpencodeBridge(async () => true);
+      const disc = await bridge.discover(prof, {});
+      expect(disc.authenticated).toBe(true);
+      expect(disc.accountLabel).toBe("user@example.com");
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+  });
+
+  it("falls back to entry name when connection label is absent or secret-shaped", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "nc-oc-oauth-fallback-"));
+    const authJson = JSON.stringify([
+      { id: "opencode", name: "OpenCode", connections: [{ type: "credential", label: "nvapi-secret", method: "oauth" }] },
+    ]);
+    const binDir = fakeOpencode(dir, authJson);
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${binDir}:${prevPath ?? ""}`;
+    try {
+      const prof = profile(join(dir, "p"), "opencode");
+      const bridge = new OpencodeBridge(async () => true);
+      const disc = await bridge.discover(prof, {});
+      expect(disc.accountLabel).toBe("OpenCode");
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    }
+  });
 });
 
 describe("seedOpencodeWebSearchIfUnset (non-secret kv preference)", () => {

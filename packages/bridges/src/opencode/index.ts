@@ -76,6 +76,34 @@ export function seedOpencodeWebSearchIfUnset(dbPath: string, defaultValue = "ran
   }
 }
 
+const SECRET_LIKE_LABEL_RE = /^(?:sk-|nvapi-|gh[pousr]_|xox[baprs]-|bearer\s)/i;
+
+/**
+ * Extracts a safe display account label (e.g. OAuth email) from an `opencode
+ * auth list --format json` provider entry, preferring `method === "oauth"`
+ * connection labels and falling back to `entry.name`.
+ */
+export function extractOpencodeConnectionLabel(entry: {
+  name?: unknown;
+  connections?: unknown;
+}): string | undefined {
+  const fallback = typeof entry?.name === "string" && entry.name.trim() ? entry.name.trim() : undefined;
+  const conns = Array.isArray(entry?.connections) ? entry.connections : [];
+  const safeLabel = (c: any): string | undefined => {
+    if (typeof c?.label !== "string") return undefined;
+    const trimmed = c.label.trim();
+    if (!trimmed || SECRET_LIKE_LABEL_RE.test(trimmed)) return undefined;
+    return trimmed;
+  };
+  const oauthLabel = conns
+    .filter((c: any) => typeof c?.method === "string" && c.method.toLowerCase() === "oauth")
+    .map(safeLabel)
+    .find(Boolean);
+  if (oauthLabel) return oauthLabel;
+  const anyLabel = conns.map(safeLabel).find(Boolean);
+  return anyLabel ?? fallback;
+}
+
 /** Validate an optional CLI login argument (target/method) to prevent flag injection. */
 function validateLoginArg(raw: string, field: "target" | "method"): string {
   if (raw.includes("\0")) throw new Error(`Invalid login ${field}: must not contain null bytes`);
@@ -182,15 +210,18 @@ export class OpencodeBridge implements HarnessBridge {
     // opencode auth list: provider entries with live connections.
     // `connectedNames === null` means the auth state was unreadable → fail open.
     let connectedNames: Set<string> | null = null;
-    const withConnections: string[] = [];
+    const withConnections: Array<{ name: string; id?: string; label: string }> = [];
     try {
       const parsed = JSON.parse(authRes.stdout);
       if (Array.isArray(parsed)) {
         connectedNames = new Set();
         for (const e of parsed) {
           if (Array.isArray(e?.connections) && e.connections.length > 0 && typeof e.name === "string" && e.name) {
-            withConnections.push(e.name);
+            const label = extractOpencodeConnectionLabel(e) ?? e.name;
+            const id = typeof e.id === "string" && e.id.trim() ? e.id.trim() : undefined;
+            withConnections.push({ name: e.name, ...(id ? { id } : {}), label });
             connectedNames.add(e.name.toLowerCase());
+            if (id) connectedNames.add(id.toLowerCase());
           }
         }
       }
@@ -207,12 +238,14 @@ export class OpencodeBridge implements HarnessBridge {
     });
 
     // A connection or secret only counts when its provider was not definitely rejected.
-    const isRejectedName = (name: string) => rejectedPrefixes.has(name.toLowerCase());
-    const workingConnections = withConnections.filter((name) => !isRejectedName(name));
+    const isRejectedConn = (conn: { name: string; id?: string }) =>
+      rejectedPrefixes.has(conn.name.toLowerCase()) ||
+      (conn.id ? rejectedPrefixes.has(conn.id.toLowerCase()) : false);
+    const workingConnections = withConnections.filter((conn) => !isRejectedConn(conn));
     const anySecretWorking = Object.entries(resolvedSecrets).some(([k, v]) => v.length > 0 && probes.get(k) !== false);
     const authenticated = workingConnections.length > 0 || anySecretWorking;
-    // Never claim a rejected provider is connected: label only a working connection.
-    const accountLabel = workingConnections[0];
+    // Prefer the OAuth connection label (e.g. email) on the first working connection.
+    const accountLabel = workingConnections[0]?.label;
     const error =
       modelsRes.code !== 0 && allModels.length === 0
         ? (modelsRes.stderr.trim() || `opencode models failed (exit ${modelsRes.code})`)
