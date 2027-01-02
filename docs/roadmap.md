@@ -43,6 +43,17 @@
 
 ---
 
+## Optional / Deferred Pipeline *(Implement Only If Triggered)*
+
+Non-blocking candidates kept out of `0.1`–`0.3` critical path; each stays dormant until its real-world trigger fires, and requires a dedicated blueprint before implementation.
+
+| Candidate | Status | Area | Trigger to Implement | Research / Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Obscura headless browser driver** (`Apache-2.0`, Rust + V8) | **Optional — Deferred** | `@noodlecup/browser` (`BrowserDriverRegistry`) | Heavy background JS scraping hits headless Chromium RAM/startup limits, batch-scraping pool is needed, or Chromium-free PDF / optional stealth transport is requested. Keep Electron `WebContentsView` & real Chrome primary. | [obscura-headless-browser-research.md](../notes/research/obscura-headless-browser-research.md) |
+| **Transparency Monitor — Phase 2** (`egress_events` + host-wide listening ports + waterfall) | **Optional — Planned** | `packages/db/` (`MIGRATION_022_SQL`), `apps/server`, `apps/console` | After hands-on use of Phase 1 floating Overview popover (`0b04bad`), when structured outbound origin/byte logging, `ss -tunp` host-wide ports, or a top-level Monitor module are needed. | [workspace-overview-floating-tab-blueprint.md](workspace-overview-floating-tab-blueprint.md) |
+
+---
+
 ## Active Reference Blueprints
 - **Phase T9 (next `0.1` + `0.2` mesh bridge):** [phase-t9-backend-full-plan.md](phase-t9-backend-full-plan.md) + [phase-t9-frontend-ui-full-plan.md](phase-t9-frontend-ui-full-plan.md) (`T9.1`–`T9.5`)
 - **Observability & deploy tools:** [observability-and-deploy-tools-blueprint.md](observability-and-deploy-tools-blueprint.md)
