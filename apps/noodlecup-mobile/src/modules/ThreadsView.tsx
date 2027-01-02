@@ -98,7 +98,7 @@ export function ThreadsView({ client, connected, pendingApprovalThreadIds, onOpe
           <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
             <span style={{ fontWeight: 600, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>{t.title}</span>
           </span>
-          <span className="tnum" style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, color: "var(--muted-foreground)", marginTop: 3 }}>
+          <span className="tnum" style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, color: "var(--muted-foreground)", marginTop: 3, minWidth: 0 }}>
             {formatElapsedSince(t.updatedAt, now)} ago
             <span aria-hidden>·</span>
             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.model ?? profiles.find((p) => p.id === t.profileId)?.defaultModel ?? "—"}</span>
@@ -145,7 +145,7 @@ export function ThreadsView({ client, connected, pendingApprovalThreadIds, onOpe
   });
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0, overflowX: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0, overflowX: "clip" }}>
       {/* Expanding search icon, no "+ New" in the header — the FAB is the only create entry */}
       <ExpandableSearchHeader title="Threads" search={search} onSearch={setSearch} placeholder="Search threads…" ariaLabel="Search threads" />
 

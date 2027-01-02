@@ -135,7 +135,7 @@ export function OverviewView({ client, connected, prefs, onPrefs, onOpenThread, 
   );
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0, overflowX: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0, overflowX: "clip" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
         <h2 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.01em", flex: 1, minWidth: 0 }}>Overview</h2>
         <IconButton label="Refresh overview" onClick={() => void load()} disabled={loading}>

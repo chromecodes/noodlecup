@@ -370,7 +370,7 @@ export function Banner({ tone = "muted", role, children }: { tone?: BadgeTone; r
 
 export function SheetHeader({ title, onClose }: { title: string; onClose: () => void }) {
   return (
-    <div style={{ padding: "6px 6px 10px 16px", display: "flex", alignItems: "center", gap: 8, borderBottom: "1px solid var(--border-hairline)" }}>
+    <div style={{ flexShrink: 0, padding: "6px 6px 10px 16px", display: "flex", alignItems: "center", gap: 8, borderBottom: "1px solid var(--border-hairline)" }}>
       <div aria-hidden style={{ position: "absolute", top: 8, left: "50%", transform: "translateX(-50%)", width: 36, height: 4, borderRadius: 999, background: "var(--border-strong)" }} />
       <div style={{ flex: 1, minWidth: 0, fontSize: 17, fontWeight: 700, paddingTop: 10 }}>{title}</div>
       <IconButton label="Close" onClick={onClose}><X size={18} aria-hidden /></IconButton>
@@ -385,7 +385,7 @@ export function BottomSheet({ title, onClose, children, maxHeight = "86dvh", foo
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  return (
+  const sheet = (
     <div
       className="nc-scrim-in"
       onClick={onClose}
@@ -404,11 +404,13 @@ export function BottomSheet({ title, onClose, children, maxHeight = "86dvh", foo
         }}
       >
         <SheetHeader title={title} onClose={onClose} />
-        <div style={{ overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "14px 16px 18px" }}>{children}</div>
-        {footer ? <div style={{ padding: "10px 16px calc(14px)", borderTop: "1px solid var(--border-hairline)" }}>{footer}</div> : null}
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "14px 16px 18px" }}>{children}</div>
+        {footer ? <div style={{ flexShrink: 0, padding: "10px 16px calc(14px)", borderTop: "1px solid var(--border-hairline)" }}>{footer}</div> : null}
       </div>
     </div>
   );
+  if (typeof document === "undefined") return sheet;
+  return createPortal(sheet, document.body);
 }
 
 /** One tappable row for grouped cards/lists (hairline separated). */
@@ -433,7 +435,7 @@ export function ListRow({ title, subtitle, leading, trailing, onClick, ariaLabel
   };
   if (!interactive) return <div style={base}>{inner}</div>;
   return (
-    <button type="button" aria-label={ariaLabel} onClick={onClick} className="nc-press" style={{ ...base, background: "none", border: "none", borderLeft: "none", borderRight: "none", borderBottom: "none", color: "var(--foreground)", cursor: "pointer", font: "inherit" }}>
+    <button type="button" aria-label={ariaLabel} onClick={onClick} className="nc-press" style={{ border: "none", ...base, background: "none", color: "var(--foreground)", cursor: "pointer", font: "inherit" }}>
       {inner}
     </button>
   );

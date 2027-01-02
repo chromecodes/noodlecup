@@ -159,14 +159,14 @@ textarea:focus, textarea:focus-visible,
 .nc-search-in { animation: nc-search-in var(--dur-view) cubic-bezier(0.2, 0, 0, 1) both; }
 
 /* Google Keep-style note grid: 2 columns, single column on very narrow screens */
-.nc-notes-grid { columns: 2; column-gap: 10px; }
-.nc-notes-grid > * { break-inside: avoid; margin: 0 0 10px; min-width: 0; }
+.nc-notes-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: start; }
+.nc-notes-grid > * { min-width: 0; }
 @media (max-width: 359.98px) {
-  .nc-notes-grid { columns: 1; }
+  .nc-notes-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* view enter: soft rise + fade */
-.nc-view-in { animation: nc-view-in var(--dur-view) cubic-bezier(0.2, 0, 0, 1) both; }
+.nc-view-in { animation: nc-view-in var(--dur-view) cubic-bezier(0.2, 0, 0, 1) backwards; }
 
 /* sheets: slide-up + scrim fade */
 .nc-sheet-in { animation: nc-sheet-in var(--dur-sheet) var(--ease-sheet) both; }

@@ -65,7 +65,7 @@ export function SettingsView({ client, prefs, onPrefs, onUnpaired }: {
   const set = (patch: Partial<MobilePrefs>) => onPrefs({ ...prefs, ...patch });
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0, overflowX: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 0, overflowX: "clip" }}>
       <h2 style={{ margin: 0, fontSize: 20, letterSpacing: "-0.01em" }}>Settings</h2>
       {notice ? <p role="status" style={{ color: "var(--muted-foreground)", fontSize: 14, margin: 0 }}>{notice}</p> : null}
 

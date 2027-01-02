@@ -293,7 +293,7 @@ export function NotesView({ client, connected }: { client: RelayClient; connecte
   const editorTagPills = parseTagsInput(tags);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0, overflowX: "hidden" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0, overflowX: "clip" }}>
       {/* Decision 2+6: expanding search icon with #label hint, no "+ New" in the header */}
       <ExpandableSearchHeader title="Notes" search={search} onSearch={setSearch} placeholder="Search notes… (#label works too)" ariaLabel="Search notes" />
       {error ? <p role="alert" style={{ color: "var(--muted-foreground)", fontSize: 14, margin: 0, lineHeight: 1.45 }}>{error}</p> : null}

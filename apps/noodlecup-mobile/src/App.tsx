@@ -111,7 +111,7 @@ export function App() {
 
   if (showPair) {
     return (
-      <div style={{ minHeight: "100dvh", fontSize }}>
+      <div style={{ height: "100dvh", overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", fontSize }}>
         <PairScreen
           onPair={handlePair}
           busy={pairBusy}
